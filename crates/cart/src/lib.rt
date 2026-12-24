@@ -7,6 +7,7 @@
 
 pub mod apart;
 pub mod board;
+pub mod disk_many;
 pub mod heard;
 pub mod ines;
 pub mod late;
