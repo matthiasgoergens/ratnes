@@ -1065,6 +1065,7 @@ pub mod BankLaws
 pub mod Unrom
 pub mod Axrom
 pub mod Mmc1Banks
+pub mod Mmc1Ram
 pub mod BankTrace
 pub mod BankReads
 pub mod BankActions

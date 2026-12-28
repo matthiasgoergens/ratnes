@@ -1,0 +1,201 @@
+-- An MMC1 with 8 KB of cartridge RAM obeys `Laws` with the RAM among its registers. So the machine
+-- carries the RAM along through every run, and what it holds is what the cartridge holds
+-- (`Backed`), for as long as every store at 6000h to 7FFFh met a chip that surely let it through.
+-- `answers` is the use of it: a read there gives the byte of the model.
+-- Everything about the bank registers is taken from Mmc1Banks.
+-- https://www.nesdev.org/wiki/MMC1#Banks
+-- https://www.nesdev.org/wiki/MMC1#SNROM
+from Prim.Native.Nat use ℕ, bit_and, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.cart.specs.Boards use mmc1_cpu_read_for, mmc1_cpu_write_ram_for
+from Rattle.cart.specs.Cart use
+    cart_cpu_clock, cart_cpu_read, cart_cpu_write, cart_is_snrom, cart_ppu_read_state,
+    cart_ppu_write_cart
+from Rattle.cart.specs.Mmc1laws use
+    Mmc1RamOn, Mmc1RamOpen, Mmc1SameRegs, mmc1_cart_ppu_read_state, mmc1_ram_open_on, mmc1_ram_read,
+    mmc1_ram_write
+from Rattle.cart.specs.Theorems use PpuWrite, step_access
+from Rattle.cart.types use Board, Cart, board-mmc1-Mmc1 as Mmc1
+from Rattle.lift.crate.proofs.BankCycle use Passive
+from Rattle.lift.crate.proofs.BankLaws use Laws
+from Rattle.lift.crate.proofs.Mmc1Banks use
+    Carried, clocked, laws as bank-laws, passive, put, stored, tick, waited
+from Rattle.lift.crate.proofs.R1Clock use cases-bit
+from Rattle.lift.specs.Bank use
+    Mmc1Ram, Mmc1Regs, in_cart_ram, mmc1, mmc1_ram, mmc1_ram_answers, mmc1_ram_store
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], cond, eqb, false, leb, length, ltb, not, true, ◌&&◌, ◌||◌,
+    ◌≡◌
+from native.List use get_elem?-eq-get_or, get_or, length-set, set
+from std.Logic use inl, inr
+from std.Path use ap, refl, subst, sym, ◌∙◌
+
+-- ============================================================================
+-- The RAM in the cartridge
+-- ============================================================================
+
+abbrev pub Backed : Cart → Mmc1Ram → Type 0
+Backed c r = r.known ≡ true → (c.prg_ram ≡ r.ram) × (length r.ram ≡ 8192)
+
+abbrev pub Kept : Bool → List ℕ → Cart → Mmc1Ram → Type 0
+Kept e img c r = Carried e img c r.regs × Backed c r
+
+-- The test of the model is what the board asks for, wherever the PPU's lines stand.
+open-chip : (z b : Mmc1) (snrom : Bool) → mmc1_ram_answers b ≡ true → Mmc1SameRegs z b →
+    Mmc1RamOn z snrom
+open-chip z b snrom ok same =
+    let bank : bit_and b.prg_bank 16 ≡ 0 = grind only ok in
+    let first : bit_and b.chr_bank0 16 ≡ 0 = grind only ok in
+    let wide : Mmc1RamOpen b snrom = (bank, λ _. (first, elim (cases-bit (eqb (bit_and b.control 16) 0)) [
+        inl eight ↦ inl (grind only eight)
+      | inr split ↦ inr (grind only (ok, split)) ])) in
+    mmc1_ram_open_on b z snrom wide same
+
+-- No access of the PPU and no end of a cycle touches it.
+drawn : (c : Cart) (b : Mmc1) (a v : ℕ) → c.board ≡ Board.Mmc1 b →
+    (step_access c (PpuWrite a v [])).prg_ram ≡ c.prg_ram
+drawn c b a v board = rw board grind_qf
+
+pub aged : (c : Cart) → (cart_cpu_clock c).prg_ram ≡ c.prg_ram
+aged c = refl
+
+pub moved : (c d : Cart) (r s : Mmc1Ram) → d.prg_ram ≡ c.prg_ram → s.ram ≡ r.ram →
+    s.known ≡ r.known → Backed c r → Backed d s
+moved c d r s same ram known h on =
+    let old = h (sym known ∙ on) in
+    (same ∙ old.0 ∙ sym ram, ap length ram ∙ old.1)
+
+pub passive-ram : (e : Bool) (img : List ℕ) (r : Mmc1Ram) → Passive (λ c. Kept e img c r)
+passive-ram e img r =
+    let P = passive e img r.regs in
+    record {
+        bus =
+            (λ c a h. (P.bus.0 c a h.0, h.1),
+             λ c a h. (P.bus.1 c a h.0,
+                moved c (cart_ppu_read_state c a) r r
+                    (ap (λ d. d.prg_ram) (mmc1_cart_ppu_read_state c h.0.0 a h.0.1)) refl refl h.1),
+             λ c a v h. (P.bus.2 c a v h.0,
+                moved c (cart_ppu_write_cart c a v) r r (drawn c h.0.0 a v h.0.1) refl refl h.1));
+        ack = λ c a v h. (P.ack c a v h.0, h.1);
+        out = λ c v h. (P.out c v h.0, h.1);
+        snoop = λ c a v h. (P.snoop c a v h.0, h.1)
+    }
+
+-- ============================================================================
+-- Stores and reads
+-- ============================================================================
+
+written : (c : Cart) (b : Mmc1) (a v : ℕ) → c.board ≡ Board.Mmc1 b →
+    (cart_cpu_write c a v).prg_ram
+    ≡ mmc1_cpu_write_ram_for b c.prg_ram (ltb 8192 (length c.rom.chr) || ltb 8192 (length c.chr_ram))
+        (cart_is_snrom c) (eqb c.rom.header.mapper 155) a v
+written c b a v board = rw board refl
+
+-- A store elsewhere leaves the RAM as it was.
+elsewhere : (b : Mmc1) (ram : List ℕ) (large snrom first : Bool) (a v : ℕ) → in_cart_ram a ≡ false →
+    mmc1_cpu_write_ram_for b ram large snrom first a v ≡ ram
+elsewhere b ram large snrom first a v out = rw out refl
+
+pub stored-ram : (img : List ℕ) (c : Cart) (r : Mmc1Ram) (a v : ℕ) → Kept true img c r →
+    Kept true img (cart_cpu_write c a v) (mmc1_ram_store r (put r.regs a v) a v)
+stored-ram img c r a v h = (stored img c r.regs a v h.0, λ on.
+    let z = h.0.0 in
+    let large = ltb 8192 (length c.rom.chr) || ltb 8192 (length c.chr_ram) in
+    let snrom = cart_is_snrom c in
+    let first = eqb c.rom.header.mapper 155 in
+    let old = h.1 (grind only on) in
+    let size : length c.prg_ram ≡ 8192 = ap length old.0 ∙ old.1 in
+    elim (cases-bit (in_cart_ram a)) [
+      inl here ↦
+        let ok : mmc1_ram_answers r.regs.chip ≡ true = grind only (on, here) in
+        let lo : 24576 ≤ a = grind only here in
+        let hi : a < 32768 = grind only here in
+        let new : cond (in_cart_ram a) (set r.ram (a - 24576) v) r.ram ≡ set r.ram (a - 24576) v =
+            rw here refl in
+        (written c z a v h.0.1
+            ∙ mmc1_ram_write z c.prg_ram large snrom first a v size
+                (open-chip z r.regs.chip snrom ok h.0.2) lo hi
+            ∙ ap (λ m. set m (a - 24576) v) old.0 ∙ sym new,
+         ap length new ∙ length-set r.ram (a - 24576) v ∙ old.1)
+    | inr out ↦
+        let new : cond (in_cart_ram a) (set r.ram (a - 24576) v) r.ram ≡ r.ram = rw out refl in
+        (written c z a v h.0.1 ∙ elsewhere z c.prg_ram large snrom first a v out ∙ old.0 ∙ sym new,
+         ap length new ∙ old.1) ])
+
+-- What the CPU reads at 6000h + i is the model's byte.
+pub answers : (e : Bool) (img : List ℕ) (c : Cart) (r : Mmc1Ram) (i : ℕ) → Kept e img c r →
+    r.known ≡ true → mmc1_ram_answers r.regs.chip ≡ true → i < 8192 →
+    cart_cpu_read c (24576 + i) ≡ Some (get_or r.ram i 0)
+answers e img c r i h known ok small =
+    let z = h.0.0 in
+    let a = 24576 + i in
+    let large = ltb 8192 (length c.rom.chr) || ltb 8192 (length c.chr_ram) in
+    let snrom = cart_is_snrom c in
+    let first = eqb c.rom.header.mapper 155 in
+    let old = h.1 known in
+    let size : length c.prg_ram ≡ 8192 = ap length old.0 ∙ old.1 in
+    let board : cart_cpu_read c a ≡ mmc1_cpu_read_for z c.rom.prg c.prg_ram large snrom first a =
+        rw h.0.1 refl in
+    let place : a - 24576 ≡ i = omega in
+    board
+    ∙ mmc1_ram_read z c.rom.prg c.prg_ram large snrom first a size
+        (open-chip z r.regs.chip snrom ok h.0.2) omega omega
+    ∙ get_elem?-eq-get_or c.prg_ram 0 (omega only (size, small, place))
+    ∙ (λ j. Some (get_or (old.0 j) (place j) 0))
+
+-- ============================================================================
+-- The laws
+-- ============================================================================
+
+-- A cartridge with RAM of another size has nothing to say about it.
+abbrev pub around : Cart → Mmc1Regs → Mmc1Ram
+around c s = record { regs = s; ram = c.prg_ram; known = eqb (length c.prg_ram) 8192 }
+
+abbrev pub wrap : Cart → Option Mmc1Regs → Option Mmc1Ram
+wrap c (Some s) = Some (around c s)
+wrap c None = None
+
+pub wrapped : (c : Cart) (x : Option Mmc1Regs) (r : Mmc1Ram) → wrap c x ≡ Some r →
+    (x ≡ Some r.regs) × (around c r.regs ≡ r)
+wrapped c (Some s) r eq =
+    let same : around c s ≡ r = grind only eq in
+    let regs : s ≡ r.regs = ap (λ t. t.regs) same in
+    (ap Some regs, ap (around c) (sym regs) ∙ same)
+wrapped c None r eq = absurd (grind only eq)
+
+pub backed : (c : Cart) (s : Mmc1Regs) → Backed c (around c s)
+backed c s on = (refl, grind only on)
+
+unfoldable pub laws : Laws mmc1_ram
+unfolding bank-laws
+laws = record {
+    store = λ img r a v. mmc1_ram_store r (put r.regs a v) a v;
+    clock = λ r. record r { regs = tick r.regs };
+    reads = λ img r a. refl;
+    writes = λ img r a v. elim (cases-bit (leb 16416 a)) [
+        inl high ↦ rw high refl
+      | inr low ↦
+        let out : in_cart_ram a ≡ false = grind only low in
+        rw (low, out) grind ];
+    Holds = λ e img c r. Kept e img c r;
+    passive = passive-ram;
+    stored = λ img c r a v high byte h. stored-ram img c r a v h;
+    ended = λ e f img c r h. (clocked e f img c r.regs h.0,
+        moved c (cart_cpu_clock c) r (record r { regs = tick r.regs }) (aged c) refl refl h.1);
+    waited = λ img c r h. (waited img c r.regs h.0,
+        moved c (cart_cpu_clock c) r r (aged c) refl refl h.1);
+    rested = λ img c r h. (bank-laws.rested img c r.regs h.0, h.1);
+    rest-clock = λ r. ap (λ s. record r { regs = s }) (bank-laws.rest-clock r.regs);
+    rest-rest = λ r. refl;
+    shows = λ img c r i h small. bank-laws.shows img c r.regs i h.0 small;
+    seen-clock = λ img r i. bank-laws.seen-clock img r.regs i;
+    seen-store = λ img r a v i low. bank-laws.seen-store img r.regs a v i low;
+    bytes = λ img r i all filled. bank-laws.bytes img r.regs i all filled;
+    find = λ c. wrap c (bank-laws.find c);
+    found = λ e img c r filled image eq.
+        let mine = wrapped c (bank-laws.find c) r eq in
+        (bank-laws.found e img c r.regs filled image mine.0,
+            subst (Backed c) mine.1 (backed c r.regs));
+    finds = λ img c r h.
+        let s = bank-laws.finds img c r.regs h.0 in
+        (around c s.0, ap (wrap c) s.1, s.2, s.3)
+}
