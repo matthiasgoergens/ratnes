@@ -27,6 +27,8 @@ def options(argv):
     parser.add_argument("--guide", type=Path, help="visual annotations for --video (requires Node)")
     parser.add_argument("--auto", action="store_true",
                         help="infer the SMB two-warp route from a complete attempt clip (requires Node)")
+    parser.add_argument("--paired", action="store_true",
+                        help="use two display rows per picture for regular 30 fps SMB video (--auto, NumPy)")
     parser.add_argument("--refine-positions", action="store_true",
                         help="revisit SMB steering and A timing on a fixed grid (--auto, NumPy)")
     parser.add_argument("--find-attempt", action="store_true",
@@ -63,6 +65,8 @@ def validate_options(parser, opts):
             parser.error("--auto requires --video and cannot take --plan, --guide or opening settings")
         if not (opts.raw or opts.crop or opts.corners or opts.overscan or opts.scale_filter != "area"):
             opts.locate_screen = True
+    if opts.paired and not opts.auto:
+        parser.error("--paired requires --auto")
     if opts.refine_positions and (not opts.auto or opts.measure_only):
         parser.error("--refine-positions requires --auto with a replay")
     if opts.find_attempt and (not opts.auto or opts.frames or opts.skip or not opts.locate_screen
@@ -161,13 +165,14 @@ def automatic(opts, folder, scenes, metadata):
 
 
 def solve(opts, folder):
-    if opts.refine_positions:
+    if opts.refine_positions or opts.paired:
         try:
             from . import smb_outline
         except ModuleNotFoundError as exc:
             if exc.name != "numpy":
                 raise
-            raise ValueError("--refine-positions requires NumPy on the video host") from exc
+            flag = "--paired" if opts.paired else "--refine-positions"
+            raise ValueError(flag+" requires NumPy on the video host") from exc
     if opts.guide or opts.auto or opts.measure_only:
         from .smb_screen import measure
         plan, metadata = measure(opts, folder, opts.ratnes)

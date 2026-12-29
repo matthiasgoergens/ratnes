@@ -108,6 +108,49 @@ ends at its last searched action, which may precede a fade or time bonus.
   controls and local alternatives, and play back the alternate movies
   to see whole sequences producing identical emulator pictures and sound.
 
+### Recordings with two display frames per picture
+
+Use `--paired` when a regular capture at about 30 fps shows a game
+advancing two display frames between source pictures. It is opt-in. Start
+with a measurement pass, especially if the ordinary planner loses a
+stationary basement exit or cannot explain 8-2.
+
+```sh
+python3 tools/sentar route game.nes --auto --paired --find-attempt \
+  --video upload.mkv --measure-only -o survey
+python3 tools/sentar route game.nes --auto --paired --find-attempt \
+  --video upload.mkv --refine-positions --pictures -o attempt
+```
+
+This mode needs NumPy 1.20 or later on the video host. It checks for close
+to two nominal NTSC updates between consecutive pictures and sustained
+five-pixel background strides. It uses one clock across fades. Check
+`source.json` in a survey or `report.json` → `source.paired` after a search
+for the foreground counts, floor corrections and recovered swim positions.
+A dropped picture or a speed change can invalidate the clock partway
+through the recording. Inspect the full alignment before trusting it.
+
+* A second streaming pass looks for warm foreground that moves against
+  the registered background. A trajectory can bridge missed detections.
+  In water, the direction and curvature of that trajectory help distinguish
+  the swimmer from a moving obstacle. A suspect eight-pixel floor jump
+  needs support from both image strips before it is removed.
+* A stationary basement gets several nearby measurement phases. The real
+  update sequence remains continuous across the exit. The search also
+  considers climbing the vine into the upper 4-2 warp.
+* In 8-2, two flight observations screen starts through a bounded search
+  of up to 8,192 title updates. Each proposal uses ordinary Start and
+  Select presses from reset. The lift tests the remaining sightings and
+  rechecks all earlier room gates. Another plausible start can survive.
+  The generated startup reaches compatible game conditions. The actual
+  inputs before the recorded attempt remain unknown.
+* A generated `boot` object reports the delay before the final Start and
+  an optional earlier Start to leave the demo. The saved measurement
+  plan can retain candidate delay numbers under `menu_delays`. A rerun
+  regenerates the corresponding title sequences and scores the flights
+  again. No RAM, starting movie or controller stream goes in the plan.
+  The first search can take much longer than the later passes.
+
 ### Refine controls on a fixed picture grid
 
 For an attempt the automatic solver can already finish, add one more pass.

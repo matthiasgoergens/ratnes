@@ -17,7 +17,7 @@ from .smb_search import signed
 from .smb_warp import lower, upper
 
 OPTIONAL = {
-    "track": "pipe_delays",
+    "track": "pipe_delays paired menu_delays",
     "beam": "offset mode pool windows expect goals coin_after coins points_after points_stop points "
             "turn dest destination facing register",
     "pole": "reach timer contact",
@@ -241,8 +241,11 @@ def check(plan):
             if not values or not all(numbers(o, 10) and integer(o[0], 0, 10**9)
                                      and integer(o[1], -512) for o in values):
                 raise ValueError("expected ten numbers per measured picture")
+        paired = plan["stages"][0].get("paired", False)
         for index, job in enumerate(plan["stages"]):
             check_job(job, plan["observations"])
+            if paired and job["method"] in ("phase", "start"):
+                raise ValueError("paired tracking already determines the generated title sequence")
             if job["method"] == "polish" and (not index or index != len(plan["stages"])-1):
                 raise ValueError("position refinement must finish an existing route")
     except (AttributeError, KeyError, IndexError, TypeError) as exc:

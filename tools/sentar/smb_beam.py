@@ -25,7 +25,10 @@ FIELDS = {"state": 0x1d, "face": 0x33, "speed": 0x57, "y": 0xce,
 
 
 def start_game(lift, delay):
-    """Try a single Start press after a neutral title interval."""
+    """Reproduce a generated title sequence or try Start after a neutral interval."""
+    if isinstance(delay, dict):
+        from . import smb_menu
+        return smb_menu.start_game(lift, delay)
     if type(delay) is not int or not 0 <= delay <= 10000:
         raise ValueError("invalid SMB title delay")
     c = lift.reset

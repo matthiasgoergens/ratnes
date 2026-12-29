@@ -126,7 +126,8 @@ def run(request):
                         ratnes=digest(shutil.which(command[0]) or command[0]), plan_sha256=identity(plan))
         if "scenes" in request:
             response.update(plan=plan, scenes_sha256=identity(request["scenes"]))
-            if any(s["method"] == "phase" or s.get("phase") for s in result["stages"]):
+            if type(result["boot"]) is int and any(
+                    s["method"] == "phase" or s.get("phase") for s in result["stages"]):
                 from .smb_title import candidates
                 if verbose:
                     log("testing opening animations with the same projectile timing")

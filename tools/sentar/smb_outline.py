@@ -169,9 +169,8 @@ class Patches:
         return [[i, round(float(x), 4), round(float(y), 4)] for i, (x, y) in zip(ids, values)]
 
 
-def measure(opts, folder, digest, scenes, pictures, poses):
-    patches = Patches(opts.skip, scenes, pictures, poses)
-    sink = Stream(patches)
+def resample(opts, folder, digest, consumer):
+    sink = Stream(consumer)
     if opts.locate_screen:
         crt = json.loads((folder / "camera.json").read_bytes())["crt"]
         with tempfile.TemporaryDirectory() as temp:
@@ -179,5 +178,10 @@ def measure(opts, folder, digest, scenes, pictures, poses):
     else:
         decode(sink, opts)
     if sink.signature.hexdigest() != digest:
-        raise ValueError("recording or timestamps changed during outline measurement")
+        raise ValueError("recording or timestamps changed during measurement")
+
+
+def measure(opts, folder, digest, scenes, pictures, poses):
+    patches = Patches(opts.skip, scenes, pictures, poses)
+    resample(opts, folder, digest, patches)
     return patches.result()
