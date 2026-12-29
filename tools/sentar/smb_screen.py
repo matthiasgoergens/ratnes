@@ -237,6 +237,8 @@ def measure(opts, folder, ratnes):
                 meta["pipe_sound"] = pipe_sounds(scenes, opts.video, sink.origin)
         if samples is not None:
             meta["_digits"] = bank["glyphs"][:10]
+            if getattr(opts, "refine_positions", False):
+                meta["_poses"] = bank["poses"]
         dump(folder / "scenes.json", scenes)
         return scenes, meta
     dump(folder / "guide.json", guide)

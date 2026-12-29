@@ -108,6 +108,70 @@ ends at its last searched action, which may precede a fade or time bonus.
   controls and local alternatives, and play back the alternate movies
   to see whole sequences producing identical emulator pictures and sound.
 
+### Refine controls on a fixed picture grid
+
+For an attempt the automatic solver can already finish, add one more pass.
+
+```sh
+python3 tools/sentar route game.nes --auto --find-attempt --video upload.mkv \
+  --refine-positions --pictures -o improved
+```
+
+This option needs NumPy 1.20 or later on the video host. The builder and
+`--plan` replay need no NumPy. Allow time for another video decode, a third
+search from reset, and two independent console passes over the final RNM.
+The normal two searches and their measurements remain available without
+the option. Use a seekable file because Sentar checks every picture and
+timestamp against the first decode.
+
+1. Freeze the earlier audit's **fixed** display rows. At display row *j*,
+   use the sprite prepared on row *j − 1*. Only score a strong, on-screen
+   detection in active play at a completed update. Preserve the camera at
+   observed updates, including ones without a clear pose. Partial updates
+   cannot introduce an extra movement or a second opportunity to score.
+2. Take a 40 × 40 source patch around each original detection. Estimate its
+   background from nearby pictures in the same room, offset by measured
+   scroll. Locate a blurred cartridge silhouette and align the two source
+   estimates by their median displacement. Blend two thirds of the change
+   in X and two fifths in Y. The replay supplies no target coordinates.
+3. Where recorded audio has a usable clock, compare repeated jumps, swim
+   strokes and coins in that recording. Multiple windows must agree in
+   both directions. At least three other events and a strict majority must
+   support a one-update timing proposal. Silence, undecodable audio, raw RGB
+   and an override of the source frame rate leave only the visual search.
+4. Reconsider left, right, neutral and run near disagreements, including
+   a longer release and reversal over a ledge. The beam explores up to
+   24 windows, keeping up to 832 candidates plus the original prefix.
+   Audio can also propose a new A edge and hold duration. The searches are
+   bounded. They can miss a better path.
+5. Require fewer misses and lower squared error on **both** estimates.
+   Keep every previously passing position within two pixels on each axis.
+   Preserve the room, mode, observed camera and projectile constraints.
+   A matching coin vote permits a one-update shift of its HUD transition.
+   Continue with the unchanged suffix for up to 3,000 updates. Combine
+   only disjoint changes that recover every byte of the old lifted state.
+   Replaying the RNM must preserve the completed-update map including lag.
+
+Inspect `positions.csv` for each source picture, display row, completed
+tick, both position estimates, both replay positions and four maximum-axis
+errors in pixels. `report.json` → `source.positions` gives the before/after
+counts under `original` and `blended`, the remaining source picture IDs and
+audio support. The final stage lists accepted intervals, exact rejoin
+ticks, skipped windows and the number of changed update masks.
+`before-refinement.csv` and `alignment.csv` retain the full picture audits.
+The plan stores the estimates, votes and a digest of the clock. It carries
+no starting movie, cartridge data or saved state.
+
+**Read the two comparisons separately.** In a local test on a 30 fps
+recording, scoring the same first candidate against the two estimates
+changed the count from 4,177 to 4,264 of 4,302 pictures. Changing 63
+controller masks then brought those counts to 4,195 and 4,285 respectively.
+The latter still leaves 17 misses. The test started from an earlier
+experimental search and exercised the refinement stage. It says nothing
+about whether an arbitrary recording will reach that stage. These are
+in-sample position fits. They cannot measure the fraction of original
+buttons recovered, establish unique controls or authenticate a recording.
+
 ### Sparse recordings
 
 The same command has a second solver for a common problem with older
