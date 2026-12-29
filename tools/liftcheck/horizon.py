@@ -146,17 +146,80 @@ class Result:
                 todo.extend(options or (self.graph.dest[u][j],))
         return seen
 
+    def _validate(self, requests):
+        for u, need in requests.items():
+            if natural(u) not in self.graph.dest or natural(need) > self.credit(u):
+                raise ValueError("unknown or infeasible request")
+
+    def trim_members(self, requests, order=None):
+        """Keep an inclusion-minimal set of member credits for feasible requests.
+
+        Try withdrawals in the supplied order (default: increasing label).
+        Other bounds stay fixed. A failed withdrawal can never become feasible
+        after more credits are withdrawn, so a single pass suffices. Different
+        orders may give different sizes. The original result is unchanged.
+        """
+        self._validate(requests)
+        members = self.graph.members
+        if order is None:
+            order = sorted(members)
+        else:
+            order = [natural(v) for v in order]
+            if len(order) != len(members) or set(order) != members:
+                raise ValueError("supply every member exactly once")
+        result = Result(self.graph, self.limit, self.costs.copy(), self.reason.copy())
+        for v in order:
+            if result.costs[v]:
+                result._try_withdraw(v, requests)
+        return result
+
+    def _try_withdraw(self, member, requests):
+        """Propagate only decreases. Discard a trial at the first unmet request."""
+        graph = self.graph
+        changed = {member: (0, None)}
+
+        def credit(v):
+            if v in changed:
+                return changed[v][0]
+            return self.costs.get(v, self.limit)
+
+        queue = [(0, member)]
+        while queue:
+            cost, v = heappop(queue)
+            if cost != changed[v][0]:
+                continue
+            for key in graph.back.get(v, ()):
+                u, j = key >> 16, key & 65535
+                old = credit(u)
+                if cost >= old:
+                    continue
+                options = graph.menu.get(key)
+                if options is None:
+                    ceiling = cost + graph.spare[u][j]
+                else:
+                    # An exit needs only one viable receiver. Include decreases
+                    # discovered during this trial, even on paths that rejoin.
+                    ceiling = max(c + credit(t) for t, c in options.items())
+                if ceiling < requests.get(u, 0):
+                    return
+                if ceiling < old:
+                    changed[u] = ceiling, j
+                    heappush(queue, (ceiling, u))
+        for u, (new_credit, j) in changed.items():
+            self.costs[u] = new_credit
+            if j is not None:
+                self.reason[u] = j
+
     def plan(self, requests):
         """Choose a single receiver per exit, preserving usable existing links.
 
         Send the undischarged credit forward. Process the largest request
         first so even a shared row or a return needs only one decision.
         """
+        self._validate(requests)
         required, changed = {}, {}
         queue = []
         for u, need in requests.items():
-            if natural(u) not in self.graph.dest or natural(need) > self.credit(u):
-                raise ValueError("unknown or infeasible request")
             if need:
                 required[u] = need
                 queue.append((-need, u))
@@ -230,6 +293,10 @@ def run(args):
         raise ValueError("request one or more indexed rows within the limit")
     sol = routing.solve(args.limit, bounds)
     blocked = [u for u, n in requests.items() if sol.credit(u) < n]
+    if args.trim_members and not blocked:
+        order = [v for v in bounds if v in routing.members]
+        order.extend(sorted(routing.members - bounds.keys()))
+        sol = sol.trim_members(requests, order)
     answer = dict(index_sha256=args.expect, limit=args.limit, blocked=len(blocked),
                   roots=[[u, n, sol.credit(u)] for u, n in sorted(requests.items())])
     answer["inputs"] = {key: pins[p] for key in ("prices", "alternatives", "requests", "bounds")
@@ -239,6 +306,8 @@ def run(args):
         answer["limiting"] = [[u, j, sol.credit(u)] for u, j in sorted(explanation.items())]
     else:
         needed, edits = sol.plan(requests)
+        if args.trim_members:
+            answer["members"] = sorted((v, sol.costs[v]) for v in routing.members if sol.costs[v])
         answer["required"] = sorted(needed.items())
         answer["edits"] = [[u, j, routing.dest[u][j], t] for (u, j), t in sorted(edits.items())]
     return answer
@@ -253,6 +322,8 @@ def main():
     parser.add_argument("--limit", required=True, type=frontier.number, help="credit cap at every row")
     parser.add_argument("--requests", required=True, type=Path, help="label, credit TSV")
     parser.add_argument("--bounds", type=Path, help="label, credit TSV giving available credit")
+    parser.add_argument("--trim-members", action="store_true",
+                        help="try removing member credits one at a time in bounds file order")
     args = parser.parse_args()
     try:
         print(json.dumps(run(args), sort_keys=True))

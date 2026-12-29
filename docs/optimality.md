@@ -818,6 +818,23 @@ source, exit, old target and new target. The forward pass keeps an
 existing transfer whenever it can pay and uses the largest demand at
 a shared row. It does not minimize the number of changes.
 
+Use `--trim-members` to find which proposed increases at terminal
+members can be dropped together. The planner tries setting each
+member's credit to zero in the order given by `--bounds`. Put costly
+proposals first. A trial follows changed ceilings backward through
+incoming transfers. If a requested row falls short, the planner
+discards the trial. Otherwise it keeps the lower ceilings for subsequent
+trials. Bounds on gate rows stay fixed.
+
+For a feasible request, `members` lists the retained labels and their
+available credits. The other output fields describe that reduced plan.
+Each retained member is necessary given the others. Removing more
+credits can only lower the ceilings, so a failed withdrawal never needs
+a second try. Changing the order may yield a smaller set. For example,
+if two exits can each use a separate member or both use a third, trying
+the separate members first can leave just the shared one. An infeasible
+request still reports the original shortfall.
+
 The result describes only the supplied graph and margins. A proposed
 price change still needs representable row prices, checked entrances,
 all proof bodies and a complete replay.
