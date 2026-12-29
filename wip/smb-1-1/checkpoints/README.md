@@ -7,6 +7,7 @@ The 1-1 work in the parent directory is a separate effort.
 
 | Frames | Split | Inputs including controls | Bytes | Claim time |
 | ---: | ---: | ---: | ---: | ---: |
+| [435](435.json) | 152 + 283 | 222 | 11,281,068,220 | 4,928.48 s |
 | [434](434.json) | 152 + 282 | 197 | 11,831,640,687 | 4,856.60 s |
 | [433](433.json) | 152 + 281 | 165 | 11,063,769,932 | 4,444.15 s |
 | [432](432.json) | 152 + 280 | 113 | 6,582,102,902 | 3,686.37 s |
