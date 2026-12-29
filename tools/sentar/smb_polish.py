@@ -182,8 +182,8 @@ def combine(session, proposals):
     return bytes(path), stats
 
 
-def polish(lift, initial, path, job, measurements):
-    from .smb_steering import regions, search, turns
+def polish(lift, initial, path, job, measurements, signals=()):
+    from .smb_steering import grounded, regions, search, turns
 
     session = Session(lift, initial, path, job, measurements)
     proposals = list(session.onsets())
@@ -195,6 +195,16 @@ def polish(lift, initial, path, job, measurements):
         if best:
             proposals.append(best)
         proposals.extend(turns(session, lo, hi))
+    extra = []
+    for lo, hi, omit in grounded(session, signals):
+        best, trials = search(session, lo, hi, min(128, job["width"]), omit)
+        extra.append(dict(first=lo, last=hi, takeoff=omit[0], release=omit[1], branches=trials))
+        if best:
+            proposals.append(best)
+        if len(extra) == 4:
+            break
     result, stats = combine(session, proposals)
+    if extra:
+        stats["grounded_trials"] = extra
     stats.update(windows=checks, skipped=len(windows)-len(checks))
     return result, stats

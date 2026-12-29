@@ -270,7 +270,7 @@ def stage(lift, initial, seed, prefix, job, targets, signals=()):
         return refine(lift, seed, prefix, job, targets)
     if method == "polish":
         from .smb_polish import polish
-        return polish(lift, initial, prefix, job, targets)
+        return polish(lift, initial, prefix, job, targets, signals)
     if method == "retime":
         return retime(lift, initial, prefix, job, targets, signals)
     if method == "pipe":

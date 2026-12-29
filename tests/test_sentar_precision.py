@@ -49,6 +49,23 @@ class Tiny:
         return bytes(c)
 
 
+class Platform:
+    """A jump moves up for twelve ticks. Directional input has no effect."""
+
+    def __init__(self, remember=False):
+        self.remember = remember
+
+    def step(self, prev, pad):
+        c = bytearray(state(100))
+        takeoff = pad & A and not prev[0x1d]
+        c[100] = 12 if takeoff else max(0, prev[100]-1)
+        if c[100]:
+            c[0x1d], c[0x9f], c[0x214] = 1, 250, 67
+        if self.remember:
+            c[101] = prev[101]+int(bool(takeoff))
+        return bytes(c)
+
+
 def packet(states, complete, keys=None):
     return dict(rows=len(states), complete=complete, t0=0, trace={"ram": encode(b"".join(states))},
                 keys=keys or [0]*len(states))
@@ -123,6 +140,32 @@ class Refinement(unittest.TestCase):
             self.assertEqual(list(q.onsets()), [])
             q.effects = [(2, "stroke" if event == "jump" else "jump", 1)]
             self.assertEqual(list(q.onsets()), [])
+
+    def test_walk_requires_a_level_track_and_an_independent_nearby_sound(self):
+        path = bytes([0, 0, A])+bytes(19)+bytes([A])+bytes(18)
+        measured = [sample(t, t=t, x=100) for t in (3, 5, 7, 9, 11, 13)]
+        config = job(outlines=[[p[0], 100, 80] for p in measured])
+
+        def run(signals, stage=config, lift=None):
+            return smb_route.stage(lift or Platform(), state(100), None, path, stage, measured, signals)
+
+        cues = [[23., 1.]]
+        found, stats = run(cues)
+        self.assertEqual(found, bytes(22)+path[22:])
+        self.assertEqual(stats["grounded_trials"][0]["takeoff"], 3)
+        self.assertEqual(stats["edits"][0]["kind"], "grounded")
+        self.assertEqual(stats["blended"], [0, 6])
+        for other in ([], [[3., 1.]]+cues, [[40., 1.]]):
+            self.assertEqual(run(other)[0], path)
+        moved, details = run(cues, dict(config, effects=[[3, "jump", 1]]))
+        self.assertNotIn("grounded_trials", details)
+        self.assertEqual(details["edits"][0]["kind"], "jump")
+        self.assertEqual(moved[2:4], bytes([0, A]))
+        self.assertEqual(run(cues, lift=Platform(remember=True))[0], path)
+        # One tracker sees an airborne player. The trial must abstain.
+        self.assertEqual(run(cues, dict(config, outlines=config["outlines"][:-1]+[[13, 100, 68]]))[0],
+                         path)
+        self.assertEqual(run(cues, dict(config, outlines=config["outlines"][:4]))[0], path)
 
     def test_proposals_cannot_overlap_during_a_return_to_the_old_state(self):
         q = smb_polish.Session(Tiny(), state(), bytes(5), job(outlines=[[11, 104, 80], [12, 104, 80]]),

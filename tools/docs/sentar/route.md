@@ -197,8 +197,15 @@ timestamp against the first decode.
 4. Reconsider left, right, neutral and run near disagreements, including
    a longer release and reversal over a ledge. The beam explores up to
    24 windows, keeping up to 832 candidates plus the original prefix.
-   Audio can also propose a new A edge and hold duration. The searches are
-   bounded. They can miss a better path.
+   Audio can also propose a new A edge and hold duration.
+   A second beam can try walking instead of a short jump. This needs at
+   least five observations over eight or more updates. Both trackers must
+   stay near the original ground height while the replay is at least eight
+   pixels above it. An audible takeoff rules out the trial, and another
+   nearby jump must agree with the sound clock. Sentar tries at most four
+   such windows at width 128 or less. See `grounded_trials` for the
+   proposals and `edits` for the ones that passed. All searches are bounded
+   and can miss a better path.
 5. Require fewer misses and lower squared error on **both** estimates.
    Keep every previously passing position within two pixels on each axis.
    Preserve the room, mode, observed camera and projectile constraints.
