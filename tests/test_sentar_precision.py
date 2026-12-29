@@ -207,6 +207,33 @@ class VideoHost(unittest.TestCase):
         for weak in ([1, 1], [0, 1, 2], [-2, -2, -2], [0, 0, 0, 1, 1, 1]):
             self.assertIsNone(audio.vote(weak))
 
+    def test_sound_clock_uses_measured_overlap_at_both_ends(self):
+        from types import SimpleNamespace
+        import numpy as np
+        from tools.sentar import smb_effects as audio
+
+        opts = SimpleNamespace(raw=False, fps=None, video="capture")
+        fps = float(audio.region_fps("ntsc"))
+        scenes = [{"points": [[1, 0], [2, 6*fps]]}, {"points": [[3, 10*fps], [4, 12*fps]]}]
+        grid = {2: 1000, 3: 1240}
+        events = [(0, 999)]+[(i+1, 1000+i*30) for i in range(7)]+[(8, 1241)]
+        clip = np.zeros(9*audio.HZ, dtype="<i2")
+        waveform = np.random.default_rng(17).integers(-6000, 6000, size=1400)
+        for i in range(7):
+            first = 4*audio.HZ+i*(audio.HZ//2)+int(i == 2)*133
+            clip[first:first+len(waveform)] = waveform
+        with patch.object(audio, "pcm16", return_value=clip.tobytes()) as read, \
+                patch.object(audio, "events", return_value={"jump": events}):
+            for missing in ({}, {2: 12}, {2: 50, 3: 50}, {2: 51, 3: 50}):
+                moves, reason = audio.measure(opts, 10., None, None, scenes, missing)
+                self.assertEqual((moves, reason), ([], {"reason": "incomplete time span"}))
+            read.assert_not_called()
+            moves, info = audio.measure(opts, 10., None, None, scenes, grid)
+        read.assert_called_once_with("capture", 12., 9.)
+        self.assertEqual(grid, {2: 1000, 3: 1240})
+        self.assertEqual(moves, [[3, "jump", 1]])
+        self.assertEqual(info["jump"]["supported"], 7)
+
     def test_photo_stream_uses_only_requested_ids_and_checks_capture(self):
         import numpy as np
         from tools.sentar import smb_outline as outline

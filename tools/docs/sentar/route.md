@@ -151,6 +151,15 @@ through the recording. Inspect the full alignment before trusting it.
   again. No RAM, starting movie or controller stream goes in the plan.
   The first search can take much longer than the later passes.
 
+In a test on a 30 fps transfer, the initial search screened 7,326 generated
+menu starts and scored 12 survivors on all 19 projectile observations. Two
+starts tied on these sightings. Replaying the earlier rooms and looking
+ahead into 8-3 helped separate them. Searching again from the saved plan
+reproduced the initial 18,380 post-entry inputs through the axe. A local
+Mesen replay agreed with the lift on all 2,048 bytes of CPU RAM at 22,963
+completed states including reset. This checks replay consistency. It
+cannot identify the player's original startup or every button press.
+
 ### Refine controls on a fixed picture grid
 
 For an attempt the automatic solver can already finish, add one more pass.
@@ -178,10 +187,13 @@ timestamp against the first decode.
    estimates by their median displacement. Blend two thirds of the change
    in X and two fifths in Y. The replay supplies no target coordinates.
 3. Where recorded audio has a usable clock, compare repeated jumps, swim
-   strokes and coins in that recording. Multiple windows must agree in
-   both directions. At least three other events and a strict majority must
-   support a one-update timing proposal. Silence, undecodable audio, raw RGB
-   and an override of the source frame rate leave only the visual search.
+   strokes and coins in that recording. The first and last source pictures
+   with fixed replay rows anchor the sound clock. A picture beyond the axe
+   stays unpaired. Trial events must lie between the anchors.
+   Multiple windows must agree in both directions. At least three other
+   events and a strict majority must support a one-update timing proposal.
+   Silence, undecodable audio, raw RGB and an override of the source frame
+   rate leave only the visual search.
 4. Reconsider left, right, neutral and run near disagreements, including
    a longer release and reversal over a ledge. The beam explores up to
    24 windows, keeping up to 832 candidates plus the original prefix.

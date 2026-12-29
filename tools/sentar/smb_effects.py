@@ -114,23 +114,29 @@ def measure(opts, origin, packet, ram, scenes, grid):
     """Use the fixed picture clock. Missing audio simply disables these trials."""
     if opts.raw or origin is None or opts.fps is not None:
         return [], {"reason": "no source audio clock"}
-    a, b = scenes[0]["points"][0], scenes[-1]["points"][-1]
-    if a[0] not in grid or b[0] not in grid or grid[b[0]] <= grid[a[0]]:
+    # The axe or an early split can end the replay between captured pictures.
+    # Use the measured overlap. Never clamp an unmatched picture onto a row.
+    covered = [p for scene in scenes for p in scene["points"] if p[0] in grid]
+    if len(covered) < 2 or grid[covered[-1][0]] <= grid[covered[0][0]]:
         return [], {"reason": "incomplete time span"}
-    seconds = (b[1]-a[1])/float(region_fps("ntsc"))
+    a, b = covered[0], covered[-1]
+    fps = float(region_fps("ntsc"))
+    seconds = (b[1]-a[1])/fps
     step = HZ*seconds/(grid[b[0]]-grid[a[0]])
     if not 0 < seconds <= 1800 or not HZ/75 <= step <= HZ/45:
         return [], {"reason": "unsupported audio span or rate"}
-    start = max(0., origin-4)
+    begin = origin+a[1]/fps
+    start = max(0., begin-4)
     try:
-        raw = pcm16(opts.video, start, seconds+origin-start+1.)
+        raw = pcm16(opts.video, start, seconds+begin-start+1.)
     except CalledProcessError:
         return [], {"reason": "audio unavailable"}
     pcm = np.diff(np.frombuffer(raw, "<i2").astype("f8"))
-    first = (origin-start+a[1]/float(region_fps("ntsc")))*HZ
+    first = (begin-start)*HZ
     shifts, report = [], {}
     for name, group in events(packet, ram).items():
-        times = [(t, first+(row-grid[a[0]])*step) for t, row in group]
+        times = [(t, first+(row-grid[a[0]])*step) for t, row in group
+                 if grid[a[0]] <= row <= grid[b[0]]]
         times = [(t, x) for t, x in times if 501 <= x < len(pcm)-1700]
         counted = 0
         for i in range(0, len(times), LIMIT):
