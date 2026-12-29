@@ -155,6 +155,69 @@ class Masks(unittest.TestCase):
         with self.assertRaises(ValueError):
             screen.extract(altered, [(0, -1)])
 
+    def test_optional_flag_domains(self):
+        base = Row("start", PC, 0, {})
+        rows = [replace(base, pending=n) for n in (0, 1, 2)]
+        keys = [(j, -1) for j in range(3)]
+        for version in (5, 7):
+            data = compact([(r, []) for r in rows], version=version)
+            old = screen.extract(data, keys)
+            self.assertEqual(len(old.defaults), 2051)
+            self.assertEqual(len(set(tuple(r.cells.items()) for r in old.rows.values())), 1)
+            now = screen.extract(data, keys, flags=True)
+            self.assertEqual(now.defaults[2051:], (3,) * 6)
+            hits = screen.Index(now, keys, [2053]).compare(now, keys, False)
+            self.assertEqual([r.winners for r in hits], [5, 6, 4])
+            one = screen.Index(now, keys[:1], [2053, 2053])
+            nearest = list(one.compare(now, keys, True))
+            self.assertEqual([r.distance for r in nearest], [0, 1, 1])
+            self.assertEqual(nearest[-1].cells, (2053,))
+            with self.assertRaisesRegex(ValueError, "widths"):
+                list(one.compare(old, keys, False))
+
+    def test_flag_positions_and_validation(self):
+        base = Row("start", PC, 0, {})
+        changed = replace(base, enabled=2, vblank=1, pending=0, inhibit=1, strobe=2)
+        data = compact([(changed, [])])
+        table = screen.extract(data, [(0, -1)], flags=True)
+        cells = table.rows[0, -1].cells
+        actual = [cells.get(c, table.defaults[c]) for c in range(2051, 2057)]
+        self.assertEqual(actual, [3, 2, 1, 2, 3, 1])
+        broken = compact([(replace(base, pending=3), [])])
+        with self.assertRaisesRegex(ValueError, "state flag"):
+            screen.extract(broken, [(0, -1)], flags=True)
+
+    def test_priority_stops_before_building_the_remaining_set(self):
+        class NoScan(dict):
+            def keys(self):
+                raise AssertionError("visited irrelevant cells")
+
+        dest = screen.Projection((3, 3, 3), {0: screen.Row(PC, {2: 1})})
+        src = screen.Projection((3, 3, 3), {0: screen.Row(PC, NoScan({2: 2}))})
+        result, = screen.Index(dest, [0], [2]).compare(src, [0], False)
+        self.assertEqual(result, screen.Result(1, 0, None, ()))
+
+    def test_priority_preserves_all_byte_matches_and_nearest_ties(self):
+        rng = random.Random(2061)
+        width = 22
+
+        def random_table():
+            defaults = tuple(rng.randrange(1, 256) for _ in range(width))
+            rows = {}
+            for key in range(47):
+                cells = {i: rng.randrange(1, 256) for i in rng.sample(range(width), 5)}
+                rows[key] = screen.Row(rng.choice((None, PC, PC + 1)), cells)
+            return screen.Projection(defaults, rows)
+
+        for _ in range(3):
+            src, dest = random_table(), random_table()
+            original = screen.Index(dest, dest.rows)
+            fast = screen.Index(dest, dest.rows, [14, 3, 14, 8, 1])
+            for nearest in (True, False):
+                first = list(original.compare(src, src.rows, nearest))
+                second = list(fast.compare(src, src.rows, nearest))
+                self.assertEqual(first, second)
+
 
 class CompatibilityCommand(unittest.TestCase):
     def setUp(self):
@@ -197,6 +260,21 @@ class CompatibilityCommand(unittest.TestCase):
         self.assertEqual(self.cli("--into", self.dest)[0], ["42", "2", "0", "", "", "", ""])
         first, _ = self.cli("--nearest", "--list", "--into", self.dest)
         self.assertEqual(first, ["42", "2", "0", "25", "1", "11", ""])
+
+    def test_early_flags_including_unknown_receivers(self):
+        base = Row("base", PC, 0, {})
+        ready = replace(base, pending=1)
+        either = replace(base, pending=2)
+        self.source.write_bytes(compact([(base, [ready, either]), (either, [])]))
+        self.receivers.write_text("label\tcontract\n4\t0\n3\t1\n")
+        legacy = self.cli("--list")
+        self.assertEqual([r[-1] for r in legacy], ["4,3", "4,3"])
+        rows = self.cli("--flags", "--list", "--first", "2053", "--first", "0x22")
+        self.assertEqual([r[-1] for r in rows], ["3", "3"])
+        self.assertEqual(rows, self.cli("--flags", "--list"))
+        self.cli("--first", "2053", status=2)
+        self.cli("--flags", "--first", "2057", status=2)
+        self.cli("--first", "-1", status=2)
 
     def test_invalid_selections(self):
         for invalid in ("label\tcontract\n", "x\ty\n1\t2\n",

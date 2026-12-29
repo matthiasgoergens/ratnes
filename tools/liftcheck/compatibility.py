@@ -22,6 +22,10 @@ else:
 
 
 FULL = (1 << 256) - 1
+# Optional extra columns in the screen only. These are offsets into the
+# compact state header, never byte addresses in a certificate.
+FLAG_OFFSETS = (13, 14, 15, 16, 17, 22)
+FLAG_BASE = 2051
 Row = namedtuple("Row", "pc cells")
 Projection = namedtuple("Projection", "defaults rows")
 Result = namedtuple("Result", "eligible winners distance cells")
@@ -38,11 +42,14 @@ def known(value, mask):
 
 
 class Domains:
-    def __init__(self, reader):
+    def __init__(self, reader, flags=False):
         self.reader = reader
         self.sets = {}
         kinds = struct.unpack_from("<2048I", reader.data, reader.kinds_at)
         self.defaults = tuple(self.lookup(i) for i in kinds) + (FULL,) * 3
+        self.flags = flags
+        if flags:
+            self.defaults += (3,) * len(FLAG_OFFSETS)
         self.empty = {i for i, bits in enumerate(self.defaults) if not bits}
 
     def lookup(self, index):
@@ -69,19 +76,27 @@ class Domains:
             if cell > 2050:
                 raise ValueError("invalid cell in selected row")
             masks[cell] = masks.get(cell, self.defaults[cell]) & self.lookup(index)
+        if self.flags:
+            for cell, offset in enumerate(FLAG_OFFSETS, FLAG_BASE):
+                flag = state[offset]
+                if flag > 2:
+                    raise ValueError("invalid three-valued state flag")
+                # False, true or either. A source allowing both can go
+                # only to a receiver allowing both.
+                masks[cell] = (1, 2, 3)[flag]
         cells = {c: v for c, v in masks.items() if v != self.defaults[c]}
         if not all(cells.values()) or self.empty - cells.keys():
             raise ValueError("empty byte mask in selected row")
         return Row(pc, cells)
 
 
-def extract(data, wanted):
+def extract(data, wanted, flags=False):
     """Read only declarations. A negative exit selects the entry itself."""
     reader = bookstats.Reader(data)
     version, _, pairs, sides = reader.tables()
     if sides != 1:
         raise ValueError("expected one side in the compact book")
-    domains = Domains(reader)
+    domains = Domains(reader, flags)
     count = reader.book(pairs)
     if not wanted or any(k < 0 or k >= count or x < -1 for k, x in wanted):
         raise ValueError("empty selection or contract outside the book")
@@ -186,8 +201,11 @@ def closest(failures, eligible):
 class Index:
     """Group equal destination masks per cell and reuse repeated queries."""
 
-    def __init__(self, target, keys):
+    def __init__(self, target, keys, first=()):
         self.defaults = target.defaults
+        self.first = tuple(dict.fromkeys(first))
+        if any(c < 0 or c >= len(self.defaults) for c in self.first):
+            raise ValueError("priority cell outside the projection")
         self.columns = defaultdict(dict)
         self.pcs = defaultdict(int)
         self.all = (1 << len(keys)) - 1
@@ -217,6 +235,8 @@ class Index:
     def comparisons(self, source, keys):
         # Different file-wide kinds can conflict even on cells absent from both
         # sparse rows. Source overrides can also widen a normally narrow kind.
+        if len(source.defaults) != len(self.defaults):
+            raise ValueError("projection widths disagree")
         cells = self.columns.keys() | {c for c, bits in enumerate(source.defaults)
                                       if bits & ~self.defaults[c]}
         for key in keys:
@@ -225,7 +245,15 @@ class Index:
             yield eligible, self.failures(row, source.defaults, cells)
 
     def failures(self, row, defaults, cells):
-        for c in cells | row.cells.keys():
+        # Test the short list before building the full per-row set.
+        # Exact-only callers stop consuming as soon as no receiver fits.
+        for c in self.first:
+            bad = self.conflicts(c, row.cells.get(c, defaults[c]))
+            if bad:
+                yield c, bad
+        rest = cells | row.cells.keys()
+        rest.difference_update(self.first)
+        for c in rest:
             bad = self.conflicts(c, row.cells.get(c, defaults[c]))
             if bad:
                 yield c, bad
@@ -267,10 +295,10 @@ def selection(path):
     return chosen
 
 
-def load(path, keys):
+def load(path, keys, flags=False):
     with path.open("rb") as stream:
         with mmap.mmap(stream.fileno(), 0, access=mmap.ACCESS_READ) as data:
-            return extract(data, set(keys))
+            return extract(data, set(keys), flags)
 
 
 def positions(bits):
@@ -285,13 +313,14 @@ def prepare(args):
     receivers = selection(args.receivers)
     if any(x != -1 for k, x in receivers.values()):
         raise ValueError("receivers must be contract entries")
+    flags = getattr(args, "flags", False)
     other = args.into or args.book
     if args.book.samefile(other):
-        source = target = load(args.book, set(queries.values()) | set(receivers.values()))
+        source = target = load(args.book, set(queries.values()) | set(receivers.values()), flags)
     else:
-        source = load(args.book, queries.values())
-        target = load(other, receivers.values())
-    index = Index(target, receivers.values())
+        source = load(args.book, queries.values(), flags)
+        target = load(other, receivers.values(), flags)
+    index = Index(target, receivers.values(), getattr(args, "first", ()))
     return queries, receivers, source, index
 
 
@@ -315,6 +344,11 @@ def main():
     parser.add_argument("queries", type=Path, help="TSV of label, contract and optional exit")
     parser.add_argument("receivers", type=Path, help="TSV of label and contract")
     parser.add_argument("--into", type=Path, help="receiver book, defaulting to the query book")
+    parser.add_argument("--flags", action="store_true",
+                        help="include columns 2051..2056 for NMI enable, vblank, "
+                             "NMI pending, inhibit, strobe and DMC active")
+    parser.add_argument("--first", action="append", type=lambda x: int(x, 0), default=[],
+                        help="test this column first to reject mismatches early (repeatable)")
     parser.add_argument("--nearest", action="store_true",
                         help="also find the fewest failing cells when there is no match")
     parser.add_argument("--list", action="store_true", help="list every matching receiver")
