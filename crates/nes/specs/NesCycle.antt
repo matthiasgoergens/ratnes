@@ -27,7 +27,8 @@ from Rattle.cpu.types use
 from Rattle.nes.specs.Clock use cpu_div, is_dendy, is_pal, ppu_div, timing_spec
 from Rattle.nes.specs.CpuView use access_at, is_data_read, is_ppu_status_read_for_spec, lines_moment
 from Rattle.nes.specs.Dma use
-    dma_end_late, dma_finish_dmc_read, dma_finish_oam_read, dma_note_dmc_output_empty, dma_record_bus,
+    dma_end_late, dma_finish_dmc_read, dma_finish_oam_read, dma_loads_early,
+    dma_note_dmc_output_empty, dma_record_bus,
     dma_reset, dma_start_dmc_abort, dma_start_dmc_reload, dma_step
 from Rattle.nes.specs.MemoryMap use
     CartSpace, CoreState, CycleHooks, OpenBus, PpuBusHooks, PpuReg, Ram, core_of,
@@ -164,18 +165,18 @@ read_dma_bus_spec nes dma_addr cpu_addr input is_dmc =
   cond (apu_active && eqb reg 21)
     (let ra = apu_read_status n1.apu in
      cond is_dmc
-       (record n1 { apu = apu_dmc_supply ra.0 ext; bus = ext }, ext, 0, 16405)
+       (record n1 { apu = apu_dmc_supply ra.0 ext (dma_loads_early n1.dma); bus = ext }, ext, 0, 16405)
        (let val = bit_or ra.1 (bit_and ext 32) in
         (record n1 { apu = ra.0; bus = val }, val, 0, 16405)))
     (cond (apu_active && (eqb reg 22 || eqb reg 23))
       (let port = reg - 22 in
        let rp = ports_read_port n1.ports port input.pads in
        let val = bit_or (bit_and ext 224) rp.1 in
-       let next_apu = cond is_dmc (apu_dmc_supply n1.apu ext) n1.apu in
+       let next_apu = cond is_dmc (apu_dmc_supply n1.apu ext (dma_loads_early n1.dma)) n1.apu in
        let ibus = cond is_dmc val n1.internal_bus in
        (record n1 { ports = rp.0; apu = next_apu; bus = val; internal_bus = ibus }, val,
         cond (eqb port 0) 1 2, bit_or 16384 reg))
-      (let next_apu = cond is_dmc (apu_dmc_supply n1.apu ext) n1.apu in
+      (let next_apu = cond is_dmc (apu_dmc_supply n1.apu ext (dma_loads_early n1.dma)) n1.apu in
        let ibus = cond is_dmc ext n1.internal_bus in
        (record n1 { apu = next_apu; bus = ext; internal_bus = ibus }, ext, 0, dma_addr)))
 

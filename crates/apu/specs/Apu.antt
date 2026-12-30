@@ -147,8 +147,8 @@ apu_irq a = (a.frame.irq_flag && not a.frame.irq_inhibit) || a.dmc.irq_flag
 abbrev pub apu_dmc_request : Apu → Option ℕ
 apu_dmc_request a = dmc_request a.dmc
 
-abbrev pub apu_dmc_supply : Apu → ℕ → Apu
-apu_dmc_supply a val = record a { dmc = dmc_supply a.dmc val }
+abbrev pub apu_dmc_supply : Apu → ℕ → Bool → Apu
+apu_dmc_supply a val early = record a { dmc = dmc_supply a.dmc val early }
 
 abbrev pub apu_levels : Apu → Levels
 apu_levels a = record {

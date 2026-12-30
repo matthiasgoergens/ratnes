@@ -276,11 +276,12 @@ impl Apu {
         self.dmc.request()
     }
 
-    pub fn dmc_supply(&mut self, data: u8)
+    /// `early`: a load on a chip from before the middle of 1990. See `Dmc::unseen`.
+    pub fn dmc_supply(&mut self, data: u8, early: bool)
         ensures valid { specs.ApuValid self.new }
-        ensures sem { self.new ≡ specs.apu_dmc_supply self.old «data» }
+        ensures sem { self.new ≡ specs.apu_dmc_supply self.old «data» early }
     {
-        self.dmc.supply(data);
+        self.dmc.supply(data, early);
     }
 
     pub fn levels(&self) -> Levels

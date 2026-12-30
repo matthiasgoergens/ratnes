@@ -19,6 +19,8 @@ from native.Bool use eqb
 from native.List use get_elem?, get_or
 from std.Option use some
 
+-- What a receipt stands for. If this statement changes, or a fault in the check
+-- of books is repaired, FORM in tools/liftcheck/src/receipts.rt has to go up.
 abbrev pub Sound : List ℕ → List Goal → Aid → Type 0
 Sound prg gs e = BookSound prg gs e.book × ((length e.joint.sides ≡ 0) ⊎ Allied prg gs e.joint)
 
