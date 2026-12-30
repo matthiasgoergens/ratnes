@@ -2,7 +2,7 @@
 --
 -- `crates/ppu/specs/ManyLines.antt` has the theorem: what `n + 1` lines show can be said from the start of
 -- the first one, and what they leave in the chip, if it is known of the last one and of the two flags of the
--- sprites. Here is what the code finds out on its way (`LinesFit`, `Later`, `Skipped`), the screen after some
+-- sprites. Here is what the code finds out on its way (`Later`, `Skipped`), the screen after some
 -- lines (`Rows`), a later line from its tiles and from the sprites that the search has found for it
 -- (`later_line`), and the board after all of them (`lines_heard`). `jump_dots` puts them together.
 --
@@ -54,12 +54,6 @@ from std.Path use ap, subst, sym, ◌∙◌
 -- ============================================================================
 -- What the code finds out
 -- ============================================================================
-
--- That `n` more lines can follow the one that `p` begins, all in the picture and within `left` dots, if `n`
--- isn't 0.
-abbrev pub LinesFit : Ppu → (left n : ℕ) → Type 0
-LinesFit p left n =
-  0 < n → (p.dot ≡ 0) × (p.sprite_overflow_pending ≡ false) × (p.scanline + n < 240) × ((n + 1) * 341 ≤ left)
 
 -- Where the line `k` lines on starts to fetch: the first one goes on from `v`.
 -- https://www.nesdev.org/wiki/PPU_scrolling#At_dot_257_of_each_scanline

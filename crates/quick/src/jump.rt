@@ -29,23 +29,21 @@ struct Seen {
     front: u8,
 }
 
-/// As many whole lines as fit in `left` dots and in the picture, but for the decay of the register latch.
-/// Returns how many dots that were, 0 if a step of many lines can't start here or isn't worth it.
+/// The line that begins and `n` more, all whole, but for the decay of the register latch.
 /// https://www.nesdev.org/wiki/PPU_rendering#Line-by-line_timing
-pub fn lines(ppu: &mut Ppu, cart: &mut Cart, look: &Look, video: &mut Video, left: u64) -> u32
+pub fn lines(ppu: &mut Ppu, cart: &mut Cart, look: &Look, video: &mut Video, n: u16)
     requires sees { specs.Sees look.now cart.old }
     requires quiet { specs.Quiet cart.old }
     requires starts { specs.Starts ppu.old }
-    ensures within { result ≤ left }
+    requires some { 0 < n }
+    requires dot { ppu.old.dot ≡ 0 }
+    requires calm { ppu.old.sprite_overflow_pending ≡ false }
+    requires inside { ppu.old.scanline + n < 240 }
     ensures sem {
-        (ppu.new, cart.new, video.new) ≡ specs.iter_dot result ppu.old cart.old video.old
+        (ppu.new, cart.new, video.new) ≡ specs.iter_dot ((n + 1) * 341) ppu.old cart.old video.old
     }
     ensures board { specs.Sees look.now cart.new × specs.Quiet cart.new }
 {
-    let n = room(ppu, left);
-    if n == 0 {
-        return 0;
-    }
     line::show(ppu, cart, look, video);
     let first = line::strikes(ppu, cart, look);
     let seen = later(ppu, cart, look, n, first, video);
@@ -53,21 +51,30 @@ pub fn lines(ppu: &mut Ppu, cart: &mut Cart, look: &Look, video: &mut Video, lef
     line::after(ppu, cart, look, video);
     jump::show_last(ppu, seen.front);
     line::heard(cart);
-    (n as u32 + 1) * 341
 }
 
-/// How many lines can follow the one that begins, all whole and in the picture.
-fn room(ppu: &Ppu, left: u64) -> u16
+/// How many lines can follow the one that begins, all whole, in the picture and in `left` dots. 0 if a step of
+/// many lines can't start here or isn't worth it.
+pub fn room(ppu: &Ppu, left: u64) -> u16
     requires inside { ppu.now.scanline < 240 }
-    ensures sem { specs.LinesFit ppu.now left result }
+    requires enough { 341 ≤ left }
+    ensures within { (result + 1) * 341 ≤ left }
+    ensures inside { ppu.now.scanline + result < 240 }
+    ensures dot { 0 < result → ppu.now.dot ≡ 0 }
+    ensures calm { 0 < result → ppu.now.sprite_overflow_pending ≡ false }
 {
-    if ppu.dot != 0 || ppu.sprite_overflow_pending || left < 341 {
+    if ppu.dot != 0 || ppu.sprite_overflow_pending {
         return 0;
     }
     let below = 239 - ppu.scanline;
     let more = left / 341 - 1;
-    let n = if more < below as u64 { more as u16 } else { below };
-    if n < FEW { 0 } else { n }
+    if below < FEW || more < FEW as u64 {
+        return 0;
+    }
+    if more < below as u64 {
+        return more as u16;
+    }
+    below
 }
 
 /// Shows the `n` lines after the one that begins. `hit` says whether sprite 0 meets the background on

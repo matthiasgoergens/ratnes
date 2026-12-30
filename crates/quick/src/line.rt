@@ -46,9 +46,10 @@ fn step(ppu: &mut Ppu, cart: &mut Cart, look: &Look, video: &mut Video, left: u6
     }
     ensures board { specs.Sees look.now cart.new × specs.Quiet cart.new }
 {
-    let many = jump::lines(ppu, cart, look, video, left);
-    if many != 0 {
-        return many;
+    let more = jump::room(ppu, left);
+    if more != 0 {
+        jump::lines(ppu, cart, look, video, more);
+        return (more as u32 + 1) * 341;
     }
     let count = 341 - ppu.dot as u32;
     whole(ppu, cart, look, video);
