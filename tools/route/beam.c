@@ -108,7 +108,12 @@ typedef struct {
     size_t n;                   /* children */
     size_t count[PARTS + 1], used[PARTS];
     size_t *place;              /* per block of children and part */
-    Cand *a, *b;
+    size_t *to;                 /* where each block's winners go */
+    Cand *a, *b;                /* room for all children each */
+    size_t cands;               /* in a, once equal ones are gone */
+    Pick *pick;
+    u64 *keys;
+    i32 top;
     u64 *seen;                  /* keys of earlier layers; 0 is empty */
     size_t seen_mask, seen_n;
     u32 quota;
@@ -124,7 +129,17 @@ static void count_part(size_t k, void *arg) {
     Choice *q = arg;
     size_t *c = &q->place[k * PARTS];
     memset(c, 0, PARTS * sizeof *c);
+    memset(q->win + k * BLOCK_, 0, q->n - k * BLOCK_ < BLOCK_ ? q->n - k * BLOCK_ : BLOCK_);
     for (size_t i = k * BLOCK_; i < q->n && i < (k + 1) * BLOCK_; i++) if (!(q->child[i].info & CHILD_DROP)) c[q->child[i].key[0] & (PARTS - 1)]++;
+}
+/* From counts in `place` to places: part after part, and in each of them block after block. */
+static void places(Choice *q, size_t blocks) {
+    size_t sum = 0;
+    for (u32 p = 0; p < PARTS; p++) {
+        q->count[p] = sum;
+        for (size_t b = 0; b < blocks; b++) { const size_t c = q->place[b * PARTS + p]; q->place[b * PARTS + p] = sum; sum += c; }
+    }
+    q->count[PARTS] = sum;
 }
 static void deal_part(size_t k, void *arg) {
     Choice *q = arg;
@@ -154,6 +169,7 @@ static void unique_part(size_t k, void *arg) {
     u32 *t = calloc(size, sizeof *t);
     if (!t) die("not enough memory");
     for (size_t i = 0; i < n; i++) {
+        if (q->seen && i + 12 < n) __builtin_prefetch(&q->seen[(a[i + 12].key >> 8) & q->seen_mask]);
         if (was_seen(q, a[i].key)) { old++; continue; }
         size_t p = (a[i].key >> 8) & (size - 1);
         while (t[p] && a[t[p] - 1].key != a[i].key) p = (p + 1) & (size - 1);
@@ -164,6 +180,25 @@ static void unique_part(size_t k, void *arg) {
     q->used[k] = m;
     __atomic_fetch_add(&q->old, old, __ATOMIC_RELAXED);
     __atomic_fetch_add(&q->twins, n - m - old, __ATOMIC_RELAXED);
+}
+/* The parts of `a` one after another into `b`. */
+static void close_part(size_t k, void *arg) {
+    Choice *q = arg;
+    size_t to = 0;
+    for (size_t p = 0; p < k; p++) to += q->used[p];
+    memcpy(q->b + to, q->a + q->count[k], q->used[k] * sizeof(Cand));
+}
+/* The candidates by niche, as the children by key before. */
+static void count_niches(size_t k, void *arg) {
+    Choice *q = arg;
+    size_t *c = &q->place[k * PARTS];
+    memset(c, 0, PARTS * sizeof *c);
+    for (size_t i = k * BLOCK_; i < q->cands && i < (k + 1) * BLOCK_; i++) c[mixed(q->a[i].niche) % PARTS]++;
+}
+static void deal_niches(size_t k, void *arg) {
+    Choice *q = arg;
+    size_t *c = &q->place[k * PARTS];
+    for (size_t i = k * BLOCK_; i < q->cands && i < (k + 1) * BLOCK_; i++) q->b[c[mixed(q->a[i].niche) % PARTS]++] = q->a[i];
 }
 static int by_niche(const void *x, const void *y) {
     const Cand *a = x, *b = y;
@@ -234,62 +269,101 @@ static size_t take(const Cand *a, size_t n, u8 *win, u8 must, size_t want) {
     return m.won;
 }
 
+static void count_winners(size_t k, void *arg) {
+    Choice *q = arg;
+    size_t n = 0;
+    for (size_t i = k * BLOCK_; i < q->n && i < (k + 1) * BLOCK_; i++) n += q->win[i] & 1;
+    q->to[k] = n;
+}
+static void list_winners(size_t k, void *arg) {
+    Choice *q = arg;
+    size_t m = q->to[k];
+    i32 top = -2147483647 - 1;
+    for (size_t i = k * BLOCK_; i < q->n && i < (k + 1) * BLOCK_; i++) {
+        if (!(q->win[i] & 1)) continue;
+        q->pick[m].parent = (u32)(i / inputs); q->pick[m].input = (u32)(i % inputs);
+        q->keys[m++] = key_at(&q->child[i]);
+        if (q->child[i].score > top) top = q->child[i].score;
+    }
+    for (i32 v = __atomic_load_n(&q->top, __ATOMIC_RELAXED); top > v && !__atomic_compare_exchange_n(&q->top, &v, top, 0, __ATOMIC_RELAXED, __ATOMIC_RELAXED); ) {}
+}
+enum { NOTES = 1 << 12 };
+static void note_part(size_t k, void *arg) {
+    Choice *q = arg;
+    for (size_t i = k * NOTES; i < q->cands && i < (k + 1) * NOTES; i++) {
+        if (i + 12 < q->cands) __builtin_prefetch(&q->seen[(q->keys[i + 12] >> 8) & q->seen_mask], 1);
+        for (size_t p = (q->keys[i] >> 8) & q->seen_mask;; p = (p + 1) & q->seen_mask) {
+            u64 empty = 0;
+            if (__atomic_compare_exchange_n(&q->seen[p], &empty, q->keys[i] | 1, 0, __ATOMIC_RELAXED, __ATOMIC_RELAXED)) break;
+        }
+    }
+}
+
 /* Fills picks in the order of the children and returns how many. */
-static size_t choose(Choice *q, Pick *pick, size_t width, u64 **keys) {
+static size_t choose(Choice *q, Pick *pick, size_t width) {
     const size_t blocks = (q->n + BLOCK_ - 1) / BLOCK_;
+    const u32 all = threads;
+    if (q->n < BLOCK_ / 4) threads = 1; /* sooner done than shared */
     q->twins = q->old = 0;
     each(blocks, count_part, q);
-    size_t sum = 0;
-    for (u32 p = 0; p < PARTS; p++) {
-        q->count[p] = sum;
-        for (size_t b = 0; b < blocks; b++) { const size_t c = q->place[b * PARTS + p]; q->place[b * PARTS + p] = sum; sum += c; }
-    }
-    q->count[PARTS] = sum;
+    places(q, blocks);
     each(blocks, deal_part, q);
     each(PARTS, unique_part, q);
     size_t n = 0;
-    for (u32 p = 0; p < PARTS; p++) { memmove(q->a + n, q->a + q->count[p], q->used[p] * sizeof(Cand)); n += q->used[p]; }
-    memset(q->win, 0, q->n);
+    for (u32 p = 0; p < PARTS; p++) n += q->used[p];
+    each(PARTS, close_part, q);
+    Cand *const swap = q->a; q->a = q->b; q->b = swap;
+    q->cands = n;
     size_t won;
     if (n <= width) won = take(q->a, n, q->win, 0, n);
     else if (!q->quota) won = take(q->a, n, q->win, 0, width);
     else {
-        size_t c[PARTS + 1] = {0};
-        for (size_t i = 0; i < n; i++) c[mixed(q->a[i].niche) % PARTS]++;
-        sum = 0;
-        for (u32 p = 0; p < PARTS; p++) { q->count[p] = sum; sum += c[p]; c[p] = q->count[p]; }
-        q->count[PARTS] = sum;
-        for (size_t i = 0; i < n; i++) q->b[c[mixed(q->a[i].niche) % PARTS]++] = q->a[i];
+        const size_t rows = (n + BLOCK_ - 1) / BLOCK_;
+        each(rows, count_niches, q);
+        places(q, rows);
+        each(rows, deal_niches, q);
         each(PARTS, quota_part, q);
         won = take(q->b, n, q->win, 0, width);
         if (won < width) won += take(q->b, n, q->win, 2, width - won);
     }
     size_t m = 0;
-    for (size_t i = 0; i < q->n; i++)
-        if (q->win[i] & 1) { pick[m].parent = (u32)(i / inputs); pick[m].input = (u32)(i % inputs); (*keys)[m++] = key_at(&q->child[i]); }
+    each(blocks, count_winners, q);
+    for (size_t b = 0; b < blocks; b++) { const size_t c = q->to[b]; q->to[b] = m; m += c; }
     if (m != won) die("the choice doesn't add up");
+    q->pick = pick;
+    q->top = -2147483647 - 1;
+    each(blocks, list_winners, q);
     q->lost = n - m;
-    if (!q->seen || q->seen_n + m > (q->seen_mask + 1) / 2) return m; /* half full: this layer isn't noted */
-    q->seen_n += m;
-    for (size_t i = 0; i < m; i++) {
-        size_t p = ((*keys)[i] >> 8) & q->seen_mask;
-        while (q->seen[p]) p = (p + 1) & q->seen_mask;
-        q->seen[p] = (*keys)[i] | 1;
-    }
+    q->cands = m;
+    if (q->seen && q->seen_n + m <= (q->seen_mask + 1) / 2) { q->seen_n += m; each((m + NOTES - 1) / NOTES, note_part, q); } /* else half full: this layer isn't noted */
+    threads = all;
     return m;
 }
 
 /* What to know about a layer's children. Goals leave the race. */
-static void look(Child *child, size_t n, Facts *f) {
-    memset(f, 0, sizeof *f);
-    for (size_t i = 0; i < n; i++) {
-        Child *v = &child[i];
-        f->frames += !(v->info & CHILD_SAME);
-        f->errors += (v->info >> 24) != 0;
+typedef struct { Child *child; size_t n; Facts all; pthread_mutex_t one; } Look;
+static void look_part(size_t k, void *arg) {
+    Look *l = arg;
+    u64 frames = 0, errors = 0, goals = 0, at = 0;
+    for (size_t i = k * BLOCK_; i < l->n && i < (k + 1) * BLOCK_; i++) {
+        Child *v = &l->child[i];
+        frames += !(v->info & CHILD_SAME);
+        errors += (v->info >> 24) != 0;
         if ((v->info & (CHILD_DROP | CHILD_GOAL)) != CHILD_GOAL) continue;
-        if (!f->goals++ || v->score > child[f->goal_at].score) f->goal_at = i;
+        if (!goals++ || v->score > l->child[at].score) at = i;
         v->info |= CHILD_DROP | CHILD_WON;
     }
+    pthread_mutex_lock(&l->one);
+    Facts *f = &l->all;
+    f->frames += frames; f->errors += errors;
+    if (goals && (!f->goals || l->child[at].score > l->child[f->goal_at].score || (l->child[at].score == l->child[f->goal_at].score && at < f->goal_at))) f->goal_at = at;
+    f->goals += goals;
+    pthread_mutex_unlock(&l->one);
+}
+static void look(Child *child, size_t n, Facts *f) {
+    Look l = {child, n, {0}, PTHREAD_MUTEX_INITIALIZER};
+    each((n + BLOCK_ - 1) / BLOCK_, look_part, &l);
+    *f = l.all;
 }
 #include "gpu.h"
 
@@ -392,7 +466,7 @@ static size_t look_again(const Layer *l) {
 }
 /* Others for the winners that are gone, as long as there are any: the next in the order, with the rest of the places as `width`.
  * Returns what `look_again` does. */
-static size_t refill(Layer *l, Gpu *g, Choice *q, u64 **keys, size_t goal) {
+static size_t refill(Layer *l, Gpu *g, Choice *q, size_t goal) {
     Pick *const pick = l->pick, *more = 0;
     const size_t picked = l->picked;
     u8 *known = 0;
@@ -407,7 +481,7 @@ static size_t refill(Layer *l, Gpu *g, Choice *q, u64 **keys, size_t goal) {
         gone = 0;
         for (size_t i = 0; i < picked; i++) gone += !known[i];
         Facts facts;
-        if (g) gpu_choose(g, l, gone, &facts); else l->picked = choose(q, more, gone, keys);
+        if (g) gpu_choose(g, l, gone, &facts); else l->picked = choose(q, more, gone);
         for (size_t i = 0; i < picked; i++) if (!known[i]) { if (k < l->picked) pick[i] = more[k++]; else known[i] = 1; }
         l->pick = pick; l->picked = picked;
         if (g) gpu_pick(g, l);
@@ -565,15 +639,16 @@ int main(int argc, char **argv) {
         other.out = argv[3];
     }
     Choice q = {0};
-    u64 *keys = 0, total = 0, errors = 0;
+    u64 total = 0, errors = 0;
     if (!g) {
         q.child = l.child = room(width * inputs * sizeof(Child));
         q.quota = quota;
         q.a = room(width * inputs * sizeof(Cand));
-        q.b = quota ? room(width * inputs * sizeof(Cand)) : 0;
+        q.b = room(width * inputs * sizeof(Cand));
         q.win = room(width * inputs);
         q.place = room((width * inputs / BLOCK_ + 1) * PARTS * sizeof(size_t));
-        keys = room((width + 1) * 8);
+        q.to = room((width * inputs / BLOCK_ + 1) * sizeof(size_t));
+        q.keys = room((width + 1) * 8);
         if (seen_mb) { q.seen = room(slots * 8); q.seen_mask = slots - 1; }
     }
     past = calloc(frames + 1, sizeof *past);
@@ -590,9 +665,8 @@ int main(int argc, char **argv) {
         else {
             q.n = l.n * inputs;
             look(l.child, q.n, &facts);
-            l.picked = choose(&q, l.pick, width, &keys);
-            facts.twins = q.twins; facts.old = q.old; facts.lost = q.lost; facts.top = -2147483647 - 1;
-            for (size_t i = 0; i < l.picked; i++) { const i32 v = l.child[(size_t)l.pick[i].parent * inputs + l.pick[i].input].score; if (v > facts.top) facts.top = v; }
+            l.picked = choose(&q, l.pick, width);
+            facts.twins = q.twins; facts.old = q.old; facts.lost = q.lost; facts.top = q.top;
         }
         total += facts.frames * SEEK_HOLD;
         errors += facts.errors;
@@ -612,7 +686,7 @@ int main(int argc, char **argv) {
         t_choose += now() - t; t = now();
         go_on(&l, g);
         if (whole) {
-            const size_t late = refill(&l, g, &q, &keys, look_again(&l)); /* a goal that the reduced program didn't see */
+            const size_t late = refill(&l, g, &q, look_again(&l)); /* a goal that the reduced program didn't see */
             if (late < m && !found) {
                 found = 1; answer = depth + 1;
                 write_path(argv[3], (const u8 (*)[2])start, before, l.pick[late].parent, l.pick[late].input, SEEK_HOLD);
