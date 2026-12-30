@@ -22,6 +22,7 @@ STRAIGHT = dict(TAX='x = a; NZ(x);', TAY='y = a; NZ(y);', TXA='a = x; NZ(a);', T
 SHIFT = dict(ASL='cf = m >> 7; m = m << 1 & 0xFFu;', LSR='cf = m & 1u; m >>= 1;', ROL='m = m << 1 | cf; cf = m >> 8; m &= 0xFFu;', ROR='m |= cf << 8; cf = m & 1u; m >>= 1;',
              INC='m = (m + 1u) & 0xFFu;', DEC='m = (m - 1u) & 0xFFu;')
 TAKEN = {0x10: '!(nz & 0x180u)', 0x30: '(nz & 0x180u)', 0x50: '!VF', 0x70: 'VF', 0x90: '!cf', 0xB0: 'cf', 0xD0: '(nz & 0xFFu)', 0xF0: '!(nz & 0xFFu)'}
+MEETS = 32 # so many places in a frame, at most, where the lanes of a card wait for each other: more gain nothing
 LOT = 32  # blocks that stay together when several compilers share the work: engine.c
 SILENT = set(range(0x4000, 0x4010)) | {0x4011}  # writes that only the sound hears
 LENGTHS = {0x4000, 0x4003, 0x4004, 0x4007, 0x4008, 0x400B, 0x400C, 0x400F}  # ... but for the length counters, which $4015 shows
@@ -248,9 +249,10 @@ class Translator:
             p, pc = after, nxt
         return out, spent
 
-    def keep(self, share, lines):
+    def keep(self, share, lines, once=b''):
         """Leaves out all but the blocks where the runs spent `share` of their instructions, or the most of
-        `lines` lines. The interpreter has the rest."""
+        `lines` lines. The interpreter has the rest. With what replay --once has written, the first blocks are places where
+        a card's lanes can wait for each other: RT_MEETS in machine.h."""
         ran = {}
         for at, (out, spent) in self.text.items(): ran[at] = self.count[at] * len(out)
         total, sofar, size, stay = sum(ran.values()), 0, 0, set()
@@ -258,13 +260,30 @@ class Translator:
             if not ran[at] or sofar >= share * total or size >= lines: break
             stay.add(at); sofar += ran[at]; size += len(self.text[at][0])
         name = {i: at for at, i in self.ids.items()}
-        number = {at: i + 1 for i, at in enumerate(sorted(stay))}
+        first = self.meetings(once, stay)
+        number = {at: i + 1 for i, at in enumerate(first + sorted(stay - set(first)))}
+        self.meets = len(first)
         def jump(m):
             at = name[int(m.group(1))]
             return 'TO(%d);' % number[at] if at in number else 'LEAVE(0x%04Xu);' % at[1]
         self.text = {at: ([re.sub(r'\bTO\((\d+)\);', jump, l) for l in self.text[at][0]], self.text[at][1]) for at in stay}
         self.ids = number
         return sofar / max(total, 1), size
+
+    def meetings(self, once, blocks):
+        """Blocks that at least half of the frames pass once and next to none more often, in their order, spread over the frame."""
+        a, size = array.array('I', once), len(self.g.prg)
+        if not a: return []
+        if len(a) != 12 * size: raise ValueError('not for this game')
+        most, places = max(a[0::3]), []
+        for at in blocks:
+            k = 3 * (at[0] + (at[1] >> 13 & 3) * size)
+            n, more, where = a[k:k + 3]
+            if 2 * n >= most and 1000 * more <= n: places.append((where, at))
+        out, last = [], None
+        for where, at in sorted(places):
+            if last is None or where >= last + 1000 / MEETS: out.append(at); last = where
+        return out
 
     # -- the file
 

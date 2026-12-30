@@ -7,12 +7,13 @@
  * is left to the interpreter: LEAVE stores the registers and gives up at the start of an instruction.
  *
  * For the processor each block is a function, and one jumps to the next with a tail call, so that the
- * registers of the 6502 stay in registers. In OpenCL C they are the cases of one switch.
+ * registers of the 6502 stay in registers. On a card (RT_CARD) they are the cases of one switch. The tests run that form on
+ * a processor too.
  */
 #ifndef ROUTE_LIFTED_H
 #define ROUTE_LIFTED_H
 
-#ifndef __OPENCL_VERSION__
+#if !RT_CARD
 /* The first cycle that a block must not run past. 0 after an error or at a sprite DMA. */
 FN u32 rt_limit(const Ctx *c) {
     const u32 stop = quiet_until(c), ask = dmc_next(c->s), till = stop < ask ? stop : ask;
@@ -47,7 +48,7 @@ LIFTED void lifted_write(Ctx *c, u32 ad, u32 m, u32 cyc) {
 #define INSTR (void)0
 #endif
 #define RAM(e) ram[e]
-#ifdef __OPENCL_VERSION__
+#if RT_CARD
 #define WROTE(e) MARK(low, high, e)
 #else
 #define WROTE(e)
@@ -84,7 +85,7 @@ LIFTED void lifted_write(Ctx *c, u32 ad, u32 m, u32 cyc) {
 #define DO_LDX x = m; nz = m
 #define DO_LDY y = m; nz = m
 /* Memory that isn't known when the block is made. */
-#ifdef __OPENCL_VERSION__
+#if RT_CARD
 /* On a graphics card registers are the interpreter's, or each access would bring a copy of the picture chip. Only the
  * pads are read here: a program does that many times for each child. */
 FN u32 lifted_pad(RtState *s, u32 ad) {
@@ -126,7 +127,7 @@ FN u32 rt_block_at(const Ctx *c, u32 pc) {
     return (e >> 30) == (pc >> 13 & 3u) ? e & 0x3FFFFFFFu : 0u;
 }
 
-#ifndef __OPENCL_VERSION__
+#if !RT_CARD
 #ifdef RT_ENGINE
 #define BLOCK_HOME __attribute__((visibility("hidden")))
 #else
@@ -206,15 +207,28 @@ FN u32 rt_blocks(Ctx *c, Regs *r, u32 lim) {
 #define BLOCK(n, pc, most) case n: { CHECK(most, pc);
 #define END break; }
 
-/* Runs translated code from r->pc if there is any. 1 if it ran. */
+#if RT_MEETS
+#define WAITS(b) ((b) <= RT_MEETS && (b) > round)
+#else
+#define WAITS(b) 0
+#endif
+
+/* Runs translated code from r->pc if there is any, or from the block before which this lane has waited, up to the next one
+ * before which it has to wait. 1 if it ran or waits. */
 FN u32 rt_blocks(Ctx *c, Regs *r, u32 lim) {
+#if RT_MEETS
+    const u32 round = c->round, woke = c->at;
+    u32 b = woke ? woke : rt_block_at(c, r->pc);
+    c->at = 0;
+#else
     u32 b = rt_block_at(c, r->pc);
+#endif
     if (!b) return 0;
     const u32 from = r->cyc;
     u32 t = from, a = r->a, x = r->x, y = r->y, sp = r->sp, nz = r->nz, cf = r->cf, m, ad, by, over, low = 0, high = 0;
     u8 *ram = c->s->ram;
     c->vf = r->vf; c->r.id = r->id;
-    while (b) {
+    while (b && !WAITS(b)) {
         switch (b) {
 #include "blocks.inc"
         default: b = 0; break;
@@ -223,6 +237,10 @@ FN u32 rt_blocks(Ctx *c, Regs *r, u32 lim) {
     r->a = a; r->x = x; r->y = y; r->sp = sp; r->nz = nz; r->cf = cf; r->cyc = t;
     c->dirty[0] |= low; c->dirty[1] |= high;
     r->vf = c->vf; r->id = c->r.id;
+#if RT_MEETS
+    c->at = b;
+    if (b || woke) return 1; /* also if nothing ran since: what came before the wait may have to be looked at */
+#endif
     return t != from;
 }
 #endif

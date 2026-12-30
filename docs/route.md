@@ -267,6 +267,11 @@ read `$2007` in the middle of the picture only to move the chip's address, and d
   for a small rest: with a prime number of them it ran ten times slower. Its lanes meet again where the pads are latched. Between
   siblings only those lines of RAM are put back that a child has written. Siblings stay side by side in the next layer; in the
   order of their inputs instead, the whole machine took 1.6 times as long.
+- **Lanes that wait for each other.** 32 lanes of a card share one program counter. A lane that takes one turn more than its
+  neighbours in some loop of the game would stay a block behind them to the end of the frame, and the card would do the work of
+  both: two to six times as much as the longest lane alone. So the translator looks for blocks that every frame passes exactly once, chooses up to 32 of
+  them, spread over the frame, and no lane goes past one before all have come there or are through. In real layers of four games
+  this leaves 1.05 to 1.45 times the work of the longest lane, and an RTX 5090 plays 1.2 to 2.2 times as many frames a second.
 - **Waiting loops** are skipped after a check at run time that a turn changes nothing.
 
 The ideas come from the literature on beam search and on emulators for graphics cards:
@@ -283,5 +288,5 @@ addresses where nothing answers, and reads of video memory in the middle of the 
 of the chip's netlist has recorded. It searches a small game whose shortest run a model in Python knows, on
 one and on several threads, with every kind of lift, with a reduction that is wrong at first and with a lift that is wrong. A
 reduced search has to agree with a whole one in every layer, in a game where memory changes whatever the input is.
-Every run found there is played on `ratnes`. The kernels for the card have no test there, because the hosted
-machines have none.
+Every run found there is played on `ratnes`. The hosted machines have no graphics card. The translated code in its form for a
+card runs there on the processor and is compared with `ratnes` in every frame too; the kernels around it have no test there.

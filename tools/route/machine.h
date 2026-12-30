@@ -26,6 +26,7 @@
 #define ROUTE_MACHINE_H
 
 #ifdef __OPENCL_VERSION__
+#define RT_CARD 1
 typedef uchar u8;
 typedef ushort u16;
 typedef uint u32;
@@ -53,6 +54,9 @@ typedef uint64_t u64;
 #endif
 
 #include "spec.h"
+#ifndef RT_CARD
+#define RT_CARD 0 /* 1: translated code in the form for a graphics card */
+#endif
 #ifndef RT_PLAIN
 #define RT_PLAIN 0 /* 1: the program alone, plain.h */
 #endif
@@ -71,6 +75,14 @@ typedef uint64_t u64;
 #define RT_BOARD (RT_MAPPER == 4 ? 16 : 8) /* bytes of the board's registers */
 
 #define RT_NEVER 0xFFFFFFFFu
+#define RT_PATH 100000u /* instructions of a frame that replay.c looks at */
+/* A graphics card runs 32 lanes with one program counter. A lane that takes one turn more than its neighbours in some loop of
+ * the game would stay a block behind them to the end of the frame, and the card would do the work of both. So blocks 1 to
+ * RT_MEETS are places that a frame passes once, in this order (translate.py), and in round r a lane waits before each of them
+ * whose number is above r. The next round begins when all wait or are through. Nothing but the speed depends on that. */
+#ifndef RT_MEETS
+#define RT_MEETS 0
+#endif
 #define RT_HAND (2048u + RT_WRAM + 13u + RT_BOARD) /* bytes that rt_hand_out writes */
 #define RT_CHR_RAM (RT_CHR == 0)
 
@@ -241,8 +253,11 @@ typedef struct {
     u16 late_at[8];
     u8 late_old[8];
 #endif
-#ifdef __OPENCL_VERSION__
+#if RT_CARD
     u32 dirty[2]; /* see MARK */
+#if RT_MEETS
+    u32 round, at; /* see RT_MEETS; `at`: the block before which this lane waits, or 0 */
+#endif
 #endif
 #ifdef RT_COUNT
     u64 instrs, inside; /* instructions, and how many of them ran in translated blocks */
@@ -256,6 +271,8 @@ typedef struct {
 #endif
 #ifdef RT_COVER
     u32 *cover;  /* [RT_PRG] times the instruction at this place was run */
+    u32 *path;   /* the places of this frame one after another, if somebody wants them: path_n of them */
+    size_t path_n;
 #endif
 } Ctx;
 
@@ -266,7 +283,7 @@ typedef struct {
 #define SET(ad) c->wrote[RT_BYTE(ad)] = c->now
 #else
 #define SAW(ad) (void)0
-#ifdef __OPENCL_VERSION__
+#if RT_CARD
 /* Which lines of 32 bytes of the RAM have been written: layer.h puts back only those. The stack's always count as such. */
 #define SET(ad) do { if ((ad) < 0x2000u) MARK(c->dirty[0], c->dirty[1], ad) } while (0)
 #define MARK(low, high, ad) { const u32 ad_l = (ad), bit_l = 1u << (ad_l >> 5 & 31u); if (ad_l & 0x400u) high |= bit_l; else low |= bit_l; }
@@ -1563,11 +1580,19 @@ FN u32 rt_run(Ctx *c) {
 #else
 #define UNTIL (stop < ask ? stop : ask)
 #endif
+#if RT_MEETS
+    for (u32 over = 0; !over; c->round++) for (over = 1;;) { /* a round: the inner loop ends when all lanes wait or are through */
+        if (c->at > c->round) { over = 0; break; }
+#else
     for (;;) {
+#endif
 #ifdef RT_LIFTED
         if (!s->oam && c->fork != 2u && rt_blocks(c, &r, UNTIL)) {
             w.at = RT_NEVER;
             if (c->err) { c->err_at |= r.pc << 16; break; }
+#if RT_MEETS
+            if (c->at) continue;
+#endif
             ask = dmc_next(s); stop = quiet_until(c);
 #if RT_IRQ
             low = irq_from(c);
@@ -1598,7 +1623,10 @@ FN u32 rt_run(Ctx *c) {
             b0 = rt_read(c, at, r.cyc); b1 = rt_read(c, (at + 1u) & 0xFFFFu, r.cyc); b2 = rt_read(c, (at + 2u) & 0xFFFFu, r.cyc);
         }
 #ifdef RT_COVER
-        if (c->cover && place != RT_NEVER) c->cover[place + (at >> 13 & 3u) * RT_PRG]++;
+        if (c->cover && place != RT_NEVER) {
+            c->cover[place + (at >> 13 & 3u) * RT_PRG]++;
+            if (c->path && c->path_n < RT_PATH) c->path[c->path_n++] = place + (at >> 13 & 3u) * RT_PRG;
+        }
 #endif
 #ifdef RT_SLICE
         slice_note(c, &r, place, b0, b1, b2);
@@ -1975,8 +2003,11 @@ FN u32 rt_go(Ctx *c) {
 FN void rt_context(Ctx *c, ROMQ RtRom *rom, RtState *s, u32 pad1, u32 pad2) {
     c->rom = rom; c->s = s; c->pad[0] = (u8)pad1; c->pad[1] = (u8)pad2;
     c->err = 0; c->err_at = 0; c->fork = 0;
-#ifdef __OPENCL_VERSION__
+#if RT_CARD
     c->dirty[0] = c->dirty[1] = 0;
+#if RT_MEETS
+    c->round = c->at = 0;
+#endif
 #endif
 #if !RT_PLAIN
     c->over_at = -1;

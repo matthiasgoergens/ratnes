@@ -434,6 +434,7 @@ class RouteTests(unittest.TestCase):
         harness.need_c()
         cls.dir = tempfile.TemporaryDirectory()
         cls.best = fewest()
+        cls.meets = [] # how many places to wait at the machines had
 
     @classmethod
     def tearDownClass(cls):
@@ -462,6 +463,10 @@ class RouteTests(unittest.TestCase):
         given = inputs(seed)
         with open(at("g.pads"), "w") as f:
             f.write("".join("%02X %02X\n" % p for p in given))
+        with open(at("one"), "w") as f:
+            f.write("00 00\n")
+        with open(at("way"), "w") as f:
+            f.write("way\n" + "".join("%02X %02X\n" % p for p in given))
         with open(at("g.ram"), "wb") as f:
             f.write(self.theirs(at("g.nes"), given, phase))
         g = lift.Game(at("g.nes"), ram_code=True, phase=phase, wram=True)
@@ -482,6 +487,19 @@ class RouteTests(unittest.TestCase):
         out = subprocess.run([at("fast"), at("lifted.bin"), at("g.pads"), "--compare", at("g.ram"), "--forks", "3"], capture_output=True, text=True, timeout=300)
         self.assertIn("%d frames equal" % FRAMES, out.stdout, "seed %d, translated" % seed)
         self.assertGreater(float(re.search(r"([\d.]+) % of them", out.stdout).group(1)), 5.0)
+        # the form for a graphics card, whose lanes wait for each other at some places
+        subprocess.run([at("plain"), at("rom.bin"), at("one"), "--ways", at("way"), "--cover", at("cover"), "--once", at("once")], check=True, capture_output=True, timeout=300)
+        t = translate.Translator(g, translate.seen_in(at("cover"), len(g.prg)), 200, once=True)
+        t.run()
+        with open(at("once"), "rb") as f:
+            t.keep(0.9999, 2000, f.read())
+        t.write(at("blocks.inc"))
+        with open(at("card.bin"), "wb") as f:
+            f.write(g.image() + t.index())
+        build("card", "-DRT_LIFTED", "-DRT_CARD=1", "-DRT_MEETS=%d" % t.meets)
+        out = subprocess.run([at("card"), at("card.bin"), at("g.pads"), "--compare", at("g.ram"), "--forks", "3"], capture_output=True, text=True, timeout=300)
+        self.assertIn("%d frames equal" % FRAMES, out.stdout, "seed %d, translated for a card" % seed)
+        self.meets.append(t.meets)
 
     def test_the_clock_is_that_of_ratnes(self):
         for seed in range(4):
