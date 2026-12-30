@@ -5,6 +5,8 @@
 -- chip and the screen come out the same (`walk_from_start`), and what the line leaves in the cartridge
 -- comes from the line without steps. The first dot of each pair shows an address and the second one reads,
 -- and of eight dots the first four go to the nametables and the others to the patterns (`Placed`).
+-- `walk_some` says the same after any number of the line's dots, and `line_leaves` that the chip is as ready
+-- for the next line then, whatever the cartridge answers.
 -- References:
 -- - https://www.nesdev.org/wiki/PPU_rendering#Line-by-line_timing
 -- - https://www.nesdev.org/wiki/MMC5#Scanline_Detection_and_Scanline_IRQ
@@ -18,18 +20,24 @@ from Rattle.ppu.specs.Columns use
     at_addr_small, byte_on_bus, fetch_after, fetch_on_bus, fetch_place, fits_bus, latched, line_window,
     nt_addr_small, on_bus, picture_line, take_columns, tile_addr, tile_addr_high
 from Rattle.ppu.specs.Commute use iter_dot, iter_dot_add, iter_dot_one
-from Rattle.ppu.specs.Crowded use evaluation
-from Rattle.ppu.specs.Ends use EndAt, asked_at, end_dot_on_bus, first_dot, in_picture, skips_last
-from Rattle.ppu.specs.Evaluation use evaluated, found_on
+from Rattle.ppu.specs.Crowded use evaluation, line_of_sprites
+from Rattle.ppu.specs.Ends use
+    EndAt, asked_at, end_dot_on_bus, first_dot, in_picture, rest_of_line, restart_shots, restarted, skips_last,
+    take_names, unused_names
+from Rattle.ppu.specs.Evaluation use Found, evaluated, found_on, look_at, look_at_all, on_line
 from Rattle.ppu.specs.Forget use crossed, found_by
 from Rattle.ppu.specs.Levels use latched_small, sprite_in_row
 from Rattle.ppu.specs.Line use start_is_ready
-from Rattle.ppu.specs.Loads use SpriteAt, at_sprite, sprite_dot_on_bus, sprite_place
+from Rattle.ppu.specs.Lines use peeked
+from Rattle.ppu.specs.Loads use
+    SpriteAt, at_sprite, last_pixels, last_pixels_closed, sprite_dot_on_bus, sprite_of, sprite_place, take_sprite,
+    take_sprites
 from Rattle.ppu.specs.Many use ppu_dot, settled
+from Rattle.ppu.specs.Pipeline use pair_length, paint_dots_closed
 from Rattle.ppu.specs.Sprites use spr_show_secondary, sprite_pattern_addr
 from Rattle.ppu.specs.Units use
     Fetches, ahead_dot, chip, chip_settled, fetch_dot, judge_dot, judge_dots, paint_dot, paint_dots,
-    peek_step, picture_dot, raise, settled_is_chip, sprite_dot, window_of
+    peek_step, picture_dot, raise, reloaded_v, settled_is_chip, sprite_dot, window_of
 from Rattle.ppu.specs.Varied use Brought, TakesGiven
 from Rattle.ppu.specs.Watch use tiles_high
 from Rattle.ppu.specs.Weave use Fetching, InLine, fetches_in_line, in_line
@@ -42,8 +50,10 @@ from native.Bits use
     bit_and-bit_or_distrib_right, bit_and-le_left, bit_and-le_right, bit_and-two-pow-sub-one, bit_and-zero,
     bit_and_assoc, bit_and_run, bit_or-lt-two-pow, mul-two-pow-bit_or
 from native.Bool use
-    eqb-eq-false_iff, eqb-eq-true_iff, leb-eq-true_iff, ltb-eq-false_iff, ltb-eq-true_iff
-from native.List use get_or
+    eqb-eq-false_iff, eqb-eq-true_iff, leb-eq-false_iff, leb-eq-true_iff, ltb-eq-false_iff, ltb-eq-true_iff
+from native.List use
+    get_or, get_or-eq_default, get_or-replicate, get_or-set-ne, get_or-set_same, length, length-replicate,
+    length-set, replicate, set
 from std.Bool use true≢false
 from std.Logic use inl, ◌≢◌
 from std.Path use ap, subst, sym, ◌∙◌, ◌≡◌
@@ -232,10 +242,10 @@ lacks-bit x m h = bit_and_assoc x m 8192 ∙ ap (bit_and x) h ∙ bit_and-zero x
 above : (a : ℕ) → bit_and a 8192 ≡ 8192 → 8192 ≤ a
 above a h = omega (h, bit_and-le_left a 8192)
 
-name-above : (v : ℕ) → 8192 ≤ nt_addr v
+pub name-above : (v : ℕ) → 8192 ≤ nt_addr v
 name-above v = above (nt_addr v) (has-bit 8192 (bit_and v 4095) refl (lacks-bit v 4095 refl))
 
-attributes-above : (v : ℕ) → 8192 ≤ at_addr v
+pub attributes-above : (v : ℕ) → 8192 ≤ at_addr v
 attributes-above v =
   let table = bit_and v 3072 in
   let row = bit_and (v / 16) 56 in
@@ -264,17 +274,17 @@ half-place : (high : Bool) (name x : ℕ) → half-row high name x % 16 < 8
 half-place true name x = sprite_in_row 8 x name 0
 half-place false name x = sprite_in_row 0 x name 0
 
-tile-low : (ppu : Ppu) (name : ℕ) → name < 256 → tile_addr ppu name < 8192
+pub tile-low : (ppu : Ppu) (name : ℕ) → name < 256 → tile_addr ppu name < 8192
 tile-low ppu name h = half-low (tiles_high ppu) name (ppu.v / 4096) h
 
-tile-high-low : (ppu : Ppu) (name : ℕ) → name < 256 → tile_addr_high ppu name < 8192
+pub tile-high-low : (ppu : Ppu) (name : ℕ) → name < 256 → tile_addr_high ppu name < 8192
 tile-high-low ppu name h =
   let a = tile_addr ppu name in
   let low : a < 8192 = tile-low ppu name h in
   let row : a % 16 < 8 = half-place (tiles_high ppu) name (ppu.v / 4096) in
   omega (low, row, bit_and-le_left ((a + 8) % 65536) 16383)
 
-sprite-low : (ctrl row tile attr : ℕ) → tile < 256 → sprite_pattern_addr ctrl row tile attr < 8192
+pub sprite-low : (ctrl row tile attr : ℕ) → tile < 256 → sprite_pattern_addr ctrl row tile attr < 8192
 sprite-low ctrl row tile attr h =
   let fine = cond (not (eqb (bit_and attr 128) 0)) (bit_xor row 15) row in
   let half = (bit_and tile 1 * 4096) % 65536 in
@@ -705,3 +715,281 @@ walk_from_start alike own p ks ok c e vid h takes hl dot bytes =
   , (λ i. (woven i).2) ∙ b.1 ∙ (λ i. (sym plain i).2)
   , subst (λ (y : Ppu × Cart × Video). alike 341 y.1 (woven_dot own 341 p e vid).1) (sym plain)
       (subst (λ (y : Ppu × Cart × Video). alike 341 r.1 y.1) (sym woven) b.2))
+
+-- ---- Some of a line's dots ----
+
+-- The first `n` of dots 257 to 340.
+walk-rest-some :
+  (alike : ℕ → Cart → Cart → Type 0) (own : ℕ → Cart → Cart) (p : Ppu) → Follows alike own p.ciram →
+  (c e : Cart) (vid : Video) → alike 257 c e →
+  settled p ≡ true → p.rendering_active ≡ true → Fetches p → skips_last p ≡ false → p.dot ≡ 257 →
+  at_sprite 0 p ≡ true → Small p.spr.secondary_oam → (n : ℕ) → n ≤ 84 →
+  Walks alike own 257 n p c e vid
+walk-rest-some alike own p ok c e vid h hs on hl skip dot start bytes n few =
+  let h0 : InLine p 257 p = (hs, on, dot, refl, refl, refl, refl, refl) in
+  let loads : (k : ℕ) → k ≤ 64 →
+      Walks alike own 257 k p c e vid × Loading p (257 + k) (iter_dot k p c vid).0 =
+    λ k hk.
+      walk alike own p.ciram ok (Loading p) k 257 omega (omega (hk))
+        (λ d q v _ l2 m. load-asks p hl bytes d q v (omega (l2, hk)) m)
+        p c e vid h (h0, refl, 0, 0, refl, omega, first-at p start) in
+  let all : 64 ≤ 64 = omega in
+  let a = loads 64 all in
+  let r1 = iter_dot 64 p c vid in
+  let s1 = woven_dot (λ k. own (257 + k)) 64 p e vid in
+  let start2 : Fetching p 321 r1.0 =
+    (a.1.0, (λ e1. absurd (true≢false e1)), (λ e1 _. absurd (true≢false e1)), refl) in
+  let aheads : (k : ℕ) → k ≤ 16 →
+      Walks alike own 321 k r1.0 r1.1 s1.1 r1.2 × Fetching p (321 + k) (iter_dot k r1.0 r1.1 r1.2).0 =
+    λ k hk.
+      walk alike own p.ciram ok (Fetching p) k 321 omega (omega (hk))
+        (λ d q v l1 l2 m. ahead-asks p hl d q v l1 (omega (l2, hk)) m) r1.0 r1.1 s1.1 r1.2 a.0.2 start2 in
+  let both : 16 ≤ 16 = omega in
+  let b = aheads 16 both in
+  let r2 = iter_dot 16 r1.0 r1.1 r1.2 in
+  let s2 = woven_dot (λ k. own (321 + k)) 16 r1.0 s1.1 r1.2 in
+  let last : Ending p 337 r2.0 = λ _.
+    (b.1.0, ((λ e1. absurd (true≢false e1)), (λ e1. absurd (true≢false (sym e1))))) in
+  elim_bool (leb n 64)
+    (λ e1. (loads n ((leb-eq-true_iff n 64).0 e1)).0)
+    (λ e1.
+      let past : 64 < n = omega ((leb-eq-false_iff n 64).0 e1) in
+      let i = n - 64 in
+      let split : 64 + i ≡ n = omega (past) in
+      let rest : Walks alike own 321 i r1.0 r1.1 s1.1 r1.2 =
+        elim_bool (leb i 16)
+          (λ e2. (aheads i ((leb-eq-true_iff i 16).0 e2)).0)
+          (λ e2.
+            let past2 : 16 < i = omega ((leb-eq-false_iff i 16).0 e2) in
+            let j = i - 16 in
+            let split2 : 16 + j ≡ i = omega (past2) in
+            let four : 337 + j ≤ 341 = omega (few) in
+            let f =
+              walk alike own p.ciram ok (Ending p) j 337 omega four
+                (λ d q v l1 l2 m. end-asks p hl skip d q v l1 (omega (l2, four)) m) r2.0 r2.1 s2.1 r2.2 b.0.2 last in
+            subst (λ k. Walks alike own 321 k r1.0 r1.1 s1.1 r1.2) split2
+              (walks-on alike own 321 16 j r1.0 r1.1 s1.1 r1.2 b.0 f.0)) in
+      subst (λ k. Walks alike own 257 k p c e vid) split (walks-on alike own 257 64 i p c e vid a.0 rest))
+
+-- The first `n` of dots 1 to 340.
+walk-line-some :
+  (alike : ℕ → Cart → Cart → Type 0) (own : ℕ → Cart → Cart) (p : Ppu) → Follows alike own p.ciram →
+  (c e : Cart) (vid : Video) → alike 1 c e → Ready p → p.scanline < 240 → p.dot ≡ 1 →
+  Small (found_on p).1 → (n : ℕ) → n ≤ 340 → Walks alike own 1 n p c e vid
+walk-line-some alike own p ok c e vid h ready hl dot bytes n few =
+  let start : Fetching p 1 p =
+    ((ready.0, ready.1, dot, refl, refl, refl, refl, refl), (λ e1. absurd (true≢false e1)),
+     (λ e1 _. absurd (true≢false e1)), ready.2) in
+  let seen : (k : ℕ) → k ≤ 256 → Walks alike own 1 k p c e vid = λ k hk.
+    let a =
+      walk alike own p.ciram ok (Fetching p) k 1 omega (omega (hk))
+        (λ d q v l1 l2 m. seen-asks p d q v hl l1 (omega (l2, hk)) m) p c e vid h start in
+    a.0 in
+  let all : 256 ≤ 256 = omega in
+  let a = seen 256 all in
+  let r = iter_dot 256 p c vid in
+  let s = woven_dot (λ k. own (1 + k)) 256 p e vid in
+  let t = take_columns 32 0 p c in
+  let w = paint_dots (line_window p c) 256 1 p vid in
+  let q = chip p 257 (evaluated p) t.0 w.0 in
+  let judged : judge_dots 256 1 p ≡ evaluated p = evaluation p ready.0 ready.1 ready.3 ready.4 ready.5 ready.6 in
+  let whole : r ≡ (q, t.1, w.1) =
+    picture_line p c vid ready.0 ready.1 hl dot ready.2 ∙ (λ i. (chip p 257 (judged i) t.0 w.0, t.1, w.1)) in
+  elim_bool (leb n 256)
+    (λ e1. seen n ((leb-eq-true_iff n 256).0 e1))
+    (λ e1.
+      let past : 256 < n = omega ((leb-eq-false_iff n 256).0 e1) in
+      let i = n - 256 in
+      let split : 256 + i ≡ n = omega (past) in
+      let now : alike 257 t.1 s.1 = subst (λ (y : Ppu × Cart × Video). alike 257 y.1 s.1) whole a.2 in
+      let b : Walks alike own 257 i q t.1 s.1 w.1 =
+        walk-rest-some alike own q ok t.1 s.1 w.1 now (chip_settled p 257 (evaluated p) t.0 w.0) refl
+          (inl hl) (in_picture q hl) refl refl bytes i (omega (few)) in
+      subst (λ k. Walks alike own 1 k p c e vid) split
+        (walks-on alike own 1 256 i p c e vid a
+          (subst (λ (y : Ppu × Cart × Video). Walks alike own 257 i y.0 y.1 s.1 y.2) (sym whole) b)))
+
+-- Dot 0 and `n` more of a line of the picture, on a chip that is ready for it.
+-- https://www.nesdev.org/wiki/PPU_rendering#Cycle_0
+pub walk_some :
+  (alike : ℕ → Cart → Cart → Type 0) (own : ℕ → Cart → Cart) (p : Ppu) → Follows alike own p.ciram →
+  (c e : Cart) (vid : Video) →
+  (let a = bit_and (pt_addr p) 16383 in alike 1 (cart_ppu_addr c a) (cart_ppu_addr (own 0 e) a)) →
+  Ready p → p.scanline < 240 → p.dot ≡ 0 → Small (found_on p).1 → (n : ℕ) → n ≤ 340 →
+  let r = iter_dot (suc n) p c vid in
+  let s = woven_dot own (suc n) p e vid in
+  (s.0 ≡ r.0) × (s.2 ≡ r.2) × alike (suc n) r.1 s.1
+walk_some alike own p ok c e vid h ready hl dot bytes n few =
+  let a = bit_and (pt_addr p) 16383 in
+  let p1 = crossed p in
+  let c1 = cart_ppu_addr c a in
+  let e0 = own 0 e in
+  let e1 = cart_ppu_addr e0 a in
+  let first : iter_dot 1 p c vid ≡ (p1, c1, vid) = first_dot p c vid ready.0 ready.1 hl dot ready.2 in
+  let other : ppu_dot p e0 vid ≡ (p1, e1, vid) =
+    sym (iter_dot_one p e0 vid) ∙ first_dot p e0 vid ready.0 ready.1 hl dot ready.2 in
+  let still : settled p1 ≡ true = chip_settled p 1 (spr_show_secondary (raise p)) (asked_at a p) p in
+  let ready1 : Ready p1 = (still, refl, ready.2, ready.3, ready.4, ready.5, ready.6, ready.7) in
+  let found = found_by p p1 refl refl refl in
+  let bytes1 : Small (found_on p1).1 = subst (λ (f : ℕ × List ℕ). Small f.1) found bytes in
+  let b : Walks alike own 1 n p1 c1 e1 vid = walk-line-some alike own p1 ok c1 e1 vid h ready1 hl refl bytes1 n few in
+  let r = iter_dot n p1 c1 vid in
+  let s = woven_dot (λ k. own (1 + k)) n p1 e1 vid in
+  let place : (k : ℕ) → suc k ≡ 1 + k = λ k. omega in
+  let count : suc n ≡ 1 + n = omega in
+  let plain : iter_dot (suc n) p c vid ≡ r =
+    ap (λ k. iter_dot k p c vid) count ∙ iter_dot_add 1 n p c vid
+    ∙ (λ i. let x = first i in iter_dot n x.0 x.1 x.2) in
+  let woven : woven_dot own (suc n) p e vid ≡ s =
+    woven_dot_suc own n p e vid
+    ∙ ap (λ (y : Ppu × Cart × Video). woven_dot (λ k. own (suc k)) n y.0 y.1 y.2) other
+    ∙ (λ i. woven_dot (λ k. own (place k i)) n p1 e1 vid) in
+  let left : alike (suc n) r.1 s.1 = subst (λ k. alike k r.1 s.1) (sym count) b.2 in
+  ( (λ i. (woven i).0) ∙ b.0 ∙ (λ i. (sym plain i).0)
+  , (λ i. (woven i).2) ∙ b.1 ∙ (λ i. (sym plain i).2)
+  , subst (λ (y : Ppu × Cart × Video). alike (suc n) y.1 (woven_dot own (suc n) p e vid).1) (sym plain)
+      (subst (λ (y : Ppu × Cart × Video). alike (suc n) r.1 y.1) (sym woven) left))
+
+-- ---- What a line leaves for the next one ----
+
+-- What the fetches of the sprites leave alone, and OAMADDR, which they hold at 0.
+-- https://www.nesdev.org/wiki/PPU_registers#OAMADDR_-_Sprite_RAM_address_($2003_write)
+abbrev Loads : Ppu → Ppu → Type 0
+Loads p q =
+  (q.spr.secondary_oam ≡ p.spr.secondary_oam) × (q.pixel.out ≡ p.pixel.out) × (q.ciram ≡ p.ciram)
+  × (q.oam ≡ p.oam) × (p.oam_addr ≡ 0 → q.oam_addr ≡ 0)
+
+loads-leave : (n i : ℕ) (p : Ppu) (c : Cart) → Loads p (take_sprites false n i p c).0
+unfolding take_sprites
+loads-leave zero _ _ _ = (refl, refl, refl, refl, λ h. h)
+loads-leave (suc n) i p c =
+  let v1 = reloaded_v false p.dot p.t p.v in
+  let r = sprite_of v1 p i c in
+  let q = take_sprite v1 (reloaded_v false (p.dot + 7) p.t v1) p i r.0 in
+  let k = loads-leave n (i + 1) q r.1 in
+  (k.0, k.1, k.2, k.3, λ _. k.4 refl)
+
+held-zero : (n i : ℕ) (p : Ppu) (c : Cart) → (take_sprites false (suc n) i p c).0.oam_addr ≡ 0
+unfolding take_sprites
+held-zero n i p c =
+  let v1 = reloaded_v false p.dot p.t p.v in
+  let r = sprite_of v1 p i c in
+  (loads-leave n (i + 1) (take_sprite v1 (reloaded_v false (p.dot + 7) p.t v1) p i r.0) r.1).4 refl
+
+found-long : (k n : ℕ) (p : Ppu) (found : Found) → length (look_at_all k n p found).1 ≡ length found.1
+unfolding look_at_all
+found-long zero _ _ _ = refl
+found-long (suc k) n p found =
+  let put : (l : List ℕ) (i v : ℕ) → length l ≡ length found.1 → length (set l i v) ≡ length found.1 =
+    λ l i v h. length-set l i v ∙ h in
+  let one : length (look_at p n found).1 ≡ length found.1 =
+    cond_holds (λ (x : Found). length x.1 ≡ length found.1) (on_line p n) _ _
+      (put _ _ _ (put _ _ _ (put _ _ _ (put _ _ _ refl)))) (put _ _ _ refl) in
+  found-long k (n + 1) p (look_at p n found) ∙ one
+
+-- The chip `q` stands at dot 0 of the line after `p`'s, as ready as `p`, with the same memory.
+abbrev pub Follow : Ppu → Ppu → Type 0
+Follow p q =
+  Ready q × (q.scanline ≡ p.scanline + 1) × (q.dot ≡ 0) × (q.ciram ≡ p.ciram) × (q.oam ≡ p.oam)
+
+rest-leaves :
+  (p : Ppu) (c : Cart) (vid : Video) →
+  length p.spr.secondary_oam ≡ 32 → length p.pixel.out ≡ 2 →
+  Follow p (rest_of_line p c vid).0
+unfolding rest_of_line
+rest-leaves p c vid h1 h2 =
+  let w = last_pixels p vid in
+  let closed = last_pixels_closed p vid h2 in
+  let s = take_sprites false 8 0 w.0 c in
+  let a = take_columns 2 40 s.0 s.1 in
+  let q = chip s.0 337 (peeked s.0) a.0 s.0 in
+  let n = unused_names q a.1 in
+  let k = loads-leave 8 0 w.0 c in
+  let out : length w.0.pixel.out ≡ 2 =
+    ap (λ (r : Ppu × Video). length r.0.pixel.out) closed ∙ pair_length p.pixel.out 0 0 ∙ h2 in
+  let found : w.0.spr.secondary_oam ≡ p.spr.secondary_oam =
+    ap (λ (r : Ppu × Video). r.0.spr.secondary_oam) closed in
+  let still =
+    chip_settled (record q { scanline = p.scanline + 1 }) 0 (restarted (peeked q)) (take_names q n.0)
+      (restart_shots q) in
+  ( (still, refl, refl, held-zero 7 0 w.0 c, refl, refl, ap length (k.0 ∙ found) ∙ h1, ap length k.1 ∙ out)
+  , refl
+  , refl
+  , k.2 ∙ ap (λ (r : Ppu × Video). r.0.ciram) closed
+  , k.3 ∙ ap (λ (r : Ppu × Video). r.0.oam) closed)
+
+pub line_leaves :
+  (p : Ppu) (c : Cart) (vid : Video) → Ready p → p.scanline < 240 → p.dot ≡ 0 →
+  Follow p (iter_dot 341 p c vid).0
+line_leaves p c vid ready hl dot =
+  let a = bit_and (pt_addr p) 16383 in
+  let p1 = crossed p in
+  let c1 = cart_ppu_addr c a in
+  let first : iter_dot 1 p c vid ≡ (p1, c1, vid) = first_dot p c vid ready.0 ready.1 hl dot ready.2 in
+  let still : settled p1 ≡ true = chip_settled p 1 (spr_show_secondary (raise p)) (asked_at a p) p in
+  let t = take_columns 32 0 p1 c1 in
+  let w = paint_dots (line_window p1 c1) 256 1 p1 vid in
+  let y = chip p1 257 (evaluated p1) t.0 w.0 in
+  let line : iter_dot 340 p1 c1 vid ≡ rest_of_line y t.1 w.1 =
+    line_of_sprites p1 c1 vid still refl hl refl ready.2 ready.3 ready.4 ready.5 ready.6 in
+  let all : iter_dot 341 p c vid ≡ rest_of_line y t.1 w.1 =
+    iter_dot_add 1 340 p c vid ∙ (λ i. let x = first i in iter_dot 340 x.0 x.1 x.2) ∙ line in
+  let out : length y.pixel.out ≡ 2 =
+    ap (λ (r : Ppu × Video). length r.0.pixel.out) (paint_dots_closed 256 1 (line_window p1 c1) p1 vid ready.7)
+    ∙ pair_length p.pixel.out _ _ ∙ ready.7 in
+  let found : length (found_on p1).1 ≡ 32 = found-long 64 0 p1 (0, replicate 32 255) ∙ length-replicate 32 255 in
+  let left : Follow y (rest_of_line y t.1 w.1).0 = rest-leaves y t.1 w.1 found out in
+  subst (λ (r : Ppu × Cart × Video). Follow p r.0) (sym all) left
+
+-- The sprites that a line finds are bytes if OAM has bytes.
+put-small : (l : List ℕ) (i x : ℕ) → Small l → x < 256 → Small (set l i x)
+put-small l i x h hx k =
+  elim_bool (eqb i k)
+    (λ e.
+      let here : i ≡ k = (eqb-eq-true_iff i k).0 e in
+      elim_bool (ltb i (length l))
+        (λ e1.
+          let same : get_or (set l i x) i 0 ≡ x = get_or-set_same l i x 0 ((ltb-eq-true_iff i (length l)).0 e1) in
+          subst (λ j. get_or (set l i x) j 0 < 256) here (subst (λ u. u < 256) (sym same) hx))
+        (λ e1.
+          let far : length l ≤ i = (ltb-eq-false_iff i (length l)).0 e1 in
+          let past : length (set l i x) ≤ k = omega (length-set l i x, far, here) in
+          let none : get_or (set l i x) k 0 ≡ 0 = get_or-eq_default (set l i x) 0 past in
+          omega (none)))
+    (λ e.
+      let other : i ≢ k = (eqb-eq-false_iff i k).0 e in
+      subst (λ u. u < 256) (sym (get_or-set-ne l i k x 0 other)) (h k))
+
+all-small : (k n : ℕ) (p : Ppu) (found : Found) → Small p.oam → Small found.1 → Small (look_at_all k n p found).1
+unfolding look_at_all
+all-small zero _ _ _ _ h = h
+all-small (suc k) n p found oam h =
+  let place = 4 * found.0 in
+  let l = set found.1 place (get_or p.oam (4 * n) 0) in
+  let hl : Small l = put-small found.1 place (get_or p.oam (4 * n) 0) h (oam (4 * n)) in
+  let attr : bit_and (get_or p.oam (4 * n + 2) 0) 227 < 256 = omega (bit_and-le_right (get_or p.oam (4 * n + 2) 0) 227) in
+  let l1 = set l (place + 1) (get_or p.oam (4 * n + 1) 0) in
+  let l2 = set l1 (place + 2) (bit_and (get_or p.oam (4 * n + 2) 0) 227) in
+  let h1 : Small l1 = put-small l (place + 1) (get_or p.oam (4 * n + 1) 0) hl (oam (4 * n + 1)) in
+  let h2 : Small l2 = put-small l1 (place + 2) (bit_and (get_or p.oam (4 * n + 2) 0) 227) h1 attr in
+  let h3 : Small (set l2 (place + 3) (get_or p.oam (4 * n + 3) 0)) =
+    put-small l2 (place + 3) (get_or p.oam (4 * n + 3) 0) h2 (oam (4 * n + 3)) in
+  all-small k (n + 1) p (look_at p n found) oam
+    (cond_holds (λ (x : Found). Small x.1) (on_line p n) (found.0 + 1, set l2 (place + 3) (get_or p.oam (4 * n + 3) 0))
+      (found.0, l) h3 hl)
+
+pub found_small : (p : Ppu) → Small p.oam → Small (found_on p).1
+found_small p oam =
+  let l : List ℕ = replicate 32 255 in
+  let long : length l ≡ 32 = length-replicate 32 255 in
+  let clear : Small l = λ k.
+    elim_bool (ltb k 32)
+      (λ e.
+        let inside : k < 32 = (ltb-eq-true_iff k 32).0 e in
+        let v : get_or l k 0 ≡ 255 = get_or-replicate 255 0 32 inside in
+        omega (v))
+      (λ e.
+        let past : length l ≤ k = omega (long, (ltb-eq-false_iff k 32).0 e) in
+        let v : get_or l k 0 ≡ 0 = get_or-eq_default l 0 past in
+        omega (v)) in
+  all-small 64 0 p (0, l) oam clear

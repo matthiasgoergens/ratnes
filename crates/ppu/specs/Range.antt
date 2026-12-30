@@ -30,7 +30,7 @@ from Rattle.ppu.specs.Background use
 from Rattle.ppu.specs.Palette use mirror_index, read_color
 from Rattle.ppu.specs.Pixel use pixel_capture, pixel_choose, pixel_colored, pixel_held, pixel_own_address, pixel_step, pixel_step_body
 from Rattle.ppu.specs.Ppu use
-    ppu_begin_dot, ppu_clear_flags, ppu_end_dot, ppu_finish, ppu_line_body, ppu_open_bus, ppu_picture_body, ppu_power_on, ppu_power_on_flags, ppu_pre_render_body, ppu_prefetch_body,
+    ppu_begin_dot, ppu_clear_flags, ppu_count_waits, ppu_end_dot, ppu_finish, ppu_line_body, ppu_open_bus, ppu_picture_body, ppu_power_on, ppu_power_on_flags, ppu_pre_render_body, ppu_prefetch_body,
     ppu_reload_v, ppu_reset, ppu_restart, ppu_sprite_fetch_body, ppu_sprite_latch_body, ppu_take_pins, ppu_tick,
     ppu_tick_blank, ppu_tick_line, ppu_tick_mask, ppu_tick_picture, ppu_tick_pre_render,
     ppu_tick_prefetch, ppu_tick_sprite_fetch, ppu_tick_sprite_latch, ppu_tick_visible,
@@ -42,12 +42,13 @@ from Rattle.ppu.specs.Registers use
     reg_read_status, reg_refresh_latch, reg_seen, reg_spoil_rows, reg_store, reg_tick_decay,
     reg_oam_addr_body, reg_turn_again,
     reg_write, reg_write_addr, reg_write_data, reg_write_data_body,
-    reg_write_mask, reg_write_oam_addr, reg_write_oam_data, reg_write_scroll, reg_write_with_bus, some_moment
+    reg_write_mask, reg_write_oam_addr, reg_write_oam_data, reg_write_scroll, reg_write_with_bus, some_moment,
+    reg_enters, reg_read_after, reg_steps_only, reg_store_late, reg_take_back, reg_write_after
 from Rattle.ppu.specs.Sprites use
     spr_addr_at_rise, spr_apply_counting_reset, spr_clear_body, spr_clear_step, spr_close_eval,
     spr_copy_row, spr_copy_step, spr_corrupt_steps, spr_counting_reset_steps, spr_eval_body, spr_eval_last,
     spr_eval_step, spr_fetch_body, spr_fetch_oam, spr_fetch_oam_body, spr_fetch_step, spr_first_dot,
-    spr_evaluates, spr_settled_addr, spr_show_secondary, spr_shows_primary, spr_turn_rows,
+    spr_evaluates, spr_pulse_oam, spr_pulse_second, spr_pulses, spr_settled_addr, spr_show_secondary, spr_shows_primary, spr_turn_rows,
     spr_in_range, spr_inc_oam2_addr, spr_latch_row, spr_only, spr_pattern_addr, spr_pattern_body, spr_pre_render_body,
     spr_pre_render_step, spr_primary_byte, spr_secondary_byte, spr_shift_all,
     spr_shift_one, spr_shift_steps, spr_switch_body, spr_switch_step, spr_uses_primary,
@@ -57,7 +58,7 @@ from Rattle.ppu.specs.Timing use
     ppu_is_rendering, region_timing
 from Rattle.ppu.types use Ppu, Video, registers-Moment as Moment, timing-RegionTiming as RegionTiming
 from RattleGenerated.Prelude use
-    Bool, List, bit_and, bit_or, cond, eqb, false, leb, ltb, not, true,
+    Bool, List, None, Option, Some, bit_and, bit_or, cond, eqb, false, leb, ltb, not, true,
     ◌&&◌, ◌≡◌, ◌||◌
 from native.Bits use bit_and-le_left, bit_and-le_right, bit_or-lt-two-pow
 from native.List use get_or, set
@@ -624,18 +625,20 @@ reg_read_ranged_keeps_valid p reg moment c hp hc hb =
 -- ---- Register write closure ----
 
 reg_write_oam_data_keeps_valid :
-  (p : Ppu) (byte : ℕ) → PpuByteValid p → byte < 256 →
-  PpuByteValid (reg_write_oam_data p byte)
-reg_write_oam_data_keeps_valid p byte hp hbyte =
-  let t = region_timing p.region in
-  let in_forced_refresh = t.forced_oam_refresh && leb 265 p.scanline && leb p.scanline 310 in
+  (p : Ppu) (byte : ℕ) (moment : Moment) → PpuByteValid p → byte < 256 →
+  PpuByteValid (reg_write_oam_data p byte moment)
+reg_write_oam_data_keeps_valid p byte moment hp hbyte =
   let val = cond (eqb (bit_and p.oam_addr 3) 2) (bit_and byte 227) byte in
   let hval : val < 256 =
     cond-p (eqb (bit_and p.oam_addr 3) 2) _ _ Lt256
       (bit_and_lt_left byte 227 256 hbyte) hbyte in
-  cond-p ((in_render_line p && p.rendering_active) || in_forced_refresh) _ _ PpuByteValid
-    hp
-    (hp.0, hp.1, hp.2, byte_list_set p.oam p.oam_addr val hp.3 hval, hp.4, hp.5, hp.6, hp.7)
+  let only = reg_steps_only p moment in
+  let entering = reg_enters p moment in
+  (hp.0, hp.1, hp.2,
+   cond-p (not only || entering) _ _ ByteList (byte_list_set p.oam p.oam_addr val hp.3 hval) hp.3,
+   cond-p (only && entering) _ _ ByteList
+     (byte_list_set p.spr.secondary_oam (p.oam_addr / 8) byte hp.4 hbyte) hp.4,
+   hp.5, hp.6, hp.7)
 
 reg_write_scroll_keeps_valid :
   (p : Ppu) (byte before : ℕ) (moment : Moment) →
@@ -876,9 +879,17 @@ reg_spoil_rows_keeps_valid p byte before moment hp =
 spr_turn_rows_keeps_valid :
   (p : Ppu) (addr : ℕ) (ends : Bool) → PpuByteValid p → PpuByteValid (spr_turn_rows p addr ends)
 spr_turn_rows_keeps_valid p addr ends hp =
+  let stored = not (eqb (bit_and p.spr.addr_held 252) 0) in
+  let at = cond stored ((addr + 255) % 256) addr in
+  let copied = spr_copy_row p p.spr.oam2_addr (at / 8) in
+  let hc = spr_copy_row_keeps_valid p p.spr.oam2_addr (at / 8) hp in
+  let kept : PpuByteValid (record copied { oam = cond stored (set copied.oam at (get_or p.oam at 0)) copied.oam }) =
+    (hc.0, hc.1, hc.2,
+     cond-p stored _ _ ByteList (byte_list_set copied.oam at (get_or p.oam at 0) hc.3 (hp.3 at)) hc.3,
+     hc.4, hc.5, hc.6, hc.7) in
   cond-p p.oam_prerender_copy _ _ PpuByteValid
     (cond-p ends _ _ PpuByteValid
-      (spr_copy_row_keeps_valid p p.spr.oam2_addr (addr / 8) hp)
+      kept
       (spr_copy_row_keeps_valid p (addr / 8) p.spr.oam2_addr hp))
     hp
 
@@ -924,7 +935,7 @@ reg_write_with_bus_ranged_keeps_valid p reg byte prev_bus moment c hp hc hb hbyt
       (cond-p (eqb r 3) _ _ PcValid
         (reg_write_oam_addr_keeps_valid p1 byte prev_bus moment hp1, hc, hb)
         (cond-p (eqb r 4) _ _ PcValid
-          (reg_write_oam_data_keeps_valid p1 byte hp1 hbyte, hc, hb)
+          (reg_write_oam_data_keeps_valid p1 byte moment hp1 hbyte, hc, hb)
           (cond-p (eqb r 5) _ _ PcValid
             (reg_write_scroll_keeps_valid p1 byte prev_bus moment hp1, hc, hb)
             (cond-p (eqb r 6) _ _ PcValid
@@ -932,6 +943,50 @@ reg_write_with_bus_ranged_keeps_valid p reg byte prev_bus moment c hp hc hb hbyt
               (cond-p (eqb r 7) _ _ PcValid
                 (reg_write_data_valid p1 byte moment c hp1 hc hb hbyte)
                 (hp1, hc, hb)))))))
+
+-- A store in OAM that the next cycle still changes: the byte that comes back and the one that is
+-- stored late are bytes.
+reg_take_back_keeps_valid :
+  (before : Option ℕ) (p : Ppu) → PpuByteValid p → PpuByteValid (reg_take_back before p)
+reg_take_back_keeps_valid None p hp = hp
+reg_take_back_keeps_valid (Some b) p hp =
+  (hp.0, hp.1, hp.2,
+   byte_list_set p.oam ((p.oam_addr + 255) % 256) (bit_and b 255) hp.3 (bit_and_lt_right b 255 256 omega),
+   hp.4, hp.5, hp.6, hp.7)
+
+reg_store_late_keeps_valid :
+  (before : Option ℕ) (byte : ℕ) (p : Ppu) → byte < 256 → PpuByteValid p
+  → PpuByteValid (reg_store_late before byte p)
+reg_store_late_keeps_valid None byte p _ hp = hp
+reg_store_late_keeps_valid (Some _) byte p hbyte hp =
+  let hval = cond-p (eqb (bit_and p.oam_addr 3) 2) (bit_and byte 227) byte Lt256
+    (bit_and_lt_left byte 227 256 hbyte) hbyte in
+  (hp.0, hp.1, hp.2, byte_list_set p.oam p.oam_addr _ hp.3 hval, hp.4, hp.5, hp.6, hp.7)
+
+pub reg_read_after_ranged_lt :
+  (before : Option ℕ) (p : Ppu) (reg : ℕ) (moment : Moment) (c : Cart) →
+  PpuByteValid p → CartByteValid c → Ranged c.board →
+  (reg_read_after before p reg moment c).2 < 256
+reg_read_after_ranged_lt before p reg moment c hp hc hb =
+  reg_read_ranged_lt (reg_take_back before p) reg moment c (reg_take_back_keeps_valid before p hp) hc hb
+
+pub reg_read_after_ranged_keeps_valid :
+  (before : Option ℕ) (p : Ppu) (reg : ℕ) (moment : Moment) (c : Cart) →
+  PpuByteValid p → CartByteValid c → Ranged c.board →
+  PpuCartRangedValid (reg_read_after before p reg moment c).0 (reg_read_after before p reg moment c).1
+reg_read_after_ranged_keeps_valid before p reg moment c hp hc hb =
+  let r = reg_read (reg_take_back before p) reg moment c in
+  let hr = reg_read_ranged_keeps_valid (reg_take_back before p) reg moment c (reg_take_back_keeps_valid before p hp) hc hb in
+  (reg_store_late_keeps_valid before r.0.io_latch r.0 hr.0.0 hr.0, hr.1, hr.2)
+
+pub reg_write_after_ranged_keeps_valid :
+  (before : Option ℕ) (p : Ppu) (reg byte prev_bus : ℕ) (moment : Moment) (c : Cart) →
+  PpuByteValid p → CartByteValid c → Ranged c.board → byte < 256 →
+  PpuCartRangedValid (reg_write_after before p reg byte prev_bus moment c).0 (reg_write_after before p reg byte prev_bus moment c).1
+reg_write_after_ranged_keeps_valid before p reg byte prev_bus moment c hp hc hb hbyte =
+  let p1 = reg_store_late before byte (reg_take_back before p) in
+  reg_write_with_bus_ranged_keeps_valid p1 reg byte prev_bus moment c
+    (reg_store_late_keeps_valid before byte (reg_take_back before p) hbyte (reg_take_back_keeps_valid before p hp)) hc hb hbyte
 
 pub reg_write_ranged_keeps_valid :
   (p : Ppu) (reg byte : ℕ) (c : Cart) →
@@ -1217,7 +1272,8 @@ ppu_tick_pre_render_ranged_keeps_valid p dot c hp hc hb =
   let hr : PcValid (ppu_pre_render_body p0 dot c) = cond-p (not p0.rendering_active) _ _ PcValid
     (h0, hc, hb)
     (cond-p (eqb dot 0) _ _ PcValid
-      (h1, hc, hb)
+      ((h1.0, h1.1, h1.2, h1.3, h1.4, spr_secondary_byte_lt (spr_turn_rows p0 p0.oam_addr false) h1, h1.6, h1.7),
+       hc, hb)
       (cond-p (leb dot 256) _ _ PcValid
         (spr_pre_render_step_keeps_valid f.0 dot hf.0, hf.1, hf.2)
         (cond-p (leb dot 320) _ _ PcValid
@@ -1269,6 +1325,24 @@ ppu_finish_valid :
   PcValid (ppu_finish late p c)
 ppu_finish_valid late p c hp hc hb =
   cond-p late _ _ PcValid (reg_finish_access_valid p c hp hc hb) (hp, hc, hb)
+
+-- What the pulse of a write to `$2004` leaves in OAM are bytes.
+ppu_count_waits_keeps_valid : (p : Ppu) → PpuByteValid p → PpuByteValid (ppu_count_waits p)
+ppu_count_waits_keeps_valid p hp =
+  let byte = p.spr.oam_read_latch in
+  let addr = p.oam_addr in
+  let first = spr_uses_primary p p.dot in
+  let val = cond (eqb (bit_and addr 3) 2) (bit_and byte 227) byte in
+  let hval : val < 256 =
+    cond-p (eqb (bit_and addr 3) 2) _ _ Lt256 (bit_and_lt_left byte 227 256 hp.5) hp.5 in
+  let second = set p.spr.secondary_oam (bit_and p.spr.oam2_addr 31) byte in
+  let hsecond : ByteList second = byte_list_set p.spr.secondary_oam (bit_and p.spr.oam2_addr 31) byte hp.4 hp.5 in
+  (hp.0, hp.1, hp.2,
+   cond-p (spr_pulses p) _ _ ByteList
+     (cond-p first _ _ ByteList (byte_list_set p.oam addr val hp.3 hval) hp.3) hp.3,
+   cond-p (spr_pulses p) _ _ ByteList
+     (cond-p first _ _ ByteList hp.4 hsecond) hp.4,
+   hp.5, hp.6, hp.7)
 
 ppu_end_dot_valid :
   (p : Ppu) (addr : ℕ) (c : Cart) → PpuByteValid p → CartByteValid c → Ranged c.board →
@@ -1324,7 +1398,8 @@ pub ppu_tick_ranged_keeps_valid :
   PpuCartRangedValid (ppu_tick p c vid).0 (ppu_tick p c vid).1
 ppu_tick_ranged_keeps_valid p c vid hp hc hb =
   let t = region_timing p.region in
-  let hd : PpuByteValid (ppu_begin_dot p) = reg_tick_decay_keeps_valid p hp in
+  let hd : PpuByteValid (ppu_begin_dot p) =
+    ppu_count_waits_keeps_valid (reg_tick_decay p) (reg_tick_decay_keeps_valid p hp) in
   let r = ppu_tick_line (ppu_begin_dot p) p.scanline p.dot t c vid in
   let hr = ppu_tick_line_valid (ppu_begin_dot p) p.scanline p.dot t c vid hd hc hb in
   let e = ppu_end_dot r.0 p.oam_addr r.1 in

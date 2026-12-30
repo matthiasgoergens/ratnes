@@ -81,6 +81,12 @@ pub const MASK_WAIT_MAX: u8 = 2;
 /// https://www.nesdev.org/wiki/PPU_scrolling#$2006_second_write_(w_is_1)
 pub const V_COPY_WAIT_MAX: u8 = 3;
 
+/// `v_copy_delay` in the two dots after the copy: this, and then one less. An instruction that writes
+/// `$2006` twice in a row writes the second time in one of them, and `v` follows that write too
+/// (`registers::copy_again`).
+/// https://www.nesdev.org/wiki/PPU_registers#PPUADDR
+pub const V_COPIED: u8 = 5;
+
 /// The picture leaving the PPU. Each visible dot is a palette index in bits
 /// 0-5 and the three emphasis bits in bits 6-8. Turning that into colour is
 /// the host's job, so this is output and never part of the machine's state.
@@ -186,7 +192,8 @@ pub struct Ppu {
     pub mask_out: u8,
     /// Dots until `ctrl_out` and `mask_out` follow a write, 0 if they have.
     pub out_wait: u8,
-    /// Dots until the second write to `$2006` copies `t` to `v`, 0 if none is under way.
+    /// Dots until the second write to `$2006` copies `t` to `v`, 0 if none is under way. The two dots
+    /// after the copy have `V_COPIED` and one less.
     /// https://www.nesdev.org/wiki/PPU_scrolling#Register_controls
     pub v_copy_delay: u8,
     pub oam_addr: u8,
@@ -239,7 +246,7 @@ pub struct Ppu {
     ghost t_ok: { t < 32768 },
     ghost fine_x_ok: { fine_x < 8 },
     ghost mask_delay_ok: { mask_delay ≤ 2 },
-    ghost v_copy_delay_ok: { v_copy_delay ≤ 3 },
+    ghost v_copy_delay_ok: { v_copy_delay ≤ 5 },
     ghost ppudata_read_pending_ok: { ppudata_read_pending ≤ 12 },
     ghost latch_follows_ok: { latch_follows ≤ 1 },
     ghost out_wait_ok: { out_wait ≤ 2 },
@@ -481,7 +488,8 @@ impl Ppu {
         timing::advance_dot(self, &t, video);
     }
 
-    /// Sets the sprite overflow flag, which shows one dot late.
+    /// Sets the sprite overflow flag, which shows one dot late, and lets the pulse of a write to
+    /// `$2004` into OAM.
     fn count_waits(&mut self)
         ensures keeps_pos {
             (self.new.region ≡ self.old.region)
@@ -495,6 +503,7 @@ impl Ppu {
             self.sprite_overflow = true;
             self.sprite_overflow_pending = false;
         }
+        sprites::pulse(self);
     }
 
     /// What dot `dot` of line `line` does.
@@ -557,17 +566,23 @@ impl Ppu {
     {
         if self.v_copy_delay == 1 {
             self.v = self.t;
-            self.v_copy_delay = 0;
+            self.v_copy_delay = V_COPIED;
             if !timing::is_rendering(self) {
                 cart.ppu_addr(self.v & 0x3FFF);
             }
+        } else if self.v_copy_delay == V_COPIED - 1 {
+            self.v_copy_delay = 0;
         } else if self.v_copy_delay > 0 {
             self.v_copy_delay -= 1;
         }
-        if self.spr.addr_held == 1 {
+        let held = self.spr.addr_held;
+        if held == 1 {
             self.oam_addr = addr;
         }
-        self.spr.addr_held = 0;
+        if held & 4 != 0 {
+            sprites::step_late(self);
+        }
+        self.spr.addr_held = (held >> 1) & 0xFC;
         if self.latch_follows > 0 {
             self.latch_follows = 0;
             registers::refresh_latch(self, self.spr.oam_read_latch, 0xFF);
@@ -795,6 +810,68 @@ impl Ppu {
             ≡ specs.reg_write_with_bus self.old reg «data» prev_bus moment cart.old
         }
     {
+        registers::write_with_bus(self, reg, data, prev_bus, moment, cart);
+    }
+
+    /// The byte that a write to `$2004` at `moment` would replace now, if it stored one.
+    pub fn replaced(&self, moment: Moment) -> Option<u8>
+        ensures sem { result ≡ specs.reg_replaced self.now moment }
+    {
+        registers::replaced(self, moment)
+    }
+
+    /// `read` in the CPU cycle after one that stored in OAM, if `before` has the byte that it replaced:
+    /// the store comes so late that it takes the byte of this read (`registers::replaced`).
+    pub fn read_after(&mut self, before: Option<u8>, reg: u16, moment: Moment, cart: &mut Cart) -> u8
+        ensures keeps_pos {
+            (self.new.region ≡ self.old.region)
+            × (self.new.scanline ≡ self.old.scanline)
+            × (self.new.dot ≡ self.old.dot)
+            × (self.new.vblanks ≡ self.old.vblanks)
+        }
+        ensures keeps_rom { cart.new.rom ≡ cart.old.rom }
+        ensures keeps_board { specs.keeps_board cart.old cart.new }
+        ensures sem { (self.new, cart.new, result) ≡ specs.reg_read_after before self.old reg moment cart.old }
+    {
+        match before {
+            None => registers::read(self, reg, moment, cart),
+            Some(byte) => {
+                registers::take_back(self, byte);
+                let value = registers::read(self, reg, moment, cart);
+                let held = self.io_latch;
+                registers::store_late(self, held);
+                value
+            }
+        }
+    }
+
+    /// `write_with_bus` in such a cycle.
+    pub fn write_after(
+        &mut self,
+        before: Option<u8>,
+        reg: u16,
+        data: u8,
+        prev_bus: u8,
+        moment: Moment,
+        cart: &mut Cart,
+    )
+        ensures keeps_pos {
+            (self.new.region ≡ self.old.region)
+            × (self.new.scanline ≡ self.old.scanline)
+            × (self.new.dot ≡ self.old.dot)
+            × (self.new.vblanks ≡ self.old.vblanks)
+        }
+        ensures keeps_rom { cart.new.rom ≡ cart.old.rom }
+        ensures keeps_board { specs.keeps_board cart.old cart.new }
+        ensures sem {
+            (self.new, cart.new)
+            ≡ specs.reg_write_after before self.old reg «data» prev_bus moment cart.old
+        }
+    {
+        if let Some(byte) = before {
+            registers::take_back(self, byte);
+            registers::store_late(self, data);
+        }
         registers::write_with_bus(self, reg, data, prev_bus, moment, cart);
     }
 
@@ -1037,6 +1114,7 @@ impl Ppu {
             // https://www.nesdev.org/wiki/PPU_registers#OAMADDR_precautions
             // https://www.nesdev.org/wiki/Errata#Video
             sprites::turn_rows(self, self.oam_addr, false);
+            sprites::show_secondary(self);
             // The bus still shows `v` here; the first address of the line comes in dot 1
             // (docs/semantics-ppu.md). An access to `$2007` counts its dots all the same.
             background::step_access(self);

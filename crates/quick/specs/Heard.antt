@@ -12,10 +12,12 @@
 from Prim.Native.Nat use ℕ, ◌%◌, ◌+◌, ◌/◌, ◌<◌, ◌≤◌
 from Rattle.cart.specs.Boards use paged_ppu_read_step
 from Rattle.cart.specs.Cart use cart_ppu_read_state
+from Rattle.cart.specs.ManyPaged use paged_known
 from Rattle.cart.specs.Sides use latch_deaf, latch_sided, paged_deaf, paged_sided, paged_unread
-from Rattle.cart.specs.Tables use latch_tables_sided, paged_tables_sided, tabled
+from Rattle.cart.specs.Tables use latch_tables_sided, paged_tabled, paged_tables_sided, tabled
 from Rattle.cart.types use
-    Board, Cart, board-latch-Latch as Latch, board-mmc1-Mmc1 as Mmc1, board-paged-Paged as Paged
+    Board, Cart, board-latch-Latch as Latch, board-mmc1-Mmc1 as Mmc1, board-paged-Paged as Paged,
+    board-paged-PagedKind as PagedKind
 from Rattle.ppu.specs.Background use nt_addr
 from Rattle.ppu.specs.Board use asked, board_columns, board_sprites, columns_board, line_board, sprites_board
 from Rattle.ppu.specs.Carts use Mmc1Here, mmc1_here, mmc1_is_plain, unwatched, unwatched_is_unmoved
@@ -79,13 +81,26 @@ latch_calm c b s =
   let to : Latch → Cart = λ x. record c { board = Board.Latch x } in
   unmoved_calm (to b) ((λ a _. ap to (latch_deaf b a s)), (λ a _. ap to (latch_deaf b a s))) refl
 
-paged_calm : (c : Cart) (b : Paged) → paged_sided b.kind ≡ true → Calm (record c { board = Board.Paged b })
-paged_calm c b s =
+-- A TC0690 counts reads, and no table knows its pages.
+-- https://www.nesdev.org/wiki/INES_Mapper_048
+tables-known : (b : Paged) → paged_tabled b.kind ≡ true → paged_known b ≡ true
+tables-known b h =
+  elim b.kind as (λ (k : PagedKind). paged_tabled k ≡ true → paged_known (record b { kind = k }) ≡ true) [
+    PagedKind.M48 ↦ λ bad. absurd (true≢false (sym bad))
+    | PagedKind.M64 ↦ λ bad. absurd (true≢false (sym bad))
+    | PagedKind.M158 ↦ λ bad. absurd (true≢false (sym bad))
+    | _ ↦ λ _. refl
+  ] h
+
+paged_calm :
+  (c : Cart) (b : Paged) → paged_sided b.kind ≡ true → paged_known b ≡ true →
+  Calm (record c { board = Board.Paged b })
+paged_calm c b s known =
   let to : Paged → Cart = λ x. record c { board = Board.Paged x } in
   unmoved_calm (to b)
     ( (λ a _. ap to (paged_deaf b a s))
     , (λ a _.
-        ap (λ (x : Paged). to (paged_ppu_read_step x a)) (paged_deaf b a s) ∙ ap to (paged_unread b a s))
+        ap (λ (x : Paged). to (paged_ppu_read_step x a)) (paged_deaf b a s) ∙ ap to (paged_unread b a s known))
     )
     refl
 
@@ -103,7 +118,7 @@ calm-board c (Board.Camerica b) _ _ = still (record c { board = Board.Camerica b
 calm-board c (Board.Irem78 b) _ _ = still (record c { board = Board.Irem78 b }) refl refl
 calm-board c (Board.Unrom180 b) _ _ = still (record c { board = Board.Unrom180 b }) refl refl
 calm-board c (Board.Latch b) h _ = latch_calm c b (latch_tables_sided b h)
-calm-board c (Board.Paged b) h _ = paged_calm c b (paged_tables_sided b.kind h)
+calm-board c (Board.Paged b) h _ = paged_calm c b (paged_tables_sided b.kind h) (tables-known b h)
 calm-board c (Board.Vrc24 b) _ _ = still (record c { board = Board.Vrc24 b }) refl refl
 calm-board c (Board.Fcg b) _ _ = still (record c { board = Board.Fcg b }) refl refl
 calm-board c (Board.Fme7 b) _ _ = still (record c { board = Board.Fme7 b }) refl refl

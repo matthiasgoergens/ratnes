@@ -10,16 +10,18 @@ from Rattle.lift.crate.proofs.R1Clock use cases-bit
 from Rattle.lift.crate.proofs.R1Edges use observe
 from Rattle.lift.crate.proofs.R1Halo use silent
 from Rattle.lift.crate.proofs.R1History use Path, done, grant as move, rest
-from Rattle.lift.crate.proofs.R1InitialFlag use write as flag-write
+from Rattle.lift.crate.proofs.R1InitialFlag use write-bus as flag-write
 from Rattle.lift.crate.proofs.R1LineBus use dma, load, write
 from Rattle.lift.crate.proofs.R1LineReg use Warm
 from Rattle.lift.crate.proofs.R1Ready use op
 from Rattle.lift.crate.proofs.R1Slice use access, actor, first
 from Rattle.lift.specs.R1 use grant, granted, owner
 from Rattle.nes.specs.Clock use is_pal
+from Rattle.nes.specs.MemoryMap use ppu_moment
 from Rattle.nes.specs.NesCycle use perform_bus_access_spec
 from Rattle.nes.types use Input, Nes, Output, dma-BusOwner as Owner
-from Rattle.ppu.specs.Registers use reg_write
+from Rattle.ppu.specs.Facts use reg_write_with_bus_nmi_fields
+from Rattle.ppu.specs.Registers use reg_write_with_bus
 from Rattle.ppu.specs.Theorems use PpuNmiSemantics
 from RattleGenerated.Prelude use false, leb, ltb, true, ◌&&◌, ◌≡◌
 from std.Logic use inl, inr
@@ -41,10 +43,11 @@ access-path law a n f i (Owner.OamRead addr) _ = rest (dma law a n addr f.addr i
 access-path law a n f i (Owner.DmcRead addr) _ = rest (dma law a n addr f.addr i true) done
 access-path law a n f i (Owner.OamWrite byte) _ =
     let p = n.ppu in
-    let q = (reg_write p 4 byte n.cart).0 in
-    let fields = law.2 p 4 byte n.cart in
+    let at = ppu_moment n.region n.clock in
+    let q = (reg_write_with_bus p 4 byte n.bus at n.cart).0 in
+    let fields = reg_write_with_bus_nmi_fields p 4 byte n.bus at n.cart in
     let same : q.ctrl ≡ p.ctrl = fields.3 in
-    rest (silent p q a same (flag-write law p 4 byte n.cart)
+    rest (silent p q a same (flag-write p 4 byte n.bus at n.cart)
         (λ high. grind only (high, same, fields.0, fields.1))) done
 
 pub issued : PpuNmiSemantics → (w : Cpu) (a : Nes) (f : Pins) (i : Input) (o : Output) →

@@ -20,6 +20,8 @@ pub mod Copy
 pub mod CopyGoes
 pub mod Turns
 pub mod WaitsMmc5
+pub mod QuietMmc5
+pub mod QuietFalls
 pub mod Gather
 pub mod Reads
 
@@ -28,7 +30,8 @@ pub from Behind use Ahead, Blocked, Moved, Reached, Went, real, settled, to_blan
 pub from Blank use Rests, caught
 pub from Clocks use Regular, before, flags, line_over, past, turn_if
 pub from Copy use
-    Fits, Halts, ReadsNext, Room, StaysBlank, Unread, byte_of, copied, dots_in, filled, handed
+    Fits, Halts, ReadsNext, Room, StaysBlank, Unread, byte_of, copied, dots_in, filled, handed,
+    replaced
 pub from Counting use Counted, Halves, after_line
 pub from Lag use Unheard, byte_or_zero, flip, followed, ports_run
 pub from Columns use bytes_of, half
@@ -40,7 +43,9 @@ pub from Heard use Quiet, counts, heard
 pub from Line use Fetched, Pictured, Starts, Struck
 pub from Look use Looked, Paged, Sees, away, name_place, pattern_place, tables_in
 pub from Pages use Covered, Table, ram_length, ram_page
-pub from Reads use Asked, Drawn, Known, brought, latched
+pub from QuietFalls use Fits48, HasFile
+pub from QuietMmc5 use Fits5, Has5
+pub from Reads use Asked, Drawn, Known, brought
 pub from Turns use CountsOn, NeedsClocks
 pub from Waiting use Waits
 pub from WaitsMmc5 use InFrame, Loaded, StruckBy
@@ -50,7 +55,7 @@ pub from Rattle.apu.specs.Many use apu_clocks
 pub from Rattle.cart.specs.Boards use
     latch_has_ram, mmc1_prg_ram_offset, mmc2_prg_bank, mmc3_is_mmc6, mmc3_prg_bank
 pub from Rattle.cart.specs.Cart use cart_irq, cart_ppu_read_val
-pub from Rattle.cart.specs.Hush use cart_hush, hush_fits, mmc3_quiet
+pub from Rattle.cart.specs.Hush use cart_hush, hush_fits, mmc3_quiet, paged_rests
 pub from Rattle.cart.specs.LineMmc5 use Framed
 pub from Rattle.cart.specs.ManyParts use cart_mixes
 pub from Rattle.cart.specs.Range use ByteList
@@ -72,10 +77,12 @@ pub from Rattle.nes.specs.Clock use ppu_div
 pub from Rattle.nes.specs.Hushed use Hushed
 pub from Rattle.nes.specs.NesCycle use CpuPinsOf, run_ppu_spec
 pub from Rattle.nes.specs.Picture use DmaIdle, picture, picture_cycle
+pub from Rattle.nes.specs.Woven use due
 pub from Rattle.ppu.specs.Columns use column_colors, fetched
 pub from Rattle.ppu.specs.Commute use iter_dot
 pub from Rattle.ppu.specs.Counters use sprites_show
 pub from Rattle.ppu.specs.Events use dots_to_event
+pub from Rattle.ppu.specs.Falls use drop
 pub from Rattle.ppu.specs.Many use iter_tick
 pub from Rattle.ppu.specs.Plain use column_read
 pub from Rattle.ppu.specs.Rises use Halved
@@ -83,5 +90,6 @@ pub from Rattle.ppu.specs.Tiles use Bytes, line_value, right_of, row_tile, sprit
 pub from Rattle.ppu.specs.Timing use lines_for, region_timing
 pub from Rattle.ppu.specs.Varied use
     BringsPicture, Real, column_from, columns_cart, given_tile, sight, sprite_fetch
+pub from Rattle.ppu.specs.Watch use tiles_high
 pub from Rattle.ppu.specs.ZeroHit use shape_of
 pub from RattleGenerated.Prelude use cond

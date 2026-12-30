@@ -213,6 +213,7 @@ class PalForcedOamRefreshTests(unittest.TestCase):
             f"t {265 * 341 + 11}",  # odd dot so no refresh tick races with readback
             "w 3 0x20",
             "w 4 0xAA",
+            "t 4",  # OAMADDR moves on in the third dot after the write; the refresh counts twice before that
             "oam 0x20",
             "state",
         )

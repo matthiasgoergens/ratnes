@@ -8,6 +8,7 @@ from Rattle.cpu.specs.Cycles use Read
 from Rattle.cpu.types use Pins
 from Rattle.lift.crate.proofs.BankDueCycle use reads
 from Rattle.lift.crate.proofs.R1Action use choose
+from Rattle.lift.crate.proofs.R1LateStore use ppu-read-from
 from Rattle.lift.crate.proofs.R1Arbitration use pins
 from Rattle.lift.crate.proofs.R1Clock use cases-bit
 from Rattle.lift.crate.proofs.R1ExactPins use selected
@@ -91,8 +92,8 @@ answer g n q a v i hit off =
     let k : eqb a 16407 ≡ false = grind only hit in
     let two : eqb (bit_and a 7) 2 ≡ true = grind only hit in
     let same : eqb (bit_and (bit_and a 7) 7) 2 ≡ true = ap (λ x. eqb x 2) (mirror a) ∙ two in
-    rw (r, h, p, s, j, k, same, two) (again (reg_read_status n.ppu (ppu_moment n.region n.clock)).1
-        q.ppu.sprite0_hit q.ppu.sprite_overflow (status n.ppu (ppu_moment n.region n.clock) off))
+    rw (r, h, p, s, j, k, same, two) (again (reg_read_status (ppu-read-from n) (ppu_moment n.region n.clock)).1
+        q.ppu.sprite0_hit q.ppu.sprite_overflow (status (ppu-read-from n) (ppu_moment n.region n.clock) off))
 
 fetched : (r : Region) (n q : Nes) (f : Pins) (a : ℕ) (k : Owner) (i : Input) →
     k ≡ Owner.Cpu → op f ≡ Read a → is_ppu_status a ≡ true → n.ppu.vblank ≡ false →

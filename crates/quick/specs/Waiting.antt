@@ -36,7 +36,7 @@ abbrev pub Waits : ℕ → Ppu → Video → Type 0
 Waits n p vid = (c : Cart) → CanWait n p c vid
 
 -- It can if these dots do the same beside every cartridge and leave it as it is.
-abbrev Alone : ℕ → Ppu → Video → Type 0
+abbrev pub Alone : ℕ → Ppu → Video → Type 0
 Alone m p vid = (q : Ppu) × (shown : Video) × ((c : Cart) → iter_tick m p c vid ≡ (q, c, shown))
 
 alone-waits : (n : ℕ) (p : Ppu) (vid : Video) → ((m : ℕ) → m ≤ n → Alone m p vid) → Waits n p vid
@@ -69,25 +69,36 @@ none-or-some : (n : ℕ) → (0 ≡ n) ⊎ (0 < n)
 none-or-some zero = inl refl
 none-or-some (suc n) = inr omega
 
+-- What such dots do is the same beside every cartridge.
+pub blank_alone :
+  (p : Ppu) (left : ℕ) (vid : Video)
+  → settled p ≡ true → p.sprite_overflow_pending ≡ false
+  → 240 ≤ p.scanline → p.scanline < (region_timing p.region).pre_render_line → p.dot < 341
+  → (m : ℕ) → m ≤ blank_count (region_timing p.region) p.rendering_active p.scanline p.dot left → Alone m p vid
+blank_alone p left vid hs ho hl hpre hd m few =
+  let n : ℕ = blank_count (region_timing p.region) p.rendering_active p.scanline p.dot left in
+  elim (none-or-some n) [
+    inl none ↦
+      let at : 0 ≡ m = omega (none, few) in
+      subst (λ (k : ℕ). Alone k p vid) at (p, vid, λ c. iter_tick_zero p c vid)
+    | inr some ↦
+      let run : BlankRun p.region p.rendering_active p.scanline p.dot n =
+        blank_count_runs p.region p.rendering_active p.scanline p.dot left hl hpre hd some in
+      ( decay_dots m (blank_to m p)
+      , vid
+      , λ c. blank_dots m p c vid hs ho
+          (blank-fewer p.region p.rendering_active p.scanline p.dot m n few run)
+      )
+  ]
+
 pub waits_blank :
   (p : Ppu) (left : ℕ) (vid : Video)
   → settled p ≡ true → p.sprite_overflow_pending ≡ false
   → 240 ≤ p.scanline → p.scanline < (region_timing p.region).pre_render_line → p.dot < 341
   → Waits (blank_count (region_timing p.region) p.rendering_active p.scanline p.dot left) p vid
 waits_blank p left vid hs ho hl hpre hd =
-  let n : ℕ = blank_count (region_timing p.region) p.rendering_active p.scanline p.dot left in
-  elim (none-or-some n) [
-    inl none ↦ subst (λ (k : ℕ). Waits k p vid) none (waits_none p vid)
-    | inr some ↦
-      let run : BlankRun p.region p.rendering_active p.scanline p.dot n =
-        blank_count_runs p.region p.rendering_active p.scanline p.dot left hl hpre hd some in
-      alone-waits n p vid (λ m few.
-        ( decay_dots m (blank_to m p)
-        , vid
-        , λ c. blank_dots m p c vid hs ho
-            (blank-fewer p.region p.rendering_active p.scanline p.dot m n few run)
-        ))
-  ]
+  alone-waits (blank_count (region_timing p.region) p.rendering_active p.scanline p.dot left) p vid
+    (blank_alone p left vid hs ho hl hpre hd)
 
 -- ---- With rendering off ----
 

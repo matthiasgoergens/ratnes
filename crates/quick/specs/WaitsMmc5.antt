@@ -52,16 +52,16 @@ from std.Path use ap, subst, sym, ◌∙◌, ◌≡◌
 abbrev pub most : ℕ → ℕ
 most r = cond (ltb r 3) 3 (cond (eqb (r % 4) 3) 0 (r % 4))
 
-most-first : (r : ℕ) → r < 3 → most r ≡ 3
+pub most-first : (r : ℕ) → r < 3 → most r ≡ 3
 most-first r h = cond_on (ltb r 3) 3 (cond (eqb (r % 4) 3) 0 (r % 4)) ((ltb-eq-true_iff r 3).1 h)
 
 most-later : (r : ℕ) → 3 ≤ r → most r ≡ cond (eqb (r % 4) 3) 0 (r % 4)
 most-later r h = cond_off (ltb r 3) 3 (cond (eqb (r % 4) 3) 0 (r % 4)) ((ltb-eq-false_iff r 3).1 h)
 
-most-third : (r : ℕ) → 3 ≤ r → r % 4 ≡ 3 → most r ≡ 0
+pub most-third : (r : ℕ) → 3 ≤ r → r % 4 ≡ 3 → most r ≡ 0
 most-third r h e = most-later r h ∙ (λ i. cond (eqb (e i) 3) 0 (e i))
 
-most-other : (r : ℕ) → 3 ≤ r → r % 4 < 3 → most r ≡ r % 4
+pub most-other : (r : ℕ) → 3 ≤ r → r % 4 < 3 → most r ≡ r % 4
 most-other r h less =
   most-later r h ∙ cond_off (eqb (r % 4) 3) 0 (r % 4) (eqb_no (r % 4) 3 (λ e. omega (e, less)))
 
@@ -139,7 +139,7 @@ abbrev pub Slow : (ℕ → ℕ) → Type 0
 Slow m = ((d : ℕ) → m d ≤ m (suc d)) × ((d : ℕ) → 1 ≤ d → m (d + 2) ≤ m d + 2)
 
 -- How many reads are done before dot `d`, and the dot after the next one.
-abbrev reads_done : ℕ → ℕ
+abbrev pub reads_done : ℕ → ℕ
 reads_done d = (d - 1) / 2
 
 abbrev next_read : ℕ → ℕ
@@ -157,10 +157,10 @@ Together m d c e =
 parity : (d : ℕ) → bit_and d 1 ≡ d % 2
 parity d = bit_and-two-pow-sub-one 1 d
 
-odd-is : (d : ℕ) → shows d ≡ true → d % 2 ≡ 1
+pub odd-is : (d : ℕ) → shows d ≡ true → d % 2 ≡ 1
 odd-is d h = omega (parity d, (eqb-eq-true_iff (bit_and d 1) 1).0 h)
 
-even-is : (d : ℕ) → shows d ≡ false → d % 2 ≡ 0
+pub even-is : (d : ℕ) → shows d ≡ false → d % 2 ≡ 0
 even-is d h =
   let ne = (eqb-eq-false_iff (bit_and d 1) 1).0 h in
   omega (parity d, ne)
@@ -285,7 +285,7 @@ follows m slow ciram bytes d c e a h1 _ h ha =
   , (λ off place. reads-on m slow ciram bytes d c e a h1 h ha off place))
 
 -- Right after a read nothing is left of the cycles.
-apart : (m : ℕ → ℕ) (c e : Cart) → Together m 341 c e → e ≡ c
+pub apart : (m : ℕ → ℕ) (c e : Cart) → Together m 341 c e → e ≡ c
 apart m c e h =
   let b = h.0 in
   let late : 3 ≤ 341 = omega in
@@ -302,7 +302,7 @@ apart m c e h =
 abbrev pub Ready5 : (ℕ → ℕ) → Mmc5 → Cart → Type 0
 Ready5 m b c = (c.board ≡ Board.Mmc5 b) × Framed 3 3 b c.vram × (b.m2_idle + m 3 ≤ m 0 + 2)
 
-starts-alike :
+pub starts-alike :
   (m : ℕ → ℕ) → Slow m → (c : Cart) (b : Mmc5) (a : ℕ) → Ready5 m b c →
   Together m 1 (cart_ppu_addr c a) (cart_ppu_addr (clocked m 0 c) a)
 starts-alike m slow c b a h =

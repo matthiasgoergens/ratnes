@@ -11,15 +11,18 @@ so the banks are the same from its first instruction to its last. The output is 
 it stays out of the repository."""
 import array, collections, re
 
-from lift import LOOK, POLL, STIR
+from lift import ALWAYS, LOOK, POLL, STIR
 from m6502 import CYC, LEN, LOADS, MODES, OPS, RMW, STORES
 
+KIND = dict(OPS)
+KIND[ALWAYS] = 'BRANCH'
 STRAIGHT = dict(TAX='x = a; NZ(x);', TAY='y = a; NZ(y);', TXA='a = x; NZ(a);', TYA='a = y; NZ(a);', TSX='x = sp; NZ(x);', TXS='sp = x;',
                 INX='x = (x + 1u) & 0xFFu; NZ(x);', INY='y = (y + 1u) & 0xFFu; NZ(y);', DEX='x = (x - 1u) & 0xFFu; NZ(x);', DEY='y = (y - 1u) & 0xFFu; NZ(y);',
                 CLC='cf = 0;', SEC='cf = 1;', CLV='VF = 0;', SEI='ID |= FI;', CLD='ID &= ~(u32)FD;', SED='ID |= FD;', NOP='', PHA='PUSH(a);', PHP='PUSH(FLAGS | FB);', PLA='PULL(a); NZ(a);')
 SHIFT = dict(ASL='cf = m >> 7; m = m << 1 & 0xFFu;', LSR='cf = m & 1u; m >>= 1;', ROL='m = m << 1 | cf; cf = m >> 8; m &= 0xFFu;', ROR='m |= cf << 8; cf = m & 1u; m >>= 1;',
              INC='m = (m + 1u) & 0xFFu;', DEC='m = (m - 1u) & 0xFFu;')
 TAKEN = {0x10: '!(nz & 0x180u)', 0x30: '(nz & 0x180u)', 0x50: '!VF', 0x70: 'VF', 0x90: '!cf', 0xB0: 'cf', 0xD0: '(nz & 0xFFu)', 0xF0: '!(nz & 0xFFu)'}
+LOT = 32  # blocks that stay together when several compilers share the work: engine.c
 SILENT = set(range(0x4000, 0x4010)) | {0x4011}  # writes that only the sound hears
 LENGTHS = {0x4000, 0x4003, 0x4004, 0x4007, 0x4008, 0x400B, 0x400C, 0x400F}  # ... but for the length counters, which $4015 shows
 
@@ -53,8 +56,19 @@ class Translator:
         if (addr ^ pc) & (0x10000 - g.window) == 0: return p - p % g.window + addr % g.window
         return None
 
+    def past(self, p, pc):
+        """The next place where something is done, in a program that slice.h has changed."""
+        if not self.g.sliced: return p, pc
+        for _ in range(4096):
+            d = self.g.decode(p) if p is not None else None
+            if d is None: break
+            if d[0] == ALWAYS: at = (pc + 2 + (d[2] ^ 0x80) - 0x80) & 0xFFFF; p, pc = self.place(at, p, pc), at
+            elif d[0] == 0xEA and (p + 1) % self.g.window: p, pc = p + 1, pc + 1
+            else: break
+        return p, pc
+
     def go(self, addr, p, pc):
-        q = self.place(addr, p, pc)
+        q, addr = self.past(self.place(addr, p, pc), addr)
         if q is None: return 'GO(0x%04Xu);' % addr
         if self.g.decode(q) is None or not self.useful(q, addr): return 'LEAVE(0x%04Xu);' % addr
         return 'TO(%d);' % self.need(q, addr)
@@ -62,6 +76,7 @@ class Translator:
     def useful(self, p, pc):
         """Is there anything to translate at this place, or would the block give up at once?"""
         op, mode, arg = self.g.decode(p)
+        if op == ALWAYS: return True
         what = OPS[op]
         if what in ('BRK', 'CLI', 'PLP', 'RTI') or p in self.idle or (what == 'JMP' and self.waits[p]): return False
         return not (what in STORES and mode == 'AB' and arg >= 0x8000)
@@ -74,19 +89,28 @@ class Translator:
 
     def run(self):
         """Blocks for the places where the program's runs came from somewhere else, and for all they lead to."""
-        after = set()
+        after, comes = set(), set() # what follows an instruction, but for jumps: where something is done, and all
         for (p, pc) in self.count:
             d = self.g.decode(p)
-            if d and self.useful(p, pc) and OPS[d[0]] not in ('JMP', 'JMPI', 'RTS', 'JSR', 'BRANCH'): after.add((p + LEN[d[1]], pc + LEN[d[1]]))
+            if d and KIND[d[0]] not in ('JMP', 'JMPI', 'RTS', 'JSR', 'BRANCH'): comes.add((p + LEN[d[1]], pc + LEN[d[1]]))
+            if d and self.past(p, pc) == (p, pc) and self.useful(p, pc) and KIND[d[0]] not in ('JMP', 'JMPI', 'RTS', 'JSR', 'BRANCH'): after.add(self.past(p + LEN[d[1]], pc + LEN[d[1]]))
         self.heads = set()
         if self.once:
             for (p, pc) in self.count:
                 op, mode, arg = self.g.decode(p) or (0xEA, 'IMP', 0)
-                to = [arg] if OPS[op] in ('JMP', 'JSR') else [(pc + 2 + (arg ^ 0x80) - 0x80) & 0xFFFF] if OPS[op] == 'BRANCH' else []
-                if OPS[op] == 'JSR': to.append(pc + 3)
-                for t in to: self.heads.add((self.place(t, p, pc) if t != pc + 3 or (p + 3) % self.g.window else None, t))
-        for at in sorted(self.count):
+                to = [arg] if KIND[op] in ('JMP', 'JSR') else [(pc + 2 + (arg ^ 0x80) - 0x80) & 0xFFFF] if KIND[op] == 'BRANCH' else []
+                if KIND[op] == 'JSR': to.append(pc + 3)
+                for t in to: self.heads.add(self.past(self.place(t, p, pc) if t != pc + 3 or (p + 3) % self.g.window else None, t))
+                # behind what a card leaves to the interpreter, which comes back only where a block begins
+                known = self.g.decode(p) and KIND[op] not in ('JMP', 'JMPI', 'RTS', 'JSR', 'BRANCH') and (p + LEN[mode]) % self.g.window
+                if known and (not self.useful(p, pc) or (mode == 'AB' and 0x2000 <= arg < 0x6000 and arg not in (0x4016, 0x4017))) or known and mode == 'AB' and arg == 0x4016 and OPS[op] in STORES:
+                    at = self.past(p + LEN[mode], pc + LEN[mode])
+                    if at in self.count and self.g.decode(at[0]) and self.useful(*at): self.heads.add(at); self.need(*at)
+        for at in sorted({self.past(*at) for at in self.count}):
             if at not in after and self.g.decode(at[0]) and self.useful(*at): self.need(*at)
+        for at in sorted(self.count):
+            to = self.past(*at)
+            if to != at and at not in comes and self.g.decode(to[0]) and self.useful(*to): self.need(*to)
         while self.todo:
             at = self.todo.pop()
             self.text[at] = self.block(*at)
@@ -127,9 +151,14 @@ class Translator:
             if d is None or ((p, pc) != start and not self.useful(p, pc)): leave(pc); break
             if (p, pc) in vis or left == 0 or ((p, pc) in self.heads and (p, pc) != start): flush(); out.append(self.go(pc, p, pc)); break
             op, mode, arg = d
+            if op == ALWAYS: op, mode, arg = 0x4C, 'AB', (pc + 2 + (arg ^ 0x80) - 0x80) & 0xFFFF
             what, n, cost = OPS[op], LEN[mode], CYC[op]
-            vis.add((p, pc)); left -= 1
+            vis.add((p, pc))
             nxt, after = (pc + n) & 0xFFFF, p + n
+            if what == 'NOP' and g.sliced:
+                p, pc = None if g.mapper not in (0, 3) and after % g.window == 0 else after, nxt
+                continue
+            left -= 1
             if g.mapper not in (0, 3) and after % g.window == 0: after = None
             if what == 'BRANCH':
                 to = (nxt + (arg ^ 0x80) - 0x80) & 0xFFFF
@@ -195,7 +224,7 @@ class Translator:
                 if crosses: s += 't += (0x%02Xu + %s) >> 8; ' % (arg & 0xFF, reg)
                 if reads: s += 'm = %s; ' % src
                 s += act
-                if writes: s += ' %s = (u8)m;' % src
+                if writes: s += ' WROTE(%s) %s = (u8)m;' % (src[4:-1], src) # src is RAM(...)
                 out.append(s)
                 p, pc = after, nxt
                 continue
@@ -244,19 +273,24 @@ class Translator:
         with open(path, 'w') as f:
             f.write('/* made by translate.py from a ROM image: not for the repository */\n')
             f.write('#ifdef RT_DECLARE\n%s#else\n' % ''.join('DECLARE(%d)\n' % self.ids[at] for at in order))
-            for at in order:
+            for k, at in enumerate(order):
+                if k % LOT == 0: f.write('#endif\n' * (k > 0) + '#if RT_LOT(%d)\n' % (k // LOT))
                 out, spent = self.text[at]
                 body = '\n    '.join(out)
                 for i, n in enumerate(spent): body = body.replace('@%d@' % i, '%du' % n)
                 f.write('BLOCK(%d, 0x%04Xu, %du) /* %05X */\n    %s\nEND\n' % (self.ids[at], at[1], spent[0], at[0], body))
-            f.write('#endif\n')
+            f.write('#endif\n' * (1 + (len(order) > 0)))
         return len(order), sum(len(t[0]) for t in self.text.values())
 
     def index(self):
         """For each place: the block that begins there, and in bits 30 and 31 the slot of 8 KiB from which it is seen."""
         a = array.array('I', bytes(4 * len(self.g.prg)))
         best = {}
-        for (p, pc), i in self.ids.items():
+        ids = dict(self.ids)
+        if self.g.sliced: # a return can come to a place where nothing is done any more
+            for at in self.count:
+                if self.past(*at) in self.ids: ids.setdefault(at, self.ids[self.past(*at)])
+        for (p, pc), i in ids.items():
             if p not in best or self.count[p, pc] > self.count[p, best[p]]: best[p] = pc; a[p] = i | (pc >> 13 & 3) << 30
         return a.tobytes()
 

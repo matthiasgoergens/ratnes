@@ -4,10 +4,11 @@ mod Reads ⦃this_target : ThisTarget⦄ where
 -- `src/reads.rt`: a whole line of the picture from the board's own answers.
 
 from Prim.Native.Nat use suc, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌
+from Rattle.cart.specs.Cart use cart_ppu_addr
 from Rattle.cart.specs.ManyParts use cart_beside
 from Rattle.cart.types use Cart
-from Rattle.ppu.specs.Background use nt_addr
-from Rattle.ppu.specs.Columns use Column, column_colors, fetched
+from Rattle.ppu.specs.Background use nt_addr, pt_addr
+from Rattle.ppu.specs.Columns use Column, column_colors, fetched, fits_bus
 from Rattle.ppu.specs.Line use fetches_done, picture_done
 from Rattle.ppu.specs.Many use iter_tick_zero
 from Rattle.ppu.specs.Tiles use Wide, right_of, settled_shows
@@ -40,7 +41,7 @@ from Rattle.quick.specs.Gather use
     FirstColumns, FirstSprites, both, both_real, column_got, columns_more, columns_none, listed_new,
     listed_old, listed_real, listed_with, loads_made, read_got, sprite_got, sprites_more, sprites_none
 from Rattle.quick.specs.Line use Starts
-from Rattle.quick.specs.Reads use Sizes, brought, laid_first, laid_more, plain_line, reads_line
+from Rattle.quick.specs.Reads use Drawn, Sizes, brought, laid_first, laid_more, plain_line, reads_line
 from Rattle.quick.types use clocks-Beat as Beat, draw-Row as Row, reads-Bytes as Bytes
 from RattleGenerated.Prelude use Bool, List, bit_and, bit_or, false, length, ◌||◌
 from native.Bits use bit_and-le_right
@@ -395,10 +396,17 @@ reads-plain-returns-clause-sem known =
       , known.ranges.ppu-spr-pat_lo-length, known.ranges.ppu-spr-pat_hi-length
       )
     ) in
-  let board = sym known.latched.ensures.sem ∙ known.if-not-latched.is in
   let starts : Starts p = known.starts.ensures.sem known.if-not-starts.is in
+  let a = known.pt_addr.result in
+  let shown : a ≡ bit_and (pt_addr p) 16383 =
+    sym (fits_bus a (omega (known.pt_addr.ensures))) ∙ ap (λ (x : ℕ). bit_and x 16383) known.pt_addr.ensures.sem in
+  let told : known.borrow-ppu_addr.new ≡ cart_ppu_addr c (bit_and (pt_addr p) 16383) =
+    known.ppu_addr.ensures.sem ∙ ap (cart_ppu_addr c) shown in
+  let q = known.borrow-front-2.new in
+  let c1 = known.borrow-front-3.new in
+  let drawn = subst (λ (x : Cart). Drawn p x old q c1 new) told known.front.ensures.sem in
   (λ i. (known.args.ppu.new, known.args.cart.new, known.after.ensures.screen i))
-  ∙ plain_line p known.borrow-front-2.new known.borrow-after-2.new known.args.ppu.new c known.borrow-front-3.new
-      known.args.cart.new old new board starts (omega (known.if-dot-ne0.is)) sizes known.front.ensures.sem
+  ∙ plain_line p q known.borrow-after-2.new known.args.ppu.new c c1
+      known.args.cart.new old new starts (omega (known.if-dot-ne0.is)) sizes drawn
       known.after.ensures.sem known.ranges.video-pixels-length known.ranges-returned-video.video-pixels-length
       known.decay.ensures.sem

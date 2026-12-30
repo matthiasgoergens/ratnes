@@ -206,7 +206,7 @@ faint-wait :
   ((p.scanline < 240) ⊎ ((p.scanline ≡ (region_timing p.region).pre_render_line) × (p.dot ≢ 1))) →
   OnlyWaits c vid (faint p)
 faint-wait p c vid hlast place =
-  let q = ppu_count_waits p in
+  let q = ppu_count_waits (faint p) in
   let line = p.scanline in
   let dot = p.dot in
   let t = region_timing p.region in

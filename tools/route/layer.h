@@ -4,7 +4,7 @@
  * `expand` plays one state on with every input and judges what comes out. It keeps no machines: a judged
  * child is 16 bytes, so millions of them fit anywhere. When the best are chosen, `follow` plays those
  * again to have their machines. goal.h (route.py) has what the user wants: seek_score, seek_goal, seek_dead,
- * seek_niche, seek_key and SEEK_HOLD, the number of frames an input is held.
+ * seek_niche, seek_on, which counts the stages of the way in STAGE, and SEEK_HOLD, the number of frames an input is held.
  */
 #ifndef ROUTE_LAYER_H
 #define ROUTE_LAYER_H
@@ -12,9 +12,10 @@
 typedef struct {
     u32 key[2]; /* equal for states that the search takes for the same */
     i32 score;
-    u32 info;   /* bits 0-15 the niche, 16-18 below, 24-31 the machine's error */
+    u32 info;   /* bits 0-15 the niche, 16-19 below, 24-31 the machine's error */
 } Child;
-enum { CHILD_DROP = 1 << 16, CHILD_GOAL = 1 << 17, CHILD_SAME = 1 << 18 /* as the first child: not computed */ };
+enum { CHILD_DROP = 1 << 16, CHILD_GOAL = 1 << 17, CHILD_SAME = 1 << 18 /* as the first child: not computed */,
+       CHILD_WON = 1 << 19 /* it reached the goal and left the race */ };
 
 #ifdef __OPENCL_VERSION__
 #define FROM __global const
@@ -28,66 +29,86 @@ enum { CHILD_DROP = 1 << 16, CHILD_GOAL = 1 << 17, CHILD_SAME = 1 << 18 /* as th
 #define COPY(d, s) memcpy(d, s, sizeof(RtState))
 #endif
 
+#define STAGE(s) (s)->pad_[0] /* how many of the question's stages are behind a state */
+#define GONE 255u /* ... or this: the search doesn't go on from it */
 #include "goal.h"
 
 FN u32 mixed(u32 h) { h ^= h >> 16; h *= 0x85EBCA6Bu; h ^= h >> 13; h *= 0xC2B2AE35u; return h ^ h >> 16; }
 
-/* 64 bits of the memory that the search looks at (SEEK_MASK), of the board and of the picture's settings.
- * Each 8 bytes are multiplied half by half and added up in one of eight sums, as XXH3 does it, so nothing
- * has to wait for the step before: https://github.com/Cyan4973/xxHash/blob/dev/doc/xxhash_spec.md */
-#ifdef __OPENCL_VERSION__
-typedef ulong4 Four;
-#define FOUR_AT(p, i) (((const Four *)(p))[i])
-#define MASK_AT(p, i) vload4(i, p)
-#define FOUR(a, b, c, d) (Four)(a, b, c, d)
-#define TURNED(v) ((v) << 32 | (v) >> 32)
-#else
-typedef u64 Four __attribute__((vector_size(32)));
-FN Four FOUR_AT(const void *p, u32 i) { Four w; memcpy(&w, (const u8 *)p + 32u * i, 32); return w; }
-#define MASK_AT(p, i) FOUR_AT(p, i)
-#define FOUR(a, b, c, d) (Four){a, b, c, d}
-#define TURNED(v) ((v) << 32 | (v) >> 32)
-#endif
-#define SALT_A FOUR(0xBE4BA423396CFEB8ul, 0x1CAD21F72C81017Cul, 0xDB979083E96DD4DEul, 0x1F67B3B7A4A44072ul)
-#define SALT_B FOUR(0x78E5C0CC4EE679CBul, 0x2172FFCC7DD05A82ul, 0x8E2443F7744608B8ul, 0x4C263A81E69035E0ul)
-#define SUM_UP(where, bytes, mask) \
-    for (i = 0; i < (bytes) / 32u; i += 2u) { \
-        const Four p = FOUR_AT(where, i) & (mask(i)), q = FOUR_AT(where, i + 1u) & (mask(i + 1u)), v = p ^ at, w = q ^ (at + SALT_B); \
-        s0 += (v & 0xFFFFFFFFul) * (v >> 32) + TURNED(p); \
-        s1 += (w & 0xFFFFFFFFul) * (w >> 32) + TURNED(q); \
-        at += SALT_A; \
-        if ((i & 30u) == 30u) { s0 ^= s0 >> 47 ^ SALT_B; s1 ^= s1 >> 47 ^ SALT_A; s0 = s0 * 0x9E3779B1ul; s1 = s1 * 0x9E3779B1ul; } \
-    }
-#define RAM_MASK(i) MASK_AT(SEEK_MASK, i)
-#define WRAM_MASK(i) MASK_AT(SEEK_WRAM_MASK, i)
-#define NO_MASK(i) ~(u64)0
+/* 64 bits of the memory that the search looks at, of the board and of the picture's settings. Each 8 bytes are
+ * multiplied half by half and added up in one of eight sums, as XXH3 does it, so nothing has to wait for the step
+ * before: https://github.com/Cyan4973/xxHash/blob/dev/doc/xxhash_spec.md . goal.h says which bytes count: for a card word by
+ * word (SEEK_WORDS), for a processor in rows of 32 bytes. What doesn't count adds nothing, so both have the same sums. */
 FN void key_of(const RtState *s, u32 key[2]) {
-    Four s0 = SALT_B, s1 = SALT_A, at = SALT_A;
+    u64 h = 0x9E3779B185EBCA87ul, sum[8];
     u32 i;
-    SUM_UP(s->ram, 2048u, RAM_MASK)
+#ifdef __OPENCL_VERSION__
+    u64 s0 = 0, s1 = 0, s2 = 0, s3 = 0, s4 = 0, s5 = 0, s6 = 0, s7 = 0;
+#define WORD(area, lane, at, mask, salt) { const u64 w = ((const u64 *)(area))[at] & mask, v = w ^ salt; s##lane += (u64)(u32)v * (u32)(v >> 32) + (w << 32 | w >> 32); }
+    SEEK_WORDS
+    sum[0] = s0; sum[1] = s1; sum[2] = s2; sum[3] = s3; sum[4] = s4; sum[5] = s5; sum[6] = s6; sum[7] = s7;
+#else
+    typedef u64 Four __attribute__((vector_size(32)));
+    Four two[2] = {{0}, {0}};
+#define ROWS(area, name) \
+    for (i = 0; i < name##_ROWS; i += 2u) for (u32 k = 0; k < 2u; k++) { \
+        Four w, m, v; \
+        memcpy(&w, (const u8 *)(area) + 32u * name##_AT[i + k], 32); memcpy(&m, &name##_MASK[4u * (i + k)], 32); memcpy(&v, &name##_SALT[4u * (i + k)], 32); \
+        w &= m; v ^= w; \
+        two[k] += (v & 0xFFFFFFFFul) * (v >> 32) + (w << 32 | w >> 32); \
+    }
+    ROWS(s->ram, SEEK_RAM)
 #if RT_WRAM
-    SUM_UP(s->wram, RT_WRAM, WRAM_MASK)
+    ROWS(s->wram, SEEK_WRAM)
 #endif
 #if SEEK_PICTURE && !RT_PLAIN
-    SUM_UP(s->nt, sizeof(s->nt), NO_MASK)
+    ROWS(s->nt, SEEK_NT)
 #endif
-    u64 h = 0x9E3779B185EBCA87ul, sum[8];
-#ifdef __OPENCL_VERSION__
-    vstore4(s0, 0, sum); vstore4(s1, 1, sum);
-#else
-    memcpy(sum, &s0, 32); memcpy(sum + 4, &s1, 32);
+    memcpy(sum, two, 64);
 #endif
+    for (i = 0; i < 8u; i++) sum[i] += 0xBE4BA423396CFEB8ul * (2u * i + 1u);
     sum[0] ^= s->b[0] | (u32)s->b[1] << 8 | (u32)s->b[2] << 16 | (u32)s->b[3] << 24;
     sum[1] ^= s->b[4] | (u32)s->b[5] << 8 | (u32)s->ctrl << 16 | (u32)s->mask << 24;
 #if RT_BOARD > 8
     for (u32 i = 8; i < RT_BOARD; i++) sum[i & 1u] = (sum[i & 1u] ^ s->b[i]) * 0x01000193u;
 #endif
     sum[2] ^= s->pc | (u32)s->s << 16 | (u32)s->nmi << 24;
+    sum[3] ^= STAGE(s);
     for (i = 0; i < 8u; i++) { h ^= sum[i]; h ^= h >> 33; h *= 0xC2B2AE3D27D4EB4Ful; h ^= h >> 29; }
     h *= 0x165667B19E3779F9ul;
     h ^= h >> 32;
     key[0] = (u32)h;
     key[1] = (u32)(h >> 32);
+}
+
+#ifdef __OPENCL_VERSION__
+/* Makes s what mid is, where only the lines in `dirty` differ, the stack, and all that isn't RAM. */
+FN void put_back(RtState *s, const RtState *mid, const u32 dirty[2]) {
+    u32 *to = (u32 *)s;
+    const u32 *was = (const u32 *)mid;
+    for (u32 k = 0; k < 2u; k++)
+        for (u32 left = dirty[k] | (k ? 0u : 0xFF00u); left; left &= left - 1u) {
+            const u32 at = (k * 32u + 31u - clz(left & (0u - left))) * 8u;
+            for (u32 i = 0; i < 8u; i++) to[at + i] = was[at + i];
+        }
+    for (u32 i = 512; i < sizeof(RtState) / 4u; i++) to[i] = was[i];
+}
+#endif
+
+/* What became of a winner when the whole program played it. */
+enum { CAME_STOPPED = 1 /* an error, or work that doesn't fit into a frame */, CAME_GOAL = 2, CAME_OTHER = 4 /* not as `said` */, CAME_DEAD = 8 };
+FN u32 came_out(RtState *s, u32 pad, FROM Child *said) {
+    if (STAGE(s) == GONE) return CAME_STOPPED;
+    if (seek_dead(s, pad)) { STAGE(s) = GONE; return CAME_OTHER | CAME_DEAD; }
+    const u32 goal = seek_goal(s, pad) ? CHILD_GOAL : 0u;
+    return (goal ? CAME_GOAL : 0u) | (seek_score(s, pad) != said->score || ((seek_niche(s, pad) & 0xFFFFu) | goal) != (said->info & (0xFFFFu | CHILD_GOAL)) ? CAME_OTHER : 0u);
+}
+
+/* The children of a state that is gone. */
+FN void no_children(u32 n, INTO Child *out) {
+    Child v;
+    v.key[0] = v.key[1] = 0; v.score = 0; v.info = CHILD_DROP | CHILD_SAME;
+    for (u32 i = 0; i < n; i++) out[i] = v;
 }
 
 FN void judge(const RtState *s, u32 pad, u32 e, INTO Child *out) {
@@ -105,6 +126,7 @@ FN void judge(const RtState *s, u32 pad, u32 e, INTO Child *out) {
 /* A lift of one's own knows nothing of forks. */
 FN void expand(ROMQ RtRom *rom, FROM RtState *from, RtState *mid, RtState *s, PADS u16 *pads, u32 n, INTO Child *out, INTO RtState *keep) {
     (void)mid;
+    if (STAGE(from) == GONE) { if (keep) *keep = *from; else no_children(n, out); return; }
     for (u32 i = 0; i < n; i++) {
         const u32 pad = pads[i];
         u32 e = 0;
@@ -113,8 +135,9 @@ FN void expand(ROMQ RtRom *rom, FROM RtState *from, RtState *mid, RtState *s, PA
             Ctx c;
             rt_context(&c, rom, s, pad & 255u, pad >> 8);
             e = rt_frame(&c);
+            seek_on(s, pad);
         }
-        if (keep) { *keep = *s; return; }
+        if (keep) { *keep = *s; if (e) STAGE(keep) = GONE; return; }
         judge(s, pad, e, &out[i]);
     }
 }
@@ -125,18 +148,33 @@ FN void expand(ROMQ RtRom *rom, FROM RtState *from, RtState *mid, RtState *s, PA
 FN void expand(ROMQ RtRom *rom, FROM RtState *from, RtState *mid, RtState *s, PADS u16 *pads, u32 n, INTO Child *out, INTO RtState *keep) {
     Ctx c, fork;
     u32 how = RT_FORKED, i = 0, frames = 0, pad = 0, go = 0; /* go: 0 up to the pads, 1 an input's first frame, 2 a later one */
-    COPY(mid, from);
-    rt_context(&c, rom, mid, 0, 0);
+#ifdef __OPENCL_VERSION__
+    u32 dirty[2] = {0, 0}; /* what the last child wrote */
+#endif
+    if (STAGE(from) == GONE) { STAGE(s) = GONE; if (keep) *keep = *from; else no_children(n, out); return; }
+    /* One child has nothing to share, but it stops there too: a card's lanes meet again where the pads are latched. */
+    RtState *first = keep ? s : mid;
+    COPY(first, from);
+    rt_context(&c, rom, first, 0, 0);
     c.fork = 1;
     rt_begin(&c);
     for (;;) {
         u32 e = rt_go(&c);
-        if (go == 0u) { how = e; fork = c; }
-        else {
+        if (go == 0u) {
+            how = e;
+#ifdef __OPENCL_VERSION__
+            c.dirty[0] = c.dirty[1] = 0;
+#endif
+            if (!keep) fork = c;
+        } else {
+#ifdef __OPENCL_VERSION__
+            dirty[0] |= c.dirty[0]; dirty[1] |= c.dirty[1];
+#endif
             frames++;
+            seek_on(s, pad);
             if (!e && frames < SEEK_HOLD && !seek_goal(s, pad)) go = 2;
             else {
-                if (keep) { *keep = *s; return; }
+                if (keep) { if (e) STAGE(s) = GONE; *keep = *s; return; }
                 judge(s, pad, e, &out[i]); i++; go = 0;
             }
         }
@@ -146,25 +184,27 @@ FN void expand(ROMQ RtRom *rom, FROM RtState *from, RtState *mid, RtState *s, PA
             frames = 0;
             go = 1;
             if (how == RT_FORKED) {
-                COPY(s, mid);
-                c = fork;
-                c.s = s;
+                if (!keep) {
+#ifdef __OPENCL_VERSION__
+                    if (i) { put_back(s, mid, dirty); dirty[0] = dirty[1] = 0; } else
+#endif
+                    COPY(s, mid);
+                    c = fork;
+                    c.s = s;
+                }
                 rt_choose(&c, pad & 255u, pad >> 8);
                 continue;
             }
             if (how == RT_OK && SEEK_HOLD == 1) { /* the pads were not read: the first child is all of them */
-                if (keep) { *keep = *mid; return; }
-                judge(mid, pad, 0, &out[0]);
-                for (i = 1; i < n; i++) {
-                    Child v;
-                    v.key[0] = v.key[1] = 0; v.score = 0; v.info = CHILD_DROP | CHILD_SAME;
-                    out[i] = v;
-                }
+                seek_on(first, pad);
+                if (keep) { *keep = *first; return; }
+                judge(first, pad, 0, &out[0]);
+                no_children(n - 1u, &out[1]);
                 return;
             }
             COPY(s, from);
             if (how != RT_OK && how != RT_NO_FORK) {
-                if (keep) { *keep = *s; return; }
+                if (keep) { STAGE(s) = GONE; *keep = *s; return; }
                 for (; i < n; i++) judge(s, pad, how, &out[i]);
                 return;
             }
@@ -181,6 +221,8 @@ FN u32 follow(ROMQ RtRom *rom, RtState *s, u32 pad) {
         Ctx c;
         rt_context(&c, rom, s, pad & 255u, pad >> 8);
         const u32 e = rt_frame(&c);
+        seek_on(s, pad);
+        if (e) STAGE(s) = GONE;
         if (e || ++n >= SEEK_HOLD || seek_goal(s, pad)) return e;
     }
 }

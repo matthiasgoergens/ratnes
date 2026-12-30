@@ -69,9 +69,9 @@ checks it on every push, and `tests/test_rules.py` keeps a crate from quietly lo
 | `crates/apu` | `clock`, `write`, `read_status`, `irq`, the DMC's request and supply, `levels`, reset, the codec | 135 | 0 |
 | `crates/cart` | The iNES and NES 2.0 parser for every byte string; every board's reads, writes, clock and IRQ | 2767 | 0 |
 | `crates/movie` | The `.rnm` and FM2 parsers for every input; SHA-256, MD5, base64; the time arithmetic | 104 | 0 |
-| `crates/ppu` | `tick`, the eight registers' reads and writes, `nmi`, reset, the codec: for every PPU state and cartridge | 227 | 0 |
-| `crates/nes` | `cycle`, `run_frame`, `power_on`, the bus, DMA, the controller ports, `save`, `load`, `restore`, `key`: for every console state, cartridge and input | 147 | 0 |
-| `crates/quick` | `run_frame` by whole blocks of instructions: for every console state, cartridge and input | 175 | 0 |
+| `crates/ppu` | `tick`, the eight registers' reads and writes, `nmi`, reset, the codec: for every PPU state and cartridge | 242 | 0 |
+| `crates/nes` | `cycle`, `run_frame`, `power_on`, the bus, DMA, the controller ports, `save`, `load`, `restore`, `key`: for every console state, cartridge and input | 150 | 0 |
+| `crates/quick` | `run_frame` by whole blocks of instructions: for every console state, cartridge and input | 185 | 0 |
 | `crates/search` | The 128-bit hash, the table of seen states, the search tree, the beam's heap | 31 | 0 |
 | `crates/exact` | Exact breadth-first search, prefix replay, and its edge-replaying certificate checker | 93 | 0 |
 | `crates/lift` | The lifted machine **L**, proved interpreter, bit-level abstract step, R1 console discharge (`R1Console`, `R1Boundary`), RLFT v1/v2/v3 certificate checkers, and `--joint` contract-book verifier | 1044 | 0 |
@@ -102,11 +102,17 @@ when somebody looks: the picture chip by whole lines, and the sound chip by runs
 levels stay the same. What it ensures is the postcondition of `Nes::run_frame`,
 `specs.nes_run_frame_post`, for every console, cartridge and input: the same number of cycles of the
 same `Nes::cycle`, and so the same console, picture and sound at the end of the frame. The checker
-proves it, with no axiom. Blocks run on NROM, MMC1, UxROM, CNROM, MMC3, AxROM, MMC2, MMC4, BNROM,
-NINA-001, GxROM, Color Dreams, CPROM and Camerica. On every other board it calls `Nes::cycle` for each
-cycle, and on these too where a block can't start: for an access to a chip's registers, during DMA,
-right before an interrupt line may move or a vertical blank begins, and while reset is held.
-[semantics-nes.md](semantics-nes.md#frames-by-blocks-cratesquick) says how it is proved.
+proves it, with no axiom. Blocks run on NROM, MMC1, UxROM, CNROM, MMC3, AxROM, MMC2, MMC4, MMC5, BNROM,
+NINA-001, GxROM, Color Dreams, CPROM, Camerica, mappers 78 and 180, VRC2, VRC4, VRC6, VRC7, FME-7, Sunsoft 4,
+Namco 163, Bandai's boards with an FCG or an LZ93D50, and nearly all boards made of one latch or of a
+register file, the TC0690 among them. A sprite DMA in the vertical blank is copied in one piece on these
+boards. On every other board each cycle is one of `Nes::cycle`, and on these too where no block can start:
+for an access to the picture chip's registers, during any other DMA, right before an interrupt line may move
+or a vertical blank begins, and while reset is held. For an access that the picture chip has no part in, such
+as one to the sound chip or the pads, that chip can still stay behind. A cartridge with a sound chip of its
+own goes by `Nes::cycle` while its sound is wanted.
+[semantics-nes.md](semantics-nes.md#frames-by-blocks-cratesquick) has the exceptions among the boards and
+says how it is proved.
 
 The first theorem stated against a specification
 ([`crates/apu/proofs/Observability.antt`](../crates/apu/proofs/Observability.antt)): what the
@@ -161,11 +167,11 @@ except the last, which says so.
 | Per-cycle CPU traces (SingleStepTests `nes6502`) | Every bus access of all 256 opcodes: address, data, read or write | **all 2,560,000 cases pass** (`tests/test_cpu.py`) |
 | `nestest` | Official and unofficial opcodes, flags, cycle counts, reset length, three dots per cycle | **all 8,991 lines match the golden log** (`tests/test_nestest.py`) |
 | blargg `instr_test-v5`, `instr_test-v3`, `nes_instr_test`, `instr_misc`, `instr_timing` | Instruction behaviour and timing through a whole console | **all 54 ROMs pass** |
-| blargg `cpu_reset`, `cpu_dummy_writes`, `cpu_dummy_reads`, `cpu_exec_space`, `branch_timing_tests` | Reset, dummy accesses, running code from every address, branch timing | **all 10 pass** |
+| blargg `cpu_reset`, `cpu_dummy_writes`, `cpu_dummy_reads`, `cpu_exec_space`, `branch_timing_tests` | Reset, dummy accesses, running code from every address, branch timing | **9 of 10 pass**; the other, `cpu_dummy_writes_oam`, [fails on a console too](test-roms.md#two-tests-that-consoles-fail) |
 | blargg `cpu_interrupts_v2` | Interrupt polling, hijacking, the branch quirk, interrupts during DMA | **all 6 pass** |
 | blargg `apu_test`, `apu_reset`, `apu_mixer`, `blargg_apu_2005.07.30` | APU counters, frame counter timing, reset, the DMC, channel output | **all 30 pass** |
 | blargg `sprdma_and_dmc_dma` | The cycles that sprite DMA and DMC DMA steal | **both pass** |
-| blargg `ppu_vbl_nmi`, `vbl_nmi_timing`, `ppu_open_bus`, `ppu_read_buffer`, `oam_read`, `oam_stress` | Vblank and NMI to the dot, open bus, the read buffer, sprite memory | **all 22 pass** |
+| blargg `ppu_vbl_nmi`, `vbl_nmi_timing`, `ppu_open_bus`, `ppu_read_buffer`, `oam_read`, `oam_stress` | Vblank and NMI to the dot, open bus, the read buffer, sprite memory | **21 of 22 pass**; the other, `test_ppu_read_buffer`, [fails on consoles too](test-roms.md#two-tests-that-consoles-fail) |
 | blargg `sprite_hit_tests`, `sprite_overflow_tests` | Sprite 0 hit and sprite overflow, their timing and the overflow bug | **all 16 pass** |
 | blargg `blargg_ppu_tests` | Palette RAM, sprite RAM, VRAM access, vblank clear time, power-up palette | **all 5 pass** (`power_up_palette` runs with `--power-on-palette blargg-nes`, a [chance parameter](nondeterminism.md)) |
 | blargg `mmc3_test`, `mmc3_test_2`, `mmc3_irq_tests` | MMC3 banking and its scanline counter | **all 18 pass** (three alternate-revision ROMs run with `--board-revision alt`) |
@@ -177,7 +183,7 @@ except the last, which says so.
 | A published tool-assisted run of Super Mario Bros. (TASVideos 1715, 17,868 frames of frame-perfect input made on FCEUX) | Everything a game depends on at once, over five minutes | **replays from power-on to the ending**, with the one-frame offset that FCEUX's power-on needs ([movie format](movie-format.md)). Not run by the hosted job: it needs the game |
 
 The rows from blargg's on are a summary of [`tests/expected/blargg.txt`](../tests/expected/blargg.txt)
-(verdicts that a ROM leaves in memory: 114 of 115 pass, 0 unsupported, 1 unreadable),
+(verdicts that a ROM leaves in memory: 112 of 115 pass, 0 unsupported, 1 unreadable),
 [`tests/expected/onscreen.txt`](../tests/expected/onscreen.txt) (verdicts read off the screen: 72
 of 72 pass, including `dmc_dma_during_read4/double_2007_read.nes`), and
 [`tests/expected/pictures.txt`](../tests/expected/pictures.txt) (pixel checks: 15 of 15 pass,

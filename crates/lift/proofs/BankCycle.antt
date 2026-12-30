@@ -7,6 +7,7 @@ from Rattle.cart.specs.Cart use
     cart_cpu_clock, cart_cpu_read_ack, cart_cpu_write, cart_out_write, cart_snoop_vram
 from Rattle.cart.types use Cart
 from Rattle.cpu.types use Pins
+from Rattle.lift.crate.proofs.R1LateStore use ppu-read-from, ppu-write-from
 from Rattle.lift.crate.proofs.R1Clock use cases-bit
 from Rattle.lift.crate.proofs.R1Slice use
     access, actor, finish, first, instant, last, late, lines, moment, retaken, second, updated
@@ -20,7 +21,6 @@ from Rattle.nes.specs.NesCycle use
 from Rattle.nes.types use Input, Nes, Output, dma-BusOwner as Owner
 from Rattle.ppu.specs.Facts use BusKeeps, read-reg-cart, tick-cart, write-reg-cart
 from Rattle.ppu.specs.Ppu use ppu_tick
-from Rattle.ppu.specs.Registers use some_moment
 from Rattle.ppu.types use Ppu, Video
 from RattleGenerated.Prelude use Bool, eqb, false, leb, ltb, not, true, ◌&&◌, ◌||◌, ◌≡◌
 from std.Logic use inl, inr
@@ -43,7 +43,7 @@ external : (p : Cart → Type 0) → Passive p → (a : Nes) (x : ℕ) → p a.c
 external p P a x h = elim (cases-bit (ltb x 8192)) [
     inl ram ↦ rw ram h
   | inr r ↦ elim (cases-bit (ltb x 16384)) [
-      inl ppu ↦ rw (r, ppu) (read-reg-cart p P.bus a.ppu (bit_and x 7)
+      inl ppu ↦ rw (r, ppu) (read-reg-cart p P.bus (ppu-read-from a) (bit_and x 7)
           (ppu_moment a.region a.clock) a.cart h)
     | inr q ↦ elim (cases-bit (ltb x 16416)) [
         inl open-bus ↦ rw (r, q, open-bus) h
@@ -63,7 +63,7 @@ read p P a x i h = elim (cases-bit (eqb x 16405)) [
       | inr q ↦ elim (cases-bit (ltb x 8192)) [
           inl ram ↦ rw (s, t, q, ram) h
         | inr r ↦ elim (cases-bit (ltb x 16384)) [
-            inl ppu ↦ rw (s, t, q, r, ppu) (read-reg-cart p P.bus a.ppu
+            inl ppu ↦ rw (s, t, q, r, ppu) (read-reg-cart p P.bus (ppu-read-from a)
                 (bit_and x 7) (ppu_moment a.region a.clock) a.cart h)
           | inr d ↦ elim (cases-bit (ltb x 16416)) [
               inl open-bus ↦ rw (s, t, q, r, d, open-bus) h
@@ -82,7 +82,7 @@ write p P a x v i low h = elim (cases-bit (ltb x 8192)) [
     inl ram ↦ rw ram (P.snoop a.cart x v h)
   | inr r ↦ elim (cases-bit (ltb x 16384)) [
       inl ppu ↦
-        let z = write-reg-cart p P.bus a.ppu (bit_and x 7) v a.bus (ppu_moment a.region a.clock)
+        let z = write-reg-cart p P.bus (ppu-write-from a v) (bit_and x 7) v a.bus (ppu_moment a.region a.clock)
             a.cart h in
         rw (r, ppu) (P.snoop _ x v z)
     | inr t ↦ elim (cases-bit (eqb x 16404)) [
@@ -156,7 +156,8 @@ traffic p q P n Owner.HaltRepeat x v w i store other h =
     ]
 traffic p q P n (Owner.OamWrite d) x v w i store other h =
     other (λ s. grind only s.0) _
-        (P.snoop _ 8196 d (write-reg-cart p P.bus n.ppu 4 d d some_moment n.cart h))
+        (P.snoop _ 8196 d (write-reg-cart p P.bus n.ppu 4 d n.bus (ppu_moment n.region n.clock)
+            n.cart h))
 traffic p q P n (Owner.OamRead d) x v w i store other h =
     other (λ s. grind only s.0) (read_dma_bus_spec n d x i false).0.cart (dma p P n d x i false h)
 traffic p q P n (Owner.DmcRead d) x v w i store other h =

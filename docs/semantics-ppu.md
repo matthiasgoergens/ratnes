@@ -882,7 +882,7 @@ In `crates/ppu/specs/StateCodec.antt`:
   have length `8`.
 - `PpuKeyValid p`: `scanline < ppu_lines_for p.region`, `dot < 341`,
   `ciram`/`oam`/`palette` lengths (`2048`/`256`/`32`), `latch_decay_dots < 2^64`,
-  `mask_delay ≤ 2`, `v_copy_delay ≤ 3`, `v ≤ 32767`, `t ≤ 32767`,
+  `mask_delay ≤ 2`, `v_copy_delay ≤ 5`, `v ≤ 32767`, `t ≤ 32767`,
   `fine_x ≤ 7`, `ppudata_read_pending ≤ 12`, `latch_follows ≤ 1`,
   `out_pipe` length `2` with both entries `≤ 511`, `latch_age` length `8` with
   all entries `< 2^64`, `BgValid p.bg`, and `SprValid p.spr`.
@@ -1386,6 +1386,11 @@ the first half of a dot (positions 2 and 3) and *late* in the second (positions 
    [pinning.md](pinning.md#2006-misses-a-dot-that-2001-still-makes)). If that dot steps `v` as well, both get the bits that are set in both
    (`land_address`;
    [PPU_glitches](https://www.nesdev.org/wiki/PPU_glitches#PPU-internal_bus_conflicts)).
+   An instruction like `INC $2006` writes again in the next cycle. If the first of its writes is the one that
+   asks for the copy, the copy is still going on when the second one changes the high half of `t`, and `v`
+   takes that too (`copy_again`). In position 0 the copy ends before the CPU's second byte is on the bus, so
+   `v` gets the first byte in both halves. Read from the netlist in all four positions, and not checked on
+   a console.
 3. **`$2007`.** The PPU's own access comes in the third dot after the first one whose middle comes
    after the fall, with rendering on or off (`access_wait`). It raises ALE two dots earlier. If rendering reads in that dot,
    the octal latch takes the byte that comes in as the low half of the address, and what rendering
@@ -1421,12 +1426,66 @@ the first half of a dot (positions 2 and 3) and *late* in the second (positions 
    PPU sees M2 fall, after the CPU has taken its byte. In positions 0, 2 and 3 one more dot ends in
    between, so the low five bits of a read of `$2002` that follows, which come from that latch, are the
    next dot's (`latch_follows`).
+   **`$2004`, written with rendering off.** The byte is stored late. The write sets a latch, the PPU looks
+   at it once a dot after the write has ended, and about two dots after the end OAM opens for one dot
+   (node 157 of the 2C02's netlist, `delayed_write_2004_value`). It takes the byte from the PPU's own
+   data bus, and only then OAMADDR moves on. The CPU's next cycle has begun by then. If that cycle
+   reads or writes one of the PPU's registers, the byte on the data bus is that register's:
+   - `INC $2004` stores the new value with the first of its two writes, where the old one was meant to go;
+   - a sprite DMA from the pages `$20` to `$3F` stores for each byte what the read after it returns;
+   - a read of `$2004` right after a write still finds the old address and the old byte, and this old byte
+     is what is stored.
+
+   With RAM, the cartridge or the sound chip in the next cycle nothing is different. ratnes therefore stores
+   at once and corrects the store in the next cycle if that accesses a register (`registers::replaced`,
+   `Ppu::read_after`, `Ppu::write_after`). `LastAccess::Stored` carries the byte that was replaced from one
+   cycle to the next. The rule was read from the netlist in all four positions
+   (`tests/test_oam_store.py`). For the first write of opcodes like `INC $2004` there is a console's record as well:
+   `cpu_dummy_writes_oam.nes` failed all 42 of its opcodes on one while its reads of OAM passed
+   ([test-roms.md](test-roms.md#two-tests-that-consoles-fail)), and ratnes gives the same result. For DMA from
+   the page `$20` there is one too: number 67 of `test_ppu_read_buffer.nes` wants each byte in its own place, and
+   failed on two consoles in every run. For a read right after a write no record is known (UNPINNED on
+   consoles), nor for the 2C07 and the UA6538, whose netlists nobody has published.
+
+   Whether the *second* write of `INC $2004` stores as well is open. The pulse that ends the first
+   store also clears the latch, and if it outlasts the second write, that write is lost. In the netlist
+   this happens in position 3, by half a master clock (23 ns), and in position 0 the second write survives by
+   as little. The delays of real gates are of that size. ratnes stores both in every position (UNPINNED).
+
+   **`$2004`, written while the PPU renders.** The CPU's byte goes nowhere, but the pulse comes all the same, in
+   the dot after the first one whose middle comes after the fall (`pulse_dot`). It opens the cell that OAM
+   shows in that dot, and the sprite unit's bus still holds the byte of the dot before. So the cell takes that
+   byte, and the dot shows it (`sprites::pulse`):
+   - in the clear (odd dots 3 to 63, and 65) OAM at OAMADDR takes `$FF`, and in dot 1 the first byte of
+     secondary OAM;
+   - in an odd dot of evaluation OAM at OAMADDR takes the byte that the dot before judged or showed, and evaluation
+     goes on with it. So a sprite can get the Y of the one before it;
+   - in an even dot of evaluation secondary OAM takes the byte, also when it is full or all sprites are seen;
+   - in the sprite fetches (257 to 320) secondary OAM takes it, and the picture shows that: in dot 258 the
+     first sprite's tile becomes its Y;
+   - in the clear's dots of the pre-render line secondary OAM takes `$FF`, though that line clears nothing.
+
+   At the end of the dot OAMADDR takes the value that its counter has ready (`sprites::step_late`):
+   - the next multiple of four, as AccuracyCoin's "Address $2004 behavior" has it on consoles;
+   - one more, while evaluation copies a sprite;
+   - in an even dot of evaluation the counter is loaded anyway, so OAMADDR does what it would have done.
+
+   What counts is the dot of the pulse, not the dot of the write. If the pulse of a write at the end of line 239
+   comes in line 240, the byte is stored as in the vertical blank, after that line's copy of a row
+   (`turn_rows`). If the pulse of a write at the end of the vertical blank comes in the pre-render line, the byte
+   is lost, but for dot 0: there it gets into OAM at OAMADDR and into the secondary byte of the same row,
+   and OAMADDR moves on by four. A sprite DMA that runs into the picture or out of it meets these dots.
+
+   The wiki says that writes during rendering don't modify OAM. All of this but OAMADDR's step by four is
+   read from the netlist, dot by dot, and no console's record of it is known. UNPINNED for the 2C07,
+   which also moves OAMADDR in the lines in which it refreshes OAM, and for the UA6538.
 6. **`$2003`.** OAMADDR follows the data bus for as long as M2 is high: first the byte that was on
    the bus before, then the CPU's (`write_oam_addr`). So the write acts from the dot in which M2
    *rises*, and `Nes` makes it there (`access_at`). An odd dot of evaluation then shows
    the byte at the new address, and the next dot judges or stores that byte. In positions 2 and 3 M2
    falls just as such a dot hands evaluation its next address. The write is then lost, and
-   evaluation goes on from where it was, with low bits that `settled_addr` gives. In every other case
+   evaluation goes on from where it was, with low bits that `settled_addr` gives. Dot 65 is an exception: the
+   counter had no step to make for 64 dots, so the next one is ready, and evaluation goes on from there. In every other case
    the written value stands, in all positions but 1 through the step of the next dot as well
    (`holds_addr`). On the 2C02G each change of OAMADDR with its row open copies that row over the
    next (`spoil_rows`). `SpriteState::addr_copies` turns that on, and it is off by default
@@ -1524,8 +1583,12 @@ What is known about the values that differ, and what is not modelled:
   positions than its author's console did ([nondeterminism.md](nondeterminism.md)).
 - **An access to `$2007` that starts in the vertical blank and ends on the pre-render line.**
 - **The picture's own byte** in the dot in which the first of two writes stores.
-- **`$2002`'s low bits** right after a write of 0 to `$2001`, which the chip's I/O latch may still
-  be changing.
+- **Two accesses in neighbouring cycles at the ends of the picture.** When the first is a write to `$2004` whose
+  pulse comes in line 240 or in dot 0 of the pre-render line, it stores its own byte and not the next one.
+- **`$2002`'s low bits** right after a write of 0 to `$2001`. In positions 2 and 3 the simulation puts bits
+  of the sprite unit's bus into the I/O latch as rendering ends. For less than half a dot two switches join
+  the two there, each 7 units wide, against drivers of 101. On a chip the latch wins by that ratio, and the
+  simulation agrees once it takes the widths into account. ratnes keeps the latch.
 - **A faster memory.** The simulated one answers in 140 ns. With one that answers within half a dot
   (93 ns) some bytes read under a raised ALE are different ones, and so is sometimes the byte that
   the second of two reads in neighbouring cycles returns.

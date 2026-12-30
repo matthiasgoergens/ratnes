@@ -6,14 +6,15 @@
 from Prim.Native.Nat use ℕ, bit_and
 from Rattle.apu.specs.Apu use apu_dmc_supply, apu_read_status
 from Rattle.apu.types use Apu
+from Rattle.lift.crate.proofs.R1LateStore use ppu-read-from, ppu-write-from
 from Rattle.lift.crate.proofs.R1Clock use cases-bit
 from Rattle.lift.crate.proofs.R1Dmc use supply
-from Rattle.lift.crate.proofs.R1InitialFlag use read as flag-read, write as flag-write, write-bus as flag-write-bus
+from Rattle.lift.crate.proofs.R1InitialFlag use read as flag-read, write-bus as flag-write-bus
 from Rattle.lift.crate.proofs.R1Location use Drop
-from Rattle.lift.crate.proofs.R1Image use Keeps, cpu-read-ack, cpu-write, identity, out-write, ppu-read, ppu-write, ppu-write-bus
-from Rattle.lift.crate.proofs.R1Reg use Still, read as reg-in, write as reg-out, write-bus as reg-out-bus
+from Rattle.lift.crate.proofs.R1Image use Keeps, cpu-read-ack, cpu-write, identity, out-write, ppu-read, ppu-write-bus
+from Rattle.lift.crate.proofs.R1Reg use Still, read as reg-in, write-bus as reg-out-bus
 from Rattle.lift.crate.proofs.R1Warm use
-    Hold, Law, read as warm-read, same as warm, write as warm-write, write-bus as warm-write-bus
+    Hold, Law, read as warm-read, same as warm, write-bus as warm-write-bus
 from Rattle.nes.specs.Clock use is_pal
 from Rattle.nes.specs.Dma use dma_loads_early
 from Rattle.nes.specs.MemoryMap use ppu_moment, read_cart_val
@@ -38,9 +39,10 @@ pub external : (a : Nes) (x : ℕ) → Read a (read_external_spec a x).0
 external a x = elim (cases-bit (ltb x 8192)) [
     inl ram ↦ rw ram ((refl, refl, refl, refl, (λ _ h. h), identity a.cart, (λ _. warm a.ppu)), refl, refl, refl, refl)
   | inr r ↦ elim (cases-bit (ltb x 16384)) [
-      inl ppu ↦ rw (r, ppu) ((refl, refl, refl, reg-in a.ppu (bit_and x 7) (ppu_moment a.region a.clock) a.cart,
-                (λ law. flag-read law a.ppu (bit_and x 7) (ppu_moment a.region a.clock) a.cart),
-                ppu-read a.ppu (bit_and x 7) (ppu_moment a.region a.clock) a.cart, warm-read a.ppu (bit_and x 7) (ppu_moment a.region a.clock) a.cart), refl, refl, refl, refl)
+      inl ppu ↦ rw (r, ppu) ((refl, refl, refl, reg-in (ppu-read-from a) (bit_and x 7) (ppu_moment a.region a.clock) a.cart,
+                (λ law. flag-read law (ppu-read-from a) (bit_and x 7) (ppu_moment a.region a.clock) a.cart),
+                ppu-read (ppu-read-from a) (bit_and x 7) (ppu_moment a.region a.clock) a.cart,
+                warm-read (ppu-read-from a) (bit_and x 7) (ppu_moment a.region a.clock) a.cart), refl, refl, refl, refl)
     | inr p ↦ elim (cases-bit (ltb x 16416)) [
         inl open-bus ↦ rw (r, p, open-bus) ((refl, refl, refl, refl, (λ _ h. h), identity a.cart, (λ _. warm a.ppu)), refl, refl, refl, refl)
       | inr cart ↦ rw (r, p, cart) ((refl, refl, refl, refl, (λ _ h. h),
@@ -59,9 +61,10 @@ read a x i = elim (cases-bit (eqb x 16405)) [
       | inr q ↦ elim (cases-bit (ltb x 8192)) [
           inl ram ↦ rw (s, p, q, ram) ((refl, refl, refl, refl, (λ _ h. h), identity a.cart, (λ _. warm a.ppu)), refl, refl, refl, refl)
         | inr r ↦ elim (cases-bit (ltb x 16384)) [
-            inl ppu ↦ rw (s, p, q, r, ppu) ((refl, refl, refl, reg-in a.ppu (bit_and x 7) (ppu_moment a.region a.clock) a.cart,
-                (λ law. flag-read law a.ppu (bit_and x 7) (ppu_moment a.region a.clock) a.cart),
-                ppu-read a.ppu (bit_and x 7) (ppu_moment a.region a.clock) a.cart, warm-read a.ppu (bit_and x 7) (ppu_moment a.region a.clock) a.cart), refl, refl, refl, refl)
+            inl ppu ↦ rw (s, p, q, r, ppu) ((refl, refl, refl, reg-in (ppu-read-from a) (bit_and x 7) (ppu_moment a.region a.clock) a.cart,
+                (λ law. flag-read law (ppu-read-from a) (bit_and x 7) (ppu_moment a.region a.clock) a.cart),
+                ppu-read (ppu-read-from a) (bit_and x 7) (ppu_moment a.region a.clock) a.cart,
+                warm-read (ppu-read-from a) (bit_and x 7) (ppu_moment a.region a.clock) a.cart), refl, refl, refl, refl)
           | inr d ↦ elim (cases-bit (ltb x 16416)) [
               inl open-bus ↦ rw (s, p, q, r, d, open-bus) ((refl, refl, refl, refl, (λ _ h. h), identity a.cart, (λ _. warm a.ppu)), refl, refl, refl, refl)
             | inr cart ↦ rw (s, p, q, r, d, cart) ((refl, refl, refl, refl, (λ _ h. h),
@@ -80,10 +83,11 @@ write a x v i = elim (cases-bit (ltb x 8192)) [
       inl ppu ↦
           let moment = ppu_moment a.region a.clock in
           let reg = bit_and x 7 in
-          rw (r, ppu) (refl, refl, refl, reg-out-bus a.ppu reg v a.bus moment a.cart,
-              (λ _. flag-write-bus a.ppu reg v a.bus moment a.cart),
-              ppu-write-bus a.ppu reg v a.bus moment a.cart,
-              (λ _. warm-write-bus a.ppu reg v a.bus moment a.cart))
+          let p = ppu-write-from a v in
+          rw (r, ppu) (refl, refl, refl, reg-out-bus p reg v a.bus moment a.cart,
+              (λ _. flag-write-bus p reg v a.bus moment a.cart),
+              ppu-write-bus p reg v a.bus moment a.cart,
+              (λ _. warm-write-bus p reg v a.bus moment a.cart))
     | inr p ↦ elim (cases-bit (eqb x 16404)) [
         inl oam ↦ rw (r, p, oam) (refl, refl, refl, refl, (λ _ h. h), identity a.cart, (λ _. warm a.ppu))
       | inr o ↦ elim (cases-bit (eqb x 16406)) [
@@ -148,8 +152,9 @@ traffic n Owner.HaltRepeat x v _ i =
     | inr pass ↦ rw pass (read n x i).0
     ]
 traffic n (Owner.OamWrite d) x v _ i =
-    (refl, refl, refl, reg-out n.ppu 4 d n.cart,
-     (λ law. flag-write law n.ppu 4 d n.cart), ppu-write n.ppu 4 d n.cart,
-     warm-write n.ppu 4 d n.cart)
+    let at = ppu_moment n.region n.clock in
+    (refl, refl, refl, reg-out-bus n.ppu 4 d n.bus at n.cart,
+     (λ _. flag-write-bus n.ppu 4 d n.bus at n.cart), ppu-write-bus n.ppu 4 d n.bus at n.cart,
+     (λ _. warm-write-bus n.ppu 4 d n.bus at n.cart))
 traffic n (Owner.OamRead d) x v _ i = (oam n d x i).0
 traffic n (Owner.DmcRead d) x v _ i = (sample n d x i).0

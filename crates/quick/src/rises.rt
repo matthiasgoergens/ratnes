@@ -1,4 +1,4 @@
-//! For how long an MMC3 can't raise its interrupt line in the lines that are to come.
+//! For how long an MMC3, an MMC5 or a TC0690 can't raise its interrupt line in the lines that are to come.
 //!
 //! The board counts how often address line 12 of the picture chip goes up after it was low for three of the
 //! processor's cycles. In a line of the picture with rendering on it is low for so long only while the
@@ -6,19 +6,48 @@
 //! others from the upper one. So where all sprites of a line have their patterns in the same half, the board
 //! counts once in it at most, and not before dot 257. `crates/ppu/specs/Rises.antt` proves that.
 //! https://www.nesdev.org/wiki/MMC3#IRQ_Specifics
+//!
+//! The MMC5 finds the lines by itself: one begins with the read after three in a row from one nametable
+//! address. In a line of the picture that can't be more than three times, whatever the program scrolls.
+//! `specs/QuietMmc5.antt` proves that nothing happens before the line that `$5203` names.
+//! https://www.nesdev.org/wiki/MMC5#Scanline_Detection_and_Scanline_IRQ
+//!
+//! The TC0690 counts how often address line 12 falls from one read of a pattern to the next, with no filter.
+//! With all sprites of a line in the same half that is once in a line, after dot 256, or never.
+//! https://www.nesdev.org/wiki/INES_Mapper_048
 #![dialect(Rust)]
 
 use cart::board::mmc3::Mmc3;
-use cart::Board;
+use cart::board::mmc5::{vram_flag, Mmc5, VRAM_IRQ_PENDING};
+use cart::board::paged::{Paged, PagedKind};
+use cart::{Board, Cart};
 use nes::clock;
 use nes::Nes;
+use ppu::many::{blank_room, settled};
+use ppu::timing::region_timing;
 use ppu::Ppu;
-use crate::{line, look};
+use crate::{line, look, reads};
+
+/// More dots than there are after the picture.
+const BLANK: u32 = 100_000;
+
+/// The cycles in which the line certainly stays as it is, with what the picture chip is going to do in them.
+/// 0 where nothing is known of it.
+pub fn cycles(nes: &Nes) -> u32
+    ensures hushed { 0 < result → specs.Hushed result result (specs.cart_irq nes.now.cart) nes.now }
+{
+    match &nes.cart.board {
+        Board::Mmc3(_) => mmc3_cycles(nes),
+        Board::Mmc5(b) => mmc5_cycles(nes, b),
+        Board::Paged(b) => falls_cycles(nes, b),
+        _ => 0,
+    }
+}
 
 /// The cycles in which the line certainly stays as it is: a line of the picture for each clock that the
 /// counter needs but the last, and what comes before dot 257 of the next one. 0 where the chip isn't at
 /// dot 1 of a line of the picture, or where nothing is known of it.
-pub fn cycles(nes: &Nes) -> u32
+fn mmc3_cycles(nes: &Nes) -> u32
     ensures hushed { 0 < result → specs.Hushed result result (specs.cart_irq nes.now.cart) nes.now }
 {
     let p = &nes.ppu;
@@ -33,6 +62,174 @@ pub fn cycles(nes: &Nes) -> u32
     let lines = 239 - p.scanline as u32;
     let whole = if rises - 1 < lines { rises - 1 } else { lines };
     let dots = 341 * whole + 256;
+    ((nes.clock.ppu_wait + dots as u64 * timing.ppu_div - 1) / timing.cpu_div) as u32
+}
+
+/// Those of an MMC5, while no interrupt waits: only a read from the board or a write to it ends that. With
+/// a split screen the picture isn't its map's alone, and nothing is known.
+/// https://www.nesdev.org/wiki/MMC5#Scanline_IRQ_Status_.28.245204.2C_read.2Fwrite.29
+fn mmc5_cycles(nes: &Nes, b: &Mmc5) -> u32
+    requires board { specs.Has5 b.now nes.now }
+    ensures hushed { 0 < result → specs.Hushed result result (specs.cart_irq nes.now.cart) nes.now }
+{
+    let wait = nes.clock.ppu_wait;
+    if b.split_mode & 0x80 != 0 || vram_flag(&nes.cart.vram, VRAM_IRQ_PENDING) {
+        return 0;
+    }
+    if wait == 0 || wait > clock::timing(nes.region).cpu_div {
+        return 0;
+    }
+    if nes.ppu.scanline < 240 {
+        return mmc5_picture(nes, b);
+    }
+    mmc5_blank(nes, b)
+}
+
+/// Whole lines of the picture from dot 0 of one on. In each of them the board counts three lines at most,
+/// and it stays below the one that `$5203` names, and below the last of the frame.
+/// https://www.nesdev.org/wiki/MMC5#IRQ_Scanline_Compare_Value_.28.245203.29
+fn mmc5_picture(nes: &Nes, b: &Mmc5) -> u32
+    requires fits { specs.Fits5 b.now nes.now }
+    ensures hushed { 0 < result → specs.Hushed result result (specs.cart_irq nes.now.cart) nes.now }
+{
+    let p = &nes.ppu;
+    if !line::starts(p) || p.dot != 0 || !reads::in_frame(b, &nes.cart.vram) {
+        return 0;
+    }
+    let count = b.scanline_counter as u32;
+    // A line past the picture is never reached, and one that is over doesn't come again in this frame.
+    let named = if b.irq_scanline < 240 { b.irq_scanline as u32 } else { 240 };
+    let end = if count < named { named } else { 240 };
+    let free = (end - count - 1) / 3;
+    let left = 240 - p.scanline as u32;
+    let lines = if free < left { free } else { left };
+    let dots = 341 * lines;
+    over_before(nes, dots)
+}
+
+/// After the picture the chip reads nothing, so the board counts nothing.
+/// https://www.nesdev.org/wiki/PPU_rendering#Vertical_blanking_lines_(241-260)
+fn mmc5_blank(nes: &Nes, b: &Mmc5) -> u32
+    requires fits { specs.Fits5 b.now nes.now }
+    ensures hushed { 0 < result → specs.Hushed result result (specs.cart_irq nes.now.cart) nes.now }
+{
+    let p = &nes.ppu;
+    let t = region_timing(p.region);
+    if p.scanline < 240 || p.scanline >= t.pre_render_line || p.dot >= 341 {
+        return 0;
+    }
+    if !settled(p) || p.sprite_overflow_pending {
+        return 0;
+    }
+    over_before(nes, blank_room(p, &t, BLANK))
+}
+
+/// Whether no line of the picture brings the interrupt of a board with a register file. The TC0690 rests with
+/// its interrupt off, and once it has asked for one: only a write ends such a request. The others don't count
+/// reads. https://www.nesdev.org/wiki/INES_Mapper_048
+pub fn rests(b: &Paged) -> bool
+    ensures sem { result ≡ specs.paged_rests b.now }
+{
+    match b.kind {
+        PagedKind::M48 => b.irq_pending || b.irq_ctl & 1 == 0,
+        _ => true,
+    }
+}
+
+/// Whether the board counts in the lines of the picture and can still raise its interrupt line in them. With the
+/// interrupt off nothing brings it nearer, and once the board has asked for it no line of the picture takes that
+/// back, so then `cycles` has no more to say at a line's start than anywhere else.
+/// https://www.nesdev.org/wiki/MMC3#IRQ_Specifics
+/// https://www.nesdev.org/wiki/MMC5#Scanline_IRQ_Status_.28.245204.2C_read.2Fwrite.29
+pub fn expects(cart: &Cart) -> bool {
+    match &cart.board {
+        Board::Mmc3(b) => b.irq_enabled && !b.irq_pending && !b.is_mcacc(),
+        Board::Mmc5(b) => {
+            b.irq_enabled && !vram_flag(&cart.vram, VRAM_IRQ_PENDING) && reads::in_frame(b, &cart.vram)
+        }
+        Board::Paged(b) => !rests(b),
+        _ => false,
+    }
+}
+
+/// Its cycles from dot 0 of a line of the picture on, or after the picture. It asks for an interrupt at the
+/// fall after its counter is at 255. Lines that have sprites from both halves can have more falls than one,
+/// and there nothing is said. The first read of a line is a fall as well if the last one came from the other
+/// half, as when rendering was off.
+/// https://www.nesdev.org/wiki/INES_Mapper_048
+/// https://www.nesdev.org/wiki/PPU_rendering#Line-by-line_timing
+fn falls_cycles(nes: &Nes, b: &Paged) -> u32
+    requires board { specs.HasFile b.now nes.now }
+    ensures hushed { 0 < result → specs.Hushed result result (specs.cart_irq nes.now.cart) nes.now }
+{
+    if rests(b) {
+        return 0;
+    }
+    let wait = nes.clock.ppu_wait;
+    if wait == 0 || wait > clock::timing(nes.region).cpu_div {
+        return 0;
+    }
+    if nes.ppu.scanline < 240 {
+        return falls_picture(nes, b);
+    }
+    falls_blank(nes, b)
+}
+
+/// So many lines of the picture from dot 0 of one on as the counter needs falls until it is at 255, and what
+/// comes before dot 257 of the next one.
+/// https://www.nesdev.org/wiki/INES_Mapper_048
+fn falls_picture(nes: &Nes, b: &Paged) -> u32
+    requires fits { specs.Fits48 b.now nes.now }
+    ensures hushed { 0 < result → specs.Hushed result result (specs.cart_irq nes.now.cart) nes.now }
+{
+    let p = &nes.ppu;
+    if !line::starts(p) || p.dot != 0 || p.sprite_overflow_pending || !one_half(p) {
+        return 0;
+    }
+    let begun = first_falls(b, p);
+    let count = b.irq_count as u32 + begun;
+    if count > 255 {
+        return 0;
+    }
+    let whole = 255 - count;
+    let left = 239 - p.scanline as u32;
+    let lines = if whole < left { whole } else { left };
+    let dots = 341 * lines + 256;
+    over_before(nes, dots)
+}
+
+/// The falls that the first tile of a line brings.
+fn first_falls(b: &Paged, p: &Ppu) -> u32
+    ensures sem { result ≡ specs.drop b.now.a12_last (specs.tiles_high p.now) }
+{
+    if b.a12_last && p.ctrl_out & 0x10 == 0 { 1 } else { 0 }
+}
+
+/// After the picture the chip reads nothing.
+/// https://www.nesdev.org/wiki/PPU_rendering#Vertical_blanking_lines_(241-260)
+fn falls_blank(nes: &Nes, b: &Paged) -> u32
+    requires fits { specs.Fits48 b.now nes.now }
+    ensures hushed { 0 < result → specs.Hushed result result (specs.cart_irq nes.now.cart) nes.now }
+{
+    let p = &nes.ppu;
+    let t = region_timing(p.region);
+    if p.scanline < 240 || p.scanline >= t.pre_render_line || p.dot >= 341 {
+        return 0;
+    }
+    if !settled(p) || p.sprite_overflow_pending {
+        return 0;
+    }
+    over_before(nes, blank_room(p, &t, BLANK))
+}
+
+/// How many cycles are over before the dot that comes after the next `dots`.
+fn over_before(nes: &Nes, dots: u32) -> u32
+    requires wait {
+        (0 < nes.now.clock.ppu_wait) × (nes.now.clock.ppu_wait ≤ (specs.timing_spec nes.now.region).cpu_div)
+    }
+    ensures count { result ≤ specs.due nes.now.region nes.now.clock.ppu_wait dots }
+{
+    let timing = clock::timing(nes.region);
     ((nes.clock.ppu_wait + dots as u64 * timing.ppu_div - 1) / timing.cpu_div) as u32
 }
 
@@ -89,9 +286,10 @@ pub struct Turn {
     pub until: u64,
 }
 
-/// The way to dot 1 of the last line that begins in the `owed` cycles, if the next dot is in them too.
+/// The way to dot 1 (`second`) or dot 0 of the last line that begins in the `owed` cycles, if the dot after
+/// its dot 1 is in them too.
 /// https://www.nesdev.org/wiki/PPU_rendering#Line-by-line_timing
-pub fn last_line(nes: &Nes, owed: u32) -> Turn
+pub fn last_line(nes: &Nes, owed: u32, second: bool) -> Turn
     ensures within {
         result.until + specs.ppu_div nes.now.region ≤ (specs.timing_spec nes.now.region).cpu_div
     }
@@ -110,7 +308,8 @@ pub fn last_line(nes: &Nes, owed: u32) -> Turn
         return Turn { cycles: 0, until: 0 };
     }
     let lines = (dots + dot - 2) / 341;
-    let next = wait + (341 * lines + 1 - dot) * step;
+    let first: u64 = if second { 1 } else { 0 };
+    let next = wait + (341 * lines + first - dot) * step;
     let cycles = (next - 1) / length;
     // The next dot is so far into the cycle after those, and the one before it a dot earlier.
     let last = (next - cycles * length).saturating_sub(step);

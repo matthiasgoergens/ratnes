@@ -24,7 +24,7 @@ from Rattle.cart.types use Board, Cart, Dendy, Ntsc, Pal, Region
 from Rattle.cpu.specs.CycleStep use cpu_pins_exact_eq
 from Rattle.cpu.types use Cpu, Lines, Pins
 from Rattle.nes.specs.Dma use
-    dma_note_dmc_output_empty, dma_reset, dma_start_dmc_abort, dma_start_dmc_reload
+    dma_note_dmc_output_empty, dma_replaced, dma_reset, dma_start_dmc_abort, dma_start_dmc_reload
 from Rattle.nes.specs.NesCycle use
     CpuClockOf, CpuPinsOf, RunFrameExec, RunFramePrefix, cpu_core_of, irq_seen, is_cpu_owner,
     is_ram_fill_zero, nes_cycle_step, opt_is_none, opt_is_some, rf_base, rf_done, rf_more,
@@ -41,9 +41,10 @@ from Rattle.ppu.specs.Palette use mirror_index, read_color
 from Rattle.ppu.specs.Ppu use ppu_blank_line, ppu_nmi, ppu_reset, ppu_restart, ppu_tick
 from Rattle.ppu.specs.Timing use ppu_is_rendering
 from Rattle.ppu.specs.Registers use
-    in_render_line, refresh_age_steps, reg_inc_v_after_data, reg_read, reg_read_data,
-    reg_read_oam_data, reg_read_status, reg_refresh_latch, reg_write, reg_write_addr,
-    reg_write_oam_data, reg_write_scroll, reg_write_with_bus
+    in_render_line, refresh_age_steps, reg_inc_v_after_data, reg_read, reg_read_after,
+    reg_read_data, reg_read_oam_data, reg_read_status, reg_refresh_latch, reg_store_late,
+    reg_take_back, reg_write, reg_write_addr, reg_write_after, reg_write_oam_data, reg_write_scroll,
+    reg_write_with_bus
 from Rattle.ppu.specs.Timing use region_timing
 from Rattle.ppu.types use Ppu, Video, registers-Moment as Moment
 from Rattle.nes.crate.needs use
@@ -331,7 +332,7 @@ impl-Nes-read_external-returns-clause-sem known =
         inl p ↦
           let hlt2 : ltb known.args.addr 16384 ≡ true = grind p.if-addr-lt16384.is in
           grind (known.end-self, way.self-ppu-is, way.self-cart-is, way.value-is,
-                 p.read.ensures.sem, p.self-ppu-is, p.self-cart-is, p.value-is, hge1, hlt2)
+                 p.replaced.ensures.sem, p.read_after.ensures.sem, p.self-ppu-is, p.self-cart-is, p.value-is, hge1, hlt2)
         | inr p ↦
           let hge2 : ltb known.args.addr 16384 ≡ false = grind p.if-addr-lt16384.is in
           elim p.if-addr-lt16416.branch [
@@ -382,7 +383,8 @@ impl-Nes-perform_bus_access-returns-clause-sem known =
     | inr (inr (inr (inl way))) ↦
       (false,
        grind (known.end-self, known.finish_bus.ensures.sem,
-              way.in-OamWrite.is, way.write-in-OamWrite.ensures.sem, way.snoop.ensures.sem,
+              way.in-OamWrite.is, way.timing.ensures.sem, way.moment-moment.ensures.sem, way.replaced-before.ensures.sem,
+              way.write_with_bus.ensures.sem, way.snoop.ensures.sem, way.note_store-in-OamWrite.ensures.sem,
               way.record_bus-in-OamWrite.ensures.sem, way.self-is, way.new_oe-is, way.val-is))
     | inr (inr (inr (inr way))) ↦
       (false,
@@ -712,14 +714,14 @@ read_external_keeps_frame nes addr =
     (elim t as (λ _. Nes × ℕ) [
       Ram _ ↦ (nes, read_ram_val nes addr)
       | PpuReg reg ↦
-        let r = reg_read nes.ppu reg (ppu_moment nes.region nes.clock) nes.cart in
+        let r = reg_read_after (dma_replaced nes.dma) nes.ppu reg (ppu_moment nes.region nes.clock) nes.cart in
         (record nes { ppu = r.0; cart = r.1 }, r.2)
       | OpenBus ↦ (nes, nes.bus)
       | CartSpace a ↦ (read_cart_ext_nes nes a, read_cart_val nes a)
       | _ ↦ (nes, nes.bus)
     ]).0.ppu.frame ≡ nes.ppu.frame) [
     Ram _ ↦ refl
-    | PpuReg reg ↦ reg_read_keeps_frame nes.ppu reg (ppu_moment nes.region nes.clock) nes.cart
+    | PpuReg reg ↦ reg_read_keeps_frame (reg_take_back (dma_replaced nes.dma) nes.ppu) reg (ppu_moment nes.region nes.clock) nes.cart
     | OpenBus ↦ refl
     | CartSpace _ ↦ refl
     | _ ↦ refl
@@ -732,7 +734,7 @@ read_cpu_keeps_frame nes addr input =
     (elim t as (λ _. Nes × ℕ × ℕ) [
       Ram _ ↦ (read_ram_nes nes addr, read_ram_val nes addr, 0)
       | PpuReg reg ↦
-        let r = reg_read nes.ppu reg (ppu_moment nes.region nes.clock) nes.cart in
+        let r = reg_read_after (dma_replaced nes.dma) nes.ppu reg (ppu_moment nes.region nes.clock) nes.cart in
         (record nes { ppu = r.0; cart = r.1; bus = r.2 }, r.2, 0)
       | ApuStatus ↦ (read_4015_nes nes, read_4015_val nes, 0)
       | JoyPort port ↦ (read_joy_nes nes port input.pads, read_joy_val nes port input.pads, cond (eqb port 0) 1 2)
@@ -740,7 +742,7 @@ read_cpu_keeps_frame nes addr input =
       | _ ↦ (nes, nes.bus, 0)
     ]).0.ppu.frame ≡ nes.ppu.frame) [
     Ram _ ↦ refl
-    | PpuReg reg ↦ reg_read_keeps_frame nes.ppu reg (ppu_moment nes.region nes.clock) nes.cart
+    | PpuReg reg ↦ reg_read_keeps_frame (reg_take_back (dma_replaced nes.dma) nes.ppu) reg (ppu_moment nes.region nes.clock) nes.cart
     | ApuStatus ↦ refl
     | JoyPort _ ↦ refl
     | CartSpace _ ↦ refl
@@ -766,7 +768,7 @@ write_keeps_frame nes addr byte input =
     (elim t as (λ _. Nes) [
       Ram _ ↦ write_ram_nes nes addr byte
       | PpuReg reg ↦
-        let r = reg_write_with_bus nes.ppu reg byte nes.bus (ppu_moment nes.region nes.clock) nes.cart in
+        let r = reg_write_after (dma_replaced nes.dma) nes.ppu reg byte nes.bus (ppu_moment nes.region nes.clock) nes.cart in
         record nes { bus = byte; internal_bus = byte; ppu = r.0; cart = record r.1 { vram = cart_snoop_vram r.1 addr byte } }
       | OamDma ↦ write_oam_dma_nes nes byte
       | JoyPort _ ↦ write_4016_nes nes byte
@@ -776,7 +778,9 @@ write_keeps_frame nes addr byte input =
       | OpenBus ↦ write_open_bus_nes nes addr byte
     ]).ppu.frame ≡ nes.ppu.frame) [
     Ram _ ↦ refl
-    | PpuReg reg ↦ ppu_reg_write_with_bus_keeps_frame nes.ppu reg byte nes.bus (ppu_moment nes.region nes.clock) nes.cart
+    | PpuReg reg ↦ ppu_reg_write_with_bus_keeps_frame
+        (reg_store_late (dma_replaced nes.dma) byte (reg_take_back (dma_replaced nes.dma) nes.ppu))
+        reg byte nes.bus (ppu_moment nes.region nes.clock) nes.cart
     | OamDma ↦ refl
     | JoyPort _ ↦ refl
     | ApuStatus ↦ refl
@@ -851,7 +855,7 @@ read_external_keeps_cpu nes addr =
     (elim t as (λ _. Nes × ℕ) [
       Ram _ ↦ (nes, read_ram_val nes addr)
       | PpuReg reg ↦
-        let r = reg_read nes.ppu reg (ppu_moment nes.region nes.clock) nes.cart in
+        let r = reg_read_after (dma_replaced nes.dma) nes.ppu reg (ppu_moment nes.region nes.clock) nes.cart in
         (record nes { ppu = r.0; cart = r.1 }, r.2)
       | OpenBus ↦ (nes, nes.bus)
       | CartSpace a ↦ (read_cart_ext_nes nes a, read_cart_val nes a)
@@ -868,7 +872,7 @@ read_cpu_keeps_cpu nes addr input =
     (elim t as (λ _. Nes × ℕ × ℕ) [
       Ram _ ↦ (read_ram_nes nes addr, read_ram_val nes addr, 0)
       | PpuReg reg ↦
-        let r = reg_read nes.ppu reg (ppu_moment nes.region nes.clock) nes.cart in
+        let r = reg_read_after (dma_replaced nes.dma) nes.ppu reg (ppu_moment nes.region nes.clock) nes.cart in
         (record nes { bus = r.2; ppu = r.0; cart = r.1 }, r.2, 0)
       | ApuStatus ↦ (read_4015_nes nes, read_4015_val nes, 0)
       | JoyPort port ↦
@@ -901,7 +905,7 @@ write_keeps_cpu nes addr byte input =
     (elim t as (λ _. Nes) [
       Ram _ ↦ write_ram_nes nes addr byte
       | PpuReg reg ↦
-        let r = reg_write_with_bus nes.ppu reg byte nes.bus (ppu_moment nes.region nes.clock) nes.cart in
+        let r = reg_write_after (dma_replaced nes.dma) nes.ppu reg byte nes.bus (ppu_moment nes.region nes.clock) nes.cart in
         record nes { bus = byte; internal_bus = byte; ppu = r.0; cart = record r.1 { vram = cart_snoop_vram r.1 addr byte } }
       | OamDma ↦ write_oam_dma_nes nes byte
       | JoyPort _ ↦ write_4016_nes nes byte

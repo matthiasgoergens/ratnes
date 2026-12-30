@@ -36,7 +36,8 @@ from Rattle.cpu.specs.CycleStep use Core, bus_addr, core_pins
 from Rattle.cpu.types use Cpu, Lines
 from Rattle.nes.specs.Clock use ppu_div, timing_spec
 from Rattle.nes.specs.NesCycle use reset_edge
-from Rattle.nes.types use Input, Nes, dma-Dma as Dma, dma-DmcPhase as DmcPhase, ports-Ports as Ports
+from Rattle.nes.types use Input, Nes, dma-Dma as Dma, dma-DmcPhase as DmcPhase, dma-LastAccess as LastAccess,
+    ports-Ports as Ports
 from Rattle.ppu.specs.Choice use eqb_no, leb_no
 from Rattle.ppu.specs.Many use with_latch
 from Rattle.ppu.specs.Ppu use ppu_nmi
@@ -81,10 +82,15 @@ filled ram from (suc n) addr oam =
   let to = (addr + n) % 256 in
   set (filled ram from n addr oam) to (kept_of to (byte_of ram (from + n)))
 
--- The DMA unit after `n` more bytes, the last of which was `last`.
+-- What the last of those bytes replaced.
+abbrev pub replaced : List ℕ → (from n addr : ℕ) → List ℕ → ℕ
+replaced ram from zero addr oam = 0
+replaced ram from (suc n) addr oam = get_or (filled ram from n addr oam) ((addr + n) % 256) 0
+
+-- The DMA unit after `n` more bytes, the last of which was `last` and replaced `before`.
 -- https://www.nesdev.org/wiki/DMA#OAM_DMA
-abbrev pub handed : (n last : ℕ) → Dma → Dma
-handed n last d =
+abbrev pub handed : (n last before : ℕ) → Dma → Dma
+handed n last before d =
   let to = (d.oam_offset + n) % 256 in
   record d {
     oam_offset = to;
@@ -92,7 +98,7 @@ handed n last d =
     oam_pending = cond (eqb to 0) false d.oam_pending;
     oam_have_byte = false;
     oam_latch = last;
-    prev_read = None;
+    last_access = LastAccess.Stored before;
   }
 
 -- The lines of a processor that waits.
@@ -124,7 +130,7 @@ copied n x =
     apu = apu_clocks cycles x.apu;
     cart = cart_clocks cycles x.cart;
     bus = last;
-    dma = handed n last x.dma;
+    dma = handed n last (replaced x.ram (source x.dma) n x.ppu.oam_addr x.ppu.oam) x.dma;
     reset_held = false;
   }
 
@@ -154,9 +160,10 @@ Halts c = Reads c × (((cpu_pins_fn c).addr < 16384) ⊎ (16416 ≤ (cpu_pins_fn
 abbrev pub Unread : Ports → Type 0
 Unread p = (p.oe ≡ 0) × (p.strobe ≡ false) × (p.out_strobe ≡ false)
 
--- The beam stays in the vertical blank for `cycles` cycles.
+-- The beam stays in the vertical blank for `cycles` cycles, and for three dots more: the last byte gets
+-- into OAM so much later.
 abbrev pub StaysBlank : (cycles : ℕ) → Nes → Type 0
-StaysBlank cycles x = (x.clock.ppu_wait ≤ ppu_div x.region) × Stays (dots_in cycles x) x.ppu
+StaysBlank cycles x = (x.clock.ppu_wait ≤ ppu_div x.region) × Stays (dots_in cycles x + 3) x.ppu
 
 -- For so long the sound chip asks for no sample, and neither it nor the cartridge moves its interrupt
 -- line.
@@ -310,7 +317,7 @@ more_is n x some (_, hoff, hreads, _, hhalts, _, _, _, hush, _, _) =
       oam_pending = cond (eqb (place i) 0) false (cond (running i) false x.dma.oam_pending);
       oam_have_byte = false;
       oam_latch = byte i;
-      prev_read = None;
+      last_access = LastAccess.Stored (get_or old (to i) 0);
     };
     reset_held = false;
   }
@@ -331,7 +338,7 @@ room_less n x some (_, hoff, hreads, hodd, hhalts, hports, hrests, (hwait, hstay
   , hhalts
   , hports
   , hrests
-  , (hwait, stays_less (dots_in (2 * suc n) x) (dots_in (2 * n) x) x.ppu (omega (next, all)) hstays)
+  , (hwait, stays_less (dots_in (2 * suc n) x + 3) (dots_in (2 * n) x + 3) x.ppu (omega (next, all)) hstays)
   , λ k hk. hush k (omega (hk))
   , hsides
   , hsized
@@ -364,7 +371,7 @@ room_next n x some
   let next = (dots_next a 2 x).0 in
   let all : dots_in (a + 2) x ≡ dots_in (2 * suc n) x = ap (λ (c : ℕ). dots_in c x) cycles in
   let falls = wait_falls r a x.clock.ppu_wait (omega (some)) hwait in
-  let stays : Stays (dots_in 2 y) y.ppu = (omega, omega (hstays.1), omega (hstays.2, next, all)) in
+  let stays : Stays (dots_in 2 y + 3) y.ppu = (omega, omega (hstays.1), omega (hstays.2, next, all)) in
   let onward : (k : ℕ) → apu_clocks (a + k) x.apu ≡ apu_clocks k y.apu = λ k. apu_clocks-add a k x.apu in
   let along : (k : ℕ) → cart_clocks (a + k) x.cart ≡ cart_clocks k y.cart =
     λ k. cart_clocks_append a k x.cart in
@@ -437,7 +444,7 @@ copy_nearer n x input (hreset, (some, _, _, _, _, _, _, (hwait, hstays), _, _, _
   let p = x.ppu in
   let falls = wait_falls r (2 * n) x.clock.ppu_wait (omega (some)) hwait in
   let short = dot-short r in
-  let less = sooner p.region p.scanline p.dot (dots_in (2 * n) x) falls.0 hstays.0 hstays.1 hstays.2 in
+  let less = sooner p.region p.scanline p.dot (dots_in (2 * n) x) falls.0 hstays.0 hstays.1 (omega (hstays.2)) in
   let edge : reset_edge x input ≡ false = ap (λ (b : Bool). b && not x.reset_held) hreset in
   let edge1 : reset_edge (copied n x) input ≡ false = ap (λ (b : Bool). b && not false) hreset in
   rw (edge, edge1) (omega (less, short, hwait, falls.2))

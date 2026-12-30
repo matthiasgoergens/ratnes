@@ -27,6 +27,11 @@
 #ifndef RT_OWN
 #define RT_OWN 0
 #endif
+#ifdef RT_SLICE
+#define PUSHES(c) slice_pushed(c) /* an interrupt puts three bytes on the stack */
+#else
+#define PUSHES(c) (void)0
+#endif
 #define RT_BACK 0x5FFFu /* an address without memory: where a routine called by rt_call returns to */
 
 FN u32 rt_read(Ctx *c, u32 a, u32 cyc);
@@ -60,7 +65,8 @@ SLOW void write_io(Ctx *c, u32 a, u32 v, u32 cyc) {
     else if (a < 0x4000u) {
         if ((a & 7u) == 1u) s->mask = (u8)v;
         if (a & 7u) return;
-        if (s->flag && (v & ~(u32)s->ctrl & 0x80u)) rt_fail(c, RT_UNMODELLED, a); /* an NMI in the middle of the frame */
+        /* An NMI in the middle of the frame. A program that slice.h has changed may have lost the read that clears the flag. */
+        if (!RT_SLICED && s->flag && (v & ~(u32)s->ctrl & 0x80u)) rt_fail(c, RT_UNMODELLED, a);
         s->ctrl = (u8)v;
     } else if (a == 0x4014u) { s->oam = 1; s->high = s->ram[(v & 7u) * 256u]; }
     else if (a == 0x4016u) {
@@ -82,6 +88,7 @@ FN void rt_begin(Ctx *c) {
     s->flag = 1;
     s->turn = s->nmi = 0;
     if (!(s->ctrl & 0x80u)) return;
+    PUSHES(c);
     SET(0x100u | s->s); SET(0x100u | (u8)(s->s - 1u)); SET(0x100u | (u8)(s->s - 2u));
     s->ram[0x100u | s->s--] = (u8)(s->pc >> 8);
     s->ram[0x100u | s->s--] = (u8)s->pc;
@@ -105,6 +112,7 @@ SLOW void rt_lines(Ctx *c) {
         left -= n;
         s->b[5] = s->b[6] = 0;
         if (!s->b[4] || (s->p & FI)) continue;
+        PUSHES(c);
         SET(0x100u | s->s); SET(0x100u | (u8)(s->s - 1u)); SET(0x100u | (u8)(s->s - 2u));
         s->ram[0x100u | s->s--] = (u8)(s->pc >> 8);
         s->ram[0x100u | s->s--] = (u8)s->pc;

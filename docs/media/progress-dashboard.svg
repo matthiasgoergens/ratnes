@@ -7,7 +7,7 @@
   </defs>
   <rect x="0.6" y="0.6" width="1118.8" height="586.8" rx="12" fill="#faf6ee" stroke="#d6cfc0" stroke-width="1.2"/>
   <text x="28" y="36" fill="#181715" font-size="18" font-weight="700" font-family="-apple-system,BlinkMacSystemFont,&quot;Segoe UI&quot;,Helvetica,Arial,sans-serif">ratnes — Hardware Accuracy &amp; Verification Snapshot</text>
-  <text x="1092" y="35" text-anchor="end" fill="#756f63" font-size="11.5" font-weight="600" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace">639,863 LoC · 1366 commits · 0 axioms · 0 unsafe</text>
+  <text x="1092" y="35" text-anchor="end" fill="#756f63" font-size="11.5" font-weight="600" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace">644,638 LoC · 1460 commits · 0 axioms · 0 unsafe</text>
   <line x1="28" y1="48" x2="1092" y2="48" stroke="#e6e0d2" stroke-width="1"/>
   <rect x="28" y="60" width="254" height="64" rx="8" fill="#ffffff" stroke="#ddd6c7" stroke-width="1"/>
   <rect x="28" y="60" width="254" height="4" fill="#157347" clip-path="url(#kpi-clip-0)"/>
@@ -19,16 +19,16 @@
   <text x="312" y="111" fill="#46423a" font-size="10.8" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace">SingleStep 6502 traces (100%)</text>
   <rect x="568" y="60" width="254" height="64" rx="8" fill="#ffffff" stroke="#ddd6c7" stroke-width="1"/>
   <rect x="568" y="60" width="254" height="4" fill="#1d5a9e" clip-path="url(#kpi-clip-2)"/>
-  <text x="582" y="91" fill="#1d5a9e" font-size="21" font-weight="700" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace">4,891 / 4,891</text>
+  <text x="582" y="91" fill="#1d5a9e" font-size="21" font-weight="700" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace">4,919 / 4,919</text>
   <text x="582" y="111" fill="#46423a" font-size="10.8" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace">Total functions (10/10 crates)</text>
   <rect x="838" y="60" width="254" height="64" rx="8" fill="#ffffff" stroke="#ddd6c7" stroke-width="1"/>
   <rect x="838" y="60" width="254" height="4" fill="#a85e00" clip-path="url(#kpi-clip-3)"/>
-  <text x="852" y="91" fill="#a85e00" font-size="21" font-weight="700" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace">314,694 LoC</text>
-  <text x="852" y="111" fill="#46423a" font-size="10.8" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace">AnTT specs (156.7k) + proofs (157.3k)</text>
+  <text x="852" y="91" fill="#a85e00" font-size="21" font-weight="700" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace">317,687 LoC</text>
+  <text x="852" y="111" fill="#46423a" font-size="10.8" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace">AnTT specs (159.2k) + proofs (157.7k)</text>
   <rect x="28" y="138" width="496" height="424" rx="8" fill="#ffffff" stroke="#ddd6c7" stroke-width="1"/>
   <text x="46" y="166" fill="#181715" font-size="14" font-weight="700" font-family="-apple-system,BlinkMacSystemFont,&quot;Segoe UI&quot;,Helvetica,Arial,sans-serif">TASVideos NESAccuracyTests (156 ROMs)</text>
   <rect x="356" y="151" width="150" height="22" rx="11" fill="#eaf6f0" stroke="#a3d5bc" stroke-width="1"/>
-  <text x="431" y="166" text-anchor="middle" fill="#157347" font-size="10.5" font-weight="700" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace">100.0% of 156 judged</text>
+  <text x="431" y="166" text-anchor="middle" fill="#157347" font-size="10.5" font-weight="700" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace">99.4% of 156 judged</text>
   <line x1="46" y1="182" x2="506" y2="182" stroke="#e6e0d2" stroke-width="1"/>
   <text x="46" y="210" fill="#46423a" font-size="12" font-weight="600" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace">FCEUX (new-ppu)</text>
   <rect x="190" y="200" width="250" height="12" rx="4" fill="#ebe5d8"/>
@@ -62,9 +62,9 @@
   <text x="46" y="455" fill="#157347" font-size="12" font-weight="800" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace">ratnes (today)</text>
   <rect x="190" y="445" width="250" height="12" rx="4" fill="#ebe5d8"/>
   <rect x="190" y="445" width="250.0" height="12" rx="4" fill="#157347"/>
-  <text x="506" y="455" text-anchor="end" fill="#157347" font-size="11.8" font-weight="800" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace">156/156</text>
+  <text x="506" y="455" text-anchor="end" fill="#157347" font-size="11.8" font-weight="800" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace">155/156</text>
   <line x1="46" y1="482" x2="506" y2="482" stroke="#e6e0d2" stroke-width="1"/>
-  <text x="46" y="504" fill="#181715" font-size="11.2" font-weight="600" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace">Verdict ROMs: 201/201 judged · nestest: 8,991/8,991</text>
+  <text x="46" y="504" fill="#181715" font-size="11.2" font-weight="600" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace">Verdict ROMs: 199/201 judged · nestest: 8,991/8,991</text>
   <text x="46" y="524" fill="#46423a" font-size="10.5" font-family="-apple-system,BlinkMacSystemFont,&quot;Segoe UI&quot;,Helvetica,Arial,sans-serif">0 judged failures · 0 unsupported mappers (MMC5 exram passes) · 40/40 holy-mapperel.</text>
   <text x="46" y="542" fill="#756f63" font-size="10.2" font-family="-apple-system,BlinkMacSystemFont,&quot;Segoe UI&quot;,Helvetica,Arial,sans-serif">Published emulator scores from TASVideos (2026-09-15); see docs/comparison.md.</text>
   <rect x="540" y="138" width="552" height="424" rx="8" fill="#ffffff" stroke="#ddd6c7" stroke-width="1"/>
@@ -81,54 +81,54 @@
   <text x="558" y="229" fill="#157347" font-size="9.8" font-weight="600" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace">168 fns</text>
   <rect x="636" y="206" width="274" height="12" rx="3" fill="#ebe5d8"/>
   <rect x="636" y="206" width="18.1" height="12" rx="2" fill="#646b78"/>
-  <rect x="654.1" y="206" width="44.0" height="12" fill="#1d5a9e"/>
-  <rect x="698.1" y="206" width="64.1" height="12" rx="2" fill="#157347"/>
+  <rect x="654.1" y="206" width="43.9" height="12" fill="#1d5a9e"/>
+  <rect x="698.0" y="206" width="63.9" height="12" rx="2" fill="#157347"/>
   <text x="636" y="229" fill="#756f63" font-size="9.6" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace">8,372 rt + 49,964 AnTT (58,336 L)</text>
   <rect x="922" y="205" width="152" height="21" rx="10.5" fill="#eaf6f0" stroke="#a3d5bc" stroke-width="0.9"/>
   <text x="998" y="219" text-anchor="middle" fill="#157347" font-size="9.6" font-weight="700" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace">256/256 Ops + Lean 4</text>
   <text x="558" y="249" fill="#181715" font-size="12.5" font-weight="700" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace">ppu</text>
-  <text x="558" y="262" fill="#157347" font-size="9.8" font-weight="600" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace">227 fns</text>
+  <text x="558" y="262" fill="#157347" font-size="9.8" font-weight="600" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace">242 fns</text>
   <rect x="636" y="239" width="274" height="12" rx="3" fill="#ebe5d8"/>
-  <rect x="636" y="239" width="11.8" height="12" rx="2" fill="#646b78"/>
-  <rect x="647.8" y="239" width="72.5" height="12" fill="#1d5a9e"/>
-  <rect x="720.3" y="239" width="13.2" height="12" rx="2" fill="#157347"/>
-  <text x="636" y="262" fill="#756f63" font-size="9.6" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace">5,455 rt + 39,640 AnTT (45,095 L)</text>
+  <rect x="636" y="239" width="12.4" height="12" rx="2" fill="#646b78"/>
+  <rect x="648.4" y="239" width="74.7" height="12" fill="#1d5a9e"/>
+  <rect x="723.1" y="239" width="13.2" height="12" rx="2" fill="#157347"/>
+  <text x="636" y="262" fill="#756f63" font-size="9.6" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace">5,743 rt + 40,769 AnTT (46,512 L)</text>
   <rect x="922" y="238" width="152" height="21" rx="10.5" fill="#eaf6f0" stroke="#a3d5bc" stroke-width="0.9"/>
   <text x="998" y="252" text-anchor="middle" fill="#157347" font-size="9.6" font-weight="700" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace">93 Spec + 20+ Thms</text>
   <text x="558" y="282" fill="#181715" font-size="12.5" font-weight="700" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace">nes</text>
-  <text x="558" y="295" fill="#157347" font-size="9.8" font-weight="600" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace">147 fns</text>
+  <text x="558" y="295" fill="#157347" font-size="9.8" font-weight="600" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace">150 fns</text>
   <rect x="636" y="272" width="274" height="12" rx="3" fill="#ebe5d8"/>
-  <rect x="636" y="272" width="7.5" height="12" rx="2" fill="#646b78"/>
-  <rect x="643.5" y="272" width="25.5" height="12" fill="#1d5a9e"/>
-  <rect x="669.0" y="272" width="5.7" height="12" rx="2" fill="#157347"/>
-  <text x="636" y="295" fill="#756f63" font-size="9.6" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace">3,482 rt + 14,405 AnTT (17,887 L)</text>
+  <rect x="636" y="272" width="7.6" height="12" rx="2" fill="#646b78"/>
+  <rect x="643.6" y="272" width="26.2" height="12" fill="#1d5a9e"/>
+  <rect x="669.8" y="272" width="5.6" height="12" rx="2" fill="#157347"/>
+  <text x="636" y="295" fill="#756f63" font-size="9.6" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace">3,537 rt + 14,770 AnTT (18,307 L)</text>
   <rect x="922" y="271" width="152" height="21" rx="10.5" fill="#eaf6f0" stroke="#a3d5bc" stroke-width="0.9"/>
   <text x="998" y="285" text-anchor="middle" fill="#157347" font-size="9.6" font-weight="700" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace">NES9 + 70 Theorems</text>
   <text x="558" y="315" fill="#181715" font-size="12.5" font-weight="700" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace">quick</text>
-  <text x="558" y="328" fill="#157347" font-size="9.8" font-weight="600" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace">175 fns</text>
+  <text x="558" y="328" fill="#157347" font-size="9.8" font-weight="600" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace">185 fns</text>
   <rect x="636" y="305" width="274" height="12" rx="3" fill="#ebe5d8"/>
-  <rect x="636" y="305" width="6.6" height="12" rx="2" fill="#646b78"/>
-  <rect x="642.6" y="305" width="14.7" height="12" fill="#1d5a9e"/>
-  <rect x="657.3" y="305" width="10.4" height="12" rx="2" fill="#157347"/>
-  <text x="636" y="328" fill="#756f63" font-size="9.6" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace">3,039 rt + 11,633 AnTT (14,672 L)</text>
+  <rect x="636" y="305" width="7.0" height="12" rx="2" fill="#646b78"/>
+  <rect x="643.0" y="305" width="16.3" height="12" fill="#1d5a9e"/>
+  <rect x="659.3" y="305" width="11.2" height="12" rx="2" fill="#157347"/>
+  <text x="636" y="328" fill="#756f63" font-size="9.6" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace">3,239 rt + 12,708 AnTT (15,947 L)</text>
   <rect x="922" y="304" width="152" height="21" rx="10.5" fill="#eaf6f0" stroke="#a3d5bc" stroke-width="0.9"/>
   <text x="998" y="318" text-anchor="middle" fill="#157347" font-size="9.6" font-weight="700" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace">Blocks = Nes::run_frame</text>
   <text x="558" y="348" fill="#181715" font-size="12.5" font-weight="700" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace">cart</text>
   <text x="558" y="361" fill="#157347" font-size="9.8" font-weight="600" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace">2767 fns</text>
   <rect x="636" y="338" width="274" height="12" rx="3" fill="#ebe5d8"/>
-  <rect x="636" y="338" width="103.6" height="12" rx="2" fill="#646b78"/>
-  <rect x="739.6" y="338" width="147.6" height="12" fill="#1d5a9e"/>
-  <rect x="887.2" y="338" width="22.8" height="12" rx="2" fill="#157347"/>
-  <text x="636" y="361" fill="#756f63" font-size="9.6" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace">47,883 rt + 78,767 AnTT (126,650 L)</text>
+  <rect x="636" y="338" width="103.3" height="12" rx="2" fill="#646b78"/>
+  <rect x="739.3" y="338" width="148.0" height="12" fill="#1d5a9e"/>
+  <rect x="887.3" y="338" width="22.7" height="12" rx="2" fill="#157347"/>
+  <text x="636" y="361" fill="#756f63" font-size="9.6" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace">47,883 rt + 79,116 AnTT (126,999 L)</text>
   <rect x="922" y="337" width="152" height="21" rx="10.5" fill="#eaf6f0" stroke="#a3d5bc" stroke-width="0.9"/>
   <text x="998" y="351" text-anchor="middle" fill="#157347" font-size="9.6" font-weight="700" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace">607 Mappers (56 files)</text>
   <text x="558" y="381" fill="#181715" font-size="12.5" font-weight="700" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace">apu</text>
   <text x="558" y="394" fill="#157347" font-size="9.8" font-weight="600" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace">135 fns</text>
   <rect x="636" y="371" width="274" height="12" rx="3" fill="#ebe5d8"/>
-  <rect x="636" y="371" width="6.1" height="12" rx="2" fill="#646b78"/>
-  <rect x="642.1" y="371" width="10.5" height="12" fill="#1d5a9e"/>
-  <rect x="652.6" y="371" width="3.8" height="12" rx="2" fill="#157347"/>
-  <text x="636" y="394" fill="#756f63" font-size="9.6" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace">2,798 rt + 6,614 AnTT (9,412 L)</text>
+  <rect x="636" y="371" width="6.0" height="12" rx="2" fill="#646b78"/>
+  <rect x="642.0" y="371" width="10.5" height="12" fill="#1d5a9e"/>
+  <rect x="652.5" y="371" width="3.8" height="12" rx="2" fill="#157347"/>
+  <text x="636" y="394" fill="#756f63" font-size="9.6" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace">2,803 rt + 6,615 AnTT (9,418 L)</text>
   <rect x="922" y="370" width="152" height="21" rx="10.5" fill="#eaf6f0" stroke="#a3d5bc" stroke-width="0.9"/>
   <text x="998" y="384" text-anchor="middle" fill="#157347" font-size="9.6" font-weight="700" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace">69 Sem + Codec + ObsEq</text>
   <text x="558" y="414" fill="#181715" font-size="12.5" font-weight="700" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace">search</text>
@@ -144,7 +144,7 @@
   <rect x="636" y="437" width="274" height="12" rx="3" fill="#ebe5d8"/>
   <rect x="636" y="437" width="6.5" height="12" rx="2" fill="#646b78"/>
   <rect x="642.5" y="437" width="5.5" height="12" fill="#1d5a9e"/>
-  <rect x="648.0" y="437" width="23.5" height="12" rx="2" fill="#157347"/>
+  <rect x="648.0" y="437" width="23.4" height="12" rx="2" fill="#157347"/>
   <text x="636" y="460" fill="#756f63" font-size="9.6" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace">2,991 rt + 13,410 AnTT (16,401 L)</text>
   <rect x="922" y="436" width="152" height="21" rx="10.5" fill="#eaf6f0" stroke="#a3d5bc" stroke-width="0.9"/>
   <text x="998" y="450" text-anchor="middle" fill="#157347" font-size="9.6" font-weight="700" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace">RNM + FM2 Round-Trip</text>
@@ -153,17 +153,17 @@
   <rect x="636" y="470" width="274" height="12" rx="3" fill="#ebe5d8"/>
   <rect x="636" y="470" width="3.6" height="12" rx="2" fill="#646b78"/>
   <rect x="639.6" y="470" width="2.4" height="12" fill="#1d5a9e"/>
-  <rect x="642.0" y="470" width="8.1" height="12" rx="2" fill="#157347"/>
-  <text x="636" y="493" fill="#756f63" font-size="9.6" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace">1,665 rt + 4,838 AnTT (6,503 L)</text>
+  <rect x="642.0" y="470" width="8.0" height="12" rx="2" fill="#157347"/>
+  <text x="636" y="493" fill="#756f63" font-size="9.6" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace">1,666 rt + 4,838 AnTT (6,504 L)</text>
   <rect x="922" y="469" width="152" height="21" rx="10.5" fill="#eaf6f0" stroke="#a3d5bc" stroke-width="0.9"/>
   <text x="998" y="483" text-anchor="middle" fill="#157347" font-size="9.6" font-weight="700" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace">Direct.Answer BFS</text>
   <text x="558" y="513" fill="#181715" font-size="12.5" font-weight="700" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace">lift</text>
   <text x="558" y="526" fill="#157347" font-size="9.8" font-weight="600" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace">1044 fns</text>
   <rect x="636" y="503" width="274" height="12" rx="3" fill="#ebe5d8"/>
-  <rect x="636" y="503" width="54.0" height="12" rx="2" fill="#646b78"/>
-  <rect x="690.0" y="503" width="16.1" height="12" fill="#1d5a9e"/>
-  <rect x="706.1" y="503" width="183.1" height="12" rx="2" fill="#157347"/>
-  <text x="636" y="526" fill="#756f63" font-size="9.6" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace">24,967 rt + 92,060 AnTT (117,027 L)</text>
+  <rect x="636" y="503" width="53.9" height="12" rx="2" fill="#646b78"/>
+  <rect x="689.9" y="503" width="16.0" height="12" fill="#1d5a9e"/>
+  <rect x="705.9" y="503" width="182.7" height="12" rx="2" fill="#157347"/>
+  <text x="636" y="526" fill="#756f63" font-size="9.6" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace">24,967 rt + 92,134 AnTT (117,101 L)</text>
   <rect x="922" y="502" width="152" height="21" rx="10.5" fill="#eaf6f0" stroke="#a3d5bc" stroke-width="0.9"/>
   <text x="998" y="516" text-anchor="middle" fill="#157347" font-size="9.6" font-weight="700" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace">R1 + RLFT v3 + Books</text>
   <text x="558" y="546" fill="#756f63" font-size="10.4" font-family="-apple-system,BlinkMacSystemFont,&quot;Segoe UI&quot;,Helvetica,Arial,sans-serif">All 10 crates proved total in CI (4,159 fns with 5,312 ensures clauses) · 0 axioms.</text>
