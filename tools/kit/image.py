@@ -38,6 +38,7 @@ class Image(NamedTuple):
     sha256: str         # of the whole file, header included, as in an .rnm movie
     name: str
     named_by: str = ""  # "checksum" or "flag" if the board isn't what the header says, but what it stands for
+    data: bytes = b""   # the file as it is
 
 
 def _rom_size(low, high, unit):
@@ -109,6 +110,10 @@ def _widened(d, size):
 
 def parse(data, name=""):
     """The image in a file's bytes."""
+    return _read(bytes(data), name)._replace(data=bytes(data))
+
+
+def _read(data, name):
     if len(data) < 16:
         raise ImageError("shorter than a header")
     if data[:4] != b"NES\x1a":
