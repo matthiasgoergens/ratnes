@@ -60,6 +60,7 @@ some_of l None = l
 some_of _ (Some l) = l
 
 pub known_found : (l : Look) (c : Cart) → Sees l c → Counted c → Known (Some l) c
+unfolding some_of
 known_found l c sees board m is =
   let same : l ≡ m = ap (some_of l) is in
   (subst (λ (x : Look). Sees x c) same sees, board)
