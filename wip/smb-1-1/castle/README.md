@@ -1,7 +1,7 @@
 # Piece F: from the flagpole of level 1-1 to the loading of 1-2 (not finished)
 
 One piece of a machine-checked lower bound for level 1-1 of Super Mario Bros. (NES). Addresses and values are hex, frames and bytes decimal. A "book" is a file for ratnes' proved checker: tables, contracts of the game's routines, rows (sets of values, pairs of bytes, limits on sums) and a price (docs/semantics-lift.md). The "writer" is the search program that makes books; it is not trusted, the checker decides.
-Status words: **RUN** seen on the emulator; **READ** in the game's program; **CALCULATED**; **WRITER** the book closes in the writer; **CHECKER** accepted by the proved checker. **Nothing of F is CHECKER yet.**
+Status words: **RUN** seen on the emulator; **READ** in the game's program; **CALCULATED**; **WRITER** the book closes in the writer; **CHECKER** accepted by the proved checker. **Update of 30 December 2026:** the piece is closed without the four assumptions named below, and accepted by the checker together with the next piece from three starting states: [from the flagpole to control in 1-2, at least 900 frames](pole-to-1-2.md). The rest of this page shows the state of 25 December.
 
 ## What F claims
 - **Start**: the waiting loop 8057 at the end of a frame in which Mario holds the pole or walks to the castle: 000E = 04 or 05, 001D = 03, 0746 = 00, 06CB = 00, 0772 = 03, 0770 = 01, 00B5 = 01, 00CE 00-B0, 009F 00-05 or FB-FF, 001B = 30 or 31, the level loader behind column 204 (the castle), any clock.
