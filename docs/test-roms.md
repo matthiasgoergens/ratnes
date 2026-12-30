@@ -225,12 +225,15 @@ would like to hear what it says.
 Each number counts the tests whose bytes, and in `cpu` also whose time, are those of the chip. For the other three ROMs all
 answers have to fit one place of the clocks. Mesen 2.1.1, Nestopia, FCEUmm and QuickNES ran as they come, without options, and ratnes with
 the lowest of its results over the places. Its two misses are known ([semantics-ppu.md](semantics-ppu.md#known-differences)).
-**These are not marks for how well a game runs.** Most tests are about moments that games avoid, and a simplification that
+**ratnes was corrected with these ROMs and its rules come from the same netlists**, so its own column shows that it does what the
+simulated chips do, and is no independent mark. The others have never seen the ROMs.
+**These are not marks for how well a game runs** either. Most tests are about moments that games avoid, and a simplification that
 costs an emulator a hundred tests here may never have cost it a game.
 
-`tools/hwtests/disagree.py` runs each test alone in all of them and sorts the tests by who says the same. Where several emulators
+`tools/hwtests/disagree.py` runs each test alone in all of them and sorts the tests by who says the same. Where all four
 agree against the chip, one of two things is true: they share a simplification, or the expected value is wrong. We looked at
-all of those. What they share:
+each of those tests, and found two expected values that were wrong (`ASL $4015` just before a sample is fetched). What the emulators
+share:
 
 - **A write to `$2004` is stored at once.** On the chip it is stored late, with what the next cycle has put on the PPU's bus
   ([above](#two-tests-that-consoles-fail)). None of the four gives the chip's bytes for `INC $2004` or for a sprite DMA from the PPU's
