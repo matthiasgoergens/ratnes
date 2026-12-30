@@ -163,10 +163,11 @@ dots-one_by_one-loop-n-preserved known =
   let start : Seen = (known.args.ppu.old, known.args.cart.old, known.args.video.old) in
   let n = known.loop-n.n in
   let here : Seen = (known.loop-n.ppu, known.loop-n.cart, known.loop-n.video) in
-  let there : Seen = (known.borrow-tick-2.new, known.borrow-tick-3.new, known.borrow-tick.new) in
-  let one : there ≡ go 1 here = known.tick.ensures.sem ∙ sym (iter_tick_one here.0 here.1 here.2) in
   let next : n + 1 ≡ known.n.result = sym known.n.is in
-  (omega (known.if-n-count.is, known.n.is), more n 1 known.n.result start here there known.loop-n.invariant.1 one next)
+  ( omega (known.if-n-count.is, known.n.is)
+  , more n 1 known.n.result start here _ known.loop-n.invariant.1
+      (known.tick.ensures.sem ∙ sym (iter_tick_one here.0 here.1 here.2)) next
+  )
 
 pub dots-others-returns-clause-sem {𝓁} : dots-others-returns-clause-sem-goal {𝓁}
 dots-others-returns-clause-sem known =
