@@ -3,11 +3,15 @@
  * question (spec.h, goal.h, blocks.inc). Its answers don't depend on threads or on where it runs.
  *
  *   beam ROM.bin START.pads OUT.pads --pads 82,83,80 [--width N] [--frames N] [--quota N] [--threads N]
- *        [--whole ROM.bin] [--check] [--hand FILE] [--seen MB] [--more N] [--gpu] [--every N] [--dot-offset N] [--get-first 0|1]
+ *        [--whole ROM.bin] [--watch N] [--sample FILE] [--check] [--hand FILE] [--seen MB] [--more N] [--gpu] [--every N] [--dot-offset N] [--get-first 0|1]
  *
  * --check only plays OUT.pads, on the whole program, and says in which frame it reaches the goal.
  * --hand writes the machine after OUT.pads for a search with RT_PLAIN, which begins from that file instead.
  * --whole: the start is played on this program and only the search on ROM.bin, a reduced one (reduce.c).
+ * Every N layers, and at the goal, some of the states' ways are played on both. If score, goal, dead or niche differ anywhere,
+ * those ways go to OUT.pads.ways and beam ends with status 3: route.py then reduces less.
+ * --sample: writes some of the states' ways to FILE every 64 layers, for a reduction to learn from, and more of them,
+ * each with 100 random frames at its end, to test it on.
  *
  * Each layer has two passes. The first plays every state on with every input and keeps 16 bytes of each
  * child (layer.h). Children with equal keys are one, those with a key of an earlier layer are dropped, no
@@ -76,7 +80,7 @@ static void cpu_expand_part(size_t k, void *arg) {
     Layer *l = arg;
     static _Thread_local RtState mid, s;
     for (size_t i = k * CHUNK; i < l->n && i < (k + 1) * CHUNK; i++)
-        expand(&rom, &l->states[i], &mid, &s, pads, inputs, &l->child[i * inputs]);
+        expand(&rom, &l->states[i], &mid, &s, pads, inputs, &l->child[i * inputs], 0);
 }
 static void cpu_follow_part(size_t k, void *arg) {
     Layer *l = arg;
@@ -310,6 +314,74 @@ static void prune(void) {
     (void)kept;
     free(live);
 }
+/* The inputs that led to state `at` of the layer `layers`, one for each layer. */
+static void way_to(size_t layers, u32 at, u16 *way) {
+    for (size_t d = layers; d-- > 0;) { way[d] = pads[past[d].p[at].input]; at = past[d].p[at].parent; }
+}
+/* How many of the inputs both programs agree on. */
+static size_t agree(const RtRom *whole, const RtState *first, const u16 *way, size_t n) {
+    RtState a = *first, b = *first;
+    Ctx c, d;
+    memset(&c, 0, sizeof c);
+    memset(&d, 0, sizeof d);
+    for (size_t i = 0; i < n; i++) for (u32 h = 0; h < SEEK_HOLD; h++) {
+        const u32 pad = way[i];
+        rt_context(&c, whole, &a, pad & 255u, pad >> 8);
+        rt_context(&d, &rom, &b, pad & 255u, pad >> 8);
+        const u32 e = rt_frame(&c), f = rt_frame(&d);
+        if (e || f || seek_score(&a, pad) != seek_score(&b, pad) || !seek_goal(&a, pad) != !seek_goal(&b, pad)
+            || !seek_dead(&a, pad) != !seek_dead(&b, pad) || (seek_niche(&a, pad) & 0xFFFFu) != (seek_niche(&b, pad) & 0xFFFFu)) return i;
+    }
+    return n;
+}
+static void put_way(FILE *f, const u16 *way, size_t n) {
+    for (size_t i = 0; i < n; i++) for (u32 h = 0; h < SEEK_HOLD; h++) fprintf(f, "%02x %02x\n", way[i] & 255, way[i] >> 8);
+}
+/* The ways of three states of the layer that was just reached: the first, one in the middle, the last. And those of 24
+ * more, as tests. */
+static void sample(FILE *f, size_t n) {
+    static u32 seed = 1;
+    u16 *way = malloc(2 * depth + 2);
+    for (size_t k = 0; k < 3 && k < n; k++) {
+        way_to(depth, (u32)(k * (n - 1) / 2), way);
+        fprintf(f, "way %zu\n", depth * SEEK_HOLD > 128 ? depth * SEEK_HOLD - 128 : 0);
+        put_way(f, way, depth);
+    }
+    for (size_t k = 0; k < 24 && k < n; k++) {
+        way_to(depth, (u32)(k * n / 24 % n), way);
+        fprintf(f, "test\n");
+        put_way(f, way, depth);
+        for (u32 i = 0, left = 0, pad = 0; i < 100u; i++, left--) {
+            if (!left) { seed = seed * 1664525u + 1013904223u; pad = pads[(seed >> 8) % inputs]; left = 1u + (seed >> 20) % 24u; }
+            fprintf(f, "%02x %02x\n", pad & 255u, pad >> 8);
+        }
+    }
+    free(way);
+}
+typedef struct { const RtRom *whole; const RtState *first; u16 *way; size_t stride, n[17], good[17]; } Watch;
+static void watch_part(size_t k, void *arg) { Watch *w = arg; w->good[k] = agree(w->whole, w->first, w->way + k * w->stride, w->n[k]); }
+/* Looks at up to 16 states spread over the layer that was just reached, and at the child that `goal` names if it isn't 0.
+ * 1 if all is well. */
+static int watch(const RtRom *whole, const RtState *first, const char *out, size_t n, const Pick *goal) {
+    size_t many = n < 16 ? n : 16;
+    Watch w = {whole, first, malloc(2 * (depth + 1) * (many + 1)), depth + 1, {0}, {0}};
+    char name[4096];
+    FILE *f = 0;
+    for (size_t k = 0; k < many; k++) { way_to(depth, (u32)(k * n / many), w.way + k * w.stride); w.n[k] = depth; }
+    if (goal) { u16 *to = w.way + many * w.stride; way_to(depth, goal->parent, to); to[depth] = pads[goal->input]; w.n[many++] = depth + 1; }
+    each(many, watch_part, &w);
+    snprintf(name, sizeof name, "%s.ways", out);
+    for (size_t k = 0; k < many; k++) {
+        const size_t upto = w.good[k] + 60 / SEEK_HOLD + 1;
+        if (w.good[k] == w.n[k]) continue;
+        if (!f && !(f = fopen(name, "w"))) die("cannot write the ways");
+        fprintf(f, "way 0\n");
+        put_way(f, w.way + k * w.stride, upto < w.n[k] ? upto : w.n[k]);
+    }
+    free(w.way);
+    if (f) { fclose(f); printf("the reduced program differs from the whole one after %zu layers\n", depth); }
+    return !f;
+}
 static void write_path(const char *path, const u8 (*start)[2], size_t before, u32 parent, u32 input, size_t frames_last) {
     u16 *way = malloc(2 * (depth + 1) * SEEK_HOLD);
     size_t n = (depth + 1) * SEEK_HOLD;
@@ -328,8 +400,9 @@ static void write_path(const char *path, const u8 (*start)[2], size_t before, u3
 }
 
 int main(int argc, char **argv) {
-    size_t width = 10000, frames = 1000, every = 10, more = 0, seen_mb = 256;
+    size_t width = 10000, frames = 1000, every = 10, more = 0, seen_mb = 256, watched = 64;
     const char *whole = 0, *hand = 0;
+    FILE *samples = 0;
     u32 check = 0, quota = 0, dot = 0, get = 0, use_gpu = 0;
     if (argc < 4) die("usage: beam ROM.bin START.pads OUT.pads --pads 82,83 [options]; see beam.c");
     threads = (u32)sysconf(_SC_NPROCESSORS_ONLN);
@@ -347,6 +420,8 @@ int main(int argc, char **argv) {
         else if (!strcmp(o, "--seen")) seen_mb = strtoull(v, 0, 0);
         else if (!strcmp(o, "--whole")) whole = v;
         else if (!strcmp(o, "--hand")) hand = v;
+        else if (!strcmp(o, "--sample")) { if (!(samples = fopen(v, "w"))) die("cannot write the --sample file"); }
+        else if (!strcmp(o, "--watch")) watched = strtoull(v, 0, 0);
         else if (!strcmp(o, "--more")) more = strtoull(v, 0, 0);
         else if (!strcmp(o, "--every")) every = strtoull(v, 0, 0);
         else if (!strcmp(o, "--dot-offset")) dot = (u32)atoi(v);
@@ -402,6 +477,7 @@ int main(int argc, char **argv) {
     Gpu *g = use_gpu ? gpu_open(width, quota, seen_mb ? slots : 0) : 0;
     if (g) gpu_put(g, &first);
     else { l.states = room(width * sizeof(RtState)); l.next = room(width * sizeof(RtState)); l.states[0] = first; }
+    const RtState origin = first;
     l.n = 1;
     l.pick = room((width + 1) * sizeof(Pick));
     Choice q = {0};
@@ -420,7 +496,7 @@ int main(int argc, char **argv) {
     const double c0 = cpu_now();
     double t0 = now(), t_expand = 0, t_choose = 0, t_follow = 0;
     size_t found = 0, answer = 0;
-    int exact = 1;
+    int exact = !whole;
     for (depth = 0; depth < frames && l.n; ) {
         double t = now();
         if (g) gpu_expand(g, &l); else each((l.n + CHUNK - 1) / CHUNK, cpu_expand_part, &l);
@@ -437,9 +513,11 @@ int main(int argc, char **argv) {
         total += facts.frames * SEEK_HOLD;
         errors += facts.errors;
         if (facts.goals && !found) {
+            const Pick at = {(u32)(facts.goal_at / inputs), (u32)(facts.goal_at % inputs)};
+            if (whole && watched && !watch(&entire, &origin, argv[3], l.n, &at)) return 3;
             found = facts.goals; answer = depth + 1;
             write_path(argv[3], (const u8 (*)[2])start, before, (u32)(facts.goal_at / inputs), (u32)(facts.goal_at % inputs), SEEK_HOLD);
-            printf("goal after %zu inputs, frame %zu from power-on, in %zu ways%s\n", answer, before + answer * SEEK_HOLD, found, exact ? "; nothing was left out, so no way with these inputs is shorter" : "");
+            printf("goal after %zu inputs, frame %zu from power-on, in %zu ways%s%s\n", answer, before + answer * SEEK_HOLD, found, exact ? "; nothing was left out, so no way with these inputs is shorter" : "", exact && RT_PLAIN ? ", if the lift is right" : "");
             fflush(stdout);
         }
         if (found && depth + 1 >= answer + more) { t_choose += now() - t; depth++; break; }
@@ -452,6 +530,8 @@ int main(int argc, char **argv) {
         t_follow += now() - t;
         l.n = m;
         depth++;
+        if (whole && watched && m && depth % watched == 0 && !watch(&entire, &origin, argv[3], m, 0)) return 3;
+        if (samples && m && depth % 64 == 0) sample(samples, m);
         if (m && depth % 64 == 0) prune();
         if (every && depth % every == 0) {
             const double s = now() - t0;

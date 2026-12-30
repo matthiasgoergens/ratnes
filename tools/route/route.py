@@ -23,7 +23,7 @@ A question is a text file of "name = value" lines:
 
 Whatever the search finds is played again from power-on before it is written. The files it makes from the
 game are kept in a private folder ($ROUTE_CACHE, else ~/.cache/ratnes-route), because they contain the game."""
-import argparse, ast, hashlib, os, re, shutil, subprocess, sys
+import argparse, ast, copy, hashlib, os, re, shutil, subprocess, sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -107,6 +107,16 @@ def formula(text, names):
     except SyntaxError: raise Mistake('cannot read the formula "%s"' % text)
 
 
+def niche(text, names):
+    """One formula is a number below 65,536. Several, with commas, are mixed into one: states are in the same niche if all agree."""
+    try: t = ast.parse('(%s)' % text.strip(), mode='eval').body
+    except SyntaxError: raise Mistake('cannot read the formula "%s"' % text)
+    if not isinstance(t, ast.Tuple): return formula(text, names)
+    out = '1u'
+    for x in t.elts: out = 'seek_mix(%s, %s)' % (out, Formula(names).visit(x))
+    return '(i32)(%s & 0xFFFFu)' % out
+
+
 # ---- movies
 
 def one_pad(text):
@@ -152,6 +162,9 @@ class Question:
         self.dir, self.lets, self.text = os.path.dirname(os.path.abspath(path)), {}, {}
         self.numbers = dict(NUMBERS)
         self.learn, self.reduce, self.lift, self.carried = [], 'no', 'no', None
+        self.needed = set() # the calls that a reduction could not leave out
+        self.tests = [] # inputs on which a reduction is tried when it is ready
+        self.ways = [] # (n, inputs after the start): what a reduction has to keep right, from frame n on
         for n, line in enumerate(open(path, encoding='utf-8'), 1):
             line = line.split('#')[0].strip()
             if not line: continue
@@ -161,7 +174,8 @@ class Question:
             try:
                 if let: self.lets[name] = formula(value, self.lets)
                 elif name in NUMBERS: self.numbers[name] = int(value, 0)
-                elif name in ('score', 'goal', 'dead', 'niche'): self.text[name] = formula(value, self.lets)
+                elif name == 'niche': self.text[name] = niche(value, self.lets)
+                elif name in ('score', 'goal', 'dead'): self.text[name] = formula(value, self.lets)
                 elif name in ('rom', 'start', 'inputs', 'ignore'): self.text[name] = value
                 elif name == 'reduce':
                     if value not in ('safe', 'bold', 'no'): raise Mistake('reduce is safe, bold or no')
@@ -204,6 +218,7 @@ class Question:
               'FN i32 min_of(i32 a, i32 b) { return a < b ? a : b; }', 'FN i32 max_of(i32 a, i32 b) { return a > b ? a : b; }',
               '/* as Python divides: down */',
               'FN i32 over(i32 a, i32 b) { if (!b) return 0; const i32 q = a / b; return a % b && (a < 0) != (b < 0) ? q - 1 : q; }',
+              'FN u32 seek_mix(u32 h, i32 v) { h = (h ^ (u32)v) * 0x9E3779B1u; return h ^ h >> 15; }',
               'FN i32 rest(i32 a, i32 b) { return b ? a - over(a, b) * b : 0; }']
         for name, c in self.lets.items(): f.append('FN i32 v_%s(const RtState *s, u32 pad) { (void)s; (void)pad; return %s; }' % (name, c))
         for name, kind, c in (('score', 'i32', self.text['score']), ('goal', 'u32', self.text['goal']), ('dead', 'u32', self.text.get('dead', '0')), ('niche', 'u32', self.text.get('niche', '0'))):
@@ -241,27 +256,35 @@ def inlined(path, dirs, done=None):
 
 
 class Build:
-    def __init__(self, q, translated=True, trained=True):
+    """The programs for one question. A reduced one is made of another, by `reduced`."""
+    def __init__(self, q, translated=True):
         self.q, self.game = q, lift.Game(q.rom)
         self.dir = os.path.join(cache(), self.game.sha[:16])
-        os.makedirs(self.dir, exist_ok=True)
+        self.bin = os.path.join(self.dir, 'bin')
+        os.makedirs(self.bin, exist_ok=True)
         self.cc = os.environ.get('CC') or next((c for c in ('clang', 'cc', 'gcc') if shutil.which(c)), 'cc')
         self.write('spec.h', self.game.spec())
         self.image = os.path.join(self.dir, 'rom.bin')
         with open(self.image, 'wb') as f: f.write(self.game.image())
         self.plain = self.image
         self.sources = [os.path.join(HERE, n) for n in ('machine.h', 'lifted.h', 'layer.h', 'beam.c', 'gpu.h', 'replay.c', 'reduce.c', 'plain.h', 'choose.cl')]
-        self.translated, self.whole, self.lifted, self.hand = translated, None, False, None
-        auto = 'auto' in q.text.get('ignore', '').split()
+        self.fast, self.translated, self.whole, self.lifted, self.hand = translated, False, None, False, None
+        self.auto = 'auto' in q.text.get('ignore', '').split()
         self.own = q.lift if q.lift not in ('plain', 'no') else None
-        if self.own and auto: self.find_carried() # what the whole machine carries
+        if self.own and q.reduce != 'no': raise Mistake('reduce is for the whole game and for lift = plain')
+        if self.own and self.auto: self.find_carried() # what the whole machine carries
         if q.lift != 'no': self.take_plain()
-        if auto and not self.own: self.find_carried()
-        if q.reduce != 'no':
-            if self.own: raise Mistake('reduce is for the whole game and for lift = plain')
-            self.leave_out()
-            if auto: self.find_carried()
-        if translated: self.translate()
+        if self.auto and not self.own: self.find_carried()
+        if self.fast: self.translate()
+
+    def reduced(self, q):
+        """The programs for the same question, without the calls that make no difference to it. q.ways has what to learn from."""
+        b = copy.copy(self)
+        b.q, b.game, b.image, b.translated = q, lift.Game(q.rom), self.plain, False
+        b.leave_out()
+        if b.auto: b.find_carried()
+        if b.fast: b.translate()
+        return b
 
     def write(self, name, text):
         p = os.path.join(self.dir, name)
@@ -271,30 +294,20 @@ class Build:
 
     def compile(self, name, source, extra, where=None):
         where = where or self.dir
-        flags = ['-O3', '-march=native', '-w', '-I' + where, '-I' + self.dir, '-I' + HERE] + (['-DRT_LIFTED'] if self.translated else []) + (['-DRT_PLAIN'] + (['-DRT_OWN=1'] if self.own else []) if self.lifted else []) + extra
+        flags = ['-march=native', '-w'] + ([] if '-O1' in extra else ['-O3']) + (['-DRT_LIFTED'] if self.translated else []) + (['-DRT_PLAIN'] + (['-DRT_OWN=1'] if self.own else []) if self.lifted else []) + extra
         key = digest(*(self.sources + [os.path.join(self.dir, 'spec.h'), os.path.join(self.dir, 'blocks.inc') if self.translated else 'none', os.path.join(where, 'goal.h'), self.cc, ' '.join(flags)]))
-        exe = os.path.join(where, '%s-%s' % (name, key))
-        if not os.path.exists(exe):
-            r = subprocess.run([self.cc] + flags + ['-o', exe + '.new', os.path.join(HERE, source), '-lm', '-ldl', '-lpthread'], capture_output=True, text=True)
+        exe = os.path.join(self.bin, '%s-%s' % (name, key))
+        if os.path.exists(exe): os.utime(exe)
+        else:
+            r = subprocess.run([self.cc] + flags + ['-I' + where, '-I' + self.dir, '-I' + HERE] + ['-o', exe + '.new', os.path.join(HERE, source), '-lm', '-ldl', '-lpthread'], capture_output=True, text=True)
             if r.returncode: raise Mistake('%s failed:\n%s' % (self.cc, r.stderr[:3000]))
             os.replace(exe + '.new', exe)
         return exe
 
     def translate(self):
         """Which places the game runs, from the start of the question and from the movies to learn from."""
-        self.translated = False
-        cover = self.compile('cover', 'replay.c', ['-DCOVER'])
+        seen = translate.seen_in(self.tries(self.dir, '--cover'), len(self.game.prg))
         self.translated = True
-        seen, size = {}, len(self.game.prg)
-        known = os.path.join(self.dir, 'seen')
-        key = hashlib.sha256(repr((self.q.start, self.walks(16, 240), self.lifted)).encode() + digest(cover, self.image, *self.q.learn).encode()).hexdigest()
-        if not os.path.exists(known) or open(known, 'rb').read(64) != key.encode():
-            for f in self.tries(self.dir, '--cover'):
-                for at, n in translate.seen_in(f, size).items(): seen[at] = seen.get(at, 0) + n
-            import json
-            with open(known, 'wb') as f: f.write(key.encode() + json.dumps([[p, a, n] for (p, a), n in sorted(seen.items())]).encode())
-        import json
-        seen = {(p, a): n for p, a, n in json.loads(open(known, 'rb').read()[64:])}
         t = translate.Translator(self.game, seen)
         t.run()
         tmp = os.path.join(self.dir, 'blocks.new')
@@ -304,7 +317,10 @@ class Build:
         with open(self.image, 'wb') as f: f.write(self.game.image() + t.index())
         t = translate.Translator(self.game, seen, 200, once=True)
         t.run()
-        self.hot = t.keep(float(os.environ.get('ROUTE_SHARE', '0.95')), int(os.environ.get('ROUTE_LINES', '2000')))
+        # what a card has to interpret costs it dearly, but its compiler takes half a minute for all: only a long search gets that back
+        n = self.q.numbers
+        far = n['width'] * len(self.q.pads) * n['frames'] > 3e8
+        self.hot = t.keep(0.9999, int(os.environ.get('ROUTE_LINES', '8000' if far else '2000')))
         print('translated for the card: %.1f %% of the instructions in %d lines, %d blocks' % (100 * self.hot[0], self.hot[1], len(t.text)), file=sys.stderr)
         self.card = os.path.join(self.dir, 'card')
         os.makedirs(self.card, exist_ok=True)
@@ -365,56 +381,58 @@ class Build:
     def judge(self, where):
         """beam.c on the whole machine, one instruction after another."""
         was, self.translated, self.lifted = (self.translated, self.lifted), False, False
-        exe = self.compile('judge', 'beam.c', [], where)
+        exe = self.compile('judge', 'beam.c', ['-O1'], where)
         self.translated, self.lifted = was
         return exe
 
     def tries(self, folder, extra):
-        """Runs replay.c with its counters on random walks and on the movies to learn from: a generator of whatever they write."""
+        """What replay.c counts on random walks, on the movies to learn from and on what else is known."""
         fast, self.translated = self.translated, False
         tool = self.compile('cover', 'replay.c', ['-DCOVER'])
         self.translated = fast
-        begin, pads, out = [] if self.lifted else self.q.start, os.path.join(folder, 'tries.pads'), os.path.join(folder, 'tries.out')
-        how = [self.image if self.lifted or not self.whole else self.whole, pads]
+        pads, ways, out = (os.path.join(folder, 'tries.' + n) for n in ('pads', 'ways', 'out'))
+        write_pads(pads, [] if self.lifted else self.q.start)
+        put_ways(ways, [(0, w) for w in self.walks(16, 240)] + self.q.ways + [(0, m) for m in self.learned()])
+        how = [tool, self.image if self.lifted or not self.whole else self.whole, pads, '--ways', ways, extra, out]
         if self.lifted: how += ['--hand', self.hand]
-        else: how += ['--from', str(len(self.q.start) - 1)] + (['--then', self.image, '--at', str(len(self.q.start))] if self.whole else [])
-        for m in [begin + w for w in self.walks(16, 240)] + [read_movie(m)[len(self.q.start) - len(begin):] for m in self.q.learn]:
-            write_pads(pads, m)
-            if subprocess.run([tool] + how + [extra, out], capture_output=True).returncode not in (0, 3): raise Mistake('cannot see what the program runs')
-            yield out
+        elif self.whole: how += ['--then', self.image]
+        if subprocess.run(how, capture_output=True).returncode: raise Mistake('cannot see what the program runs')
+        with open(out, 'rb') as f: return f.read()
+
+    def learned(self): return [read_movie(m)[len(self.q.start):] for m in self.q.learn]
 
     def find_carried(self):
         """The memory in which one frame leaves something for a later one. States that only differ elsewhere are the same."""
-        all_ = bytearray(0x8000)
-        for f in self.tries(self.dir, '--carried'):
-            for i, v in enumerate(open(f, 'rb').read()): all_[i] |= v
-        self.q.carried = bytes(all_)
+        all_ = self.q.carried = self.tries(self.dir, '--carried')
         print('auto: %d bytes of memory carry something from frame to frame' % sum(all_[:0x800] + (all_[0x6000:0x6000 + self.game.wram])), file=sys.stderr)
 
     def leave_out(self):
-        """A program for the search without the calls that make no difference to the question. The files of the
-        search then come from it; what the search finds is played on the whole program."""
-        self.translated, translated = False, self.translated
+        """The program without the calls. The files of the search then come from it; what the search finds is played on
+        the whole program."""
         where = self.goal()
         size = len(self.game.prg)
         pads = os.path.join(where, 'start.pads')
         write_pads(pads, self.q.start)
-        seen = {}
-        for f in self.tries(where, '--cover'):
-            for at, n in translate.seen_in(f, size).items(): seen[at] = seen.get(at, 0) + n
+        seen = translate.seen_in(self.tries(where, '--cover'), size)
         calls = {}
         for (p, pc), n in seen.items():
             if self.game.prg[p] == 0x20 and self.game.decode(p): calls[p] = calls.get(p, 0) + n
         order = sorted(calls, key=lambda p: (-calls[p], p))
         # the calls that matter most first: those from the frame's main line, each once a frame
         order.sort(key=lambda p: -self.weight(p, seen))
+        order = [p for p in order if p not in self.q.needed] # as earlier rounds have found
         tool = self.compile('reduce', 'reduce.c', [], where)
-        r = subprocess.run([tool, self.image, self.hand or pads, '32', '240', '1', ','.join('%x' % p for p in self.q.pads), self.q.reduce, str(os.cpu_count() or 4)],
+        ways = os.path.join(where, 'known.ways')
+        put_ways(ways, self.q.ways + [(0, m) for m in self.learned()], self.q.tests)
+        r = subprocess.run([tool, self.image, self.hand or pads, '32', '240', '1', ','.join('%x' % p for p in self.q.pads), self.q.reduce, str(os.cpu_count() or 4), ways],
                            input=''.join('%d\n' % p for p in order), capture_output=True, text=True)
         if r.returncode: raise Mistake('the reduction failed: %s' % r.stderr[:300])
         print('reduced: ' + r.stderr.strip(), file=sys.stderr)
         prg = bytearray(self.game.prg)
-        for line in r.stdout.split(): prg[int(line):int(line) + 3] = b'\xEA' * 3
+        for line in r.stdout.splitlines():
+            p, out = line.split()
+            if out == '1': prg[int(p):int(p) + 3] = b'\xEA' * 3
+            else: self.q.needed.add(int(p))
         self.game.prg = bytes(prg)
         self.dir, image = os.path.join(where, 'reduced-%s%s' % (self.q.reduce, '-plain' if self.lifted else '')), open(self.image, 'rb').read()
         os.makedirs(self.dir, exist_ok=True)
@@ -423,7 +441,6 @@ class Build:
         with open(self.image, 'wb') as f: f.write(self.game.image())
         self.whole = os.path.join(self.dir, 'whole.bin') # with room for the numbers of blocks, and none
         with open(self.whole, 'wb') as f: f.write(image + bytes(4 * size))
-        self.translated = translated
 
     def weight(self, p, seen):
         """The instructions in the straight run of code that a call leads to, times how often: a rough order."""
@@ -450,34 +467,88 @@ class Build:
         return self.compile('beam', 'beam.c', [], where)
 
 
+def read_ways(path):
+    """[(n, inputs)] and [inputs]: the ways and the tests of a file (reduce.c says what they are)."""
+    ways, tests, to = [], [], None
+    with open(path) as f:
+        for line in f:
+            if line.startswith('way'): to = []; ways.append((int(line.split()[1]), to))
+            elif line.startswith('test'): to = []; tests.append(to)
+            elif line.strip(): to.append(tuple(int(x, 16) for x in line.split()))
+    return ways, tests
+
+
+def put_ways(path, ways, tests=()):
+    with open(path, 'w') as f:
+        for n, w in ways: f.write('way %d\n' % n + ''.join('%02x %02x\n' % p for p in w))
+        for w in tests: f.write('test\n' + ''.join('%02x %02x\n' % p for p in w))
+
+
+def run(b, q, a, out, *more):
+    """One search with what was built. Returns the status of beam.c."""
+    beam = b.beam()
+    start = os.path.join(os.path.dirname(beam), 'start.pads')
+    write_pads(start, q.start)
+    for old in (out, out + '.ways'):
+        if os.path.exists(old): os.remove(old)
+    cmd = [beam, b.image, start, out, '--pads', ','.join('%x' % p for p in q.pads)]
+    for k in ('width', 'quota', 'frames', 'more', 'seen'): cmd += ['--' + k, str(q.numbers[k])]
+    if a.threads: cmd += ['--threads', str(a.threads)]
+    if a.gpu: cmd.append('--gpu')
+    if b.whole: cmd += ['--whole', b.whole]
+    if b.hand: cmd += ['--hand', b.hand]
+    sys.stdout.flush()
+    env = dict(os.environ, ROUTE_KERNEL=b.kernel, **({'ROUTE_CARD_ROM': os.path.join(b.card, 'lifted.bin')} if b.translated else {}))
+    return subprocess.run(cmd + list(more), env=env).returncode
+
+
+def scout(b, q, a):
+    """A narrow search on the program as it is. Its ways show a reduction what matters later on."""
+    s = copy.copy(q)
+    s.numbers = dict(q.numbers, width=min(q.numbers['width'], 300), more=0)
+    out = os.path.join(b.dir, 'scout.pads')
+    print('a narrow search on the whole program first:')
+    run(b, s, argparse.Namespace(threads=a.threads, gpu=False), out, '--every', '0', '--sample', out + '.sample')
+    ways, tests = read_ways(out + '.sample')
+    q.ways += ways
+    q.tests += tests
+    if os.path.exists(out): q.tests.append(read_movie(out)[len(q.start):])
+
+
 def search(a):
     q = Question(a.question)
     for k in NUMBERS:
         if getattr(a, k, None) is not None: q.numbers[k] = getattr(a, k)
-    b = Build(q, not a.interpret)
-    beam = b.beam()
-    judge = b.judge(os.path.dirname(beam))
-    work = os.path.dirname(beam)
-    start, out = os.path.join(work, 'start.pads'), os.path.join(work, 'found.pads')
-    write_pads(start, q.start)
-    if os.path.exists(out): os.remove(out)
-    cmd = [beam, b.image, start, out, '--pads', ','.join('%x' % p for p in q.pads)]
-    for k in ('width', 'quota', 'frames', 'more', 'seen'): cmd += ['--' + k, str(q.numbers[k])]
-    if a.threads: cmd += ['--threads', str(a.threads)]
-    if a.every is not None: cmd += ['--every', str(a.every)]
-    if a.gpu: cmd.append('--gpu')
-    if b.whole: cmd += ['--whole', b.whole]
-    if b.hand: cmd += ['--hand', b.hand]
-    r = subprocess.run(cmd, env=dict(os.environ, ROUTE_KERNEL=b.kernel, **({'ROUTE_CARD_ROM': os.path.join(b.card, 'lifted.bin')} if b.translated else {})))
-    if r.returncode or not os.path.exists(out): return r.returncode or 1
-    # what was found counts only if the whole game, instruction by instruction, agrees
-    r = subprocess.run([judge, b.plain, start, out, '--pads', '0', '--check'])
-    if r.returncode: raise Mistake('the found inputs do not reach the goal in the whole game: leave out lift or reduce')
-    movie = read_movie(out)
-    path = a.out or os.path.splitext(a.question)[0] + '.fm2'
-    write_fm2(path, movie, q.rom)
-    print('%s: %d frames, checked on the whole game' % (path, len(movie)))
-    return 0
+    first = b = Build(q, not a.interpret)
+    judge = b.judge(b.goal())
+    if q.reduce != 'no':
+        q = copy.copy(q)
+        scout(b, q, a)
+    for round_ in range(1, 41):
+        if q.reduce != 'no': b = first.reduced(q)
+        work = b.goal()
+        out = os.path.join(work, 'found.pads')
+        r = run(b, q, a, out, *(['--every', str(a.every)] if a.every is not None else []))
+        if r == 3 and b.whole:
+            wrong = [w for w in read_ways(out + '.ways')[0] if w not in q.ways]
+            if not wrong: raise Mistake('the reduction does not settle: use reduce = safe or no')
+            q.ways += wrong
+            print('round %d: %d ways to learn from' % (round_ + 1, len(q.ways)), file=sys.stderr)
+            continue
+        if r or not os.path.exists(out): return r or 1
+        # what was found counts only if the whole game, instruction by instruction, agrees
+        if subprocess.run([judge, first.plain, os.path.join(work, 'start.pads'), out, '--pads', '0', '--check']).returncode:
+            way = (0, read_movie(out)[len(q.start):])
+            if not b.whole or way in q.ways: raise Mistake('the found inputs do not reach the goal in the whole game: leave out lift or reduce')
+            q.ways.append(way)
+            print('the found inputs do not reach the goal in the whole game; round %d learns from them' % (round_ + 1), file=sys.stderr)
+            continue
+        movie = read_movie(out)
+        path = a.out or os.path.splitext(a.question)[0] + '.fm2'
+        write_fm2(path, movie, q.rom)
+        print('%s: %d frames, checked on the whole game' % (path, len(movie)))
+        return 0
+    raise Mistake('the reduction was still wrong after 40 rounds: use reduce = safe or no')
 
 
 def main():

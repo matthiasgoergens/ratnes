@@ -11,7 +11,7 @@ typedef struct _cl_program *cl_program;
 typedef struct _cl_kernel *cl_kernel;
 typedef struct _cl_mem *cl_mem;
 typedef struct _cl_event *cl_event;
-enum { CL_GPU = 4, CL_NAME = 0x102B, CL_LITTLE = 0x1026, CL_LOG = 0x1183, CL_RW = 1, CL_RO = 4, CL_WAIT = 1 };
+enum { CL_GPU = 4, CL_NAME = 0x102B, CL_LITTLE = 0x1026, CL_LOG = 0x1183, CL_DRIVER = 0x102D, CL_SIZES = 0x1165, CL_BINARIES = 0x1166, CL_RW = 1, CL_RO = 4, CL_WAIT = 1 };
 
 #define CL_FUNCTIONS(F) \
     F(int, GetPlatformIDs, (unsigned, cl_platform_id *, unsigned *)) \
@@ -28,6 +28,8 @@ enum { CL_GPU = 4, CL_NAME = 0x102B, CL_LITTLE = 0x1026, CL_LOG = 0x1183, CL_RW 
     F(int, EnqueueNDRangeKernel, (cl_command_queue, cl_kernel, unsigned, const size_t *, const size_t *, const size_t *, unsigned, const cl_event *, cl_event *)) \
     F(int, EnqueueWriteBuffer, (cl_command_queue, cl_mem, unsigned, size_t, size_t, const void *, unsigned, const cl_event *, cl_event *)) \
     F(int, EnqueueReadBuffer, (cl_command_queue, cl_mem, unsigned, size_t, size_t, void *, unsigned, const cl_event *, cl_event *)) \
+    F(int, GetProgramInfo, (cl_program, unsigned, size_t, void *, size_t *)) \
+    F(cl_program, CreateProgramWithBinary, (cl_context, unsigned, const cl_device_id *, const size_t *, const unsigned char **, int *, int *)) \
     F(int, Finish, (cl_command_queue))
 
 typedef struct {
@@ -36,7 +38,7 @@ typedef struct {
 #undef F
     cl_command_queue queue;
     cl_context ctx;
-    cl_kernel expand, follow;
+    cl_kernel play;
 #define CHOOSING(F) F(clear) F(look) F(goal_at) F(claim) F(first) F(unique) F(tally) F(narrow) F(set_groups) F(next_group) F(above) F(count) F(gather)
 #define F(name) cl_kernel name;
     CHOOSING(F)
@@ -69,6 +71,30 @@ static void gpu_run(Gpu *g, cl_kernel k, size_t n, const char *how, ...) {
     va_end(a);
     cl_ok(e, "take arguments");
     if (n) cl_ok(g->EnqueueNDRangeKernel(g->queue, k, 1, 0, &n, 0, 0, 0, 0), "choose");
+}
+
+static cl_program gpu_kept(Gpu *g, cl_context ctx, cl_device_id dev, const char *path) {
+    FILE *f = fopen(path, "rb");
+    if (!f) return 0;
+    fseek(f, 0, SEEK_END);
+    const size_t size = (size_t)ftell(f);
+    unsigned char *b = malloc(size + 1);
+    rewind(f);
+    const int all = fread(b, 1, size, f) == size;
+    fclose(f);
+    int e = 0, one = 0;
+    const unsigned char *bs[1] = {b};
+    cl_program p = all && size ? g->CreateProgramWithBinary(ctx, 1, &dev, &size, bs, &one, &e) : 0;
+    free(b);
+    return p && !e && !one && !g->BuildProgram(p, 1, &dev, "-cl-std=CL1.2", 0, 0) ? p : 0;
+}
+static void gpu_keep(Gpu *g, cl_program p, const char *path) {
+    size_t size = 0;
+    if (g->GetProgramInfo(p, CL_SIZES, sizeof size, &size, 0) || !size) return;
+    unsigned char *b = malloc(size), *bs[1] = {b};
+    FILE *f = g->GetProgramInfo(p, CL_BINARIES, sizeof bs, bs, 0) ? 0 : fopen(path, "wb");
+    if (f) { const size_t n = fwrite(b, 1, size, f); if (fclose(f) || n != size) remove(path); }
+    free(b);
 }
 
 /* The kernels' text is in $ROUTE_KERNEL, one file with everything in it. */
@@ -104,20 +130,31 @@ static Gpu *gpu_open(size_t width, u32 quota, size_t seen_slots) {
     text[size] = 0;
     fclose(f);
     const double t = now();
-    const char *texts[1] = {text};
-    cl_program p = g->CreateProgramWithSource(ctx, 1, texts, &size, &e); cl_ok(e, "take the kernels");
-    if (g->BuildProgram(p, 1, &dev, "-cl-std=CL1.2", 0, 0)) {
-        static char log[1 << 16];
-        g->GetProgramBuildInfo(p, dev, CL_LOG, sizeof log - 1, log, 0);
-        fprintf(stderr, "%.4000s\n", log);
-        die("the kernels don't compile");
+    /* What the driver made of a text is kept beside it, under a name made of the text, the card and the driver. */
+    char driver[256] = "", kept[4096];
+    g->GetDeviceInfo(dev, CL_DRIVER, sizeof driver - 1, driver, 0);
+    u64 h = 0xCBF29CE484222325ull;
+    for (size_t i = 0; i < size; i++) h = (h ^ (u8)text[i]) * 0x100000001B3ull;
+    for (size_t i = 0; i < sizeof name; i++) h = ((h ^ (u8)name[i]) * 0x100000001B3ull ^ (u8)driver[i]) * 0x100000001B3ull;
+    snprintf(kept, sizeof kept, "%s.%016llx", path, (unsigned long long)h);
+    cl_program p = gpu_kept(g, ctx, dev, kept);
+    if (!p) {
+        const char *texts[1] = {text};
+        p = g->CreateProgramWithSource(ctx, 1, texts, &size, &e); cl_ok(e, "take the kernels");
+        if (g->BuildProgram(p, 1, &dev, "-cl-std=CL1.2", 0, 0)) {
+            static char log[1 << 16];
+            g->GetProgramBuildInfo(p, dev, CL_LOG, sizeof log - 1, log, 0);
+            fprintf(stderr, "%.4000s\n", log);
+            die("the kernels don't compile");
+        }
+        gpu_keep(g, p, kept);
     }
-    g->expand = g->CreateKernel(p, "expand_all", &e); cl_ok(e, "find a kernel");
-    g->follow = g->CreateKernel(p, "follow_all", &e); cl_ok(e, "find a kernel");
+    const double built = now();
+    g->play = g->CreateKernel(p, "play_all", &e); cl_ok(e, "find a kernel");
 #define F(name) g->name = g->CreateKernel(p, #name, &e); cl_ok(e, "find a kernel");
     CHOOSING(F)
 #undef F
-    fprintf(stderr, "beam: %s, kernels ready after %.1f s\n", name, now() - t);
+    fprintf(stderr, "beam: %s, kernels ready after %.1f s (built in %.1f s)\n", name, now() - t, built - t);
     g->width = width;
     const char *chunk = getenv("ROUTE_CHUNK");
     g->chunk = chunk ? strtoull(chunk, 0, 0) : 32768;
@@ -154,16 +191,16 @@ static Gpu *gpu_open(size_t width, u32 quota, size_t seen_slots) {
 }
 static void gpu_put(Gpu *g, const RtState *s) { cl_ok(g->EnqueueWriteBuffer(g->queue, g->states, CL_WAIT, 0, sizeof *s, s, 0, 0, 0), "take the start"); }
 
-static void gpu_expand(Gpu *g, Layer *l) {
-    const u32 n = inputs;
-    cl_ok(g->SetKernelArg(g->expand, 0, sizeof(cl_mem), &g->rom) | g->SetKernelArg(g->expand, 1, sizeof(cl_mem), &g->states) | g->SetKernelArg(g->expand, 2, sizeof(cl_mem), &g->pads)
-          | g->SetKernelArg(g->expand, 3, 4, &n) | g->SetKernelArg(g->expand, 4, sizeof(cl_mem), &g->child), "take arguments");
-    for (size_t at = 0; at < l->n; at += g->chunk) {
-        const size_t some = l->n - at < g->chunk ? l->n - at : g->chunk;
-        cl_ok(g->EnqueueNDRangeKernel(g->queue, g->expand, 1, &at, &some, 0, 0, 0, 0), "play states on");
+/* The children of n states, or n winners again. */
+static void gpu_play(Gpu *g, size_t n, u32 again) {
+    gpu_run(g, g->play, 0, "mmmumumm", g->rom, g->states, g->pads, inputs, g->child, again, g->pick, g->next);
+    for (size_t at = 0; at < n; at += g->chunk) {
+        const size_t some = n - at < g->chunk ? n - at : g->chunk;
+        cl_ok(g->EnqueueNDRangeKernel(g->queue, g->play, 1, &at, &some, 0, 0, 0, 0), "play states on");
         cl_ok(g->Finish(g->queue), "finish");
     }
 }
+static void gpu_expand(Gpu *g, Layer *l) { gpu_play(g, l->n, 0); }
 /* The rank that `need` of a group's children are above. */
 static void gpu_cut(Gpu *g, u32 n, u32 which, u32 niches, u32 bits) {
     for (u32 shift = 64; shift; ) {
@@ -215,15 +252,7 @@ static void gpu_choose(Gpu *g, Layer *l, Facts *out) {
     out->lost = v[F_LOST]; out->twins = v[F_TWINS]; out->old = v[F_OLD]; out->top = (i32)(v[F_TOP] ^ 0x80000000u);
 }
 static void gpu_follow(Gpu *g, Layer *l) {
-    if (l->picked) {
-        cl_ok(g->SetKernelArg(g->follow, 0, sizeof(cl_mem), &g->rom) | g->SetKernelArg(g->follow, 1, sizeof(cl_mem), &g->states) | g->SetKernelArg(g->follow, 2, sizeof(cl_mem), &g->pads)
-              | g->SetKernelArg(g->follow, 3, sizeof(cl_mem), &g->pick) | g->SetKernelArg(g->follow, 4, sizeof(cl_mem), &g->next), "take arguments");
-        for (size_t at = 0; at < l->picked; at += g->chunk) {
-            const size_t some = l->picked - at < g->chunk ? l->picked - at : g->chunk;
-            cl_ok(g->EnqueueNDRangeKernel(g->queue, g->follow, 1, &at, &some, 0, 0, 0, 0), "play the winners again");
-            cl_ok(g->Finish(g->queue), "finish");
-        }
-    }
+    gpu_play(g, l->picked, 1);
     cl_mem x = g->states; g->states = g->next; g->next = x;
 }
 static void gpu_close(Gpu *g) { g->Finish(g->queue); free(g); }

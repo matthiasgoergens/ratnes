@@ -100,7 +100,7 @@ FN void judge(const RtState *s, u32 pad, u32 e, INTO Child *out) {
 
 #if RT_PLAIN && RT_OWN
 /* A lift of one's own knows nothing of forks. */
-FN void expand(ROMQ RtRom *rom, FROM RtState *from, RtState *mid, RtState *s, PADS u16 *pads, u32 n, INTO Child *out) {
+FN void expand(ROMQ RtRom *rom, FROM RtState *from, RtState *mid, RtState *s, PADS u16 *pads, u32 n, INTO Child *out, INTO RtState *keep) {
     (void)mid;
     for (u32 i = 0; i < n; i++) {
         const u32 pad = pads[i];
@@ -111,13 +111,15 @@ FN void expand(ROMQ RtRom *rom, FROM RtState *from, RtState *mid, RtState *s, PA
             rt_context(&c, rom, s, pad & 255u, pad >> 8);
             e = rt_frame(&c);
         }
+        if (keep) { *keep = *s; return; }
         judge(s, pad, e, &out[i]);
     }
 }
 #else
 /* One frame after another from a single place in the code: a graphics card then has one copy of the machine
- * to compile, and its lanes stay together. `mid` and `s` are room for two machines. */
-FN void expand(ROMQ RtRom *rom, FROM RtState *from, RtState *mid, RtState *s, PADS u16 *pads, u32 n, INTO Child *out) {
+ * to compile, and its lanes stay together. `mid` and `s` are room for two machines. With `keep`, n is 1 and the
+ * child itself goes there, and nothing to `out`. */
+FN void expand(ROMQ RtRom *rom, FROM RtState *from, RtState *mid, RtState *s, PADS u16 *pads, u32 n, INTO Child *out, INTO RtState *keep) {
     Ctx c, fork;
     u32 how = RT_FORKED, i = 0, frames = 0, pad = 0, go = 0; /* go: 0 up to the pads, 1 an input's first frame, 2 a later one */
     COPY(mid, from);
@@ -130,7 +132,10 @@ FN void expand(ROMQ RtRom *rom, FROM RtState *from, RtState *mid, RtState *s, PA
         else {
             frames++;
             if (!e && frames < SEEK_HOLD && !seek_goal(s, pad)) go = 2;
-            else { judge(s, pad, e, &out[i]); i++; go = 0; }
+            else {
+                if (keep) { *keep = *s; return; }
+                judge(s, pad, e, &out[i]); i++; go = 0;
+            }
         }
         if (go == 0u) { /* the next input */
             if (i == n) return;
@@ -145,6 +150,7 @@ FN void expand(ROMQ RtRom *rom, FROM RtState *from, RtState *mid, RtState *s, PA
                 continue;
             }
             if (how == RT_OK && SEEK_HOLD == 1) { /* the pads were not read: the first child is all of them */
+                if (keep) { *keep = *mid; return; }
                 judge(mid, pad, 0, &out[0]);
                 for (i = 1; i < n; i++) {
                     Child v;
@@ -154,7 +160,11 @@ FN void expand(ROMQ RtRom *rom, FROM RtState *from, RtState *mid, RtState *s, PA
                 return;
             }
             COPY(s, from);
-            if (how != RT_OK && how != RT_NO_FORK) { for (; i < n; i++) judge(s, pad, how, &out[i]); return; }
+            if (how != RT_OK && how != RT_NO_FORK) {
+                if (keep) { *keep = *s; return; }
+                for (; i < n; i++) judge(s, pad, how, &out[i]);
+                return;
+            }
         }
         rt_context(&c, rom, s, pad & 255u, pad >> 8);
         rt_begin(&c);

@@ -261,6 +261,8 @@ class Translator:
 
 def seen_in(path, size):
     """The places in a file of replay --cover."""
-    with open(path, 'rb') as f: a = array.array('I', f.read())
+    if isinstance(path, bytes): a = array.array('I', path)
+    else:
+        with open(path, 'rb') as f: a = array.array('I', f.read())
     if len(a) != 4 * size: raise ValueError('%s is not for this game' % path)
     return {(i % size, 0x8000 + (i // size) * 0x2000 + i % 0x2000): n for i, n in enumerate(a) if n}

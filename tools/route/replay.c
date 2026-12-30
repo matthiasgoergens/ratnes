@@ -2,7 +2,7 @@
  * replay: plays a file of controller inputs on machine.h. The way to compare it with `ratnes`.
  *
  *   replay ROM.bin PADS [--dot-offset N] [--get-first 0|1] [--trace OUT] [--compare TRACE] [--cover OUT] [--repeat N] [--show N]
- *          [--forks N] [--hand FILE] [--carried OUT] [--then ROM.bin --at N] [--from N]
+ *          [--forks N] [--hand FILE] [--carried OUT] [--ways FILE [--then ROM.bin]]
  *
  * ROM.bin is lift.py's; PADS has one line a frame, "p1 p2" in hex, A in bit 0 to Right in bit 7. A trace
  * has 2,048 bytes of RAM a frame, as `ratnes` has them at the start of each vertical blank. --compare ends
@@ -10,8 +10,9 @@
  * whole frame and once from where the pads are latched, and ends with status 1 if the machines differ.
  * With RT_PLAIN the run begins after the frames of a --hand file (beam.c), not at power-on.
  * --carried: a byte for each place from 0 to 7FFF, 1 if a frame has read there what an earlier one wrote.
- * --then goes on with another program from frame N on. --cover adds up how often each place of the program ran, from
- * frame --from on.
+ * --ways: from the end of PADS, or from --hand, plays every way in FILE ("way", then two hex numbers for each frame), on
+ * the program --then if that is given. --cover and --carried then speak of these ways alone. --cover adds up how often
+ * each place of the program ran.
  */
 #define RT_LATE
 #define RT_COUNT
@@ -21,9 +22,11 @@
 #endif
 #include "machine.h"
 
+#include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <time.h>
+#include <unistd.h>
 
 static RtRom rom;
 static u32 cover[4u * RT_PRG]; /* by the 8 KiB slot it was seen in, then by place */
@@ -74,11 +77,75 @@ static int save_cover(const char *path, int status) {
     return status;
 }
 
+/* The ways of --ways: where each begins, in frames. Threads take them one after another. */
+static u8 (*way)[2];
+static size_t *way_at, ways_n, next_way;
+static const RtState *ways_from;
+static void *play_some(void *arg) {
+    (void)arg;
+    u32 *cover_ = calloc(4u * RT_PRG, 4), *wrote_ = calloc(0x8000, 4);
+    u8 *carried_ = calloc(0x8000, 1);
+    if (!cover_ || !wrote_ || !carried_) exit(2);
+    for (size_t k; (k = __atomic_fetch_add(&next_way, 1, __ATOMIC_RELAXED)) < ways_n; ) {
+        RtState s = *ways_from;
+        Ctx c;
+        memset(&c, 0, sizeof c);
+        memset(wrote_, 0, 4 * 0x8000);
+#ifdef COVER
+        c.cover = cover_;
+        c.wrote = wrote_;
+        c.carried = carried_;
+#endif
+        for (size_t i = way_at[k]; i < way_at[k + 1]; i++) {
+#ifdef COVER
+            c.now = (u32)(i - way_at[k]) + 1u;
+#endif
+            rt_context(&c, &rom, &s, way[i][0], way[i][1]);
+            if (rt_frame(&c)) break;
+        }
+    }
+    static pthread_mutex_t one = PTHREAD_MUTEX_INITIALIZER;
+    pthread_mutex_lock(&one);
+    for (size_t i = 0; i < 4u * RT_PRG; i++) cover[i] += cover_[i];
+    for (size_t i = 0; i < 0x8000; i++) carried[i] |= carried_[i];
+    pthread_mutex_unlock(&one);
+    free(cover_); free(wrote_); free(carried_);
+    return 0;
+}
+static int play_ways(const char *path, const char *then, const RtState *from, const char *cov) {
+    enum { MOST = 1u << 24, WAYS = 1u << 16, THREADS = 64 };
+    FILE *f;
+    if (then) {
+        if (!(f = fopen(then, "rb")) || fread(&rom, sizeof rom, 1, f) != 1) { fprintf(stderr, "cannot read %s\n", then); return 2; }
+        fclose(f);
+    }
+    way = malloc(2u * (size_t)MOST);
+    way_at = malloc((WAYS + 1u) * sizeof *way_at);
+    if (!way || !way_at || !(f = fopen(path, "r"))) { fprintf(stderr, "cannot read %s\n", path); return 2; }
+    char line[64];
+    size_t n = 0;
+    while (fgets(line, sizeof line, f)) {
+        unsigned p1, p2;
+        if (!strncmp(line, "way", 3)) { if (ways_n == WAYS) break; way_at[ways_n++] = n; }
+        else if (ways_n && n < MOST && sscanf(line, "%x %x", &p1, &p2) == 2) { way[n][0] = (u8)p1; way[n++][1] = (u8)p2; }
+    }
+    fclose(f);
+    way_at[ways_n] = n;
+    ways_from = from;
+    pthread_t t[THREADS];
+    long k = sysconf(_SC_NPROCESSORS_ONLN);
+    if (k < 1) k = 1;
+    if (k > THREADS) k = THREADS;
+    for (long i = 0; i < k; i++) if (pthread_create(&t[i], 0, play_some, 0)) exit(2);
+    for (long i = 0; i < k; i++) pthread_join(t[i], 0);
+    return save_cover(cov, 0);
+}
+
 static double now(void) { struct timespec t; clock_gettime(CLOCK_PROCESS_CPUTIME_ID, &t); return (double)t.tv_sec + 1e-9 * (double)t.tv_nsec; }
 
 int main(int argc, char **argv) {
     const char *trace = 0, *compare = 0, *cov = 0, *then = 0, *hand = 0;
-    size_t change = 0, count_from = 0;
+    const char *ways = 0;
     unsigned dot = 0, get = 0, repeat = 1, show = 12, forks = 0;
     if (argc < 3) { fprintf(stderr, "usage: replay ROM.bin PADS [options]; see replay.c\n"); return 2; }
     for (int i = 3; i + 1 < argc; i += 2) {
@@ -91,8 +158,7 @@ int main(int argc, char **argv) {
         else if (!strcmp(argv[i], "--then")) then = argv[i + 1];
         else if (!strcmp(argv[i], "--carried")) carried_to = argv[i + 1];
         else if (!strcmp(argv[i], "--hand")) hand = argv[i + 1];
-        else if (!strcmp(argv[i], "--from")) count_from = strtoull(argv[i + 1], 0, 0);
-        else if (!strcmp(argv[i], "--at")) change = strtoull(argv[i + 1], 0, 0);
+        else if (!strcmp(argv[i], "--ways")) ways = argv[i + 1];
         else if (!strcmp(argv[i], "--forks")) forks = (unsigned)atoi(argv[i + 1]);
         else if (!strcmp(argv[i], "--show")) show = (unsigned)atoi(argv[i + 1]);
         else { fprintf(stderr, "bad option %s\n", argv[i]); return 2; }
@@ -124,16 +190,11 @@ int main(int argc, char **argv) {
     size_t same = 0, frames = 0;
     for (unsigned r = 0; r < repeat; r++) for (size_t i = 0; i < n; i++) {
         u32 e;
-        if (then && i == change) {
-            FILE *g = fopen(then, "rb");
-            if (!g || fread(&rom, sizeof rom, 1, g) != 1) { fprintf(stderr, "cannot read %s\n", then); return 2; }
-            fclose(g);
-        }
 #ifdef COVER
-        c.cover = i < count_from ? 0 : cover;
+        c.cover = ways ? 0 : cover;
         c.now = (u32)i + 1u;
         c.wrote = wrote;
-        c.carried = i < count_from ? ignored : carried;
+        c.carried = ways ? ignored : carried;
 #endif
         if (forks && (i || RT_PLAIN) && !forks_agree(&s, forks, &seed)) { printf("frame %zu: a fork differs\n", i); return 1; }
         if (i == 0 && RT_PLAIN) s = first;
@@ -156,6 +217,7 @@ int main(int argc, char **argv) {
         printf(" (%u bytes, mine/theirs)\n", bad);
         return 1;
     }
+    if (ways) return play_ways(ways, then, &s, cov);
     double sec = now() - began;
     printf("%zu frames, %.0f a second of processor time, %.0f instructions a frame, %.1f %% of them translated", frames, (double)frames / sec, (double)c.instrs / (double)frames, c.instrs ? 100.0 * (double)c.inside / (double)c.instrs : 0.0);
     if (compare) printf(", %zu frames equal", same);
