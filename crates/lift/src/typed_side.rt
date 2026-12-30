@@ -70,18 +70,34 @@ fn kept(t: &Table, a: &Row, w: &AbsState, k: usize, f: One) -> bool
     typed::narrower(&t.sets, g.p, f.p)
 }
 
-// So many facts from place i on are those that row a lists from place k on,
-// about bytes that the case left alone. Neighbouring rows differ in very few
-// of their many facts, so this is where most of them are looked at.
-fn standing(a: &Row, w: &AbsState, fs: &[One], i: usize, k: usize) -> usize {
-    let mut n: usize = 0;
-    while i + n < fs.len() && k + n < a.ones.len() {
-        let f = fs[i + n];
-        let g = a.ones[k + n];
-        if g.p != f.p || g.c != f.c || !typed_step::untouched(w, f.c) { return n; }
-        n += 1;
+// The same if fact k of row a is f itself.
+fn listed(t: &Table, a: &Row, w: &AbsState, k: usize, f: One) -> bool
+    ensures sem {
+        result ≡ true → (prg : List ℕ) (d : types.abs-AbsState) (e : types.typed-Row) (how : ℕ)
+        (s u : specs.LState) → specs.typed_step.Case prg t.now a.now w.now d e how s u →
+        specs.typed.In t.now.sets f.p (specs.typed.cell u f.c)
     }
-    n
+{
+    if k >= a.ones.len() { return false; }
+    let g = a.ones[k];
+    g.p == f.p && g.c == f.c && typed_step::untouched(w, f.c)
+}
+
+// The facts from place i up to the result hold because row a lists them from
+// place k on and the case left their bytes alone. Neighbouring rows differ in
+// very few of their many facts, so this is where most of them are looked at.
+// It is a function of its own to have few variables: they have to stay in
+// registers.
+#[inline(never)]
+fn standing(t: &Table, a: &Row, w: &AbsState, fs: &[One], i: usize, k: usize) -> usize
+    requires inside { i ≤ length fs.now }
+    ensures bound { (i ≤ result) × (result ≤ length fs.now) }
+    ensures sem { specs.typed_effect.StandsTo t.now a.now w.now fs.now i result }
+{
+    let shift = k.wrapping_sub(i);
+    let mut j: usize = i;
+    while j < fs.len() && listed(t, a, w, j.wrapping_add(shift), fs[j]) { j += 1; }
+    j
 }
 
 // The facts fs hold after the case. Since row a the bytes that v does not
@@ -100,10 +116,14 @@ fn facts_ok(
     let mut i: usize = 0;
     let mut k: usize = 0;
     while i < fs.len() {
-        let n = standing(a, w, fs, i, k);
-        if n > 0 { i += n; k += n; continue; }
         let f = fs[i];
         if k < a.ones.len() && a.ones[k].c < f.c { k = typed_hint::skip(&a.ones, k + 1, f.c); }
+        let j = standing(t, a, w, fs, i, k);
+        if j > i {
+            k = k.wrapping_add(j - i);
+            i = j;
+            continue;
+        }
         if !kept(t, a, w, k, f)
             && !typed_step::one_ok(prg, t, a, w, d, e, how, f.c, f.p)
             && !typed_effect::blends(t, a, v, us, f.c, f.p)

@@ -529,7 +529,13 @@ fn seek(ts: &[Two], k: usize, f: Two) -> usize {
 
 // Row a has f at place k, and the case left both bytes alone. If row a knew
 // both of them, it would say nothing by f.
-fn stood(a: &Row, w: &AbsState, k: usize, f: Two) -> bool {
+fn stood(t: &Table, a: &Row, w: &AbsState, k: usize, f: Two) -> bool
+    ensures sem {
+        result ≡ true → (prg : List ℕ) (d : types.abs-AbsState) (e : types.typed-Row) (how : ℕ)
+        (s u : specs.LState) → specs.typed_step.Case prg t.now a.now w.now d e how s u →
+        specs.typed.Tied t.now.rels f.r (specs.typed.cell u f.c) (specs.typed.cell u f.d)
+    }
+{
     if k >= a.twos.len() { return false; }
     let e = a.twos[k];
     if e.c != f.c || e.d != f.d || e.r != f.r { return false; }
@@ -552,11 +558,14 @@ pub(crate) fn twos_ok(
     let mut k: usize = 0;
     while i < ts.len() {
         let f = ts[i];
-        i += 1;
         let at = seek(&a.twos, k, f);
-        if stood(a, w, at, f) { k = at + 1; continue; }
-        let both = typed::peek(r, f.c).mask == 0xFF && typed::peek(r, f.d).mask == 0xFF;
-        if !both && !two_ok(prg, t, a, w, d, e, how, f) { return false; }
+        if stood(t, a, w, at, f) {
+            k = at.wrapping_add(1);
+        } else {
+            let both = typed::peek(r, f.c).mask == 0xFF && typed::peek(r, f.d).mask == 0xFF;
+            if !both && !two_ok(prg, t, a, w, d, e, how, f) { return false; }
+        }
+        i += 1;
     }
     true
 }

@@ -1,7 +1,7 @@
 -- What a contract may do to the bytes. It may leave anything in a byte that w
 -- marks. For any other byte it can list sets: then the byte stays as it was,
 -- or it gets a value from one of the sets listed for it.
-from Prim.Native.Nat use ℕ, ◌<◌
+from Prim.Native.Nat use ℕ, ◌<◌, ◌≤◌
 from Rattle.lift.specs.Machine use LState
 from Rattle.lift.specs.Typed use In, cell
 from Rattle.lift.specs.TypedStep use Case
@@ -45,6 +45,13 @@ abbrev pub NarrowTo : Table → List One → ℕ → ℕ → ℕ → Type 0
 NarrowTo t us c p k =
     (i : ℕ) (f : One) → i < k → get_elem? us i ≡ some f → f.c ≡ c →
     (x : ℕ) → x < 256 → In t.sets f.p x → In t.sets p x
+
+-- The facts from i up to j hold after the case, whatever state comes next.
+abbrev pub StandsTo : Table → Row → Dense → List One → ℕ → ℕ → Type 0
+StandsTo t a w fs i j =
+    (m : ℕ) (f : One) → i ≤ m → m < j → get_elem? fs m ≡ some f →
+    (prg : List ℕ) (d : Dense) (e : Row) (how : ℕ) (s u : LState) → Case prg t a w d e how s u →
+    In t.sets f.p (cell u f.c)
 
 -- The first k facts hold after the case, given what may have happened to the
 -- bytes since row a.
