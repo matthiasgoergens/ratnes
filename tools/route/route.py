@@ -37,6 +37,7 @@ from tools.kit import image, pads
 BUTTONS = dict(A=1, B=2, SELECT=4, START=8, SEL=4, ST=8, S=4, T=8, UP=16, DOWN=32, LEFT=64, RIGHT=128, U=16, D=32, L=64, R=128)
 RUNS = 32 # so many random runs show a reduction what matters
 QUOTA = 3 # so many states of a niche go on, if the question doesn't say
+PARTS = 9 # into so many files a game is compiled, if there are as many cores
 DECIDES = 80 # `niche = auto`: in so many of 1,000 tries a byte has to change the score to count
 NUMBERS = dict(width=10000, quota=None, hold=1, frames=1000, more=0, picture=0, seen=256, time=0, memory=4096)
 
@@ -326,7 +327,7 @@ class Build:
         self.image = os.path.join(self.dir, 'rom.bin')
         with open(self.image, 'wb') as f: f.write(self.game.image())
         self.plain = self.start = self.image # as it is in the file; as a reduction finds it
-        self.sources = [os.path.join(HERE, n) for n in ('machine.h', 'lifted.h', 'layer.h', 'beam.c', 'again.c', 'gpu.h', 'replay.c', 'reduce.c', 'sense.c', 'slice.h', 'plain.h', 'mmc3.h', 'choose.cl')]
+        self.sources = [os.path.join(HERE, n) for n in ('machine.h', 'engine.c', 'lifted.h', 'layer.h', 'beam.c', 'again.c', 'gpu.h', 'replay.c', 'reduce.c', 'sense.c', 'slice.h', 'plain.h', 'mmc3.h', 'choose.cl')]
         self.fast, self.translated, self.whole, self.lifted, self.hand = translated, False, None, False, None
         self.auto = 'auto' in q.text.get('ignore', '').split()
         self.own = q.lift if q.lift not in ('plain', 'no') else None
@@ -366,15 +367,33 @@ class Build:
     def compile(self, name, source, extra, where=None):
         where = where or self.dir
         flags = ['-march=native', '-w'] + ([] if '-O1' in extra else ['-O3']) + (['-DRT_LIFTED'] if self.translated else []) + (['-DRT_PLAIN'] + (['-DRT_OWN=1'] if self.own else []) if self.lifted else []) + extra
-        key = digest(*(self.sources + [os.path.join(self.dir, 'spec.h'), os.path.join(self.dir, 'blocks.inc') if self.translated else 'none', os.path.join(where, 'goal.h'), self.cc, ' '.join(flags)]))
+        key = digest(*(self.sources + [os.path.join(self.dir, 'spec.h'), os.path.join(self.dir, 'blocks.inc') if self.translated else 'none', os.path.join(where, 'goal.h') if source != 'replay.c' else 'none', self.cc, ' '.join(flags)]))
         exe = os.path.join(self.bin, '%s-%s' % (name, key))
-        if os.path.exists(exe): os.utime(exe)
-        else:
-            fresh = '%s.%d' % (exe, os.getpid())
-            r = subprocess.run([self.cc] + flags + ['-I' + where, '-I' + self.dir, '-I' + HERE] + ['-o', fresh, os.path.join(HERE, source), '-lm', '-ldl', '-lpthread'], capture_output=True, text=True)
-            if r.returncode: raise Mistake('%s failed:\n%s' % (self.cc, r.stderr[:3000]))
-            os.replace(fresh, exe)
+        if os.path.exists(exe): os.utime(exe); return exe
+        apart = source in ('beam.c', 'again.c', 'sense.c')
+        parts = self.engine([f for f in flags if f not in ('-shared', '-fPIC', '-fvisibility=hidden')]) if apart else []
+        self.compilers([(exe, flags + ['-DRT_ELSEWHERE'] * apart + ['-I' + where, '-I' + self.dir, '-I' + HERE, os.path.join(HERE, source)] + parts + ['-lm', '-ldl', '-lpthread'])])
         return exe
+
+    def engine(self, flags):
+        """The machine and the game's blocks as object files (engine.c): most of the work, and the same for all questions on a game."""
+        n = max(2, min(PARTS, os.cpu_count() or 4)) if self.translated else 1
+        flags = flags + ['-DRT_PARTS=%d' % n, '-fPIC', '-c']
+        key = digest(*([os.path.join(HERE, f) for f in ('engine.c', 'machine.h', 'plain.h', 'mmc3.h', 'lifted.h')] + [os.path.join(self.dir, 'spec.h'), os.path.join(self.dir, 'blocks.inc') if self.translated else 'none', self.own or 'none', self.cc, ' '.join(flags)]))
+        parts = [os.path.join(self.bin, 'engine-%s-%d.o' % (key, i)) for i in range(n)]
+        for p in parts:
+            if os.path.exists(p): os.utime(p)
+        self.compilers([(p, flags + ['-DRT_PART=%d' % i, '-I' + self.dir, '-I' + HERE, os.path.join(HERE, 'engine.c')]) for i, p in enumerate(parts) if not os.path.exists(p)])
+        return parts
+
+    def compilers(self, jobs):
+        """Runs the compiler for each (file to make, arguments), all at once."""
+        fresh = lambda path: '%s.%d' % (path, os.getpid())
+        running = [subprocess.Popen([self.cc] + args + ['-o', fresh(path)], stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True) for path, args in jobs]
+        said = [r.communicate()[1] for r in running]
+        for r, text in zip(running, said):
+            if r.returncode: raise Mistake('%s failed:\n%s' % (self.cc, text[:3000]))
+        for path, _ in jobs: os.replace(fresh(path), path)
 
     def translate(self):
         """Which places the game runs, from the start of the question and from the movies to learn from."""

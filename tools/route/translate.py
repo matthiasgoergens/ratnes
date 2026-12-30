@@ -22,6 +22,7 @@ STRAIGHT = dict(TAX='x = a; NZ(x);', TAY='y = a; NZ(y);', TXA='a = x; NZ(a);', T
 SHIFT = dict(ASL='cf = m >> 7; m = m << 1 & 0xFFu;', LSR='cf = m & 1u; m >>= 1;', ROL='m = m << 1 | cf; cf = m >> 8; m &= 0xFFu;', ROR='m |= cf << 8; cf = m & 1u; m >>= 1;',
              INC='m = (m + 1u) & 0xFFu;', DEC='m = (m - 1u) & 0xFFu;')
 TAKEN = {0x10: '!(nz & 0x180u)', 0x30: '(nz & 0x180u)', 0x50: '!VF', 0x70: 'VF', 0x90: '!cf', 0xB0: 'cf', 0xD0: '(nz & 0xFFu)', 0xF0: '!(nz & 0xFFu)'}
+LOT = 32  # blocks that stay together when several compilers share the work: engine.c
 SILENT = set(range(0x4000, 0x4010)) | {0x4011}  # writes that only the sound hears
 LENGTHS = {0x4000, 0x4003, 0x4004, 0x4007, 0x4008, 0x400B, 0x400C, 0x400F}  # ... but for the length counters, which $4015 shows
 
@@ -272,12 +273,13 @@ class Translator:
         with open(path, 'w') as f:
             f.write('/* made by translate.py from a ROM image: not for the repository */\n')
             f.write('#ifdef RT_DECLARE\n%s#else\n' % ''.join('DECLARE(%d)\n' % self.ids[at] for at in order))
-            for at in order:
+            for k, at in enumerate(order):
+                if k % LOT == 0: f.write('#endif\n' * (k > 0) + '#if RT_LOT(%d)\n' % (k // LOT))
                 out, spent = self.text[at]
                 body = '\n    '.join(out)
                 for i, n in enumerate(spent): body = body.replace('@%d@' % i, '%du' % n)
                 f.write('BLOCK(%d, 0x%04Xu, %du) /* %05X */\n    %s\nEND\n' % (self.ids[at], at[1], spent[0], at[0], body))
-            f.write('#endif\n')
+            f.write('#endif\n' * (1 + (len(order) > 0)))
         return len(order), sum(len(t[0]) for t in self.text.values())
 
     def index(self):

@@ -283,6 +283,32 @@ FN u32 done_at(u32 dot) { return 4u + 4u * dot; }
 FN u32 cycle_of(u32 dot, u32 at) { u32 m = done_at(dot); return m <= at ? 0u : (m - at + 11u) / 12u; }
 FN u32 is_get(u32 cyc) { return cyc & 1u; } /* the phase is part of `cyc`: see rt_init */
 
+#ifdef RT_ELSEWHERE /* what follows is compiled apart: see engine.c */
+#define rt_context rt_context_
+#define rt_begin rt_begin_
+#define rt_choose rt_choose_
+#define rt_go rt_go_
+#define rt_frame rt_frame_
+#define rt_init rt_init_
+#define rt_hand_in rt_hand_in_
+#define rt_hand_out rt_hand_out_
+#endif
+#if defined RT_ELSEWHERE || defined RT_ENGINE
+#define RT_SHARED __attribute__((visibility("hidden")))
+RT_SHARED void rt_context_(Ctx *c, const RtRom *rom, RtState *s, u32 pad1, u32 pad2);
+RT_SHARED void rt_begin_(Ctx *c);
+RT_SHARED void rt_choose_(Ctx *c, u32 pad1, u32 pad2);
+RT_SHARED u32 rt_go_(Ctx *c);
+RT_SHARED u32 rt_frame_(Ctx *c);
+#if RT_PLAIN
+RT_SHARED int rt_hand_in_(RtState *s, const u8 *from, size_t n);
+#else
+RT_SHARED void rt_hand_out_(const RtState *s, u8 *to);
+RT_SHARED u32 rt_init_(Ctx *c, const RtRom *rom, RtState *s, const u8 *ram, u32 dot_offset, u32 get_first);
+#endif
+#endif
+
+#ifndef RT_ELSEWHERE
 /* ---- boards */
 
 FN void rt_banks(Ctx *c) {
@@ -2039,4 +2065,5 @@ FN u32 rt_init(Ctx *c, ROMQ RtRom *rom, RtState *s, const u8 *ram, u32 dot_offse
 }
 #endif
 #endif
+#endif /* RT_ELSEWHERE */
 #endif

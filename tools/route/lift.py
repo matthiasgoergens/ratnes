@@ -54,7 +54,7 @@ class Game:
             if self.wram not in (0, 8192) or len(self.prg) > 0x80000: raise Refused('MMC1 boards with more than 8 KiB of RAM or 512 KiB of program are not supported')
         if self.wram & (self.wram - 1) or 0 < self.wram < 256 or self.wram > 8192: raise Refused('%d bytes of RAM on the cartridge are not supported' % self.wram)
         if self.mapper == 34 and (self.sub == 1 or len(self.chr) > 8192): raise Refused('of the boards of mapper 34 only BNROM is supported')
-        self.sliced, self.marks = False, None
+        self.sliced, self.marks, self.waits_of = False, None, (None, None)
         self.left_out = self.wram if self.mapper not in (1, 4) and not wram else 0
         self.wram -= self.left_out
 
@@ -97,6 +97,7 @@ class Game:
         """Marks for loops that only look at memory until an interrupt changes it, at the jump that closes the
         loop. They say where machine.h should look for a loop, no more: it checks what it finds."""
         if self.marks: return self.marks
+        if self.waits_of[0] is self.prg: return self.waits_of[1]
         out, prg = bytearray(len(self.prg)), self.prg
         for p in range(len(prg)):
             d = self.decode(p)
@@ -110,7 +111,8 @@ class Game:
                 out[p] = STIR
                 continue
             out[p] = self.looks(t, p)
-        return bytes(out)
+        self.waits_of = prg, bytes(out)
+        return self.waits_of[1]
 
     def looks(self, t, end):
         """LOOK or POLL if the loop from t to the jump at `end` only looks at memory (or at $2002) and settles after a turn, else 0."""
