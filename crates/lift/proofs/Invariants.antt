@@ -100,13 +100,14 @@ from Rattle.lift.crate.given use
     typed_gate-numbers-given, typed_gate-spelled-given, typed_gate-cap_ok-given, typed_gate-caps_ok-given,
     typed_serve-doors-given, typed_serve-all_leave-given,
     ring_gate-rows-given, ring_gate-entrances-given, ring_gate-read-given, ring_gate-serve_all-given,
-    ring_gate-has-given, ring_gate-all_rows-given, ring_gate-complete-given, ring_gate-entrance-given, ring_gate-all_hold-given
+    ring_gate-has-given, ring_gate-all_rows-given, ring_gate-complete-given, ring_gate-entrance-given, ring_gate-all_hold-given,
+    ring_gate-ahead-given
 from Rattle.lift.specs.TypedGate use
     AllCells, AllServed, LeaveTo, Obeys, OpenAt, RowAt, Small, Suits, counted, counted_to, gathered
 from Rattle.lift.specs.TypedLaw use Lawful
 from Rattle.lift.specs.TypedPrice use toll_to
 from Rattle.lift.specs.Typed use Pair
-from Rattle.lift.specs.RingGate use Has, Marked
+from Rattle.lift.specs.RingGate use Has, Held as MembersHeld, Marked
 from Rattle.lift.specs.Ring use whole
 from Rattle.lift.types use typed-One as One, typed-Row as Row, typed_gate-Gate as Gate, typed_price-Term as Term
 
@@ -114,8 +115,8 @@ from Prim.Native.Nat use bit_and, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌<�
 from Rattle.cpu.specs.Instructions use Mem, Op, Regs, op_tag
 from Rattle.lift.crate.given use
     abs-impl-AbsState-contains_concrete-given,
-    abs-impl-AbsState-same_core-given,
-    abs-impl-AbsState-subsumes-given,
+    abs-impl-AbsState-uncovered-given,
+    abs-impl-AbsState-subsumes-given, abs-impl-AbsState-block_subsumes-given, abs-impl-AbsState-apart-given,
     abs_bus-impl-AbsBus-write_ram_masked-given,
     abs_bus-impl-AbsBus-write_ram_range-given,
     abs_step-abs_apply_mem_known-given,
@@ -177,7 +178,7 @@ from Rattle.lift.crate.given use
     pot-gcd_u16-given
 from Rattle.lift.specs.Cert use
     CostInBound, EdgeBytes, BusInAbs, GoalsValid, InputLeavesOk, ListEmbed, ListPrefix, MemberOk, MemberMatches,
-    MemberStructOk, NodeMatches, NodeSatisfies, RegsInList, StateInAbs,
+    MemberStructOk, NodeMatches, NodeSatisfies, RamCovers, RegsInList, StateInAbs,
     StepOutMatches, abs_bus_release_oe, abs_byte_subsumes_b, byte_in_abs,
     decode_goals_spec, effective_ram,
     next_started, ram_in_abs, regs_in_abs, tb_in, tick_cost, with_ram
@@ -224,19 +225,25 @@ from std.Path use ◌≡◌
 
 abbrev pub abs-impl-AbsState-subsumes {𝓁} : abs-impl-AbsState-subsumes-given {𝓁, _}
 abs-impl-AbsState-subsumes = record {
-  loop-i = λ now.
-    (now.i ≤ 2048)
-    × ((k : ℕ) → k < now.i
-       → abs_byte_subsumes_b
-           (record { val = get_or now.self.now.ram_val k 0; mask = get_or now.self.now.ram_mask k 0; })
-           (record { val = get_or now.sub.now.ram_val k 0; mask = get_or now.sub.now.ram_mask k 0; })
-         ≡ true);
+  loop-i = λ now. (now.i ≤ 2048) × (now.i % 32 ≡ 0) × RamCovers now.self.now now.sub.now 0 now.i;
   loop-i-measure = λ now. 2048 - now.i;
 }
 
-abbrev pub abs-impl-AbsState-same_core {𝓁} : abs-impl-AbsState-same_core-given {𝓁, _}
-abs-impl-AbsState-same_core = record {
-  loop-i = λ now. now.i ≤ 2048;
+abbrev pub abs-impl-AbsState-apart {𝓁} : abs-impl-AbsState-apart-given {𝓁, _}
+abs-impl-AbsState-apart = record {
+  loop-i = λ now. (now.i ≤ 2048) × (now.i % 32 ≡ 0);
+  loop-i-measure = λ now. 2048 - now.i;
+}
+
+abbrev pub abs-impl-AbsState-block_subsumes {𝓁} : abs-impl-AbsState-block_subsumes-given {𝓁, _}
+abs-impl-AbsState-block_subsumes = record {
+  loop-j = λ now. (now.j ≤ now.i + 32) × RamCovers now.self.now now.sub.now now.i now.j;
+  loop-j-measure = λ now. (now.i + 32) - now.j;
+}
+
+abbrev pub abs-impl-AbsState-uncovered {𝓁} : abs-impl-AbsState-uncovered-given {𝓁, _}
+abs-impl-AbsState-uncovered = record {
+  loop-i = λ now. (now.i ≤ 2048) × (now.i % 32 ≡ 0);
   loop-i-measure = λ now. 2048 - now.i;
 }
 
@@ -1253,13 +1260,13 @@ cert_v3-check_target_slice_v3_cost = record {
 
 abbrev pub cert_v3-find_subsuming_v3 {𝓁} : cert_v3-find_subsuming_v3-given {𝓁, _}
 cert_v3-find_subsuming_v3 = record {
-  loop-j = λ now. now.j ≤ now.j;
+  loop-j = λ now. now.spot + 32 ≤ 2048;
   loop-j-measure = λ now. now.j;
 }
 
 abbrev pub cert_v3-count_loop_partners_v3 {𝓁} : cert_v3-count_loop_partners_v3-given {𝓁, _}
 cert_v3-count_loop_partners_v3 = record {
-  loop-j = λ now. now.cnt ≤ 8;
+  loop-j = λ now. (now.cnt ≤ 8) × (now.spot + 32 ≤ 2048);
   loop-j-measure = λ now. now.j;
 }
 
@@ -2651,6 +2658,13 @@ ring_gate-all_hold = record {
         × (AllServed now.prg.now (whole now.d.now now.o.now) now.o.now.table.pots now.gs.now.gates →
             (j : ℕ) → j < now.i → MemberOkV3 now.prg.now (whole now.d.now now.o.now) now.o.now.table.pots j)
         × Booked now.prg.now now.o.now.table.cert.goals now.cache;
+    loop-i-measure = λ now. now.o.end - now.i;
+}
+
+abbrev pub ring_gate-ahead {𝓁} : ring_gate-ahead-given {𝓁, _}
+ring_gate-ahead = record {
+    loop-i = λ now. Booked now.prg.now now.o.now.table.cert.goals now.cache
+        × MembersHeld now.prg.now now.d.now now.o.now now.marks.old;
     loop-i-measure = λ now. now.o.end - now.i;
 }
 
