@@ -8,7 +8,7 @@ use cart::Cart;
 use cpu::{Lines, Pins};
 use crate::clock;
 use crate::dma::BusOwner;
-use crate::{Input, Nes, Wires};
+use crate::{Input, Nes, Output, Wires};
 
 /// Whether the picture chip may stay behind while the processor has this access. False is always allowed: it is the
 /// answer for a write that starts a sprite copy, and wherever a board has no better one.
@@ -62,6 +62,22 @@ pub fn sounding(nes: &mut Nes, pins: Pins, input: Input)
     nes.apu.clock();
     nes.update_dmc_after_apu(asked, full, bits);
     nes.cpu.clock(data, Lines { irq, nmi, rdy: true, reset: false });
+}
+
+/// The picture chip's part of a cycle in which the program reads `$2002`, and the cartridge's on that side. What
+/// the read brings is known, and the processor has it.
+/// https://www.nesdev.org/wiki/PPU_registers#PPUSTATUS
+pub fn asked(nes: &mut Nes, out: &mut Output) {
+    let timing = clock::timing(nes.region);
+    let at = crate::access_at(timing, BusOwner::Cpu, false, 0x2002, nes.ppu.blank_line(), false);
+    nes.run_ppu(at, out);
+    nes.ppu.read(2, clock::moment(timing, nes.clock.ppu_wait), &mut nes.cart);
+    nes.run_ppu(timing.lines_at, out);
+    nes.ppu.latch_age[5] = 0;
+    nes.ppu.latch_age[6] = 0;
+    nes.run_ppu(timing.cpu_div, out);
+    nes.clock.ppu_wait -= timing.cpu_div;
+    cart::many::beside(&mut nes.cart, 1);
 }
 
 /// The processor's access, with nothing but standard controllers on the console's lines.
