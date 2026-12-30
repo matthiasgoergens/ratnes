@@ -249,6 +249,13 @@ def calibrate(netlist, jobs):
     print("FLAG_AT = %d" % (low + 1 + own))
 
 
+# Where consoles decide against the simulation. ASL $4015 writes $20 at the end, which stops the sample channel, and here that comes
+# one or two cycles before the output unit takes the buffer. The simulation still makes the whole fetch. Consoles give up after its
+# first cycle, three cycles sooner (AccuracyCoin, "Explicit DMA Abort"), and so does the second 2A03 (second.txt).
+# https://www.nesdev.org/wiki/DMA#Bugs
+CONSOLES = {"TWO WRITES/ASL $4015 AT A FETCH %d" % k: (931, bytes.fromhex("000010")) for k in (-2, -1)}
+
+
 def fill(netlist, jobs, everything, groups=()):
     cases, table = all_cases(ready=False), read_expected()
     rom = Rom(cases, None)
@@ -256,6 +263,7 @@ def fill(netlist, jobs, everything, groups=()):
     wanted = {c.key for c in cases if c.source.startswith("chip") and (everything or c.group in groups or table.get(c.key, ("",))[0] != checks[c.key])}
     with tempfile.TemporaryDirectory() as folder:
         found = run_chip(rom, wanted, netlist, jobs, folder) if wanted else {}
+    found.update((key, row) for key, row in CONSOLES.items() if key in wanted)
     lines = ["# What each test must leave behind: its name, a checksum of its code, the cycles that it takes, its bytes."]
     failed = []
     for case in cases:

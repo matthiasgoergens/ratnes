@@ -63,8 +63,9 @@ other three the Visual 2C02 (https://www.nesdev.org/wiki/Visual_2C02) runs next 
   numbers for long wires in the 2C02. They were chosen so that it agrees with `tests/expected/clock_edges.txt`, the rows
   of an earlier simulation. A fault that both simulations share would be in these tests too.
 - One race is left: `$4015` stops the sample channel one or two cycles before the output unit takes the buffer. There
-  the simulation makes the whole fetch, and consoles give up after one cycle (AccuracyCoin, "Explicit DMA Abort").
-  Tests stay away from those two distances.
+  the simulation makes the whole fetch. Consoles give up after one cycle (AccuracyCoin, "Explicit DMA Abort"), and so does the
+  second chip below. The two tests at those distances (`ASL $4015 AT A FETCH -2` and `-1`) expect what consoles do (`CONSOLES` in
+  `build.py`), and all others stay away from them.
 - ANE and LXA depend on temperature and on the single chip, so they are tested only with values for which they don't. The
   opcodes that stop the CPU aren't tested.
 - `CONTROLLERS` in `bus` needs a controller of the usual kind in both ports, with no button held.
