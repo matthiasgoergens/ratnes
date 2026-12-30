@@ -4,6 +4,10 @@
 //!
 //! There are two ways to count, one for a silent sample channel and one for the time after it was
 //! switched on. `loud` says which one holds in a place.
+//!
+//! A loop whose passes all take the same number of cycles has one place for all of them, a ladder:
+//! `rung` is what a pass takes. And `glow` keeps what the last load from the status register found
+//! in bit 6, since that can not change before a certain time.
 //! https://www.nesdev.org/wiki/PPU_frame_timing
 //! https://www.nesdev.org/wiki/DMA
 //! https://www.nesdev.org/wiki/NMI
@@ -11,6 +15,8 @@
 #![dialect(Rust)]
 
 use crate::act::Act;
+
+ghost { from std.Option use some };
 
 /// A tick comes only when more than this many cycles can have passed since the last one.
 const SHORT: u32 = 29780;
@@ -39,6 +45,18 @@ const TUNE: u32 = 16;
 const OWED: u32 = 1090;
 const FREE: u32 = 36;
 
+/// The pre-render line takes the flag of the sprite 0 hit down, 2,273 cycles and a third behind
+/// the tick, and it can not go up before the picture is drawn again. A load that begins at `STAY`
+/// is over before that, and at `DOWN` it is done. One that begins at `DRAW` is over before the
+/// picture.
+/// https://www.nesdev.org/wiki/PPU_OAM#Sprite_zero_hits
+/// https://www.nesdev.org/wiki/PPU_rendering#Pre-render_scanline_(-1_or_261)
+const STAY: u32 = 2262;
+const DOWN: u32 = 2280;
+const DRAW: u32 = 2372;
+/// Nothing is known of that flag.
+const OPEN: u8 = 1;
+
 #[derive(Copy, Clone)]
 pub struct Hour {
     /// So many ticks have passed at least.
@@ -56,6 +74,13 @@ pub struct Hour {
     pub soon: u8,
     /// The status register was read since the last tick, so the flag of the vertical blank is down.
     pub seen: bool,
+    /// Not 0 for a ladder. Then the cycles may also be any number of rungs more than `lo` and `hi`
+    /// say, the same number for both. Only a late place can be one.
+    pub rung: u32,
+    /// Bit 6 of the status register, as 0 or 64, if a load has found it since the last tick and
+    /// it can not have changed until `STAY`. 1 if nothing is known of it. In a late place it says
+    /// nothing.
+    pub glow: u8,
 }
 
 // ---------------------------------------------------------------------------
@@ -178,21 +203,61 @@ pub(crate) fn vacant(h: &Hour, loud: bool) -> bool
 pub(crate) fn current(h: &Hour, loud: bool) -> bool
     ensures sem { result ≡ true → specs.hour.Current loud h.now }
 {
-    !h.late || (h.bounded && h.hi <= period(loud))
+    !h.late || (h.bounded && h.rung == 0 && h.hi <= period(loud))
+}
+
+/// What a load from the status register is sure to find in bit 6, as 0 or 64. 1 if that is open.
+/// https://www.nesdev.org/wiki/PPU_registers#PPUSTATUS
+pub(crate) fn hint(h: &Hour, loud: bool) -> u8
+    ensures sem { specs.hour.Hinted h.now loud result }
+{
+    if loud { return OPEN; }
+    if top(h) <= STAY && (h.glow == 0 || h.glow == 64) { return h.glow; }
+    if h.lo >= DOWN && !h.loan && top(h) <= DRAW { return 0; }
+    OPEN
+}
+
+// The mark for bit 6 behind an instruction. `bit` is what a load has found there.
+fn mark(h: &Hour, w: &Act, bit: u8) -> u8
+    ensures sem { result ≡ specs.hour.marked h.now w.now bit }
+{
+    if !w.looks { return h.glow; }
+    if top(h) <= STAY { bit } else { OPEN }
+}
+
+// ---------------------------------------------------------------------------
+// Ladders
+// ---------------------------------------------------------------------------
+
+/// There is more than one time here.
+fn steep(h: &Hour) -> bool
+    ensures sem { result ≡ specs.hour.steep h.now }
+{
+    h.late && h.rung != 0
+}
+
+/// `less` cycles can be taken off the lower side of every rung.
+fn firm(h: &Hour, less: u32) -> bool
+    ensures sem { result ≡ true → (h.now.late ≡ false) ⊎ (h.now.rung ≡ 0) ⊎ (less ≤ h.now.lo) }
+{
+    !steep(h) || h.lo >= less
 }
 
 // ---------------------------------------------------------------------------
 // Behind a window, while the sample channel is silent
 // ---------------------------------------------------------------------------
 
-fn pass_calm(h: &Hour, w: &Act) -> Hour
-    ensures sem { specs.hour.Passed specs.hour.Calmly h.now w.now result }
+fn pass_calm(h: &Hour, w: &Act, bit: u8) -> Hour
+    ensures sem { specs.hour.Passed specs.hour.Calmly h.now w.now bit result }
 {
     let lo = h.lo.saturating_add(least(w));
     let hi = lesser(top(h).saturating_add(most(w)), longest(w.feeds));
     let soon = if w.sets { 2 } else { h.soon.saturating_sub(1) };
     let seen = h.seen || w.looks;
-    Hour { ticks: h.ticks, lo, hi, bounded: true, late: false, loan: w.feeds, soon, seen }
+    Hour {
+        ticks: h.ticks, lo, hi, bounded: true, late: false, loan: w.feeds, soon, seen, rung: 0,
+        glow: mark(h, w, bit),
+    }
 }
 
 fn drift_calm(h: &Hour, w: &Act) -> Hour
@@ -201,7 +266,10 @@ fn drift_calm(h: &Hour, w: &Act) -> Hour
     let lo = h.lo.saturating_add(least(w));
     let hi = h.hi.saturating_add(most(w));
     let bounded = h.bounded && hi != u32::MAX;
-    Hour { ticks: h.ticks, lo, hi, bounded, late: true, loan: w.feeds, soon: 2, seen: false }
+    Hour {
+        ticks: h.ticks, lo, hi, bounded, late: true, loan: w.feeds, soon: 2, seen: false,
+        rung: h.rung, glow: OPEN,
+    }
 }
 
 fn land_calm(h: &Hour, w: &Act) -> Hour
@@ -210,7 +278,10 @@ fn land_calm(h: &Hour, w: &Act) -> Hour
     let lo = h.lo.saturating_add(least(w)).saturating_sub(LONG);
     let hi = lesser(top(h).saturating_add(most(w)).saturating_sub(SHORT), longest(w.feeds));
     let ticks = h.ticks.saturating_add(1);
-    Hour { ticks, lo, hi, bounded: true, late: false, loan: w.feeds, soon: 2, seen: false }
+    Hour {
+        ticks, lo, hi, bounded: true, late: false, loan: w.feeds, soon: 2, seen: false, rung: 0,
+        glow: OPEN,
+    }
 }
 
 fn enter_calm(h: &Hour) -> Hour
@@ -218,7 +289,10 @@ fn enter_calm(h: &Hour) -> Hour
 {
     let lo = h.lo.saturating_add(ENTRY);
     let hi = lesser(top(h).saturating_add(ENTRY), SERVED);
-    Hour { ticks: h.ticks, lo, hi, bounded: true, late: false, loan: false, soon: 0, seen: h.seen }
+    Hour {
+        ticks: h.ticks, lo, hi, bounded: true, late: false, loan: false, soon: 0, seen: h.seen,
+        rung: 0, glow: h.glow,
+    }
 }
 
 fn rest_calm(h: &Hour) -> Hour
@@ -227,7 +301,10 @@ fn rest_calm(h: &Hour) -> Hour
     let lo = h.lo.saturating_sub(LONG);
     let hi = top(h).saturating_sub(SHORT);
     let ticks = h.ticks.saturating_add(1);
-    Hour { ticks, lo, hi, bounded: true, late: false, loan: h.loan, soon: 2, seen: false }
+    Hour {
+        ticks, lo, hi, bounded: true, late: false, loan: h.loan, soon: 2, seen: false, rung: 0,
+        glow: OPEN,
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -235,13 +312,16 @@ fn rest_calm(h: &Hour) -> Hour
 // ---------------------------------------------------------------------------
 
 fn pass_brisk(h: &Hour, w: &Act) -> Hour
-    ensures sem { specs.hour.Passed specs.hour.Briskly h.now w.now result }
+    ensures sem { (bit : ℕ) → specs.hour.Passed specs.hour.Briskly h.now w.now bit result }
 {
     let lo = h.lo.saturating_add(w.least);
     let hi = lesser(top(h).saturating_add(cost(w)), CAP);
     let soon = if w.sets { 2 } else { h.soon.saturating_sub(1) };
     let seen = h.seen || w.looks;
-    Hour { ticks: h.ticks, lo, hi, bounded: true, late: false, loan: true, soon, seen }
+    Hour {
+        ticks: h.ticks, lo, hi, bounded: true, late: false, loan: true, soon, seen, rung: 0,
+        glow: OPEN,
+    }
 }
 
 fn drift_brisk(h: &Hour, w: &Act) -> Hour
@@ -250,7 +330,10 @@ fn drift_brisk(h: &Hour, w: &Act) -> Hour
     let lo = h.lo.saturating_add(w.least);
     let hi = h.hi.saturating_add(cost(w));
     let bounded = h.bounded && hi != u32::MAX;
-    Hour { ticks: h.ticks, lo, hi, bounded, late: true, loan: true, soon: 2, seen: false }
+    Hour {
+        ticks: h.ticks, lo, hi, bounded, late: true, loan: true, soon: 2, seen: false,
+        rung: h.rung, glow: OPEN,
+    }
 }
 
 fn land_brisk(h: &Hour, w: &Act) -> Hour
@@ -259,7 +342,10 @@ fn land_brisk(h: &Hour, w: &Act) -> Hour
     let lo = h.lo.saturating_add(w.least).saturating_sub(LONG);
     let hi = lesser(top(h).saturating_add(cost(w)).saturating_sub(HELD), CAP);
     let ticks = h.ticks.saturating_add(1);
-    Hour { ticks, lo, hi, bounded: true, late: false, loan: true, soon: 2, seen: false }
+    Hour {
+        ticks, lo, hi, bounded: true, late: false, loan: true, soon: 2, seen: false, rung: 0,
+        glow: OPEN,
+    }
 }
 
 fn enter_brisk(h: &Hour) -> Hour
@@ -267,7 +353,10 @@ fn enter_brisk(h: &Hour) -> Hour
 {
     let lo = h.lo.saturating_add(ENTRY);
     let hi = lesser(top(h).saturating_add(ENTRY), CAP);
-    Hour { ticks: h.ticks, lo, hi, bounded: true, late: false, loan: true, soon: 0, seen: h.seen }
+    Hour {
+        ticks: h.ticks, lo, hi, bounded: true, late: false, loan: true, soon: 0, seen: h.seen,
+        rung: 0, glow: OPEN,
+    }
 }
 
 fn rest_brisk(h: &Hour) -> Hour
@@ -276,7 +365,10 @@ fn rest_brisk(h: &Hour) -> Hour
     let lo = h.lo.saturating_sub(LONG);
     let hi = lesser(top(h).saturating_sub(HELD), CAP);
     let ticks = h.ticks.saturating_add(1);
-    Hour { ticks, lo, hi, bounded: true, late: false, loan: true, soon: 2, seen: false }
+    Hour {
+        ticks, lo, hi, bounded: true, late: false, loan: true, soon: 2, seen: false, rung: 0,
+        glow: OPEN,
+    }
 }
 
 // What the switch takes away from the lower side, and what it adds on the upper one.
@@ -298,20 +390,26 @@ fn rouse(h: &Hour) -> Hour
 {
     let lo = taken(h);
     let hi = h.hi.saturating_add(added(h.loan));
-    let bounded = h.bounded && hi != u32::MAX;
-    Hour { ticks: h.ticks, lo, hi, bounded, late: h.late, loan: true, soon: h.soon, seen: h.seen }
+    let whole = firm(h, if h.loan { DMA } else { 0 });
+    let bounded = h.bounded && hi != u32::MAX && whole;
+    let rung = if whole { h.rung } else { 0 };
+    Hour {
+        ticks: h.ticks, lo, hi, bounded, late: h.late, loan: true, soon: h.soon, seen: h.seen,
+        rung, glow: OPEN,
+    }
 }
 
 // ---------------------------------------------------------------------------
 // Behind a window. The marks say whether the channel was on `before` it, and is on `behind` it.
 // ---------------------------------------------------------------------------
 
-/// Behind an instruction without a tick in its window, where all ticks are counted.
-pub(crate) fn pass(h: &Hour, w: &Act, before: bool, behind: bool) -> Hour
-    ensures sem { specs.hour.Passed (specs.hour.Rightly before behind) h.now w.now result }
+/// Behind an instruction without a tick in its window, where all ticks are counted. `bit` is what
+/// it finds in bit 6 if it loads from the status register, or 1 if that is open.
+pub(crate) fn pass(h: &Hour, w: &Act, bit: u8, before: bool, behind: bool) -> Hour
+    ensures sem { specs.hour.Passed (specs.hour.Rightly before behind) h.now w.now bit result }
 {
     if before { return pass_brisk(h, w); }
-    let g = pass_calm(h, w);
+    let g = pass_calm(h, w, bit);
     if behind { return rouse(&g); }
     g
 }
@@ -360,9 +458,10 @@ pub(crate) fn rest(h: &Hour, loud: bool) -> Hour
 pub(crate) fn lag(h: &Hour) -> Hour
     ensures sem { specs.hour.Looser h.now result }
 {
+    let rung = if h.late { h.rung } else { 0 };
     Hour {
         ticks: h.ticks, lo: h.lo, hi: h.hi, bounded: h.bounded, late: true, loan: h.loan, soon: 2,
-        seen: false,
+        seen: false, rung, glow: OPEN,
     }
 }
 
@@ -371,29 +470,76 @@ pub(crate) fn part(h: &Hour, loud: bool) -> (Hour, Hour)
     ensures sem { specs.hour.Parted loud h.now result.0 result.1 }
     ensures whole { specs.hour.Current loud h.now → specs.hour.Same loud h.now result.0 }
 {
-    let near = lesser(top(h), widest(h.loan, loud));
+    let most = widest(h.loan, loud);
+    let near = if steep(h) { most } else { lesser(top(h), most) };
     let ticks = h.ticks.saturating_add(1);
     let lo = h.lo.saturating_sub(LONG);
     let hi = h.hi.saturating_sub(period(loud));
+    let whole = firm(h, LONG);
+    let bounded = h.bounded && whole;
+    let rung = if whole && h.late { h.rung } else { 0 };
     (Hour {
         ticks: h.ticks, lo: h.lo, hi: near, bounded: true, late: false, loan: h.loan, soon: h.soon,
-        seen: h.seen,
+        seen: h.seen, rung: 0, glow: OPEN,
     }, Hour {
-        ticks, lo, hi, bounded: h.bounded, late: true, loan: h.loan, soon: h.soon, seen: h.seen,
+        ticks, lo, hi, bounded, late: true, loan: h.loan, soon: h.soon, seen: h.seen, rung,
+        glow: OPEN,
     })
 }
 
-fn wider(p: &Hour, q: &Hour) -> bool
-    ensures sem { result ≡ true → specs.hour.Wider p.now q.now }
+/// Cuts a ladder in two: its first `count` rungs, which make one time together, and the rest.
+pub(crate) fn split(h: &Hour, count: u32) -> Option<(Hour, Hour)>
+    ensures sem {
+        (z : types.hour-Hour × types.hour-Hour) → result ≡ some z →
+        specs.hour.Split h.now z.0 z.1
+    }
 {
-    p.ticks <= q.ticks && p.lo <= q.lo && (p.late || !q.late)
-        && (!p.bounded || (q.bounded && q.hi <= p.hi))
+    if count == 0 || !steep(h) { return None; }
+    let last = h.hi.saturating_add(h.rung.saturating_mul(count - 1));
+    let all = h.rung.saturating_mul(count);
+    let lo = h.lo.saturating_add(all);
+    let hi = h.hi.saturating_add(all);
+    Some((Hour {
+        ticks: h.ticks, lo: h.lo, hi: last, bounded: h.bounded && last != u32::MAX, late: true,
+        loan: h.loan, soon: h.soon, seen: h.seen, rung: 0, glow: OPEN,
+    }, Hour {
+        ticks: h.ticks, lo, hi, bounded: h.bounded && hi != u32::MAX, late: true, loan: h.loan,
+        soon: h.soon, seen: h.seen, rung: h.rung, glow: OPEN,
+    }))
+}
+
+/// How far above the foot of the ladder `p` its highest rung lies that is not above `q`. 0 if `p`
+/// is no ladder.
+fn lift(p: &Hour, q: &Hour) -> u32
+    ensures sem { specs.hour.Lifted p.now q.now result }
+{
+    if !steep(p) || q.lo < p.lo { return 0; }
+    let far = q.lo - p.lo;
+    far - far % p.rung
+}
+
+/// Each rung of `q` is one of `p` too, or `p` says nothing of the upper side.
+fn even(p: &Hour, q: &Hour) -> bool
+    ensures sem {
+        result ≡ true →
+        (specs.hour.steep q.now ≡ false) ⊎ (q.now.rung ≡ p.now.rung) ⊎ (p.now.bounded ≡ false)
+    }
+{
+    !steep(q) || q.rung == p.rung || !p.bounded
+}
+
+fn wider(p: &Hour, q: &Hour, up: u32) -> bool
+    ensures sem { result ≡ true → specs.hour.Wider p.now q.now up }
+{
+    p.ticks <= q.ticks && p.lo <= q.lo && (p.late || !q.late) && even(p, q)
+        && (!p.bounded || (q.bounded && q.hi <= p.hi.saturating_add(up)))
         && (p.loan || !q.loan) && q.soon <= p.soon && (!p.seen || q.seen)
+        && (p.glow == OPEN || q.glow == p.glow)
 }
 
 /// Whether `p` says no more than `q` does.
 pub(crate) fn spans(p: &Hour, q: &Hour) -> bool
     ensures sem { result ≡ true → specs.hour.Looser q.now p.now }
 {
-    wider(p, q)
+    wider(p, q, lift(p, q))
 }

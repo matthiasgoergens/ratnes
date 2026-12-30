@@ -1,0 +1,57 @@
+-- The gauge `broad` (BankWide) with one more mark, for bit 6 of the status register: the flag of
+-- the sprite 0 hit. It can go up only while the picture is drawn, that is in lines 0 to 239, and
+-- the pre-render line takes it down in its dot 1. A read of the register leaves it as it is. That
+-- dot comes 6,820 dots behind the start of the vertical blank, so 2,273 cycles and a third. So
+--
+-- * up to then a load from the register finds bit 6 as the last one behind the same tick did;
+-- * from then on until the picture is drawn again, 341 dots later, every load finds it clear.
+--
+-- Both are said of a load that begins so early that it is over some cycles before the flag can
+-- change: no instruction has more than 8 cycles. And only while the sample channel is silent, since
+-- only then the clock is sharp enough. In a window that holds a tick nothing is said.
+-- https://www.nesdev.org/wiki/PPU_registers#PPUSTATUS
+-- https://www.nesdev.org/wiki/PPU_OAM#Sprite_zero_hits
+-- https://www.nesdev.org/wiki/PPU_rendering#Pre-render_scanline_(-1_or_261)
+-- https://www.nesdev.org/wiki/PPU_frame_timing
+from Prim.Native.Nat use bit_and, ℕ, ◌≤◌
+from Rattle.cpu.specs.Instructions use is_store
+from Rattle.lift.crate.proofs.BankClock use hit
+from Rattle.lift.crate.proofs.BankFlagLoad use target
+from Rattle.lift.crate.proofs.BankGauge use Gauge
+from Rattle.lift.crate.proofs.BankSnug use Span
+from Rattle.lift.crate.proofs.BankWide use broad
+from Rattle.lift.specs.Machine use LState, is_ppu_status
+from Rattle.lift.specs.R1 use Kind, Normal, Plan
+from RattleGenerated.Prelude use cond, eqb, false, leb, ◌≡◌, ◌≢◌, ◌||◌
+
+-- What the operation of a window finds of bit 6: 0 or 64, if it is an instruction that loads from
+-- the status register itself. All others find 1, which is neither. As in BankFlag, the read that an
+-- index can add does not count.
+abbrev pub sight : LState → Plan → Kind → ℕ
+sight s p (Normal k) =
+    cond (is_store k.op) 1
+        (cond (is_ppu_status (target s.regs k.mode p.mem))
+            (bit_and (p.mem (target s.regs k.mode p.mem)) 64) 1)
+sight s p _ = 1
+
+-- The mark: 0 if the flag is down, 64 if it is up, and 1 if nothing is known of it.
+abbrev pub Shines : Span → ℕ → LState → Plan → Type 0
+Shines t glow s p =
+    s.dmc_active ≡ false → hit p ≡ false → sight s p p.kind ≢ 1 →
+    (glow ≢ 1 → t.hi ≤ 2262 → sight s p p.kind ≡ glow)
+    × (2280 ≤ t.lo → t.loan ≡ false → t.hi ≤ 2372 → sight s p p.kind ≡ 0)
+
+-- The mark behind the window. What a load finds is kept only if the flag can not have gone down
+-- since.
+abbrev pub dims : Span → ℕ → LState → Plan → ℕ
+dims t glow s p =
+    cond (hit p || s.dmc_active) 1
+        (cond (eqb (sight s p p.kind) 1) glow
+            (cond (leb t.hi 2262) (sight s p p.kind) 1))
+
+abbrev pub whole : Gauge
+whole = record {
+    Mark = broad.Mark × ℕ; zero = (broad.zero, 1); Asks = broad.Asks;
+    Fits = λ m s p. broad.Fits m.0 s p × Shines m.0.0.0.0.0.span m.1 s p;
+    next = λ m s p. (broad.next m.0 s p, dims m.0.0.0.0.0.span m.1 s p)
+}

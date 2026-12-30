@@ -1,5 +1,7 @@
 # Level 1-1: a book that says the game keeps to its ordinary course (unfinished)
 
+**Update of 30 December 2026: this stretch is closed.** Three books cover columns 66 to 198, with nothing assumed. The proved checker accepted them as parts of the [769-frame proof](../README.md). The page below shows the state of 25 December.
+
 A *book* is a list of rows (sets of values for the 2 KB of RAM at one address) and contracts (called routines) that covers every way the program can go. An untrusted *writer* makes it; the proved checker `liftcheck` accepts or refuses it (`docs/semantics-lift.md`, joint books). Labels used here: **CHECKED** = accepted by `liftcheck`; **WRITER** = the writer closed it, no proof; **READ** = read in the program or in printed rows; **CALCULATED** = arithmetic.
 
 Claim aimed at: from the first step of control in 1-1, with any buttons on both controllers, every jump goes to one of the game's own routines, 075F never becomes 07 and 0770 never becomes 02 while Mario is outdoors in 1-1. The way out of 1-1 is then only the flagpole, the pipe or a lost life.
