@@ -8,12 +8,17 @@ from Rattle.lift.crate.needs {𝓁} use
     ring_gate-ahead-loop-i-preserved-goal,
     ring_gate-complete-loop-q-preserved-goal,
     ring_gate-complete-returns-clause-sem-goal,
+    ring_gate-entrance-returns-clause-none-goal,
     ring_gate-finish-check_prefix_v3-requires-clause-sound-goal,
     ring_gate-finish-returns-clause-checked-goal,
+    ring_gate-finish-returns-clause-others-goal,
+    ring_gate-others-loop-i-preserved-goal,
+    ring_gate-others-returns-clause-sem-goal,
     ring_gate-serve_all-loop-i-preserved-goal,
     ring_gate-through-check_bound-2-allowed-goal,
     ring_gate-through-check_bound-3-allowed-goal,
     ring_gate-through-returns-clause-sem-goal
+from Rattle.lift.crate.proofs.AbsProofs use get_elem_push_cases
 from Rattle.lift.crate.proofs.Marks use mark_next
 from Rattle.lift.crate.proofs.Ring use one_further
 from Rattle.lift.crate.proofs.RingGate use all_served, marked_next
@@ -21,14 +26,16 @@ from Rattle.lift.crate.proofs.TypedGate use kept
 from Rattle.lift.specs.Batch use Piece
 from Rattle.lift.specs.PotV3 use MemberOkV3
 from Rattle.lift.specs.Ring use whole
-from Rattle.lift.specs.RingGate use Complete, Has, Held, Marked
+from Rattle.lift.specs.RingGate use Complete, Guest, Has, Held, Marked, OthersOk
 from Rattle.lift.specs.Routine use Booked, Passage
 from Rattle.lift.specs.TypedBond use Sound
 from Rattle.lift.specs.TypedGate use AllServed, Kept, RowAt, Served
 from Rattle.lift.types use
-    pot-PotRecV3 as Pot, routine-Ticket as Ticket, typed-Row as Row, typed_gate-Gate as Gate
-from RattleGenerated.Prelude use List, length, true, ◌≡◌, ◌⊎◌
-from native.List use get_elem?, set
+    pot-PotRecV3 as Pot, ring-Open as Open, routine-Ticket as Ticket, typed-Row as Row, typed_gate-Gate as Gate
+from RattleGenerated.Prelude use Bool, List, length, true, ◌≡◌, ◌⊎◌
+from native.Bool use leb
+from native.List use get_elem?, lengths, set
+from std.List use [], ◌++◌, ◌∷◌
 from std.Logic use inl, inr
 from std.Option use some
 from std.Path use subst, sym
@@ -171,3 +178,51 @@ ring_gate-finish-returns-clause-checked k ok held before marks =
             let table : q ≡ o = grind_qf only (k.element-os.is, at.1) in
             subst (λ x. Piece prg (whole d x) x.table.pots x.end) table
                 (subst (λ x. Piece prg (whole x q) q.table.pots q.end) bytes here))
+
+-- The members that are no guests, for whatever table is number k.
+pub ring_gate-finish-returns-clause-others : ring_gate-finish-returns-clause-others-goal
+ring_gate-finish-returns-clause-others k ok d o at held =
+    let prg = k.args.prg.now in
+    let e = k.element-ds.value in
+    let q = k.element-os.value in
+    let marks = k.args.marks.now in
+    let enters = k.args.gs.now.enters in
+    let bytes : e ≡ k.deref-4.result.now = grind_qf only k.deref-4.ensures.value in
+    let left : e ≡ d = grind_qf only (k.element-ds.is, at.0) in
+    let table : q ≡ o = grind_qf only (k.element-os.is, at.1) in
+    let near : Held prg e q marks =
+        subst (λ (y : Open). Held prg e y marks) (sym table)
+            (subst (λ (x : List ℕ). Held prg x o marks) (sym left) held) in
+    let known : Held prg k.deref-4.result.now q marks =
+        subst (λ (x : List ℕ). Held prg x q marks) bytes near in
+    let found : OthersOk prg k.deref-4.result.now q enters = k.all_hold.ensures.others ok known in
+    let here : OthersOk prg e q enters = subst (λ (x : List ℕ). OthersOk prg x q enters) (sym bytes) found in
+    subst (λ (y : Open). OthersOk prg d y enters) table
+        (subst (λ (x : List ℕ). OthersOk prg x q enters) left here)
+
+-- Past the last entrance there was none for this member.
+pub ring_gate-entrance-returns-clause-none : ring_gate-entrance-returns-clause-none-goal
+ring_gate-entrance-returns-clause-none k far (n, e, at, is) =
+    k.loop-k.invariant.1 n e (omega only (far, at_bound k.args.gs.now.enters n at)) at is
+
+pub ring_gate-others-loop-i-preserved : ring_gate-others-loop-i-preserved-goal
+ring_gate-others-loop-i-preserved k =
+    let xs = k.loop-i.out in
+    let v = leb k.len.result k.entrance.result in
+    let enters = k.args.gs.now.enters in
+    let put : k.borrow-push.new ≡ xs ++ [ v ] = k.push.ensures.value in
+    let long : length (xs ++ [ v ]) ≡ length xs + 1 = grind only lengths in
+    (omega only (k.i.is, k.loop-i-test.is),
+     grind_qf only (put, long, k.loop-i.invariant.1, k.i.is),
+     λ j at guest.
+        elim (get_elem_push_cases xs v j true (subst (λ (zs : List Bool). get_elem? zs j ≡ some true) put at)) [
+          inl old ↦ k.loop-i.invariant.2 j old.1 guest
+        | inr new ↦
+            let none : k.len.result ≤ k.entrance.result = grind only new.1 in
+            let here : j ≡ k.loop-i.i = omega only (new.0, k.loop-i.invariant.1) in
+            k.entrance.ensures.none (omega only (none, k.len.ensures.value))
+                (subst (λ (m : ℕ). Guest enters m) here guest) ])
+
+pub ring_gate-others-returns-clause-sem : ring_gate-others-returns-clause-sem-goal
+ring_gate-others-returns-clause-sem k j at =
+    (omega only (at_bound k.loop-i.out j at, k.loop-i.invariant.1, k.loop-i.invariant.0), k.loop-i.invariant.2 j at)
