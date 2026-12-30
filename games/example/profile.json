@@ -1,0 +1,6 @@
+{"title": "Example",
+ "sha256": "094fa85fe6c4d3c0d9b93a2b16834d288e27f8ca98a6b9fec39710f0321c2da3",
+ "bytes": {"x": "0020", "speed": "0021", "buttons": "0010"},
+ "goals": {"goal": ["ge:x:C8"]},
+ "score": "x", "buttons": "-,R",
+ "places": {"01:D100": "moves the player"}}

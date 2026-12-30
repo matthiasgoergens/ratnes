@@ -23,7 +23,8 @@ What **does** belong in the repository:
 - Documented game analyses, memory-observation definitions, category/clock specifications,
   and reproducible experiments (see [docs/game-analysis.md](docs/game-analysis.md)). New analysis tools
   start from `tools/kit` ([docs/toolkit.md](docs/toolkit.md)) instead of their own opcode table, image reader or
-  movie reader.
+  movie reader. What is found out about one game goes into its folder in [games/](games/README.md), as checks that
+  anybody with the cartridge can run again. [tools/README.md](tools/README.md) says what each tool is for.
 
 ### Start by pinning down the exact question
 

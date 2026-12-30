@@ -5,13 +5,17 @@ caller names, or the whole search is `Rejected`.
     sweep     the same with ways that meet at `joins` made one state, which covers them all
     cheapest  the least cost at which each state can be reached: for bounds in frames
     settle    a set of states that is closed under a step: for loops that may turn any number of times
+    through   the one way through a loop whose branches only skip an instruction, as one that reads a controller
+    apart     the same work for each of several starts, in processes of their own
 
 Joins and groups only decide how much is known and how long it takes, never whether the result is right.
 """
 import heapq
+import multiprocessing
+import os
 
 from tools.kit import sets
-from tools.kit.lift import Unknown, marked, require
+from tools.kit.lift import Rejected, Unknown, marked, require
 
 BUDGET = 1 << 22        # instructions between two stops
 
@@ -65,11 +69,12 @@ def paths(states, stops, splits=0, most=1 << 20):
             yield m
 
 
-def sweep(states, stops, joins=(), group=None, splits=0, most=1 << 20):
+def sweep(states, stops, joins=(), group=None, splits=0, most=1 << 20, tidy=None):
     """Like `paths`, but at each address of `joins`, and at the stops, states of the same group become one.
 
     The joins are in the order in which the program comes to them, and a way that goes back from one to an
-    earlier one is an error: that would be a loop, for `settle`. `group` gives what must agree beside `Machine.group`."""
+    earlier one is an error: that would be a loop, for `settle`. `group` gives what must agree beside `Machine.group`.
+    `tidy(m)` is called for each state at a stop before it is joined, to forget or check what matters there."""
     from tools.kit.lift import mark
     rank = {pc: i for i, pc in enumerate(joins)}
     halt = bytes(a | b for a, b in zip(stops, mark(joins)))
@@ -89,11 +94,27 @@ def sweep(states, stops, joins=(), group=None, splits=0, most=1 << 20):
             waiting[at].clear()
         for m in paths(batch, halt, splits, most):
             if marked(stops, m.pc):
+                if tidy:
+                    tidy(m)
                 put(ends, m)
             else:
                 require(rank[m.pc] > at, "a way back across a join, to $%04X" % m.pc)
                 put(waiting[rank[m.pc]], m)
     return list(ends.values())
+
+
+def through(m, stops):
+    """Follows m to one of the stops. Where a branch only skips the next instruction, both sides are one state again
+    behind it, so a loop over eight buttons doesn't make 256 ways. Any other branch that can go both ways is an error."""
+    while True:
+        other = m.run(stops, BUDGET)
+        if other is None:
+            return m
+        at = m.at
+        require(other.instruction() is None and other.pc == m.pc, "a branch at $%04X that does more than skip an instruction" % at)
+        m.join(other)
+        if marked(stops, m.pc):
+            return m
 
 
 def cheapest(states, step, bound, done=None):
@@ -141,3 +162,34 @@ def settle(states, step, group=None, turns=1000):
             rows[key] = m
         todo += step(m.copy())
     return list(rows.values())
+
+
+_work = None        # for the processes that `apart` starts: they are copies of this one
+
+
+def _one(i):
+    work, items = _work
+    try:
+        return True, work(items[i])
+    except Rejected as e:
+        return False, str(e)
+
+
+def apart(work, items, jobs=None):
+    """[work(item) for each item], some at a time, each in a copy of this process. The items can be machines, which stay
+    as they are here; what `work` gives back has to be plain data. If one is `Rejected`, so is the whole. By
+    default there are at most 4 at a time, and no more than half of the processors; KIT_JOBS is another number."""
+    global _work
+    items = list(items)
+    jobs = min(len(items), jobs or int(os.environ.get("KIT_JOBS", 0)) or max(1, min(4, (os.cpu_count() or 1) // 2)))
+    if jobs <= 1:
+        return [work(item) for item in items]
+    out, _work = [], (work, items)
+    try:
+        with multiprocessing.get_context("fork").Pool(jobs) as pool:
+            for fine, got in pool.imap(_one, range(len(items))):
+                require(fine, got)
+                out.append(got)
+    finally:
+        _work = None
+    return out

@@ -21,6 +21,8 @@ against them. A result that has to be certain is replayed on `ratnes` or goes th
 | Is there a shorter way from here to there? | `ratnes search` ([search.md](search.md)) | every board of `ratnes` |
 | When does a run reach a goal? | `python3 -m tools.kit when` | any trace |
 | How many frames does it take at least? | `tools/kit/console.py` with `explore.py` | those of the kit |
+| What can one call of this routine change, and how long does it take? | `tools/kit/local.py` | those of the kit |
+| Does all that was found out about a game still hold? | `python3 -m tools.kit check` ([games](../games/README.md)) | those of the kit |
 | The same, as a proof that is checked | `tools/lift`, `crates/lift` ([lift.md](lift.md), [optimality.md](optimality.md)) | NROM, MMC1 |
 
 ## A new game, step by step
@@ -68,6 +70,10 @@ against them. A result that has to be certain is replayed on `ratnes` or goes th
 
 6. **Find a lower bound** for the frames that something takes, as below.
 
+7. **Keep what was found as a check**, with the profile in one folder, as [`games/example`](../games/example/) does.
+   `python3 -m tools.kit check FOLDER game.nes` then runs all of it again. [games/README.md](../games/README.md) describes
+   the form.
+
 ## A lower bound in frames
 
 `tools/kit/lift.py` runs a program on sets: one state stands for every machine whose bytes lie in its sets, and a
@@ -113,8 +119,30 @@ For a real game write a subclass of `Console`:
 - `mute` for ports that don't matter, which keeps the C engine running over them;
 - `group` for what must agree before two states are joined.
 
+A rule that takes the place of a piece of the program is only right for that piece: `program.expect(state, address, "A5 08
+F0 FC")` checks that it still stands there.
+
 `explore.py` has the ways to follow the paths: `paths` one by one, `sweep` with joins at chosen places, `settle` for an
-invariant of a loop, `cheapest` for a bound.
+invariant of a loop, `cheapest` for a bound, `through` for a short loop like the one that reads a controller. `apart` does
+the work for several starts side by side.
+
+## One routine alone
+
+Often the question is smaller: by how much can this counter change in one call? `tools/kit/local.py` starts at any
+address, with every byte of RAM unknown but those that you give, and follows every way to the routine's end. Writes to the
+bytes in `keep` are noted, and one that you don't expect is an error.
+
+```python
+class Move(Local):
+    keep = {0x20, 0x21}
+
+for t in ways(Move(program, 0xD100, program.board.start, {0x21: BYTE[3]}), may={0x20}):
+    print(sets.show(t.ram[0x20]), t.lo, t.hi)       # what $20 can be now, and the least and the most cycles
+```
+
+What comes out holds for every call. How often the program calls the routine, and whether an interrupt changes these
+bytes meanwhile, is another question. Routines in `assumed` aren't followed: that they return and leave the kept bytes
+alone is then a premise, and the result has to name it.
 
 The C engine (`engine.c`) runs the plain instructions, about 50 million a second against 0.2 million in Python, and hands
 the others back. It is built when it is first needed. `KIT_NATIVE=0` turns it off; the results are the same.
@@ -132,6 +160,8 @@ the others back. It is built when it is first needed. `KIT_NATIVE=0` turns it of
 | `lift.py`, `engine.c`, `native.py` | The machine on sets, its fast half, and how that is built |
 | `console.py` | Rules for the ports, NMI, sprite DMA and the controllers |
 | `explore.py` | Ways to follow all paths |
+| `local.py` | A routine or a stretch of code looked at alone |
+| `checks.py` | The runner for the checks in a game's folder |
 | `listing.py` | The listing and the finder for who touches a byte |
 
 ### Boards
@@ -152,6 +182,7 @@ submapper that is known to be wired differently, is an error. `tools/writers` re
 | The machine on sets | the same bus traces, and single runs that the sets must cover |
 | `engine.c` | `lift.py`, on random programs, every field |
 | `console.py` | `ratnes`, on made-up games with random buttons |
+| `local.py` | every single start of a small routine |
 | `tools/clocked`, `tools/banked` | `ratnes`, on made-up games, every frame |
 
 `UNPINNED` in `console.py` marks the times that no test pins; they are rounded so that a bound can only get lower.
