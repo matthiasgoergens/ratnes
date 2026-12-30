@@ -38,8 +38,9 @@ BUTTONS = dict(A=1, B=2, SELECT=4, START=8, SEL=4, ST=8, S=4, T=8, UP=16, DOWN=3
 RUNS = 32 # so many random runs show a reduction what matters
 QUOTA = 3 # so many states of a niche go on, if the question doesn't say
 DECIDES = 80 # `niche = auto`: in so many of 1,000 tries a byte has to change the score to count
-NUMBERS = dict(width=10000, quota=None, hold=1, frames=1000, more=0, picture=0, seen=256, time=0, budget=0, memory=4096)
-MEND = 25 # so wide are the searches that begin within a run, or twice or four times as wide
+NUMBERS = dict(width=10000, quota=None, hold=1, frames=1000, more=0, picture=0, seen=256, time=0, budget=0, seed=1, memory=4096)
+MEND = 10 # the least width of the searches that begin within a run
+KEEP = 8 # with `time` or a `budget` the first search chooses an input only in every so many layers
 
 
 class Mistake(Exception): pass
@@ -623,7 +624,7 @@ def run(b, q, a, out, *more, patient=False):
     return p.returncode
 
 
-def scout(b, q, a):
+def scout(b, q, a, *more):
     """A narrow search on the program as it is. Its ways show a reduction what matters later on. Returns what it found."""
     s = copy.copy(q)
     s.numbers = dict(q.numbers, width=min(q.numbers['width'], 300), more=0)
@@ -631,7 +632,7 @@ def scout(b, q, a):
     print('a narrow search on the whole program first:')
     if os.path.exists(out): os.remove(out)
     alone = argparse.Namespace(threads=a.threads, gpu=False, played=0)
-    run(b, s, alone, out, '--every', '0', '--sample', out + '.sample')
+    run(b, s, alone, out, '--every', '0', '--sample', out + '.sample', *more)
     a.played += alone.played
     ways, tests = read_ways(out + '.sample')
     q.ways += ways
@@ -726,7 +727,7 @@ class Windows:
         if not m:
             known = self.first.q
             if known.bytes is None: known.bytes = self.first.deciding(([self.movie(self.run)[len(q.start):]] if self.run else b.walks(16, 240)) + b.learned())
-            m = self.mender = improve.Mender(call, os.path.join(self.first.dir, 'windows'), self.run, known.bytes, self.a.threads or os.cpu_count() or 4, self.agrees)
+            m = self.mender = improve.Mender(call, os.path.join(self.first.dir, 'windows'), self.run, known.bytes, self.a.threads or os.cpu_count() or 4, self.agrees, q.numbers['seed'])
             print('searches within a run of %d inputs, %s; the score hangs on %d bytes' % (len(m.run), 'which arrives' if m.arrives else 'which does not arrive yet', len(known.bytes)), flush=True)
         else:
             m.order, m.memory = call, self.first.q.bytes
@@ -739,9 +740,10 @@ class Windows:
             if not better: continue
             self.last = self.a.played
             if m.arrives:
-                print('goal after %d inputs' % len(m.run))
+                print('goal after %d inputs, %.2f million frames in all' % (len(m.run), self.a.played / 1e6))
                 best = keep(self.a, q, self.movie(m.run))
         self.run = m.run
+        if m.idle(): print('this run is nowhere slower than at its best, so there is no place to begin at')
         print('0 layers, %d frames in searches within the run' % (m.frames - began), flush=True)
         return best
 
@@ -770,9 +772,15 @@ def search(a):
     turns = left(a, q) > 0 # wide searches and those within the best run
     if q.sense: b.find_niche(b.walks(16, 240) + b.learned())
     if turns:
-        # the others first: they need no run to begin with. Until they have gone on for as long as they took for the best, and found nothing
+        # First a way that is found quickly, by states that keep an input for some layers. Then the searches within it, or within
+        # a run of no inputs if there is none, until they have gone on for as long as they took for the best, and found nothing
         q = copy.copy(q)
-        best = windows.go(b, q, lambda: left(a, q) <= 0 or a.played > 2 * max(windows.last, 500000))
+        movie = scout(b, q, a, '--hold', str(KEEP))
+        if movie and reaches(judge, first, b.write('scout.found', ''.join('%02X %02X\n' % p for p in movie))):
+            best = keep(a, q, movie)
+            windows.take(movie)
+        elif movie: print('these inputs do not reach the goal in the whole game')
+        best = windows.go(b, q, lambda: left(a, q) <= 0 or a.played > 2 * max(windows.last, 500000)) or best
         along = windows.movie(windows.run)[len(q.start):]
         q.ways.append((0, along))
         q.tests.append(along)
@@ -818,8 +826,9 @@ def search(a):
             if turns: windows.take(movie)
             if r == 4 or q.numbers['frames'] < 1: return 0
         if left(a, q) <= 0: return 0 if best else 1
-        until = a.played + played # as many frames as this search took
-        best = windows.go(b, q, lambda: a.played >= until or left(a, q) <= 0) or best
+        # as long as this search took: in seconds if they are what counts, since a card is much faster than the processor
+        until = time.time() + last if q.numbers['time'] else a.played + played
+        best = windows.go(b, q, lambda: (time.time() if q.numbers['time'] else a.played) >= until or left(a, q) <= 0) or best
         if not wider(b, q, a, last, played):
             best = windows.go(b, q, lambda: left(a, q) <= 0) or best
             return 0 if best else 1

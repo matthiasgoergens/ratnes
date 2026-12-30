@@ -793,12 +793,22 @@ class RouteTests(unittest.TestCase):
         self.assertFalse(os.path.exists(self.path("q.fm2")))
 
     def test_a_search_with_a_budget(self):
-        """Counted in frames, so it says the same on any number of threads. It begins with searches within a run of no inputs."""
+        """Counted in frames, so it says the same on any number of threads."""
         more = "width = 20\nbudget = 3\nlift = plain\nignore = auto\n"
         text = [re.sub(r"in [\d.]+ s: .*|, \d+ frames/s", "", self.search(more, "--threads", n, first=False)) for n in ("1", "5")]
         self.assertEqual(text[0], text[1])
-        self.assertIn("within a run of 0 inputs, which does not arrive yet", text[0])
         self.assertRegex(text[0], r"million frames are left: a search of width \d+ for something shorter")
+
+    def test_a_search_that_begins_with_no_run(self):
+        """If the first search finds nothing, the searches within a run find a way from nothing."""
+        self.write("width = 20\nbudget = 1\nlift = plain\nignore = auto\n")
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()), unittest.mock.patch.dict(os.environ, ROUTE_CACHE=self.path("cache")), \
+                unittest.mock.patch.object(route, "scout", lambda *a: None), \
+                unittest.mock.patch.object(sys, "argv", ["route.py", "search", self.path("q.txt")]):
+            self.assertEqual(route.main(), 0)
+        self.assertIn("within a run of 0 inputs, which does not arrive yet", out.getvalue())
+        self.assertEqual(len(route.read_pads(self.path("q.fm2"))) - START, self.best)
 
     def test_a_budget_with_inputs_that_are_held(self):
         self.write("hold = 2\nwidth = 20\nbudget = 1\nlift = plain\nignore = auto\n")

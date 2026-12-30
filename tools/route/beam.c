@@ -711,7 +711,7 @@ int main(int argc, char **argv) {
     const double c0 = cpu_now();
     double t0 = now(), t_expand = 0, t_choose = 0, t_follow = 0;
     size_t found = 0, answer = 0;
-    int exact = !whole && !run;
+    int exact = !whole && !run && road.hold == 1;
     for (depth = 0; depth < frames && l.n; ) {
         double t = now();
         l.held = depth % road.hold ? past[depth - 1].p : 0;

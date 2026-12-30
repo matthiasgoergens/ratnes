@@ -12,7 +12,8 @@ import bisect, concurrent.futures, os, random, re, subprocess
 BATCH = 12 # searches at a time: always as many, so that what comes out doesn't depend on the number of threads
 SPAN = 32 # layers: over so many the pace of the run is taken, and of so many one state is kept to begin from
 FAR, AGAIN = 0.7, 0.9 # a place is worth less for each SPAN before the next loss, and for each search that was there
-HOLDS = 1, 2, 4, 8, 16 # for so many layers the states of a search keep an input
+HOLDS = 1, 2, 4, 8, 16, 32 # for so many layers the states of a search keep an input
+WIDTHS = 1, 2, 4, 8, 16 # times the least width; each gets as many frames as the others
 
 
 class Lead:
@@ -21,13 +22,14 @@ class Lead:
 
 
 class Mender:
-    def __init__(self, order, folder, run, memory, threads, agrees=lambda run: True, say=print):
+    def __init__(self, order, folder, run, memory, threads, agrees=lambda run: True, seed=1, say=print):
         """order: a call of beam.c, whose fourth word is the file for what it finds. run: the inputs after the start, one for each
-        layer. memory: addresses of bytes on which the score hangs. agrees(run): does the whole machine arrive as well?"""
+        layer. memory: addresses of bytes on which the score hangs. agrees(run): does the whole machine arrive as well? Another
+        seed gives other searches."""
         self.order, self.memory, self.threads, self.agrees, self.say = order, memory, threads, agrees, say
         self.folder = folder
         os.makedirs(folder, exist_ok=True)
-        self.random = random.Random(1)
+        self.random = random.Random(seed)
         self.frames, self.leads, self.jobs, self.tries = 0, [], 0, {}
         self.take(run)
 
@@ -109,10 +111,9 @@ class Mender:
         self.jobs += 1
         lens = ','.join('%x:%d' % (a, r.randrange(6)) for a in r.sample(self.memory, min(len(self.memory), r.randint(2, 5))))
         back = min(int(2 ** r.uniform(3, 7)), at)
-        widths = [width, width * 2, width * 4]
         i = min(at + by, len(self.run)) # a loss that the run has can only show behind it
         size = back + r.choice((32, 64)) + (self.next[i] - i + SPAN if self.next[i] > i else 0)
-        return self.jobs, lead, at - back, size, r.choices(widths, [1 / w for w in widths])[0], lens, r.choice((0, 0, 1, 3)), r.choices(HOLDS, [h / (h + 8) for h in HOLDS])[0]
+        return self.jobs, lead, at - back, size, width * r.choices(WIDTHS, [1 / w for w in WIDTHS])[0], lens, r.choice((0, 0, 1, 3)), r.choices(HOLDS, [h / (h + 8) for h in HOLDS])[0]
 
     def round(self, width):
         """A batch of searches, from states of the run and from others that are ahead of it. Did the run get better?"""
