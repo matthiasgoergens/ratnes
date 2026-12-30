@@ -1,0 +1,246 @@
+-- The dots of a line that renders beside a cartridge with steps of its own (`Hears.antt`), from the middle of
+-- the line on.
+--
+-- `walk_seen` starts at any of dots 1 to 256 and stays before dot 257, `walk_end` starts at one of dots 321
+-- to 339 and stays in the line. Neither needs to know what the sprite unit has done so far. `walk_from` goes
+-- on to the line's end, and `leaves_from` says how it leaves the chip: for that the sprites' evaluation has
+-- to end as it does when the line is taken from its start (`evaluation_from_second`).
+-- References:
+-- - https://www.nesdev.org/wiki/PPU_rendering#Line-by-line_timing
+-- - https://www.nesdev.org/wiki/PPU_sprite_evaluation
+
+from Prim.Native.Nat use suc, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.cart.types use Cart
+from Rattle.ppu.specs.Choice use elim_bool, eqb_no
+from Rattle.ppu.specs.Commute use iter_dot, iter_dot_add
+from Rattle.ppu.specs.Crowded use evaluation
+from Rattle.ppu.specs.Ends use EndAt, in_picture, rest_of_line, rest_of_line_dots, skips_last
+from Rattle.ppu.specs.Evaluation use evaluated, found_on
+from Rattle.ppu.specs.Hears use
+    Ending, Follow, Follows, Small, Walks, ahead-asks, end-asks, found-long, rest-leaves, seen-asks, walk,
+    walk-rest-some, walks-on
+from Rattle.ppu.specs.Many use settled
+from Rattle.ppu.specs.Pipeline use pair_length, paint_dots_closed
+from Rattle.ppu.specs.Sprites use spr_clear_body
+from Rattle.ppu.specs.Units use
+    Fetches, Window, chip, chip_settled, fetch_dots, judge_dot, judge_dots, paint_dots, picture_dots, sprite_dots,
+    window_of
+from Rattle.ppu.specs.Weave use Fetching, InLine, fetching_from
+from Rattle.ppu.specs.Whole use Ready
+from Rattle.ppu.specs.Woven use woven_dot
+from Rattle.ppu.types use Ppu, Video
+from RattleGenerated.Prelude use cond, eqb, false, leb, ltb, refl, true, ◌&&◌
+from native.Bool use
+    eqb-eq-true_iff, leb-eq-false_iff, leb-eq-true_iff, ltb-eq-false_iff, ltb-eq-true_iff
+from native.List use length, length-replicate, replicate
+from std.Bool use true≢false
+from std.Logic use inl
+from std.Path use ap, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- Before dot 257 ----
+
+-- That the chip is at dot `x` of a line of the picture with rendering on, that no register write is under way,
+-- and that what the background's fetches hold are bytes.
+abbrev pub Midway : Ppu → ℕ → Type 0
+Midway p x =
+  (settled p ≡ true) × (p.rendering_active ≡ true) × (p.scanline < 240) × (p.dot ≡ x)
+  × (p.addr_latch < 256) × (p.bg.latch_nt < 256) × ((eqb x 1 && p.spr.counting_reset_pending) ≡ false)
+
+midway-fetches : (p : Ppu) (x : ℕ) → Midway p x → Fetching p x p
+midway-fetches p x h = fetching_from p x h.0 h.1 h.3 h.4 h.5 h.6
+
+-- `n` of the dots from dot `x` on, up to dot 256.
+pub walk_seen :
+  (alike : ℕ → Cart → Cart → Type 0) (own : ℕ → Cart → Cart) (p : Ppu) → Follows alike own p.ciram →
+  (c e : Cart) (vid : Video) (x n : ℕ) → 1 ≤ x → x + n ≤ 257 → alike x c e → Midway p x →
+  Walks alike own x n p c e vid
+walk_seen alike own p ok c e vid x n h1 h2 h mid =
+  let inside : x + n ≤ 341 = omega (h2) in
+  (walk alike own p.ciram ok (Fetching p) n x h1 inside
+    (λ d q v l1 l2 m. seen-asks p d q v mid.2 (omega (h1, l1)) (omega (l2, h2)) m) p c e vid h
+    (midway-fetches p x mid)).0
+
+-- ---- After the sprites' fetches ----
+
+-- `n` of the dots from dot `x` on, where that is one of dots 321 to 339, up to the line's end.
+-- https://www.nesdev.org/wiki/PPU_rendering#Cycles_321-336
+pub walk_end :
+  (alike : ℕ → Cart → Cart → Type 0) (own : ℕ → Cart → Cart) (p : Ppu) → Follows alike own p.ciram →
+  (c e : Cart) (vid : Video) (x n : ℕ) → 321 ≤ x → x < 340 → x + n ≤ 341 → alike x c e → Midway p x →
+  Walks alike own x n p c e vid
+walk_end alike own p ok c e vid x n h1 hx h2 h mid =
+  let fetches : Fetches p = inl mid.2 in
+  let skip : skips_last p ≡ false = in_picture p mid.2 in
+  let first : 1 ≤ x = omega (h1) in
+  -- Dots 337 to 340 from one of them on.
+  let last :
+      (y j : ℕ) → 337 ≤ y → y + j ≤ 341 → (q : Ppu) (k g : Cart) (v : Video) → alike y k g → Ending p y q →
+      Walks alike own y j q k g v =
+    λ y j l1 l2 q k g v m at.
+      let some : 1 ≤ y = omega (l1) in
+      (walk alike own p.ciram ok (Ending p) j y some l2
+        (λ d a w b1 b2 i. end-asks p fetches skip d a w (omega (l1, b1)) (omega (b2, l2)) i) q k g v m at).0 in
+  elim_bool (ltb x 337)
+    (λ e0.
+      let before : x < 337 = (ltb-eq-true_iff x 337).0 e0 in
+      let aheads : (k : ℕ) → x + k ≤ 337 →
+          Walks alike own x k p c e vid × Fetching p (x + k) (iter_dot k p c vid).0 =
+        λ k few.
+          let inside : x + k ≤ 341 = omega (few) in
+          walk alike own p.ciram ok (Fetching p) k x first inside
+            (λ d q v l1 l2 m. ahead-asks p fetches d q v (omega (h1, l1)) (omega (l2, few)) m) p c e vid h
+            (midway-fetches p x mid) in
+      elim_bool (leb (x + n) 337)
+        (λ e1. (aheads n ((leb-eq-true_iff (x + n) 337).0 e1)).0)
+        (λ e1.
+          let past : 337 < x + n = omega ((leb-eq-false_iff (x + n) 337).0 e1) in
+          let i = 337 - x in
+          let j = n - i in
+          let split : i + j ≡ n = omega (past, before) in
+          let there : x + i ≡ 337 = omega (before) in
+          let up : x + i ≤ 337 = omega (there) in
+          let a = aheads i up in
+          let r = iter_dot i p c vid in
+          let s = woven_dot (λ k. own (x + k)) i p e vid in
+          let at : Fetching p 337 r.0 = subst (λ k. Fetching p k r.0) there a.1 in
+          let ends : Ending p 337 r.0 = λ _.
+            (at.0, ((λ e2. absurd (true≢false e2)), (λ e2. absurd (true≢false (sym e2))))) in
+          let now : alike 337 r.1 s.1 = subst (λ k. alike k r.1 s.1) there a.0.2 in
+          let four : 337 + j ≤ 341 = omega (split, there, h2) in
+          let f : Walks alike own 337 j r.0 r.1 s.1 r.2 = last 337 j omega four r.0 r.1 s.1 r.2 now ends in
+          subst (λ k. Walks alike own x k p c e vid) split
+            (walks-on alike own x i j p c e vid a.0
+              (subst (λ k. Walks alike own k j r.0 r.1 s.1 r.2) (sym there) f))))
+    (λ e0.
+      let late : 337 ≤ x = (ltb-eq-false_iff x 337).0 e0 in
+      let at : EndAt x p =
+        ((λ _. mid.4), (λ e1. absurd (omega ((eqb-eq-true_iff x 340).0 e1, hx)))) in
+      let ends : Ending p x p = λ _. ((midway-fetches p x mid).0, at) in
+      last x n late h2 p c e vid h ends)
+
+-- ---- Evaluation from dot 2 on ----
+
+-- What the odd dots of the clear do, the unit has done already.
+abbrev pub Clearing : Ppu → Type 0
+Clearing p =
+  (p.spr.oam_read_latch ≡ 255) × (p.spr.eval_copy_step ≡ 0) × (p.spr.eval_end ≡ false)
+  × (p.sprite_overflow_pending ≡ false)
+
+judged-once : (p : Ppu) → Clearing p → judge_dot p 1 ≡ p
+unfolding spr_clear_body
+judged-once p h = λ i. record p {
+  sprite_overflow = cond (h.3 i) true p.sprite_overflow;
+  sprite_overflow_pending = sym h.3 i;
+  spr = record p.spr {
+    oam_read_latch = sym h.0 i;
+    eval_copy_step = sym h.1 i;
+    eval_end = sym h.2 i;
+  };
+}
+
+-- For every number of dots, so that a use with 255 opens only the first of them.
+judged-first : (n : ℕ) (p : Ppu) → judge_dots (suc n) 1 p ≡ judge_dots n 2 (judge_dot p 1)
+unfolding sprite_dots
+judged-first _ _ = refl
+
+pub evaluation_from_second :
+  (p : Ppu) → Ready p → Clearing p → judge_dots 255 2 p ≡ evaluated p
+evaluation_from_second p h clear =
+  ap (λ q. judge_dots 255 2 q) (sym (judged-once p clear))
+  ∙ sym (judged-first 255 p)
+  ∙ evaluation p h.0 h.1 h.3 h.4 h.5 h.6
+
+-- ---- To the line's end ----
+
+-- That the sprites' evaluation, from dot `x` on, comes to the same as from the line's start.
+abbrev pub Judged : Ppu → ℕ → Type 0
+Judged p x = judge_dots (257 - x) x p ≡ evaluated p
+
+-- What the background's shift registers show in the dots from dot `x` on.
+abbrev windows_from : ℕ → Ppu → Cart → ℕ → Window
+windows_from x p c j = window_of (fetch_dots j x p c).0
+
+-- The chip, the cartridge and the screen at dot 257.
+abbrev at_sprites : ℕ → Ppu → Cart → Video → (Ppu × Cart × Video)
+at_sprites x p c vid =
+  let f = fetch_dots (257 - x) x p c in
+  let w = paint_dots (windows_from x p c) (257 - x) x p vid in
+  (chip p 257 (evaluated p) f.0 w.0, f.1, w.1)
+
+to-sprites :
+  (p : Ppu) (c : Cart) (vid : Video) (x : ℕ) → 1 ≤ x → x ≤ 257 → Midway p x → Judged p x →
+  iter_dot (257 - x) p c vid ≡ at_sprites x p c vid
+to-sprites p c vid x h1 h2 mid judged =
+  let y = 257 - x in
+  let dot = mid.3 in
+  let from : 1 ≤ p.dot = omega (dot, h1) in
+  let to : p.dot + y ≤ 257 = omega (dot, h2) in
+  let there : x + y ≡ 257 = omega (h2) in
+  let quiet : (eqb p.dot 1 && p.spr.counting_reset_pending) ≡ false =
+    (λ i. eqb (dot i) 1 && p.spr.counting_reset_pending) ∙ mid.6 in
+  picture_dots y p c vid mid.0 mid.1 mid.2 from to quiet
+  ∙ (λ i.
+      let d = dot i in
+      let f = fetch_dots y d p c in
+      let w = paint_dots (windows_from d p c) y d p vid in
+      (chip p (d + y) (judge_dots y d p) f.0 w.0, f.1, w.1))
+  ∙ (λ i.
+      let f = fetch_dots y x p c in
+      let w = paint_dots (windows_from x p c) y x p vid in
+      (chip p (there i) (judged i) f.0 w.0, f.1, w.1))
+
+-- `n` of the dots from dot `x` on.
+pub walk_from :
+  (alike : ℕ → Cart → Cart → Type 0) (own : ℕ → Cart → Cart) (p : Ppu) → Follows alike own p.ciram →
+  (c e : Cart) (vid : Video) (x n : ℕ) → 1 ≤ x → x ≤ 257 → x + n ≤ 341 → alike x c e → Midway p x →
+  Judged p x → Small (found_on p).1 → Walks alike own x n p c e vid
+walk_from alike own p ok c e vid x n h1 hx h2 h mid judged bytes =
+  elim_bool (leb (x + n) 257)
+    (λ e1. walk_seen alike own p ok c e vid x n h1 ((leb-eq-true_iff (x + n) 257).0 e1) h mid)
+    (λ e1.
+      let past : 257 < x + n = omega ((leb-eq-false_iff (x + n) 257).0 e1) in
+      let y = 257 - x in
+      let i = n - y in
+      let split : y + i ≡ n = omega (past, hx) in
+      let there : x + y ≡ 257 = omega (hx) in
+      let up : x + y ≤ 257 = omega (there) in
+      let few : i ≤ 84 = omega (split, there, h2) in
+      let a = walk_seen alike own p ok c e vid x y h1 up h mid in
+      let r = iter_dot y p c vid in
+      let s = woven_dot (λ k. own (x + k)) y p e vid in
+      let q = at_sprites x p c vid in
+      let whole : r ≡ q = to-sprites p c vid x h1 hx mid judged in
+      let met : alike 257 r.1 s.1 = subst (λ k. alike k r.1 s.1) there a.2 in
+      let now : alike 257 q.1 s.1 = subst (λ (z : Ppu × Cart × Video). alike 257 z.1 s.1) whole met in
+      let f = fetch_dots y x p c in
+      let w = paint_dots (windows_from x p c) y x p vid in
+      let rest : Walks alike own 257 i q.0 q.1 s.1 q.2 =
+        walk-rest-some alike own q.0 ok q.1 s.1 q.2 now (chip_settled p 257 (evaluated p) f.0 w.0) refl
+          (inl mid.2) (in_picture q.0 mid.2) refl refl bytes i few in
+      let back : Walks alike own 257 i r.0 r.1 s.1 r.2 =
+        subst (λ (z : Ppu × Cart × Video). Walks alike own 257 i z.0 z.1 s.1 z.2) (sym whole) rest in
+      subst (λ k. Walks alike own x k p c e vid) split
+        (walks-on alike own x y i p c e vid a
+          (subst (λ k. Walks alike own k i r.0 r.1 s.1 r.2) (sym there) back)))
+
+-- After the line the chip is as ready for the next one as it is at a line's start.
+pub leaves_from :
+  (p : Ppu) (c : Cart) (vid : Video) (x : ℕ) → 1 ≤ x → x ≤ 257 → Midway p x → Judged p x →
+  length p.pixel.out ≡ 2 → Follow p (iter_dot (341 - x) p c vid).0
+leaves_from p c vid x h1 hx mid judged two =
+  let y = 257 - x in
+  let q = at_sprites x p c vid in
+  let f = fetch_dots y x p c in
+  let w = paint_dots (windows_from x p c) y x p vid in
+  let count : 341 - x ≡ y + 84 = omega (hx) in
+  let all : iter_dot (341 - x) p c vid ≡ rest_of_line q.0 q.1 q.2 =
+    ap (λ k. iter_dot k p c vid) count
+    ∙ iter_dot_add y 84 p c vid
+    ∙ ap (λ (z : Ppu × Cart × Video). iter_dot 84 z.0 z.1 z.2) (to-sprites p c vid x h1 hx mid judged)
+    ∙ rest_of_line_dots q.0 q.1 q.2 (chip_settled p 257 (evaluated p) f.0 w.0) refl mid.2 refl refl in
+  let out : length q.0.pixel.out ≡ 2 =
+    ap (λ (r : Ppu × Video). length r.0.pixel.out) (paint_dots_closed y x (windows_from x p c) p vid two)
+    ∙ pair_length p.pixel.out _ _ ∙ two in
+  let found : length (found_on p).1 ≡ 32 = found-long 64 0 p (0, replicate 32 255) ∙ length-replicate 32 255 in
+  let left : Follow q.0 (rest_of_line q.0 q.1 q.2).0 = rest-leaves q.0 q.1 q.2 found out in
+  subst (λ (r : Ppu × Cart × Video). Follow p r.0) (sym all) left
