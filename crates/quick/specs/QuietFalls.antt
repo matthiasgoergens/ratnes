@@ -1,0 +1,21 @@
+-- For how long a TC0690 (mapper 48) asks for no interrupt while its interrupt is on (`src/rises.rt`).
+--
+-- References:
+-- - https://www.nesdev.org/wiki/INES_Mapper_048
+-- - https://www.nesdev.org/wiki/PPU_rendering#Line-by-line_timing
+
+from Prim.Native.Nat use ◌<◌, ◌≤◌
+from Rattle.cart.specs.Hush use paged_rests
+from Rattle.cart.types use Board, board-paged-Paged as Paged
+from Rattle.nes.specs.Clock use timing_spec
+from Rattle.nes.types use Nes
+from RattleGenerated.Prelude use false, ◌≡◌
+
+-- The board of the console is the TC0690 `b`, and its line can still go up.
+abbrev pub Has48 : Paged → Nes → Type 0
+Has48 b nes = (nes.cart.board ≡ Board.Paged b) × (paged_rests b ≡ false)
+
+-- And the next dot is in the next cycle.
+abbrev pub Fits48 : Paged → Nes → Type 0
+Fits48 b nes =
+  Has48 b nes × (0 < nes.clock.ppu_wait) × (nes.clock.ppu_wait ≤ (timing_spec nes.region).cpu_div)

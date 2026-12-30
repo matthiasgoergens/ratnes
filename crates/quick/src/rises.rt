@@ -39,7 +39,7 @@ pub fn cycles(nes: &Nes) -> u32
     match &nes.cart.board {
         Board::Mmc3(_) => mmc3_cycles(nes),
         Board::Mmc5(b) => mmc5_cycles(nes, b),
-        Board::Paged(b) => if falls(b) { falls_cycles(nes, b) } else { 0 },
+        Board::Paged(b) => if rests(b) { 0 } else { falls_cycles(nes, b) },
         _ => 0,
     }
 }
@@ -124,19 +124,22 @@ fn mmc5_blank(nes: &Nes, b: &Mmc5) -> u32
     over_before(nes, blank_room(p, &t, BLANK))
 }
 
-/// Whether the board is a TC0690 whose line can still go up: its interrupt is on, and it hasn't asked for
-/// one yet. Only a write ends such a request. https://www.nesdev.org/wiki/INES_Mapper_048
-pub fn falls(b: &Paged) -> bool {
+/// Whether no line of the picture brings the interrupt of a board with a register file. The TC0690 rests with
+/// its interrupt off, and once it has asked for one: only a write ends such a request. The others don't count
+/// reads. https://www.nesdev.org/wiki/INES_Mapper_048
+pub fn rests(b: &Paged) -> bool
+    ensures sem { result ≡ specs.paged_rests b.now }
+{
     match b.kind {
-        PagedKind::M48 => b.irq_ctl & 1 != 0 && !b.irq_pending,
-        _ => false,
+        PagedKind::M48 => b.irq_pending || b.irq_ctl & 1 == 0,
+        _ => true,
     }
 }
 
-/// Whether the lines of the picture can bring the interrupt of such a board.
+/// Whether the board is a TC0690 that doesn't.
 pub fn counts_falls(cart: &Cart) -> bool {
     match &cart.board {
-        Board::Paged(b) => falls(b),
+        Board::Paged(b) => !rests(b),
         _ => false,
     }
 }
@@ -147,32 +150,49 @@ pub fn counts_falls(cart: &Cart) -> bool {
 /// half, as when rendering was off.
 /// https://www.nesdev.org/wiki/INES_Mapper_048
 /// https://www.nesdev.org/wiki/PPU_rendering#Line-by-line_timing
-fn falls_cycles(nes: &Nes, b: &Paged) -> u32 {
+fn falls_cycles(nes: &Nes, b: &Paged) -> u32
+    requires board { specs.Has48 b.now nes.now }
+    ensures hushed { 0 < result → specs.Hushed result result (specs.cart_irq nes.now.cart) nes.now }
+{
     let wait = nes.clock.ppu_wait;
-    let p = &nes.ppu;
-    if wait == 0 || wait > clock::timing(nes.region).cpu_div || b.irq_count > 255 {
+    if wait == 0 || wait > clock::timing(nes.region).cpu_div {
         return 0;
     }
-    if p.scanline >= 240 {
-        return falls_blank(nes);
+    if nes.ppu.scanline < 240 {
+        return falls_picture(nes, b);
     }
+    falls_blank(nes, b)
+}
+
+/// So many lines of the picture from dot 0 of one on as the counter needs falls until it is at 255, and what
+/// comes before dot 257 of the next one.
+/// https://www.nesdev.org/wiki/INES_Mapper_048
+fn falls_picture(nes: &Nes, b: &Paged) -> u32
+    requires fits { specs.Fits48 b.now nes.now }
+    ensures hushed { 0 < result → specs.Hushed result result (specs.cart_irq nes.now.cart) nes.now }
+{
+    let p = &nes.ppu;
     if !line::starts(p) || p.dot != 0 || p.sprite_overflow_pending || !one_half(p) {
         return 0;
     }
     let begun: u32 = if b.a12_last && p.ctrl_out & 0x10 == 0 { 1 } else { 0 };
-    let free = 255 - b.irq_count as u32;
-    if begun > free {
+    let count = b.irq_count as u32 + begun;
+    if count > 255 {
         return 0;
     }
-    let whole = free - begun;
+    let whole = 255 - count;
     let left = 239 - p.scanline as u32;
     let lines = if whole < left { whole } else { left };
-    over_before(nes, 341 * lines + 256)
+    let dots = 341 * lines + 256;
+    over_before(nes, dots)
 }
 
 /// After the picture the chip reads nothing.
 /// https://www.nesdev.org/wiki/PPU_rendering#Vertical_blanking_lines_(241-260)
-fn falls_blank(nes: &Nes) -> u32 {
+fn falls_blank(nes: &Nes, b: &Paged) -> u32
+    requires fits { specs.Fits48 b.now nes.now }
+    ensures hushed { 0 < result → specs.Hushed result result (specs.cart_irq nes.now.cart) nes.now }
+{
     let p = &nes.ppu;
     let t = region_timing(p.region);
     if p.scanline < 240 || p.scanline >= t.pre_render_line || p.dot >= 341 {

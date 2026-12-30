@@ -242,10 +242,10 @@ lacks-bit x m h = bit_and_assoc x m 8192 ∙ ap (bit_and x) h ∙ bit_and-zero x
 above : (a : ℕ) → bit_and a 8192 ≡ 8192 → 8192 ≤ a
 above a h = omega (h, bit_and-le_left a 8192)
 
-name-above : (v : ℕ) → 8192 ≤ nt_addr v
+pub name-above : (v : ℕ) → 8192 ≤ nt_addr v
 name-above v = above (nt_addr v) (has-bit 8192 (bit_and v 4095) refl (lacks-bit v 4095 refl))
 
-attributes-above : (v : ℕ) → 8192 ≤ at_addr v
+pub attributes-above : (v : ℕ) → 8192 ≤ at_addr v
 attributes-above v =
   let table = bit_and v 3072 in
   let row = bit_and (v / 16) 56 in
@@ -274,17 +274,17 @@ half-place : (high : Bool) (name x : ℕ) → half-row high name x % 16 < 8
 half-place true name x = sprite_in_row 8 x name 0
 half-place false name x = sprite_in_row 0 x name 0
 
-tile-low : (ppu : Ppu) (name : ℕ) → name < 256 → tile_addr ppu name < 8192
+pub tile-low : (ppu : Ppu) (name : ℕ) → name < 256 → tile_addr ppu name < 8192
 tile-low ppu name h = half-low (tiles_high ppu) name (ppu.v / 4096) h
 
-tile-high-low : (ppu : Ppu) (name : ℕ) → name < 256 → tile_addr_high ppu name < 8192
+pub tile-high-low : (ppu : Ppu) (name : ℕ) → name < 256 → tile_addr_high ppu name < 8192
 tile-high-low ppu name h =
   let a = tile_addr ppu name in
   let low : a < 8192 = tile-low ppu name h in
   let row : a % 16 < 8 = half-place (tiles_high ppu) name (ppu.v / 4096) in
   omega (low, row, bit_and-le_left ((a + 8) % 65536) 16383)
 
-sprite-low : (ctrl row tile attr : ℕ) → tile < 256 → sprite_pattern_addr ctrl row tile attr < 8192
+pub sprite-low : (ctrl row tile attr : ℕ) → tile < 256 → sprite_pattern_addr ctrl row tile attr < 8192
 sprite-low ctrl row tile attr h =
   let fine = cond (not (eqb (bit_and attr 128) 0)) (bit_xor row 15) row in
   let half = (bit_and tile 1 * 4096) % 65536 in

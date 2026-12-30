@@ -20,6 +20,7 @@ pub mod Copy
 pub mod CopyGoes
 pub mod Turns
 pub mod WaitsMmc5
+pub mod QuietFalls
 pub mod QuietMmc5
 pub mod Gather
 pub mod Reads
@@ -41,6 +42,7 @@ pub from Heard use Quiet, counts, heard
 pub from Line use Fetched, Pictured, Starts, Struck
 pub from Look use Looked, Paged, Sees, away, name_place, pattern_place, tables_in
 pub from Pages use Covered, Table, ram_length, ram_page
+pub from QuietFalls use Fits48, Has48
 pub from QuietMmc5 use Fits5, Has5
 pub from Reads use Asked, Drawn, Known, brought
 pub from Turns use CountsOn, NeedsClocks
@@ -52,7 +54,7 @@ pub from Rattle.apu.specs.Many use apu_clocks
 pub from Rattle.cart.specs.Boards use
     latch_has_ram, mmc1_prg_ram_offset, mmc2_prg_bank, mmc3_is_mmc6, mmc3_prg_bank
 pub from Rattle.cart.specs.Cart use cart_irq, cart_ppu_read_val
-pub from Rattle.cart.specs.Hush use cart_hush, hush_fits, mmc3_quiet
+pub from Rattle.cart.specs.Hush use cart_hush, hush_fits, mmc3_quiet, paged_rests
 pub from Rattle.cart.specs.LineMmc5 use Framed
 pub from Rattle.cart.specs.ManyParts use cart_mixes
 pub from Rattle.cart.specs.Range use ByteList
