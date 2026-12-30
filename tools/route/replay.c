@@ -47,17 +47,19 @@ static u32 forks_agree(const RtState *from, unsigned n, u32 *seed) {
     rt_begin(&c);
     const u32 e = rt_go(&c);
     if (e == RT_NO_FORK) { whole++; return 1; }
-    if (e == RT_FORKED) split++; else if (e == RT_OK) unread++; else return 0;
+    if (e == RT_FORKED) split++; else if (e == RT_OK) unread++;
     for (unsigned i = 0; i < n; i++) {
         *seed = *seed * 1664525u + 1013904223u;
         const u32 p1 = *seed >> 24, p2 = *seed >> 16 & 255u;
         memset(&d, 0, sizeof d);
         a = *from;
         rt_context(&d, &rom, &a, p1, p2);
-        if (rt_frame(&d)) return 0;
+        const u32 as_one = rt_frame(&d);
         b = mid;
-        if (e == RT_FORKED) { d = c; d.s = &b; rt_choose(&d, p1, p2); if (rt_go(&d)) return 0; }
-        else { a.shift[0] = b.shift[0]; a.shift[1] = b.shift[1]; } /* latched but not yet let go, at most */
+        if (e == RT_FORKED) { d = c; d.s = &b; rt_choose(&d, p1, p2); }
+        if (as_one != (e == RT_FORKED ? rt_go(&d) : e)) return 0;
+        if (as_one) continue; /* with these pads the machine doesn't know how it goes on */
+        if (e != RT_FORKED) { a.shift[0] = b.shift[0]; a.shift[1] = b.shift[1]; } /* latched but not yet let go, at most */
         if (memcmp(&a, &b, sizeof a)) return 0;
     }
     return 1;
