@@ -94,7 +94,7 @@ from Rattle.lift.specs.Witness use Through as GoalPrefix
 from Rattle.lift.crate.given use
     typed_gate-all_in-given, typed_gate-all_fit-given, typed_gate-bytes_ok-given, typed_gate-sets_ok-given,
     typed_gate-table_denies-given, typed_gate-row_denies-given, typed_gate-line_ok-given,
-    typed_gate-pair_ok-given, typed_gate-pairs_ok-given, typed_gate-twos_ok-given, typed_gate-counted-given,
+    typed_gate-pair_at-given, typed_gate-pair_ok-given, typed_gate-pairs_ok-given, typed_gate-twos_ok-given, typed_gate-counted-given,
     typed_gate-cell_span-given, typed_gate-named-given, typed_gate-allowed-given, typed_gate-same-given,
     typed_gate-alike-given, typed_gate-inside-given, typed_gate-span-given,
     typed_gate-numbers-given, typed_gate-spelled-given, typed_gate-cap_ok-given, typed_gate-caps_ok-given,
@@ -2469,6 +2469,12 @@ typed_gate-line_ok = record {
         × ((s : LState) → Obeys now.t.now now.r.now s → cell s now.f.c ≡ now.v → (x : ℕ) → x < now.w →
             Shown now.ws.now x → cell s now.f.d ≡ x → Tied now.u.now.rels now.f.r now.v x);
     loop-w-measure = λ now. 256 - now.w;
+}
+
+abbrev pub typed_gate-pair_at {𝓁} : typed_gate-pair_at-given {𝓁, _}
+typed_gate-pair_at = record {
+    loop-j = λ now. now.j ≤ length now.t.now.pairs;
+    loop-j-measure = λ now. length now.t.pairs - now.j;
 }
 
 abbrev pub typed_gate-pair_ok {𝓁} : typed_gate-pair_ok-given {𝓁, _}
