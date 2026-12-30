@@ -65,6 +65,12 @@ pub struct Dmc {
     /// While the channel is off (`bytes_remaining` is 0): whether the chip's own counter, which a
     /// stop leaves alone, says that one more byte would be the sample's last.
     pub last_byte: bool,
+    /// The byte in the buffer came in the very cycle in which the output unit is due, by a load on a
+    /// chip from before the middle of 1990. The output unit doesn't see it there: it is silent for
+    /// eight steps, and the byte waits. Read from the 2A03's netlist (`tests/test_apu_edges.py`,
+    /// group `early`); later chips take the byte and fetch it again.
+    /// https://www.nesdev.org/wiki/DMA
+    pub unseen: bool,
     pub ghost rate_index_bound: { rate_index ≤ 15 },
     pub ghost timer_counter_bound: { timer_counter < 65536 },
     pub ghost output_level_bound: { output_level ≤ 127 },
@@ -98,6 +104,7 @@ impl Dmc {
             bits_remaining: 8,
             silence: true,
             last_byte: false,
+            unseen: false,
         }
     }
 
@@ -205,13 +212,16 @@ impl Dmc {
     /// (`set_pcm_irq`); neither asks whether the channel is on. The wiki has this for the extra
     /// fetch of an implicit stop: "This extra byte goes into the sample buffer".
     /// http://www.visual2a03.com/ and https://www.nesdev.org/wiki/DMA
-    pub fn supply(&mut self, data: u8)
-        ensures sem { self.new ≡ specs.dmc_supply self.old «data» }
+    ///
+    /// `early`: a load on a chip from before the middle of 1990 (`unseen`).
+    pub fn supply(&mut self, data: u8, early: bool)
+        ensures sem { self.new ≡ specs.dmc_supply self.old «data» early }
     {
         if self.sample_buffer.is_some() {
             return;
         }
         self.sample_buffer = Some(data);
+        self.unseen = early && self.timer_counter == 0 && self.bits_remaining == 1;
         if self.bytes_remaining == 0 {
             if self.last_byte && self.irq_enable && !self.loop_flag {
                 self.irq_flag = true;
@@ -277,9 +287,14 @@ impl Dmc {
             self.bits_remaining = 8;
             match self.sample_buffer {
                 Some(byte) => {
-                    self.sample_buffer = None;
-                    self.shift_register = byte;
-                    self.silence = false;
+                    if self.unseen {
+                        self.unseen = false;
+                        self.silence = true;
+                    } else {
+                        self.sample_buffer = None;
+                        self.shift_register = byte;
+                        self.silence = false;
+                    }
                 }
                 None => {
                     self.silence = true;

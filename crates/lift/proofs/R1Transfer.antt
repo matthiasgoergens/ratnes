@@ -86,9 +86,9 @@ dma a u x v hold parity bits =
 
 -- An overlapping $4015 read may clear the frame IRQ but cannot
 -- change parity or replace the DMC. Supply the sampled external byte.
-pub supplied : (a : Nes) (u : Apu) (x v : ℕ) → halted a →
+pub supplied : (a : Nes) (u : Apu) (x v : ℕ) (early : Bool) → halted a →
     u.odd_cycle ≡ a.apu.odd_cycle → u.dmc ≡ a.apu.dmc →
-    Bus a (record-dma (result a).0 (owner a) x v) (apu_dmc_supply u v) v
-supplied a u x v hold parity same-dmc =
-    dma a (apu_dmc_supply u v) x v hold parity
-        (supply u.dmc v ∙ ap (λ d. d.bits_remaining) same-dmc)
+    Bus a (record-dma (result a).0 (owner a) x v) (apu_dmc_supply u v early) v
+supplied a u x v early hold parity same-dmc =
+    dma a (apu_dmc_supply u v early) x v hold parity
+        (supply u.dmc v early ∙ ap (λ d. d.bits_remaining) same-dmc)

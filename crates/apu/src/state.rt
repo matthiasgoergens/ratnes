@@ -317,6 +317,7 @@ fn save_dmc(d: &Dmc, out: &mut Vec<u8>)
     out.push(d.bits_remaining);
     put_bool(out, d.silence);
     put_bool(out, d.last_byte);
+    put_bool(out, d.unseen);
 }
 
 fn load_dmc(data: &[u8], pos: &mut usize, expect_pal: bool) -> Result<Dmc, ApuStateError>
@@ -345,6 +346,7 @@ fn load_dmc(data: &[u8], pos: &mut usize, expect_pal: bool) -> Result<Dmc, ApuSt
     let bits_remaining = get_u8(data, pos)?;
     let silence = get_bool(data, pos)?;
     let last_byte = get_bool(data, pos)?;
+    let unseen = get_bool(data, pos)?;
     if pal != expect_pal {
         return Err(ApuStateError::RegionMismatch);
     }
@@ -368,6 +370,7 @@ fn load_dmc(data: &[u8], pos: &mut usize, expect_pal: bool) -> Result<Dmc, ApuSt
         bits_remaining,
         silence,
         last_byte,
+        unseen,
     })
 }
 

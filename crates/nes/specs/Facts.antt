@@ -19,7 +19,8 @@ from Rattle.nes.specs.Clock use
 from Rattle.nes.specs.CpuView use
     access_at, cpu_rdy_view, is_ppu_status_read_for_spec, is_ppu_status_read_spec, lines_moment, nrom_prg_byte
 from Rattle.nes.specs.Dma use
-    dma_advance_dmc_trigger, dma_end_late, dma_finish_dmc_read, dma_finish_oam_read, dma_note_dmc_output_empty,
+    dma_advance_dmc_trigger, dma_end_late, dma_finish_dmc_read, dma_finish_oam_read, dma_loads_early,
+    dma_note_dmc_output_empty,
     dma_power_on, dma_record_bus, dma_reset, dma_start_dmc_abort, dma_start_dmc_reload,
     dma_start_oam, dma_step, dma_step_oam, dma_step_unhalted, dmc_phase_eq, page_bytes,
     run_dma_cycles
@@ -1946,16 +1947,16 @@ read_dma_bus_spec_indep_counters n1 n2 dma_addr cpu_addr input is_dmc h =
         cond (apu_active && eqb reg 21)
           (let ra = apu_read_status nx.apu in
            cond is_dmc
-             (record nx { apu = apu_dmc_supply ra.0 ext; bus = ext }, ext, 0, 16405)
+             (record nx { apu = apu_dmc_supply ra.0 ext (dma_loads_early nx.dma); bus = ext }, ext, 0, 16405)
              (let val = bit_or ra.1 (bit_and ext 32) in (record nx { apu = ra.0; bus = val }, val, 0, 16405)))
           (cond (apu_active && (eqb reg 22 || eqb reg 23))
             (let port = reg - 22 in
              let rp = ports_read_port nx.ports port input.pads in
              let val = bit_or (bit_and ext 224) rp.1 in
-             let next_apu = cond is_dmc (apu_dmc_supply nx.apu ext) nx.apu in
+             let next_apu = cond is_dmc (apu_dmc_supply nx.apu ext (dma_loads_early nx.dma)) nx.apu in
              let ibus = cond is_dmc val nx.internal_bus in
              (record nx { ports = rp.0; apu = next_apu; bus = val; internal_bus = ibus }, val, cond (eqb port 0) 1 2, bit_or 16384 reg))
-            (let next_apu = cond is_dmc (apu_dmc_supply nx.apu ext) nx.apu in
+            (let next_apu = cond is_dmc (apu_dmc_supply nx.apu ext (dma_loads_early nx.dma)) nx.apu in
              let ibus = cond is_dmc ext nx.internal_bus in
              (record nx { apu = next_apu; bus = ext; internal_bus = ibus }, ext, 0, dma_addr))) in
       (core_of r.0, r.1, r.2, r.3) in

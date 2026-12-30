@@ -44,6 +44,7 @@ dmc_power_on pal = record {
   bits_remaining = 8;
   silence = true;
   last_byte = false;
+  unseen = false;
 }
 
 -- Reset keeps the registers and the lowest bit of `$4011`, and restarts the
@@ -125,14 +126,18 @@ dmc_request d =
 -- still ends the sample if it has the last byte: in the 2A03's netlist neither
 -- `pcm_loadbuf` nor `set_pcm_irq` asks whether the channel is on. The wiki says
 -- so for the extra fetch of an implicit stop, https://www.nesdev.org/wiki/DMA
-abbrev pub dmc_supply : dmc-Dmc → ℕ → dmc-Dmc
-dmc_supply d val =
+-- `early`: a load on a chip from before the middle of 1990, whose output unit doesn't see a byte that
+-- comes in the cycle in which it is due.
+abbrev pub dmc_supply : dmc-Dmc → ℕ → Bool → dmc-Dmc
+dmc_supply d val early =
+  let unseen = early && eqb d.timer_counter 0 && eqb d.bits_remaining 1 in
   elim d.sample_buffer [
     Some _ ↦ d
   | None ↦
       cond (eqb d.bytes_remaining 0)
         (record d {
           sample_buffer = Some val;
+          unseen = unseen;
           irq_flag = cond (d.last_byte && d.irq_enable && not d.loop_flag) true d.irq_flag;
         })
         (let next_addr =
@@ -144,11 +149,13 @@ dmc_supply d val =
            (cond d.loop_flag
              (record d {
                sample_buffer = Some val;
+               unseen = unseen;
                current_address = d.sample_address;
                bytes_remaining = d.sample_length;
              })
              (record d {
                sample_buffer = Some val;
+               unseen = unseen;
                current_address = next_addr;
                bytes_remaining = 0;
                last_byte = eqb d.sample_length 1;
@@ -156,6 +163,7 @@ dmc_supply d val =
              }))
            (record d {
              sample_buffer = Some val;
+             unseen = unseen;
              current_address = next_addr;
              bytes_remaining = next_rem;
            }))
@@ -175,13 +183,21 @@ dmc_clock_output_unit d =
   let next_bits = cond (ltb 0 d.bits_remaining) (d.bits_remaining - 1) d.bits_remaining in
   cond (eqb next_bits 0)
     (elim d.sample_buffer [
-      Some byte ↦ record d {
-        output_level = next_level;
-        shift_register = byte;
-        bits_remaining = 8;
-        sample_buffer = None;
-        silence = false;
-      }
+      Some byte ↦ cond d.unseen
+        (record d {
+          output_level = next_level;
+          shift_register = shifted;
+          bits_remaining = 8;
+          silence = true;
+          unseen = false;
+        })
+        (record d {
+          output_level = next_level;
+          shift_register = byte;
+          bits_remaining = 8;
+          sample_buffer = None;
+          silence = false;
+        })
     | None ↦ record d {
         output_level = next_level;
         shift_register = shifted;

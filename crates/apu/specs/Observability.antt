@@ -38,6 +38,7 @@ DmcObsEq a b =
   × (is_some a.sample_buffer ≡ is_some b.sample_buffer)
   × (a.bits_remaining ≡ b.bits_remaining)
   × (a.last_byte ≡ b.last_byte)
+  × (a.unseen ≡ b.unseen)
 
 -- Observable slice of the entire APU state.
 -- Observable: `pal`, `odd_cycle`, all four `LengthCounter` structs, the
@@ -61,14 +62,14 @@ pub data ApuEvent : Type 0 where
   EvClock : ApuEvent
   EvWrite : ℕ → ℕ → ApuEvent
   EvReadStatus : ApuEvent
-  EvDmcSupply : ℕ → ApuEvent
+  EvDmcSupply : ℕ → Bool → ApuEvent
   EvReset : ApuEvent
 
 abbrev pub run_event : Apu → ApuEvent → Apu
 run_event a EvClock = apu_clock a
 run_event a (EvWrite addr val) = apu_write a addr val
 run_event a EvReadStatus = (apu_read_status a).0
-run_event a (EvDmcSupply byte) = apu_dmc_supply a byte
+run_event a (EvDmcSupply byte early) = apu_dmc_supply a byte early
 run_event a EvReset = apu_reset a
 
 abbrev pub run_events : Apu → List ApuEvent → Apu

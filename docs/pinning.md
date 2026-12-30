@@ -548,6 +548,13 @@ wiki doesn't say in which cycle the CPU first sees the flag, and ratnes used F u
   doesn't describe this case. For the extra fetch of an implicit stop it says that the byte "goes into the sample
   buffer and is played" ([DMA](https://www.nesdev.org/wiki/DMA)), which follows from the same rule. Group `kept` of
   `tests/test_apu_edges.py`: 156 programs, of which 72 failed before. **Not checked on a console.**
+- **A load in the cycle in which the output unit is due**, on chips from before the middle of 1990
+  (`unexpected_dmc_reload = false`; the netlist is such a chip). The wiki says only that they don't make the extra
+  fetch of later chips. The netlist shows why: `pcm_loadsr` comes in the first half of the cycle and
+  `pcm_loadbuf` in the second, so the output unit finds an empty buffer. It is silent for eight steps, and the byte
+  waits in the buffer until it is due again. Until 2026-12-29 ratnes let it take the byte at once and
+  put the next fetch off. `Dmc::unseen` now has this. Group `early` of `tests/test_apu_edges.py`: 139 programs, run
+  with `--power-on-unexpected-dmc-reload 0`. **Not checked on a console.**
 - **What a program can see**: the CPU polls its interrupt line in the cycle before an instruction's
   last. If the fetch holds up an instruction's last cycle, F is that poll, and one more instruction
   runs before the interrupt. `tests/test_pin_dma.py` (`DmcInterruptFlagPinTests`) has both parities.

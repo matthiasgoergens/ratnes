@@ -163,6 +163,7 @@ encode_dmc d =
   ++ encode_u8 d.bits_remaining
   ++ encode_bool d.silence
   ++ encode_bool d.last_byte
+  ++ encode_bool d.unseen
 
 abbrev pub encode_frame : frame-FrameCounter → List ℕ
 encode_frame f =
@@ -299,7 +300,8 @@ decode_dmc expect_pal =
   decode_bind apu_get_u8 λ shift_register.
   decode_bind apu_get_u8 λ bits_remaining.
   decode_bind apu_get_bool λ silence.
-  decode_bind apu_get_bool λ last_byte rest.
+  decode_bind apu_get_bool λ last_byte.
+  decode_bind apu_get_bool λ unseen rest.
   cond (not (bool_eq_b pal expect_pal))
     (Err RegionMismatch)
     (cond (ltb 15 rate_index || ltb 127 output_level || ltb 8 bits_remaining)
@@ -310,7 +312,7 @@ decode_dmc expect_pal =
         sample_address = sample_address; sample_length = sample_length; current_address = current_address;
         bytes_remaining = bytes_remaining; sample_buffer = sample_buffer;
         shift_register = shift_register; bits_remaining = bits_remaining; silence = silence;
-        last_byte = last_byte;
+        last_byte = last_byte; unseen = unseen;
       }, rest)))
 
 abbrev pub decode_frame : Bool → List ℕ → Result (frame-FrameCounter × List ℕ) state-ApuStateError
