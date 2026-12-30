@@ -1,55 +1,124 @@
-# A test ROM from the chip itself
+# Test ROMs from the chips themselves
 
-`build.py` makes a ROM for the NES that tests the machine it runs on: the CPU, the sound chip as far as a program can
-see it, both kinds of DMA, and interrupts. Each test starts from the same known state, runs a short program and
-compares what it left in memory **and how many cycles it took** with what a simulation of the 2A03's transistors did
-with the same bytes.
+Three ROMs for the NES that test the machine they run on. Each test starts from the same known state, runs a short
+program, and compares what it leaves behind with what a simulation of the console's chips, transistor by transistor, did
+with the same bytes. Where the simulation can't be right, the answers are records of consoles that others have published.
 
-    python3 tools/hwtests/build.py rom tests.nes                 # the ROM; needs nothing but Python
-    python3 tools/hwtests/score.py tests.nes --mesen MESEN --core NAME=CORE --ratnes RATNES --list
+| ROM | what it tests | made by | expected values |
+|---|---|---|---|
+| `cpu` | opcodes, the sound chip as far as a program can see it, both kinds of DMA, interrupts, and how many cycles all of it takes | `build.py`, `cases_cpu.py`, `cases_apu.py`, `cases_random.py` | `expected.txt` |
+| `ppu` | the PPU's flags, its interrupt, sprites, scrolling and memory, dot by dot | `ppu.py`, `cases_ppu.py` | `ppu_expected.txt` |
+| `bus` | the CPU and the PPU together: reads and writes that nobody asked for, DMA in the middle of an access, open bus, controllers, programs that run in registers | `ppu.py`, `cases_bus.py` | `bus_expected.txt` |
 
-The ROM isn't in the repository, only what makes it. `tests/test_hwtests.py` builds it and runs it on ratnes.
+    python3 tools/hwtests/build.py rom cpu.nes                   # the ROMs; needs nothing but Python
+    python3 tools/hwtests/ppu.py rom ppu ppu.nes
+    python3 tools/hwtests/ppu.py rom bus bus.nes
+    python3 tools/hwtests/score.py ppu ppu.nes --mesen MESEN --core NAME=CORE --ratnes RATNES --list
+
+The ROMs aren't in the repository, only what makes them. `tests/test_hwtests.py` builds them and runs them on ratnes.
 
 ## Where the expected values come from
 
-`expected.txt` has a line for each test. Its values come from `chip.c`, which runs the Visual 2A03's netlist
-(https://www.nesdev.org/wiki/Visual_2A03) switch by switch. **Nothing here was run on a real console.** What that means:
+`chip.c` runs the Visual 2A03's netlist (https://www.nesdev.org/wiki/Visual_2A03) switch by switch, for `cpu`. For the
+other two the Visual 2C02 (https://www.nesdev.org/wiki/Visual_2C02) runs next to it, with a console's parts between them.
+**We have run nothing here on a real console.** What that means:
 
-- The netlist is of an early 2A03. Later chips differ in the DMC's DMA ([nondeterminism.md](../../docs/nondeterminism.md)).
-- A switch is open or closed in the simulation, and takes no time. Where two signals race, their order has to be
-  put in by hand. `chip.c` lists the four places, each settled by what consoles do.
+- The netlists are of an early 2A03 and a 2C02G. Later 2A03s differ in the DMC's DMA, and other 2C02s in what a write to
+  `$2003` does to OAM ([nondeterminism.md](../../docs/nondeterminism.md)).
+- The published netlist of the 2A03 lacks a transistor: the decoder of `$4015` for reads doesn't look at A1, so a read of
+  `$4017` would also reach the sound chip's flags, which no console does. `netlist.py` puts it in (`MISSING`).
+- `TWICE IN A ROW` in `bus` is about accesses in cycles next to each other. For `$2007` they hang on delays that the
+  simulation doesn't have, so those answers are from consoles: blargg's `double_2007_read` and the readme of 100thCoin's
+  [NES-INC2007Alignment](https://github.com/100thCoin/NES-INC2007Alignment). For `$2004` the simulation and a console's record
+  agree ([test-roms.md](../../docs/test-roms.md#a-test-that-a-console-fails)). What stays open there, whether the second of two writes
+  stores a byte as well, no test asks.
+- A switch is open or closed in the simulation, and takes no time. Where two signals race, their order has to be put in
+  by hand. `chip.c` lists the four places in the 2A03, each settled by what consoles do.
+- Two such orders in the 2C02 are settled by hand as well. A read of `$2002` in the dot in which the vertical blank begins
+  finds the flag still down in place 1, where the two fall on the same instant: consoles say so (AccuracyCoin, "VBlank
+  beginning"). It matters far beyond that one read, because the runner looks for this flag to find the dot from which it
+  starts. And as rendering ends, a switch between the sprites' data bus and the latch behind the CPU's data bus is open for
+  an instant. It is 7 units wide in the drawing and the latch's own drivers are 101, so the latch keeps its byte. That one is
+  inferred from the sizes; no console's record of it is known.
+- The simulation of both chips has more of that: how late the PPU sees the CPU's lines and its memories answer, and four
+  numbers for long wires in the 2C02. They were chosen so that it agrees with `tests/expected/clock_edges.txt`, the rows
+  of an earlier simulation. A fault that both simulations share would be in these tests too.
 - One race is left: `$4015` stops the sample channel one or two cycles before the output unit takes the buffer. There
   the simulation makes the whole fetch, and consoles give up after one cycle (AccuracyCoin, "Explicit DMA Abort").
   Tests stay away from those two distances.
-- ANE and LXA depend on temperature and on the single chip, so they aren't tested. Nor are the opcodes that stop the CPU.
+- ANE and LXA depend on temperature and on the single chip, so they are tested only with values for which they don't. The
+  opcodes that stop the CPU aren't tested.
+- `CONTROLLERS` in `bus` needs a controller of the usual kind in both ports, with no button held.
 
-To fill `expected.txt` again you need the three files of the Visual 2A03. They have a licence of their own that forbids
-commercial use, so they aren't here:
+### A second chip
 
-    python3 tools/hwtests/netlist.py FOLDER > 2a03.net
-    python3 tools/hwtests/build.py chip 2a03.net --jobs 8 --all
+`second.py` asks the `cpu` tests of another 2A03: the Verilog of [emu-russia/breaks](https://github.com/emu-russia/breaks),
+which its authors read from photographs of an RP2A03G. The Visual 2A03 is an earlier chip and other people's work. So where
+the two agree, two readings of two revisions do. `second.txt` has the result: the same bytes in the same number of cycles in
+all but a few tests, and those are ANE, LXA and LAE, in which two values meet on a bus. Four slips in the Verilog are put
+right first, each with its reason (`SLIPS`), and the same two orders of events as in `chip.c` are put in, the ones that
+consoles decide. The PPU of that project can't serve in the same way, because its memories and shift registers are models.
+
+## The four places of the clocks
+
+The CPU takes a cycle for three dots of the PPU, and a console wakes up with the two in one of four places against each
+other (https://www.nesdev.org/wiki/PPU_frame_timing#CPU-PPU_Clock_Alignment). What a register does in the dot of an
+access can depend on that. So `ppu` and `bus` have up to four right answers for a test, one for each place, and at the
+end they choose the place that fits the most tests. **A test only counts if it fits that same place**, and the screen
+says which one it was.
+
+Before each test the runner finds the one dot from which it starts (`hunt.py`, `ppu.s`), knows which half of the APU's
+cycle it is in, and starts in a frame of the kind that leaves out a dot.
 
 ## What keeps the tests honest
 
-- **The clock.** A test ends with a look at the frame counter's interrupt flag, once in the cycle in which it must be
-  set and once a cycle earlier, when it must still be clear. So a test that is one cycle off fails.
-- **Each test runs twice on the chip**, at two addresses, with other junk in the ROM and RAM around it. If the results
-  differ, the test is refused.
+- **The clock.** A test of `cpu` ends with a look at the frame counter's interrupt flag, once in the cycle in which it
+  must be set and once a cycle earlier, when it must still be clear. So a test that is one cycle off fails.
+- **Each test of `cpu` runs twice on the chip**, at two addresses, with other junk in the ROM and RAM around it. If the
+  results differ, the test is refused.
 - **A series must hit its moment.** Tests that differ only in when something happens form a series. `build.py` refuses a
   series in which every result is the same, unless it is marked `steady`.
+- **Every subject of AccuracyCoin has a test here**, but for one, and `subjects.py` says which one it is. That one is
+  whether character ROM can be written, and these ROMs have RAM there. `tests/test_hwtests.py` checks the list.
 
 ## How to read the result
 
 The screen shows each group with the tests passed, and the names of those that failed; a button turns the page. For
 programs, RAM has at `$0440` the letters `HWT`, then 1 while the tests run and 2 at the end, the number of tests that
-failed and the number of tests (two bytes each, low byte first). From `$0500` on there are two bits for each test, the
-first in the lowest bits: 0 not run, 1 right, 2 wrong bytes, 3 right bytes in the wrong time.
+failed and the number of tests (two bytes each, low byte first), and for `ppu` and `bus` the place of the clocks, 0 to 3.
+From `$0500` on there are two bits for each test, the first in the lowest bits: 0 not run, 1 right, 2 wrong bytes, 3
+right bytes in the wrong time.
 
-The board is an UNROM of 512 KiB (NES 2.0, mapper 2) with 8 KiB of character RAM.
+A machine that can't run a program in the PPU's registers may hang in `bus`. **The Reset button then counts that test as
+wrong and goes on with the next one** (`again.s`), and `$0449` says how often that was. `score.py` presses it by itself when a test takes
+longer than five seconds. On a console a reset can also move the clocks to another place, and the tests before and after it
+would then fit two different ones, so there it is better to start again with the power switch.
+
+`one.py` runs single tests on ratnes and shows their bytes beside the expected ones. `disagree.py` runs each test alone in
+several emulators and sorts the tests by who gives the same bytes. It finds the places worth a closer look: a test that all
+of them fail in the same way is either a mistake that they share or a wrong expected value. It never decides which.
+
+**OAM in ratnes.** The simulated 2C02G copies rows of OAM when `$2003` is written, or rendering switched, at a bad moment.
+Consoles differ there, so ratnes does it only with `--oam-addr-copies on`, and the groups about OAM must be scored with it.
+
+The board is a UNROM of up to 512 KiB (NES 2.0, mapper 2) with 8 KiB of character RAM.
+
+## To make the expected values again
+
+You need the netlists of both chips. They have licences of their own, so they aren't here:
+
+    python3 tools/hwtests/netlist.py FOLDER > 2a03.net
+    python3 tools/hwtests/build.py chip 2a03.net --jobs 8 --all
+    python3 tools/hwtests/ppu.py chips ppu FOLDER --jobs 8
+
+The last one also needs the simulator of both chips, which isn't in the repository yet, since parts of it are made from
+the netlists. `ppu.py` says what `FOLDER` must hold. Each answer goes into a journal there at once, under a checksum of the simulator, the
+netlists and the runner, so a run that was stopped goes on where it was, and no answer of another runner is taken.
 
 ## Credit
 
-The idea of one ROM with a page of results that names each fault is Chris Siebert's
+The idea of one ROM with a page of results that names each fault is 100thCoin's
 [AccuracyCoin](https://github.com/100thCoin/AccuracyCoin), which was measured on a console. No code or data of it is used
-here. The Visual 2A03 is by Quietust, after the Visual 6502 by Greg James, Barry Silverman and Brian Silverman. The facts
-behind each group are on the pages of the [NESdev wiki](https://www.nesdev.org/wiki/) that the `cases_*.py` files name.
+here. The Visual 2A03 and the Visual 2C02 are by Quietust, after the Visual 6502 by Greg James, Barry Silverman and Brian
+Silverman. The facts behind each group are on the pages of the [NESdev wiki](https://www.nesdev.org/wiki/) that the
+`cases_*.py` files name.
