@@ -88,7 +88,7 @@ ReadyCart n =
     × BytesValid n.cart.chr_ram × BytesValid n.cart.vram
     × BytesValid n.cart.rom.trainer
 
--- https://www.nesdev.org/wiki/APU#Power-up_state
+-- https://www.nesdev.org/wiki/CPU_power_up_state#APU
 -- https://www.nesdev.org/wiki/Open_bus_behavior
 -- https://www.nesdev.org/wiki/DMA
 -- A one-cycle change of phase may change other APU fields as well.
