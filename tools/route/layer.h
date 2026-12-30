@@ -1,0 +1,187 @@
+/*
+ * layer.h: one step of the search for one state, for the processor and for the graphics card.
+ *
+ * `expand` plays one state on with every input and judges what comes out. It keeps no machines: a judged
+ * child is 16 bytes, so millions of them fit anywhere. When the best are chosen, `follow` plays those
+ * again to have their machines. goal.h (route.py) has what the user wants: seek_score, seek_goal, seek_dead,
+ * seek_niche, seek_key and SEEK_HOLD, the number of frames an input is held.
+ */
+#ifndef ROUTE_LAYER_H
+#define ROUTE_LAYER_H
+
+typedef struct {
+    u32 key[2]; /* equal for states that the search takes for the same */
+    i32 score;
+    u32 info;   /* bits 0-15 the niche, 16-18 below, 24-31 the machine's error */
+} Child;
+enum { CHILD_DROP = 1 << 16, CHILD_GOAL = 1 << 17, CHILD_SAME = 1 << 18 /* as the first child: not computed */ };
+
+#ifdef __OPENCL_VERSION__
+#define FROM __global const
+#define PADS __global const
+#define INTO __global
+#define COPY(d, s) do { *(d) = *(s); } while (0)
+#else
+#define FROM const
+#define PADS const
+#define INTO
+#define COPY(d, s) memcpy(d, s, sizeof(RtState))
+#endif
+
+#include "goal.h"
+
+FN u32 mixed(u32 h) { h ^= h >> 16; h *= 0x85EBCA6Bu; h ^= h >> 13; h *= 0xC2B2AE35u; return h ^ h >> 16; }
+
+/* 64 bits of the memory that the search looks at (SEEK_MASK), of the board and of the picture's settings.
+ * Each 8 bytes are multiplied half by half and added up in one of eight sums, as XXH3 does it, so nothing
+ * has to wait for the step before: https://github.com/Cyan4973/xxHash/blob/dev/doc/xxhash_spec.md */
+#ifdef __OPENCL_VERSION__
+typedef ulong4 Four;
+#define FOUR_AT(p, i) (((const Four *)(p))[i])
+#define MASK_AT(p, i) vload4(i, p)
+#define FOUR(a, b, c, d) (Four)(a, b, c, d)
+#define TURNED(v) ((v) << 32 | (v) >> 32)
+#else
+typedef u64 Four __attribute__((vector_size(32)));
+FN Four FOUR_AT(const void *p, u32 i) { Four w; memcpy(&w, (const u8 *)p + 32u * i, 32); return w; }
+#define MASK_AT(p, i) FOUR_AT(p, i)
+#define FOUR(a, b, c, d) (Four){a, b, c, d}
+#define TURNED(v) ((v) << 32 | (v) >> 32)
+#endif
+#define SALT_A FOUR(0xBE4BA423396CFEB8ul, 0x1CAD21F72C81017Cul, 0xDB979083E96DD4DEul, 0x1F67B3B7A4A44072ul)
+#define SALT_B FOUR(0x78E5C0CC4EE679CBul, 0x2172FFCC7DD05A82ul, 0x8E2443F7744608B8ul, 0x4C263A81E69035E0ul)
+#define SUM_UP(where, bytes, mask) \
+    for (i = 0; i < (bytes) / 32u; i += 2u) { \
+        const Four p = FOUR_AT(where, i) & (mask(i)), q = FOUR_AT(where, i + 1u) & (mask(i + 1u)), v = p ^ at, w = q ^ (at + SALT_B); \
+        s0 += (v & 0xFFFFFFFFul) * (v >> 32) + TURNED(p); \
+        s1 += (w & 0xFFFFFFFFul) * (w >> 32) + TURNED(q); \
+        at += SALT_A; \
+        if ((i & 30u) == 30u) { s0 ^= s0 >> 47 ^ SALT_B; s1 ^= s1 >> 47 ^ SALT_A; s0 = s0 * 0x9E3779B1ul; s1 = s1 * 0x9E3779B1ul; } \
+    }
+#define RAM_MASK(i) MASK_AT(SEEK_MASK, i)
+#define WRAM_MASK(i) MASK_AT(SEEK_WRAM_MASK, i)
+#define NO_MASK(i) ~(u64)0
+FN void key_of(const RtState *s, u32 key[2]) {
+    Four s0 = SALT_B, s1 = SALT_A, at = SALT_A;
+    u32 i;
+    SUM_UP(s->ram, 2048u, RAM_MASK)
+#if RT_WRAM
+    SUM_UP(s->wram, RT_WRAM, WRAM_MASK)
+#endif
+#if SEEK_PICTURE && !RT_PLAIN
+    SUM_UP(s->nt, sizeof(s->nt), NO_MASK)
+#endif
+    u64 h = 0x9E3779B185EBCA87ul, sum[8];
+#ifdef __OPENCL_VERSION__
+    vstore4(s0, 0, sum); vstore4(s1, 1, sum);
+#else
+    memcpy(sum, &s0, 32); memcpy(sum + 4, &s1, 32);
+#endif
+    sum[0] ^= s->b[0] | (u32)s->b[1] << 8 | (u32)s->b[2] << 16 | (u32)s->b[3] << 24;
+    sum[1] ^= s->b[4] | (u32)s->b[5] << 8 | (u32)s->ctrl << 16 | (u32)s->mask << 24;
+#if RT_BOARD > 8
+    for (u32 i = 8; i < RT_BOARD; i++) sum[i & 1u] = (sum[i & 1u] ^ s->b[i]) * 0x01000193u;
+#endif
+    sum[2] ^= s->pc | (u32)s->s << 16 | (u32)s->nmi << 24;
+    for (i = 0; i < 8u; i++) { h ^= sum[i]; h ^= h >> 33; h *= 0xC2B2AE3D27D4EB4Ful; h ^= h >> 29; }
+    h *= 0x165667B19E3779F9ul;
+    h ^= h >> 32;
+    key[0] = (u32)h;
+    key[1] = (u32)(h >> 32);
+}
+
+FN void judge(const RtState *s, u32 pad, u32 e, INTO Child *out) {
+    Child v;
+    v.key[0] = v.key[1] = 0; v.score = 0; v.info = CHILD_DROP | e << 24;
+    if (!e && !seek_dead(s, pad)) {
+        key_of(s, v.key);
+        v.score = seek_score(s, pad);
+        v.info = (seek_niche(s, pad) & 0xFFFFu) | (seek_goal(s, pad) ? CHILD_GOAL : 0u);
+    }
+    *out = v;
+}
+
+#if RT_PLAIN && RT_OWN
+/* A lift of one's own knows nothing of forks. */
+FN void expand(ROMQ RtRom *rom, FROM RtState *from, RtState *mid, RtState *s, PADS u16 *pads, u32 n, INTO Child *out, INTO RtState *keep) {
+    (void)mid;
+    for (u32 i = 0; i < n; i++) {
+        const u32 pad = pads[i];
+        u32 e = 0;
+        COPY(s, from);
+        for (u32 k = 0; k < SEEK_HOLD && !e && (!k || !seek_goal(s, pad)); k++) {
+            Ctx c;
+            rt_context(&c, rom, s, pad & 255u, pad >> 8);
+            e = rt_frame(&c);
+        }
+        if (keep) { *keep = *s; return; }
+        judge(s, pad, e, &out[i]);
+    }
+}
+#else
+/* One frame after another from a single place in the code: a graphics card then has one copy of the machine
+ * to compile, and its lanes stay together. `mid` and `s` are room for two machines. With `keep`, n is 1 and the
+ * child itself goes there, and nothing to `out`. */
+FN void expand(ROMQ RtRom *rom, FROM RtState *from, RtState *mid, RtState *s, PADS u16 *pads, u32 n, INTO Child *out, INTO RtState *keep) {
+    Ctx c, fork;
+    u32 how = RT_FORKED, i = 0, frames = 0, pad = 0, go = 0; /* go: 0 up to the pads, 1 an input's first frame, 2 a later one */
+    COPY(mid, from);
+    rt_context(&c, rom, mid, 0, 0);
+    c.fork = 1;
+    rt_begin(&c);
+    for (;;) {
+        u32 e = rt_go(&c);
+        if (go == 0u) { how = e; fork = c; }
+        else {
+            frames++;
+            if (!e && frames < SEEK_HOLD && !seek_goal(s, pad)) go = 2;
+            else {
+                if (keep) { *keep = *s; return; }
+                judge(s, pad, e, &out[i]); i++; go = 0;
+            }
+        }
+        if (go == 0u) { /* the next input */
+            if (i == n) return;
+            pad = pads[i];
+            frames = 0;
+            go = 1;
+            if (how == RT_FORKED) {
+                COPY(s, mid);
+                c = fork;
+                c.s = s;
+                rt_choose(&c, pad & 255u, pad >> 8);
+                continue;
+            }
+            if (how == RT_OK && SEEK_HOLD == 1) { /* the pads were not read: the first child is all of them */
+                if (keep) { *keep = *mid; return; }
+                judge(mid, pad, 0, &out[0]);
+                for (i = 1; i < n; i++) {
+                    Child v;
+                    v.key[0] = v.key[1] = 0; v.score = 0; v.info = CHILD_DROP | CHILD_SAME;
+                    out[i] = v;
+                }
+                return;
+            }
+            COPY(s, from);
+            if (how != RT_OK && how != RT_NO_FORK) {
+                if (keep) { *keep = *s; return; }
+                for (; i < n; i++) judge(s, pad, how, &out[i]);
+                return;
+            }
+        }
+        rt_context(&c, rom, s, pad & 255u, pad >> 8);
+        rt_begin(&c);
+    }
+}
+
+#endif
+
+FN u32 follow(ROMQ RtRom *rom, RtState *s, u32 pad) {
+    for (u32 n = 0;;) {
+        Ctx c;
+        rt_context(&c, rom, s, pad & 255u, pad >> 8);
+        const u32 e = rt_frame(&c);
+        if (e || ++n >= SEEK_HOLD || seek_goal(s, pad)) return e;
+    }
+}
+#endif

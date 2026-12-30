@@ -8,7 +8,7 @@ from Rattle.lift.specs.Machine use LState
 from Rattle.lift.specs.Typed use Barred, Fits, Held, In, Meets, cell, put
 from Rattle.lift.specs.TypedDeep use Grounds, Part, Strip, Twin
 from Rattle.lift.specs.TypedEdge use Ends
-from Rattle.lift.specs.TypedEffect use Effect, FactsTo
+from Rattle.lift.specs.TypedEffect use Effect, FactsTo, StandsTo
 from Rattle.lift.specs.TypedPlace use Alarms, Moves, Pieces, Still
 from Rattle.lift.specs.TypedSide use Owes
 from Rattle.lift.specs.TypedSum use Floors
@@ -79,6 +79,30 @@ owed_deep prg gs t o lead ys d p ns n calm ends nmi all s meets good =
         all r (here, caps) here law in
     let held : (r : LState) → Meets t n r → Held t n.ones n.twos [ n.st ] r = λ r now. (0, n.st, refl, now.0) in
     owed prg gs t o lead ys d p ns n [ n.st ] calm ends nmi held one s meets good
+
+-- One more fact that stands.
+pub stands_next : (t : Table) (a : Row) (w : Dense) (fs : List One) (i j : ℕ) (f : One) →
+    StandsTo t a w fs i j → get_elem? fs j ≡ some f →
+    ((prg : List ℕ) (d : Dense) (e : Row) (how : ℕ) (s u : LState) → Case prg t a w d e how s u →
+        In t.sets f.p (cell u f.c)) →
+    StandsTo t a w fs i (j + 1)
+stands_next t a w fs i j f before at new m g low lt is prg d e how s u case =
+    let cases : (m < j) ⊎ (m ≡ j) = omega only lt in
+    elim cases [
+      inl under ↦ before m g low under is prg d e how s u case
+    | inr eq ↦
+        let same : f ≡ g = grind_qf only (eq, at, is) in
+        subst (λ (z : One). In t.sets z.p (cell u z.c)) same (new prg d e how s u case) ]
+
+-- Facts that stand hold after the case.
+pub facts_run : (prg : List ℕ) (t : Table) (a : Row) (w d : Dense) (e : Row) (how : ℕ) (b : Dense) (us fs : List One)
+    (i j : ℕ) → FactsTo prg t a w d e how b us fs i → StandsTo t a w fs i j →
+    FactsTo prg t a w d e how b us fs j
+facts_run prg t a w d e how b us fs i j before run s u case effect m g lt is =
+    let cases : (m < i) ⊎ (i ≤ m) = omega in
+    elim cases [
+      inl under ↦ before s u case effect m g under is
+    | inr over ↦ run m g over lt is prg d e how s u case ]
 
 -- One more fact holds after the case.
 pub facts_next : (prg : List ℕ) (t : Table) (a : Row) (w d : Dense) (e : Row) (how : ℕ) (b : Dense) (us fs : List One)
