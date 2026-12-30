@@ -282,7 +282,7 @@ laid_next ts us n old new eight h same put is j hj =
       let few : j / 8 < n + 2 = omega (before) in
       put j
       ∙ (λ i. cond (e i && ltb j (first + 8)) (eight (j - first)) (at old j))
-      ∙ h j before
+      ∙ h j (omega (before))
       ∙ ap (λ (t : Tile). code t (j % 8)) (same (j / 8) few))
 
 -- That `codes` has the first `n` tiles of a row whose tile `i` is `t i`.

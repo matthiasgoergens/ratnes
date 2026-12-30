@@ -17,7 +17,7 @@ from Rattle.ppu.specs.ManyLines use
     value_on
 from Rattle.ppu.specs.Numbered use oam_sprite, room_bounds
 from Rattle.ppu.specs.Plain use column_read
-from Rattle.ppu.specs.Scroll use lines_v, row_start
+from Rattle.ppu.specs.Scroll use lines_small, lines_v, row_start
 from Rattle.ppu.specs.SpriteLine use Sprite, front_next, front_none, front_of
 from Rattle.ppu.specs.Tiles use Bytes, right_edge, right_of, sprites_on, tile_at
 from Rattle.ppu.specs.ZeroHit use countable, meets_at, shape_of
@@ -25,7 +25,7 @@ from Rattle.ppu.types use Ppu, Video, jump-OnLines as OnLines
 from Rattle.quick.crate.needs use
     jump-last-returns-clause-sem-goal, jump-last-sprites-requires-clause-empty-goal,
     jump-later-last-front-requires-clause-listed-goal,
-    jump-later-loop-k-init-goal, jump-later-loop-k-preserved-goal,
+    jump-later-loop-k-init-goal, jump-later-loop-k-preserved-goal, jump-later-meets-requires-clause-at-goal,
     jump-later-one-requires-clause-at-goal, jump-later-one-requires-clause-listed-goal,
     jump-later-returns-clause-sem-goal, jump-lines-later-seen-requires-clause-many-goal,
     jump-lines-returns-clause-board-goal, jump-lines-returns-clause-sem-goal,
@@ -34,7 +34,8 @@ from Rattle.quick.crate.needs use
     jump-meets-returns-then-not-on_line-clause-sem-goal, jump-one-returns-clause-sem-goal,
     jump-one-both-requires-clause-small-goal, jump-one-sprites-requires-clause-empty-goal,
     jump-one-sprites-requires-clause-listed-goal,
-    jump-pass-returns-clause-sem-goal, jump-pattern-returns-clause-sem-goal,
+    jump-pass-returns-clause-sem-goal, jump-pass-skip-requires-clause-small-goal,
+    jump-pattern-returns-clause-sem-goal,
     jump-sprites-loop-i-init-goal, jump-sprites-loop-i-preserved-goal,
     jump-sprites-number-n-requires-clause-place-goal, jump-sprites-pattern-lo-requires-clause-on-goal,
     jump-sprites-pattern-lo-requires-clause-sprite-goal, jump-sprites-returns-clause-sem-goal,
@@ -429,6 +430,12 @@ jump-later-one-requires-clause-at known =
   ∙ started_next known.loop-k.k known.loop-k.v known.args.ppu.now known.requires.many.0.3.2
       known.loop-k.invariant.2
 
+pub jump-later-meets-requires-clause-at {𝓁} : jump-later-meets-requires-clause-at-goal {𝓁}
+jump-later-meets-requires-clause-at known =
+  known.below-v.ensures.sem
+  ∙ started_next known.loop-k.k known.loop-k.v known.args.ppu.now known.requires.many.0.3.2
+      known.loop-k.invariant.2
+
 pub jump-later-one-requires-clause-listed {𝓁} : jump-later-one-requires-clause-listed-goal {𝓁}
 jump-later-one-requires-clause-listed known =
   known.find-on.ensures.sem (known.args.ppu.now.scanline + known.loop-k.k) omega
@@ -449,28 +456,46 @@ jump-later-loop-k-preserved known =
   let start : known.below-v.result ≡ row_start k p.t p.v =
     known.below-v.ensures.sem ∙ started_next k known.loop-k.v p known.requires.many.0.3.2 before.2 in
   let next : suc k ≡ known.k.result = omega (known.k.is) in
-  let over : (p.sprite_overflow || known.if-over.over) ≡ lines_over (suc k) p =
-    elim known.if-over.branch [
+  let over : (p.sprite_overflow || known.after-if-over.value) ≡ lines_over (suc k) p =
+    elim known.after-if-over.branch [
       inl way ↦
-        let up : (p.sprite_overflow || true) ≡ lines_over k p =
-          (λ i. p.sprite_overflow || sym way.if-over.is i) ∙ before.3 in
-        (λ i. p.sprite_overflow || way.over-is i) ∙ over_stays k p up
+        let up : (p.sprite_overflow || true) ≡ lines_over (suc k) p =
+          elim way.after-if-over-2.branch [
+            inl old ↦
+              over_stays k p ((λ i. p.sprite_overflow || sym old.if-over.is i) ∙ before.3)
+            | inr new ↦
+              let down : (p.sprite_overflow || false) ≡ lines_over k p =
+                (λ i. p.sprite_overflow || sym new.if-over.is i) ∙ before.3 in
+              (λ i. p.sprite_overflow || sym new.if-crowded.is i)
+              ∙ over_more k p false new.crowded.result down new.crowded.ensures.sem
+          ] in
+        (λ i. p.sprite_overflow || way.value-is i) ∙ up
       | inr way ↦
         let down : (p.sprite_overflow || false) ≡ lines_over k p =
           (λ i. p.sprite_overflow || sym way.if-over.is i) ∙ before.3 in
-        (λ i. p.sprite_overflow || way.over-is i)
+        (λ i. p.sprite_overflow || way.value-is i)
+        ∙ (λ i. p.sprite_overflow || sym way.if-crowded.is i)
         ∙ over_more k p false way.crowded.result down way.crowded.ensures.sem
     ] in
-  let hit : (p.sprite0_hit || known.if-hit.hit) ≡ lines_hit (suc (suc k)) p c =
-    elim known.if-hit.branch [
+  let hit : (p.sprite0_hit || known.after-if-hit.value) ≡ lines_hit (suc (suc k)) p c =
+    elim known.after-if-hit.branch [
       inl way ↦
-        let up : (p.sprite0_hit || true) ≡ lines_hit (suc k) p c =
-          (λ i. p.sprite0_hit || sym way.if-hit.is i) ∙ before.4 in
-        (λ i. p.sprite0_hit || way.hit-is i) ∙ hit_stays k p c begins up
+        let up : (p.sprite0_hit || true) ≡ lines_hit (suc (suc k)) p c =
+          elim way.after-if-hit-2.branch [
+            inl old ↦
+              hit_stays k p c begins ((λ i. p.sprite0_hit || sym old.if-hit.is i) ∙ before.4)
+            | inr new ↦
+              let down : (p.sprite0_hit || false) ≡ lines_hit (suc k) p c =
+                (λ i. p.sprite0_hit || sym new.if-hit.is i) ∙ before.4 in
+              (λ i. p.sprite0_hit || sym new.if-meets.is i)
+              ∙ hit_more k p c false new.meets.result begins down new.meets.ensures.sem
+          ] in
+        (λ i. p.sprite0_hit || way.value-is i) ∙ up
       | inr way ↦
         let down : (p.sprite0_hit || false) ≡ lines_hit (suc k) p c =
           (λ i. p.sprite0_hit || sym way.if-hit.is i) ∙ before.4 in
-        (λ i. p.sprite0_hit || way.hit-is i)
+        (λ i. p.sprite0_hit || way.value-is i)
+        ∙ (λ i. p.sprite0_hit || sym way.if-meets.is i)
         ∙ hit_more k p c false way.meets.result begins down way.meets.ensures.sem
     ] in
   let drawn : DrawnMany (suc k) p c known.args.video.old known.borrow-one.new =
@@ -519,6 +544,15 @@ read_on :
 read_on n over p q c i w there is =
   (λ k. column_read (record q { v = is k }) c)
   ∙ (λ k. column_read (record (there k) { v = right_of (there k).v i }) c)
+
+pub jump-pass-skip-requires-clause-small {𝓁} : jump-pass-skip-requires-clause-small-goal {𝓁}
+jump-pass-skip-requires-clause-small known =
+  let p : Ppu = known.args.ppu.old in
+  let n : ℕ = known.args.n in
+  let place : known.right.result ≡ lines_v n p.t p.v =
+    known.right.ensures.sem ∙ ap (λ (u : ℕ). right_of u 2) known.requires.later.0
+    ∙ started_v n p known.requires.some known.requires.small in
+  omega (place, lines_small n p.t p.v known.requires.small)
 
 pub jump-pass-returns-clause-sem {𝓁} : jump-pass-returns-clause-sem-goal {𝓁}
 jump-pass-returns-clause-sem known =
