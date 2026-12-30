@@ -3,10 +3,12 @@
 -- An MMC3 counts the times that the picture chip's address line 12 rises after it was low for a while.
 -- `mmc3_rises` is how many of them it takes until the counter is at 0, and before each the line must
 -- have been low for three cycles (`a12_low_cycles`). So many cycles are quiet for certain
--- (`mmc3_quiet`). The other boards of `two_sided` don't interrupt.
+-- (`mmc3_quiet`). The other boards of `two_sided` that interrupt count the processor's cycles, and
+-- `Many.antt` says how long those leave the line alone (`cart_quiet`).
 --
 -- Sources:
 -- - https://www.nesdev.org/wiki/MMC3#IRQ_Specifics
+-- - https://www.nesdev.org/wiki/VRC_IRQ
 
 from Prim.Native.Nat use suc, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
 from Rattle.cart.specs.Boards use
@@ -15,11 +17,16 @@ from Rattle.cart.specs.Boards use
 from Rattle.cart.specs.Cart use
     cart_irq, cart_ppu_addr, cart_ppu_read_state, cart_ppu_write_cart
 from Rattle.cart.specs.Iterate use either, if_false, if_true, iterate_one
+from Rattle.cart.specs.Many use cart_clocks, cart_quiet, cart_quiet_holds
 from Rattle.cart.specs.ManyCounters use mmc3_clocks, mmc3_clocks_is, quiet_forever
-from Rattle.cart.specs.ManyParts use cart_apart, cart_beside
+from Rattle.cart.specs.ManyParts use
+    cart_apart, cart_apart_append, cart_beside, cart_beside_apart, cart_beside_apart_swap, cart_clocks_parts,
+    cart_mixes, cart_sounded_silent
 from Rattle.cart.specs.Sides use
-    cart_after, after_is, cooldown, own_clock, own_none, two_sided, worked, worked_irq, written_board
-from Rattle.cart.types use Board, Cart, board-mmc3-Mmc3 as Mmc3
+    after_is, apart_none, apart_sided, cart_after, cooldown, kept_addr, kept_two_sided, own_clock, own_counts,
+    paged_deaf, paged_plain, paged_unread, paged_unwatching, sided_parts, sided_silent, two_sided, uncounted,
+    uncounted_irq, worked, written_board
+from Rattle.cart.types use Board, Cart, board-mmc3-Mmc3 as Mmc3, board-paged-Paged as Paged
 from RattleGenerated.Prelude use
     Bool, List, bit_and, cond, eqb, false, leb, ltb, min, not, refl, true, ◌&&◌, ◌≡◌, ◌⊎◌, ◌||◌, ⊤
 from std.Logic use inl, inr
@@ -211,48 +218,44 @@ hush_clock3 n line b h =
 -- ============================================================================
 
 -- The interrupt line is `line` for as long as the board has at most `own` clocks of its own, and at most
--- `beside` of those that go with the picture chip.
+-- `beside` of those that go with the picture chip. An MMC3 has none of its own.
 abbrev pub Hush : (own beside : ℕ) → (line : Bool) → Cart → Type 0
 Hush own beside line c =
     elim c.board [
         Board.Mmc3 b ↦ Mmc3Hush beside line b
-        | _ ↦ (m : ℕ) → m < own → cart_irq (cart_apart m c) ≡ line
+        | _ ↦ (m : ℕ) → m ≤ own → cart_irq (cart_apart m c) ≡ line
     ]
 
-pub hush_line : (own beside : ℕ) (line : Bool) (c : Cart) → two_sided c.board ≡ true → 0 < own
+pub hush_line : (own beside : ℕ) (line : Bool) (c : Cart) → two_sided c.board ≡ true
     → Hush own beside line c → cart_irq c ≡ line
-hush_line own beside line c t some h =
+hush_line own beside line c t h =
     elim c.board as (λ (k : Board). two_sided k ≡ true
         → Hush own beside line (record c { board = k }) → cart_irq (record c { board = k }) ≡ line) [
         Board.Mmc3 _ ↦ λ _ g. g.0
-        | _ ↦ λ s g. cc only (s, g 0 some)
+        | k ↦ λ s g. ap cart_irq (sym (apart_none (record c { board = k }) s)) ∙ g 0 omega
     ] t h
 
--- A line that is up stays so, whatever the picture chip does.
-pub hush_raised : (n : ℕ) (c : Cart) → two_sided c.board ≡ true → cart_irq c ≡ true → Hush 1 n true c
-hush_raised n c t up =
-    let now : cart_irq (cart_apart 0 c) ≡ true =
-        sym (worked_irq (cooldown c.board) c.prg_ram (cart_apart 0 c)) ∙ ap cart_irq (own_none c t) ∙ up in
-    elim c.board as (λ (k : Board). cart_irq (record c { board = k }) ≡ true
-        → cart_irq (cart_apart 0 (record c { board = k })) ≡ true → Hush 1 n true (record c { board = k })) [
-        Board.Mmc3 _ ↦ λ high _. (high, inl (inr high))
-        | other ↦ λ _ first m few.
-            let none : 0 ≡ m = omega (few) in
-            subst (λ (j : ℕ). cart_irq (cart_apart j (record c { board = other })) ≡ true) none first
-    ] up now
+-- Without a counter of the processor's cycles a line that is up stays so, whatever the picture chip does.
+pub hush_raised : (n : ℕ) (c : Cart) → uncounted c.board ≡ true → cart_irq c ≡ true → Hush 1 n true c
+hush_raised n c u up =
+    elim c.board as (λ (k : Board). uncounted k ≡ true → cart_irq (record c { board = k }) ≡ true
+        → Hush 1 n true (record c { board = k })) [
+        Board.Mmc3 _ ↦ λ _ high. (high, inl (inr high))
+        | k ↦ λ s high m _. uncounted_irq m (record c { board = k }) s ∙ high
+    ] u up
 
 -- For less time it is so too.
-pub hush_less : (own own1 beside beside1 : ℕ) (line : Bool) (c : Cart) → two_sided c.board ≡ true
+pub hush_less : (own own1 beside beside1 : ℕ) (line : Bool) (c : Cart)
     → own1 ≤ own → beside1 ≤ beside → Hush own beside line c → Hush own1 beside1 line c
-hush_less own own1 beside beside1 line c t le le1 h =
-    elim c.board as (λ (k : Board). two_sided k ≡ true
-        → Hush own beside line (record c { board = k }) → Hush own1 beside1 line (record c { board = k })) [
-        Board.Mmc3 _ ↦ λ _ g. (g.0, elim g.1 [
+hush_less own own1 beside beside1 line c le le1 h =
+    elim c.board as (λ (k : Board).
+        Hush own beside line (record c { board = k }) → Hush own1 beside1 line (record c { board = k })) [
+        Board.Mmc3 _ ↦ λ g. (g.0, elim g.1 [
             inl settled ↦ inl settled
             | inr waits ↦ inr (waits.0, waits.1, waits.2, omega (waits.3, le1))
         ])
-        | _ ↦ λ s g m few. cc only (s, g m (omega (few, le)))
-    ] t h
+        | _ ↦ λ g m few. g m (omega (few, le))
+    ] h
 
 -- On these boards it goes by the board alone.
 hush_board : (own beside : ℕ) (line : Bool) (c d : Cart) → two_sided c.board ≡ true → d.board ≡ c.board
@@ -262,6 +265,9 @@ hush_board own beside line c d t same h =
         elim c.board as (λ (k : Board). two_sided k ≡ true
             → Hush own beside line (record c { board = k }) → Hush own beside line (record d { board = k })) [
             Board.Mmc3 _ ↦ λ _ g. g
+            | Board.Vrc24 _ ↦ λ _ g. g
+            | Board.Fcg _ ↦ λ _ g. g
+            | Board.Paged _ ↦ λ _ g. g
             | _ ↦ λ s g m few. cc only (s, g m few)
         ] t h in
     subst (λ (k : Board). Hush own beside line (record d { board = k })) (sym same) moved
@@ -273,6 +279,11 @@ hush_addr own beside line c a t h =
         → Hush own (suc beside) line (record c { board = k })
         → Hush own (suc beside) line (cart_ppu_addr (record c { board = k }) a)) [
         Board.Mmc3 b ↦ λ _ g. hush_addr3 beside line b a g
+        | Board.Vrc24 _ ↦ λ _ g. g
+        | Board.Fcg _ ↦ λ _ g. g
+        | Board.Paged b ↦ λ s g m few.
+            ap (λ (x : Paged). cart_irq (cart_apart m (record c { board = Board.Paged x }))) (paged_deaf b a s)
+            ∙ g m few
         | _ ↦ λ s g m few. cc only (s, g m few)
     ] t h
 
@@ -283,6 +294,13 @@ hush_read_state own beside line c a t h =
         → Hush own (suc beside) line (record c { board = k })
         → Hush own (suc beside) line (cart_ppu_read_state (record c { board = k }) a)) [
         Board.Mmc3 b ↦ λ _ g. hush_addr3 beside line b a g
+        | Board.Vrc24 _ ↦ λ _ g. g
+        | Board.Fcg _ ↦ λ _ g. g
+        | Board.Paged b ↦ λ s g m few.
+            let line_with : Paged → Bool = λ x. cart_irq (cart_apart m (record c { board = Board.Paged x })) in
+            ap (λ (x : Paged). line_with (paged_ppu_read_step x a)) (paged_deaf b a s)
+            ∙ ap line_with (paged_unread b a s)
+            ∙ g m few
         | _ ↦ λ s g m few. cc only (s, g m few)
     ] t h
 
@@ -291,12 +309,7 @@ pub hush_write_cart : (own beside : ℕ) (line : Bool) (c : Cart) (a v : ℕ) �
 hush_write_cart own beside line c a v t h =
     let d : Cart = cart_ppu_addr c (bit_and a 16383) in
     let same : d.board ≡ (cart_ppu_write_cart c a v).board = sym (written_board c a v t) in
-    let known : two_sided d.board ≡ true =
-        elim c.board as (λ (k : Board). two_sided k ≡ true
-            → two_sided (cart_ppu_addr (record c { board = k }) (bit_and a 16383)).board ≡ true) [
-            Board.Nrom ↦ λ s. cc only (s)
-            | _ ↦ λ s. cc only (s)
-        ] t in
+    let known : two_sided d.board ≡ true = kept_two_sided c d (kept_addr c (bit_and a 16383) t) t in
     hush_board own (suc beside) line d (cart_ppu_write_cart c a v) known (sym same)
         (hush_addr own beside line c (bit_and a 16383) t h)
 
@@ -307,6 +320,12 @@ hush_beside own beside line c t h =
         → Hush own (suc beside) line (record c { board = k })
         → Hush own beside line (cart_beside 1 (record c { board = k }))) [
         Board.Mmc3 b ↦ λ _ g. hush_clock3 beside line b g
+        | Board.Vrc24 _ ↦ λ _ g. g
+        | Board.Fcg _ ↦ λ _ g. g
+        | Board.Paged b ↦ λ s g m few.
+            ap (λ (x : Paged). cart_irq (cart_apart m (record c { board = Board.Paged x })))
+                (paged_unwatching b 1 s)
+            ∙ g m few
         | _ ↦ λ s g m few. cc only (s, g m few)
     ] t h
 
@@ -317,26 +336,38 @@ hush_worked own beside line x work c t h =
         → Hush own beside line (record c { board = k })
         → Hush own beside line (worked x work (record c { board = k }))) [
         Board.Mmc3 _ ↦ λ _ g. g
+        | Board.Vrc24 _ ↦ λ _ g. g
+        | Board.Fcg _ ↦ λ _ g. g
+        | Board.Paged _ ↦ λ _ g. g
         | _ ↦ λ s g m few. cc only (s, g m few)
     ] t h
+
+-- `n` clocks of its own later it is so for `n` less.
+pub hush_apart : (n own beside : ℕ) (line : Bool) (c : Cart) → n ≤ own
+    → Hush own beside line c → Hush (own - n) beside line (cart_apart n c)
+hush_apart n own beside line c le h =
+    elim c.board as (λ (k : Board).
+        Hush own beside line (record c { board = k })
+        → Hush (own - n) beside line (cart_apart n (record c { board = k }))) [
+        Board.Mmc3 _ ↦ λ g. g
+        | k ↦ λ g m few.
+            ap cart_irq (sym (cart_apart_append n m (record c { board = k }))) ∙ g (n + m) (omega (few, le))
+    ] h
 
 pub hush_own : (own beside : ℕ) (line : Bool) (c : Cart) → two_sided c.board ≡ true
     → Hush (suc own) beside line c → Hush own beside line (own_clock c)
 hush_own own beside line c t h =
-    elim c.board as (λ (k : Board). two_sided k ≡ true
-        → Hush (suc own) beside line (record c { board = k })
-        → Hush own beside line (own_clock (record c { board = k }))) [
-        Board.Mmc3 _ ↦ λ _ g. g
-        | _ ↦ λ s g m few. cc only (s, g m (omega (few)))
-    ] t h
+    let left : suc own - 1 ≡ own = omega in
+    subst (Hush own beside line) (sym (own_counts c t))
+        (subst (λ (j : ℕ). Hush j beside line (cart_apart 1 c)) left (hush_apart 1 (suc own) beside line c omega h))
 
 pub hush_after : (n own beside : ℕ) (line stirs : Bool) (work : List ℕ) (c : Cart) → two_sided c.board ≡ true
-    → Hush own beside line c → Hush (own - n) beside line (cart_after n stirs work c)
-hush_after n own beside line stirs work c t h =
+    → n ≤ own → Hush own beside line c → Hush (own - n) beside line (cart_after n stirs work c)
+hush_after n own beside line stirs work c t le h =
     let x : ℕ = cond stirs 1 (cooldown c.board - n) in
-    subst (Hush (own - n) beside line) (sym (after_is n stirs work c t))
-        (hush_worked (own - n) beside line x work c t
-            (hush_less own (own - n) beside beside line c t omega omega h))
+    subst (Hush (own - n) beside line) (sym (after_is n stirs work c))
+        (hush_worked (own - n) beside line x work (cart_apart n c) (apart_sided n c t)
+            (hush_apart n own beside line c le h))
 
 -- ============================================================================
 -- For how long
@@ -349,7 +380,7 @@ mmc3_quiet b =
 
 -- Cycles for which the interrupt line of a board of `two_sided` stays as it is.
 abbrev pub cart_hush : Cart → ℕ
-cart_hush c = elim c.board [ Board.Mmc3 b ↦ mmc3_quiet b | _ ↦ quiet_forever ]
+cart_hush c = elim c.board [ Board.Mmc3 b ↦ mmc3_quiet b | _ ↦ cart_quiet c ]
 
 -- The counter and its latch are bytes.
 abbrev pub hush_fits : Cart → Type 0
@@ -377,13 +408,28 @@ quiet_holds b small few some =
             ]
     ]
 
+-- Without a part that goes with the picture chip the board's own clocks are all.
+clocks_apart : (n : ℕ) (c : Cart) → two_sided c.board ≡ true → cart_mixes c ≡ false
+    → cart_clocks n c ≡ cart_apart n c
+clocks_apart n c t none =
+    cart_clocks_parts n c (sided_parts c t)
+    ∙ ap (λ (z : Cart). cart_beside n (cart_apart n z)) (cart_sounded_silent n c (sided_silent c t))
+    ∙ cart_beside_apart_swap n n c
+    ∙ ap (cart_apart n) (cart_beside_apart n c none)
+
 pub hush_holds : (c : Cart) → two_sided c.board ≡ true → hush_fits c → 0 < cart_hush c
     → Hush (cart_hush c) (cart_hush c) (cart_irq c) c
 hush_holds c t fits some =
+    let holds : (k : Board) → two_sided k ≡ true → cart_mixes (record c { board = k }) ≡ false
+        → (m : ℕ) → m ≤ cart_quiet (record c { board = k })
+        → cart_irq (cart_apart m (record c { board = k })) ≡ cart_irq (record c { board = k }) = λ k s none m few.
+        ap cart_irq (sym (clocks_apart m (record c { board = k }) s none))
+        ∙ cart_quiet_holds (record c { board = k }) m few in
     elim c.board as (λ (k : Board). two_sided k ≡ true → hush_fits (record c { board = k })
         → 0 < cart_hush (record c { board = k })
         → Hush (cart_hush (record c { board = k })) (cart_hush (record c { board = k }))
             (cart_irq (record c { board = k })) (record c { board = k })) [
         Board.Mmc3 b ↦ λ _ g more. quiet_holds b g.0 g.1 more
-        | _ ↦ λ s _ _ m few. cc only (s)
+        | Board.Paged b ↦ λ s _ _. holds (Board.Paged b) s (paged_plain b s)
+        | k ↦ λ s _ _. holds k s (cc only (s))
     ] t fits some

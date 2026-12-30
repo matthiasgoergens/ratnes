@@ -15,17 +15,17 @@ from Rattle.apu.types use Apu, Levels, held-Held as Held
 from Rattle.cart.specs.Cart use cart_irq
 from Rattle.cart.specs.ManyParts use cart_apart
 from Rattle.cart.specs.Sides use
-    Like, after_is, cart_after, cooldown, cooling, own_is, two_sided, worked, worked_like, worked_two_sided
-from Rattle.cart.types use Board, Cart
+    Like, apart_few, apart_like, apart_sided, cooldown, two_sided
+from Rattle.cart.types use Cart
 from Rattle.cpu.specs.Block use Env, env, nowhere, plain, put_wram, takes
 from Rattle.cpu.types use Cpu, Pins, block-Map as Map
 from Rattle.nes.specs.Apart use
-    Alone, Leaves, Served, Silent, Sounding, access, access_leaves, deaf, done, ended, own_apart, passed,
+    Alone, Leaves, Served, Silent, Sounding, access, access_leaves, deaf, done, ended, passed,
     passed_is, served, served_holds, sounds, step_apart, waits
 from Rattle.nes.specs.Beam use Far, calm_by
 from Rattle.nes.specs.Blocks use Begins, Calm, Fits, fits-as, louder_more, louder_none
 from Rattle.nes.specs.Clock use timing_spec
-from Rattle.nes.specs.Hushed use Hushed, hushed_after, hushed_less
+from Rattle.nes.specs.Hushed use Hushed, hushed_apart, hushed_less
 from Rattle.nes.specs.NesCycle use CpuClockOf, CpuPinsOf, nes_cycle_step
 from Rattle.nes.specs.Picture use DmaIdle, Steady, lines_of, louder, picture, picture_louder
 from Rattle.nes.types use Input, Nes, Output
@@ -133,17 +133,6 @@ nearly-less q map left nes input less same (h0, h1, h2, h3, h4) =
 -- The cartridge
 -- ============================================================================
 
-few-cooled : (x : ℕ) (b : Board) → x ≤ 2 → cooldown (cooling x b) ≤ 2
-few-cooled x b small = elim b as (λ (k : Board). cooldown (cooling x k) ≤ 2) [ Board.Mmc1 _ ↦ small | _ ↦ omega ]
-
-irq-apart : (c : Cart) → two_sided c.board ≡ true → cart_irq (cart_apart 1 c) ≡ cart_irq c
-irq-apart c two =
-  elim c.board as (λ (k : Board). two_sided k ≡ true
-      → cart_irq (cart_apart 1 (record c { board = k })) ≡ cart_irq (record c { board = k })) [
-    Board.Nrom ↦ λ s. cc only (s)
-    | _ ↦ λ s. cc only (s)
-  ] two
-
 -- After the board's own clock.
 abbrev Ticked : (own beside : ℕ) → (line : Bool) → Nes → Type 0
 Ticked own beside line nes =
@@ -155,19 +144,15 @@ ticked :
   (own beside : ℕ) (line : Bool) (nes : Nes)
   → two_sided nes.cart.board ≡ true
   → cooldown nes.cart.board ≤ 2
+  → 1 ≤ own
   → Hushed own beside line nes
   → Ticked (own - 1) beside line nes
-ticked own beside line nes two few hushed =
+ticked own beside line nes two few some hushed =
   let c : Cart = nes.cart in
-  let x : ℕ = cooldown c.board - 1 in
-  let is : cart_apart 1 c ≡ worked x c.prg_ram c = sym (own_apart c two) ∙ own_is c two in
-  let small : x ≤ 2 = omega (few) in
-  let after : cart_after 1 false c.prg_ram c ≡ cart_apart 1 c = after_is 1 false c.prg_ram c two ∙ sym is in
-  ( ap (λ (z : Cart). two_sided z.board) is ∙ worked_two_sided x c.prg_ram c two
-  , subst (λ (z : Cart). cooldown z.board ≤ 2) (sym is) (few-cooled x c.board small)
-  , subst (λ (z : Cart). Hushed (own - 1) beside line (record nes { cart = z })) after
-      (hushed_after 1 own beside line false c.prg_ram nes two hushed)
-  , subst (Like c) (sym is) (worked_like x c.prg_ram c refl)
+  ( apart_sided 1 c two
+  , apart_few 1 c few
+  , hushed_apart 1 own beside line nes some hushed
+  , apart_like 1 c two
   )
 
 -- The interrupt line is no part of where the pages lie.
@@ -265,7 +250,7 @@ nearly-after q q1 nes n input pins (r0, r1, hv, hfar, hleft) some t howed hless 
   let s : Nes = settled q.behind nes in
   let sv : Served pins q.left total s = served_holds q.left total line s pins hb.0 t hb.2 in
   let tk : Ticked (q.left - 1) total line1 (record s { cart = d }) =
-    ticked q.left total line1 (record s { cart = d }) sv.0 (sv.3 hb.1) sv.4 in
+    ticked q.left total line1 (record s { cart = d }) sv.0 (sv.3 hb.1) (omega (some)) sv.4 in
   let most : q1.owed + q1.left ≤ total = omega (howed, hless) in
   let within : q1.left ≤ q.left - 1 = omega (hless) in
   let div : ℕ = (timing_spec nes.region).cpu_div in
@@ -470,7 +455,7 @@ sounding_goes q q1 nes nes1 input pins listens h some t hpins (next, hcpu, hnes)
   let line : Bool = hl.0.0 in
   let s : Nes = settled q.behind nes in
   let hb : Begins (env nes.cart.rom.prg q.map) q.left total line s input = hl.0.1 in
-  let two : two_sided d.board ≡ true = (served_holds q.left total line s pins hb.0 t hb.2).0 in
+  let sv : Served pins q.left total s = served_holds q.left total line s pins hb.0 t hb.2 in
   let r = access s pins input in
   let lv : Leaves s pins input = access_leaves s pins input hb.0 t in
   -- the new console
@@ -480,7 +465,7 @@ sounding_goes q q1 nes nes1 input pins listens h some t hpins (next, hcpu, hnes)
   let cart1 : nes1.cart ≡ cart_apart 1 d = ap (λ (n : Nes). n.cart) to1 in
   let onward : (m : ℕ) → apu_clocks m (apu_clocks q1.behind n1.apu) ≡ apu_clocks m nes1.apu = λ m i.
     apu_clocks m (apu_clocks (hbehind i) (apu1 i)) in
-  let line1 : cart_irq d ≡ cart_irq nes1.cart = sym (irq-apart d two) ∙ ap cart_irq (sym cart1) in
+  let line1 : cart_irq d ≡ cart_irq nes1.cart = sym (sv.4.2 1 (omega (some))) ∙ ap cart_irq (sym cart1) in
   let hirq : (apu_irq nes1.apu || cart_irq nes1.cart) ≡ q1.map.irq = ap (λ (m : Map). m.irq) (sym hmap) in
   let near = nearly-after q q1 nes n1 input pins h some t howed (omega (hless, some)) (omega (hbehind)) (lv.1 ∙ hb.9)
     (λ left.
@@ -546,8 +531,7 @@ alone_stays q q1 nes nes1 input pins listens h some none (near, count, less, wen
   let same : served pins c ≡ c = rw (none) refl in
   let z : Cart = cart_apart 1 c in
   let to : nes1.cart ≡ z = hcart ∙ ap (cart_apart 1) same in
-  let is : z ≡ worked (cooldown c.board - 1) c.prg_ram c = sym (own_apart c hb.0) ∙ own_is c hb.0 in
-  let like : Like c z = subst (Like c) (sym is) (worked_like (cooldown c.board - 1) c.prg_ram c refl) in
+  let like : Like c z = apart_like 1 c hb.0 in
   let there : Fits (env c.rom.prg q1.map) z =
     subst (λ (m : Map). Fits (env c.rom.prg m) z) (sym hmap)
       (fits-line c.rom.prg q.map q1.map.irq z (fits-as (env c.rom.prg q.map) c z like hb.3)) in
