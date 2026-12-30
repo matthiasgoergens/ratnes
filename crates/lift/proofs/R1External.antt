@@ -9,12 +9,12 @@ from Rattle.apu.types use Apu
 from Rattle.lift.crate.proofs.R1LateStore use ppu-read-from, ppu-write-from
 from Rattle.lift.crate.proofs.R1Clock use cases-bit
 from Rattle.lift.crate.proofs.R1Dmc use supply
-from Rattle.lift.crate.proofs.R1InitialFlag use read as flag-read, write as flag-write, write-bus as flag-write-bus
+from Rattle.lift.crate.proofs.R1InitialFlag use read as flag-read, write-bus as flag-write-bus
 from Rattle.lift.crate.proofs.R1Location use Drop
-from Rattle.lift.crate.proofs.R1Image use Keeps, cpu-read-ack, cpu-write, identity, out-write, ppu-read, ppu-write, ppu-write-bus
-from Rattle.lift.crate.proofs.R1Reg use Still, read as reg-in, write as reg-out, write-bus as reg-out-bus
+from Rattle.lift.crate.proofs.R1Image use Keeps, cpu-read-ack, cpu-write, identity, out-write, ppu-read, ppu-write-bus
+from Rattle.lift.crate.proofs.R1Reg use Still, read as reg-in, write-bus as reg-out-bus
 from Rattle.lift.crate.proofs.R1Warm use
-    Hold, Law, read as warm-read, same as warm, write as warm-write, write-bus as warm-write-bus
+    Hold, Law, read as warm-read, same as warm, write-bus as warm-write-bus
 from Rattle.nes.specs.Clock use is_pal
 from Rattle.nes.specs.Dma use dma_loads_early
 from Rattle.nes.specs.MemoryMap use ppu_moment, read_cart_val
@@ -152,8 +152,9 @@ traffic n Owner.HaltRepeat x v _ i =
     | inr pass ↦ rw pass (read n x i).0
     ]
 traffic n (Owner.OamWrite d) x v _ i =
-    (refl, refl, refl, reg-out n.ppu 4 d n.cart,
-     (λ law. flag-write law n.ppu 4 d n.cart), ppu-write n.ppu 4 d n.cart,
-     warm-write n.ppu 4 d n.cart)
+    let at = ppu_moment n.region n.clock in
+    (refl, refl, refl, reg-out-bus n.ppu 4 d n.bus at n.cart,
+     (λ _. flag-write-bus n.ppu 4 d n.bus at n.cart), ppu-write-bus n.ppu 4 d n.bus at n.cart,
+     (λ _. warm-write-bus n.ppu 4 d n.bus at n.cart))
 traffic n (Owner.OamRead d) x v _ i = (oam n d x i).0
 traffic n (Owner.DmcRead d) x v _ i = (sample n d x i).0

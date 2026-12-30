@@ -40,7 +40,7 @@ from Rattle.nes.types use
 from Rattle.ppu.specs.Ppu use
     ppu_blank_line, ppu_nmi, ppu_reset, ppu_second_read_waits, ppu_take_pins, ppu_tick, ppu_vblank_ends_next
 from Rattle.ppu.specs.Timing use ppu_is_rendering
-from Rattle.ppu.specs.Registers use reg_read_after, reg_replaced, reg_write, reg_write_after
+from Rattle.ppu.specs.Registers use reg_read_after, reg_replaced, reg_write_after, reg_write_with_bus
 from Rattle.ppu.types use Ppu, Video
 from RattleGenerated.Prelude use
     Bool, List, None, Option, Some, bit_and, bit_or, cond, eqb, false, leb, ltb, not, true,
@@ -193,7 +193,7 @@ perform_bus_access_spec nes owner cpu_addr cpu_data cpu_write input =
     BusOwner.Cpu ↦
       cond cpu_write
         (let n1 = write_spec nes cpu_addr cpu_data input in
-         (record n1 { dma = dma_note_store (dma_record_bus n1.dma cpu_addr true) (stored_by nes.ppu cpu_addr) }, 0, cpu_data))
+         (record n1 { dma = dma_note_store (dma_record_bus n1.dma cpu_addr true) (stored_by nes.ppu (ppu_moment nes.region nes.clock) cpu_addr) }, 0, cpu_data))
         (let r = read_cpu_spec nes cpu_addr input in
          (record r.0 { internal_bus = r.1; dma = dma_record_bus r.0.dma cpu_addr false },
           r.2, r.1))
@@ -207,12 +207,13 @@ perform_bus_access_spec nes owner cpu_addr cpu_data cpu_write input =
       (record r.0 { dma = dma_finish_oam_read (dma_record_bus r.0.dma r.3 false) r.1 },
        r.2, r.1)
     | BusOwner.OamWrite byte ↦
-      let rp = reg_write nes.ppu 4 byte nes.cart in
+      let at = ppu_moment nes.region nes.clock in
+      let rp = reg_write_with_bus nes.ppu 4 byte nes.bus at nes.cart in
       (record nes {
          bus = byte;
          ppu = rp.0;
          cart = record rp.1 { vram = cart_snoop_vram rp.1 8196 byte };
-         dma = dma_note_store (dma_record_bus nes.dma 8196 true) (reg_replaced nes.ppu);
+         dma = dma_note_store (dma_record_bus nes.dma 8196 true) (reg_replaced nes.ppu at);
        }, 0, byte)
     | BusOwner.DmcRead addr ↦
       let r = read_dma_bus_spec nes addr cpu_addr input true in

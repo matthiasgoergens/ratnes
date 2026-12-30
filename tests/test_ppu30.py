@@ -224,9 +224,13 @@ class Finding1EighthSpriteTests(unittest.TestCase):
 
 
 class Finding9OamdataWriteRenderingTests(unittest.TestCase):
-    """Finding 9: `$2004` writes during rendering do not write OAM and compute
+    """Finding 9: `$2004` writes during rendering do not write the CPU's byte to OAM and compute
     `(OAMADDR + 4) & $FC` (clearing low 2 bits), pinned on real 2C02G hardware
     by AccuracyCoin `PPU Misc. / Address $2004 behavior` subtest A.
+
+    That happens in the dot in which a pulse comes, which is the third after a write to `ppucheck`. The pulse
+    puts the byte that OAM showed last into the cell that it shows then, and what the write does at the ends of the
+    picture depends on the pulse's dot as well. This is read from the 2C02's netlist (docs/semantics-ppu.md).
 
     https://www.nesdev.org/wiki/PPU_registers#OAMDATA
     """
@@ -237,7 +241,7 @@ class Finding9OamdataWriteRenderingTests(unittest.TestCase):
         self.ppu = PpuSession(self.tmp.name)
 
     def test_2004_write_during_rendering_clears_low_bits_visible_and_prerender(self):
-        for dot_offset, label in ((10, "visible line 0"), (261 * 341 + 321, "pre-render dot 321")):
+        for dot_offset, label in ((11, "visible line 0"), (261 * 341 + 321, "pre-render dot 321")):
             for start_addr, expected in (
                 (0x00, "04"),
                 (0x01, "04"),
@@ -254,12 +258,61 @@ class Finding9OamdataWriteRenderingTests(unittest.TestCase):
                         f"t {dot_offset}",
                         f"w 3 0x{start_addr:02X}",
                         "w 4 0x99",  # write during rendering: no OAM write, addr = (start + 4) & FC
+                        "t 4",
                         "state",
                         f"oam 0x{start_addr:02X}",
                     )
                     self.assertEqual(_parse_state(out[0])["oam"], expected)
                     expected_byte = "42" if (start_addr & 3) != 2 else "42"
                     self.assertEqual(out[1], f"{0x42 & (0xE3 if (start_addr & 3) == 2 else 0xFF):02X}")
+
+    def write_at(self, line, dot, addr, *after):
+        """Fills OAM with i ^ $A5, turns rendering on, sets OAMADDR and writes $99 before dot `dot` of line `line`."""
+        return self.ppu.run(
+            "warmup 0", "w 3 0x00", *(f"w 4 0x{i ^ 0xA5:02X}" for i in range(256)), "w 1 0x18",
+            f"t {line * 341 + dot}", f"w 3 0x{addr:02X}", "w 4 0x99", *after)
+
+    @staticmethod
+    def before(i):
+        return (i ^ 0xA5) & (0xE3 if i & 3 == 2 else 0xFF)
+
+    def test_an_odd_dot_of_the_clear_stores_ff(self):
+        for addr in (0x20, 0x21, 0x22, 0x23):
+            out = self.write_at(5, 10, addr, "t 4", "state", f"oam 0x{addr:02X}")
+            self.assertEqual(_parse_state(out[0])["oam"], "24")
+            self.assertEqual(out[1], "E3" if addr & 3 == 2 else "FF")
+
+    def test_the_end_of_the_picture(self):
+        # The pulse comes in dot 340, in the last line of the picture, and from dot 0 on in the line after it, where the byte is
+        # stored. That is after the copy of row 0 over the row at OAMADDR.
+        for dot, stores in ((337, False), (338, True), (339, True), (340, True)):
+            with self.subTest(dot=dot):
+                out = self.write_at(239, dot, 0x0D, "t 6", "state", *(f"oam 0x{i:02X}" for i in range(24)))
+                self.assertEqual(_parse_state(out[0])["oam"], "0E" if stores else "10")
+                row = 1 if stores else 2                                  # the copy goes to the row at OAMADDR
+                want = [self.before(i % 8 if i // 8 == row else i) for i in range(24)]
+                if stores:
+                    want[0x0D] = 0x99
+                self.assertEqual([int(x, 16) for x in out[1:]], want)
+
+    def test_the_start_of_the_pre_render_line(self):
+        # In dot 340 of the line before, the byte is stored as ever. In dot 0 it gets in, and OAMADDR moves on by four. From dot 1
+        # on it goes nowhere. Row 1 goes over row 0 in dot 0.
+        for dot, stores, moved in ((337, True, "0E"), (338, True, "10"), (339, False, "10"), (340, False, "10")):
+            with self.subTest(dot=dot):
+                out = self.write_at(260, dot, 0x0D, "t 6", "state", *(f"oam 0x{i:02X}" for i in range(16)))
+                self.assertEqual(_parse_state(out[0])["oam"], moved)
+                row = [self.before(i) for i in range(8, 16)]
+                if stores:
+                    row[5] = 0x99
+                self.assertEqual([int(x, 16) for x in out[1:]], row * 2)
+
+    def test_in_the_sprite_fetches_a_tile_becomes_its_y(self):
+        for write, shown in (((), "31"), (("w 4 0x99",), "05")):
+            out = self.ppu.run(
+                "warmup 0", "w 3 0x00", "w 4 0x05", "w 4 0x31", "w 4 0x01", "w 4 0x50",
+                *("w 4 0xF0" for _ in range(252)), "w 1 0x18", f"t {6 * 341 + 255}", *write, "t 4", "r 4")
+            self.assertEqual(out[0], shown)
 
 
 class Finding8PrerenderOamdataReadTests(unittest.TestCase):
