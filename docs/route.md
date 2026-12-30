@@ -41,18 +41,21 @@ Formulas have Python's grammar and 32-bit whole numbers. They know `ram[a]`, `wr
 | `rom`, `start`, `inputs` | The game; a movie (`.fm2`, `.rnm`, or two hexadecimal numbers a line); the inputs to try in every frame |
 | `score` | The states with the highest score go on. It decides what the search finds: see below |
 | `goal`, `dead` | When the search has arrived, and which states are given up |
+| `stage` | A place to come by before the goal. There may be up to 30 such lines, and their order counts: see below |
 | `niche`, `quota` | At most `quota` states of a layer are in the same niche. A niche is a number below 65,536, or several things with commas, which must all agree |
 | `ignore` | Memory in which two states may differ and still count as the same: addresses and ranges, and `auto` |
 | `lift` | `no`, `plain`, or the name of a C file: how a frame is played, below |
 | `reduce` | `no`, `safe` or `bold`: leave out calls of the game that the question doesn't need, below |
 | `learn` | Movies from the same start that show more of the game, for `ignore = auto`, `reduce` and the translation |
 | `width` | How many states of a layer go on (10,000) |
+| `time` | Seconds. As long as they last, the search begins again with a beam four times as wide and looks for something shorter |
+| `memory` | Megabytes that a search with `time` may take for its states (4,096) |
 | `frames`, `more` | When to give up (1,000 inputs), and how many layers to go on after the first arrival |
 | `hold` | How many frames each input is held (1) |
 | `seen` | Megabytes for remembering the states of earlier layers (256) |
 | `picture` | 1 if states also differ by their video memory (0) |
 
-The last six can also be given as options, for example `--width 100000`.
+Those from `width` on can also be given as options, for example `--width 100000`.
 
 ### What makes a search good
 
@@ -62,7 +65,15 @@ for each place, speed and height found a run of 1,262 inputs. Without that limit
 3,000 still 1,315.
 
 **The score has to look ahead.** Place alone rewards a jump into a wall. Place plus some frames' worth of speed is a
-good beginning. A detour that pays off later, such as a pipe that lies behind, needs a question of its own.
+good beginning.
+
+**A detour needs stages.** If the way leads through a pipe that lies behind, or up before it goes on, the score alone keeps the
+beam away from it. `stage = FORMULA` lines name what has to happen on the way, one after another. A state that has passed
+more of them always ranks before one that has passed fewer, and the goal only counts after the last. In formulas `stage` is
+the number passed so far, so that the score can point somewhere else after each: `score = -x if stage == 0 else x`.
+
+**Give it time.** `time = 600` begins at the given width, keeps the best way so far and tries wider beams for a
+shorter one until the time is over or nothing was left out.
 
 `ignore = auto` plays random inputs and finds the bytes in which a frame leaves something that a later frame reads. All
 others can't make a difference, as far as these tries show. In one game that leaves 531 of 2,048 bytes.
@@ -83,8 +94,13 @@ only the score, the goal, `dead` and the niche. It learns from
 
 1. random runs;
 2. a narrow search on the whole program, which goes first and shows what matters later in the level;
-3. its own mistakes. Every 64 layers and at the goal, some ways of the search are played on both programs. If they
-   differ anywhere, the calls go back in and the search begins again.
+3. its own mistakes, as described next.
+
+The reduced program only ranks the children of a state. Those that are chosen are played by the whole program, from a state
+that the whole program has made. So a mistake can't grow from frame to frame, and a state whose work doesn't fit into a frame is
+given up. If a child comes out differently than the reduced program said, the whole program is right, and another child
+takes a place that became free. If more than about 1 in 256 come out differently, the search stops, the reduction learns from
+them, and the search begins again.
 
 With `lift = plain` and `bold`, single instructions go as well. The recorded runs are followed backwards from the bytes that
 the question looks at: an instruction stays if one that stays needs its result, or if it decides whether one that stays is
@@ -92,7 +108,12 @@ run. The rest is left out and the shorter program tried in the same way. In Worl
 way to the first pipe, that leaves 1,405 of 3,874 instructions a frame, where leaving out calls alone leaves 1,979. This is
 known as program slicing ([Weiser 1984](https://doi.org/10.1109/TSE.1984.5010248), [Korel and Laski 1988](https://doi.org/10.1016/0020-0190(88)90054-3)).
 
-All of that is a test and no proof. A reduced program can hide a faster way that nothing in these runs hints at.
+All of that is a test and no proof. A run is always right, since the whole program has made it. But a reduced program can rank a
+child too low and so hide a faster way that nothing in these runs hints at.
+
+We also tried a still shorter program that only has to be right for one input from a right state, and may be wrong in one case of
+a hundred. It isn't in the planner. Where it was much shorter it had left out memory that changes in every frame whatever the
+input is, so that children of two states looked equal, and a search missed a goal. With that put right it gained little.
 
 **A lift of your own.** If you know a game well, write its frame yourself: `lift = step.h` names a C file with this function.
 
@@ -173,7 +194,7 @@ many sprites.
 - **Forks.** The pads don't matter until the program reads them. The machine runs up to that point once and goes on
   from there for each input.
 - **Two passes.** A layer first gives 16 bytes for each child: a hash, the score, the niche. The best are chosen, and only
-  those are played again for their full state.
+  those are played again for their full state. With `reduce` the second pass is played by the whole program.
 - **Choosing on the card.** Equal children are found with a table that many lanes fill at once, and the edge of the beam with
   histograms of the score. Children with equal scores at the edge go out together, so the result doesn't depend on the order
   of the work, on the number of threads, or on whether a processor or a card did it.
@@ -192,6 +213,7 @@ The ideas come from the literature on beam search and on emulators for graphics 
 interpreted, translated and forked: the clock, sprite 0 and too many sprites, the interrupts of the sound chip and of the MMC3,
 and addresses where nothing answers. The sound chip's counters are also held against 308 programs whose results a simulation
 of the chip's netlist has recorded. It searches a small game whose shortest run a model in Python knows, on
-one and on several threads, with every kind of lift, with a reduction that is wrong at first and with a lift that is wrong.
+one and on several threads, with every kind of lift, with a reduction that is wrong at first and with a lift that is wrong. A
+reduced search has to agree with a whole one in every layer, in a game where memory changes whatever the input is.
 Every run found there is played on `ratnes`. The kernels for the card have no test there, because the hosted
 machines have none.
