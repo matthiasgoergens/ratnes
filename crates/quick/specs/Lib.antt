@@ -20,7 +20,7 @@ pub mod Copy
 pub mod CopyGoes
 pub mod Turns
 pub mod WaitsMmc5
-pub mod Fetching
+pub mod Gather
 pub mod Reads
 
 pub from Apart use Again, AloneGoes, Passed, Undisturbed, on_board
@@ -35,7 +35,7 @@ pub from Columns use bytes_of, half
 pub from Draw use
     Colored, Each, Filled, Hidden, Laid, Lanes, Painted, Part, Shaded, Small, Started, at, border_value, code,
     column_code, mix_code, over, paint_value, shown, sprite_over, two_bits, visible
-pub from Fetching use held_v, table_of
+pub from Gather use held_v, table_of
 pub from Heard use Quiet, counts, heard
 pub from Line use Fetched, Pictured, Starts, Struck
 pub from Look use Looked, Paged, Sees, away, name_place, pattern_place, tables_in

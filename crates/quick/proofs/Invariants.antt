@@ -19,7 +19,7 @@ from Rattle.quick.specs.Clocks use begun, flags, past, steps
 from Rattle.quick.specs.Copy use byte_of, filled
 from Rattle.quick.specs.Counting use Halves
 from Rattle.quick.specs.Draw use Each, Filled, Laid, Part, border_value, paint_value
-from Rattle.quick.specs.Fetching use FirstColumns, FirstSprites
+from Rattle.quick.specs.Gather use FirstColumns, FirstSprites
 from Rattle.quick.specs.Heard use Quiet
 from Rattle.quick.specs.Lag use flip, ports_run
 from Rattle.quick.specs.Line use Patterned

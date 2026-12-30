@@ -32,7 +32,7 @@ from Rattle.quick.crate.proofs.Look use bytes_in, element
 from Rattle.quick.specs.Clocks use before, past, past_after
 from Rattle.quick.specs.Columns use bytes_of
 from Rattle.quick.specs.Draw use Laid, code_small, fine, painted_same, shown, shown_by
-from Rattle.quick.specs.Fetching use
+from Rattle.quick.specs.Gather use
     FirstColumns, FirstSprites, both, both_real, column_got, columns_more, columns_none, listed_new,
     listed_old, listed_real, listed_with, loads_made, read_got, sprites_more, sprites_none
 from Rattle.quick.specs.Line use Starts

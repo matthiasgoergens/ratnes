@@ -29,7 +29,7 @@ from Rattle.quick.specs.Clocks use Regular, past, past_first, past_grows, past_n
 from Rattle.quick.specs.Columns use laid_next
 from Rattle.quick.specs.Counting use Counted, after_line
 from Rattle.quick.specs.Draw use Each, Laid, Painted, Started, at, code, column_code, over, two_bits, visible
-from Rattle.quick.specs.Fetching use listed
+from Rattle.quick.specs.Gather use listed
 from Rattle.quick.specs.Line use Scene, Starts
 from Rattle.quick.specs.Look use Sees
 from Rattle.quick.specs.WaitsMmc5 use Fetches, InFrame, Loaded, Slow, mmc5_ticks
