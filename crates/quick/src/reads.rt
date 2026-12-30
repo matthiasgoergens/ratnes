@@ -6,6 +6,10 @@
 //! processor's cycles between them it only counts those since the last read, and three of them end a
 //! frame. There are never as many within a line, so they can come at the line's end.
 //! https://www.nesdev.org/wiki/MMC5#Scanline_Detection_and_Scanline_IRQ
+//!
+//! An MMC2 or an MMC4 changes its pattern banks by the tiles that are fetched, and gets its lines the same
+//! way (`plain`). No cycle of the processor does anything to it.
+//! https://www.nesdev.org/wiki/MMC2#CHR_banking
 #![dialect(Rust)]
 
 use cart::board::mmc5::{vram_flag, Mmc5, VRAM_IN_FRAME, VRAM_RENDERING};
@@ -15,6 +19,7 @@ use ppu::line::{self, Column};
 use ppu::{Ppu, Video};
 use crate::clocks::{self, Beat};
 use crate::draw::{self, Row};
+use crate::line::starts;
 
 /// What the fetches of a line's 32 columns have brought.
 /// https://www.nesdev.org/wiki/PPU_rendering#Cycles_1-256
@@ -76,6 +81,35 @@ pub fn counted(ppu: &mut Ppu, cart: &mut Cart, beat: &Beat, over: u32, video: &m
     after(ppu, cart, video);
     many::beside(cart, over - clocks::before(beat, 340));
     ppu::many::decay(ppu, 341);
+}
+
+/// Whether the board's banks follow what the chip reads: an MMC2 or an MMC4 changes them when certain
+/// tiles have been fetched, so no table says at a line's start where its patterns are.
+/// https://www.nesdev.org/wiki/MMC2#CHR_banking
+fn latched(board: &Board) -> bool
+    ensures sem { result ≡ specs.latched board.now }
+{
+    match board {
+        Board::Mmc24(_) => true,
+        _ => false,
+    }
+}
+
+/// One line of the picture on such a board, from its dot 0 on, if `left` dots are enough for it. No cycle
+/// of the processor changes the board. Returns how many dots that were: none where no line begins, or on
+/// another board.
+/// https://www.nesdev.org/wiki/PPU_rendering#Line-by-line_timing
+pub fn plain(ppu: &mut Ppu, cart: &mut Cart, video: &mut Video, left: u64) -> u64
+    ensures within { result ≤ left }
+    ensures sem { (ppu.new, cart.new, video.new) ≡ specs.iter_tick result ppu.old cart.old video.old }
+{
+    if left < 341 || ppu.dot != 0 || !latched(&cart.board) || !starts(ppu) {
+        return 0;
+    }
+    front(ppu, cart, video);
+    after(ppu, cart, video);
+    ppu::many::decay(ppu, 341);
+    341
 }
 
 /// Dots 1 to 256: the line on the screen, and what of it is left in the chip.
