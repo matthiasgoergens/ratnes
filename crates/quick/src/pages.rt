@@ -41,7 +41,7 @@ fn rom_paged(board: &Board) -> bool
         Board::Nrom | Board::Mmc1(_) | Board::Uxrom(_) | Board::Cnrom(_) | Board::Mmc3(_)
         | Board::Axrom(_) | Board::Bnrom(_) | Board::Nina001(_) | Board::Gxrom(_)
         | Board::ColorDreams(_) | Board::Cprom(_) | Board::Camerica(_) | Board::Mmc24(_)
-        | Board::Irem78(_) | Board::Unrom180(_) | Board::Vrc24(_) | Board::Fcg(_) => true,
+        | Board::Irem78(_) | Board::Unrom180(_) | Board::Vrc24(_) | Board::Fcg(_) | Board::Fme7(_) => true,
         Board::Latch(b) => latch_sided(b),
         Board::Paged(b) => paged_whole(b),
         _ => false,
@@ -154,6 +154,7 @@ fn rom_page(cart: &Cart, addr: u16) -> u32
         Board::Paged(b) => bank_offset(len, 0x2000, b.prg_page(len, ((addr as usize) >> 13) & 0x03), addr),
         Board::Vrc24(b) => bank_offset(len, 0x2000, b.prg_bank(len, addr), addr),
         Board::Fcg(b) => bank_offset(len, 0x4000, b.prg_page(len, ((addr as usize) >> 14) & 0x01), addr),
+        Board::Fme7(b) => bank_offset(len, 0x2000, b.prg_bank(len, addr), addr),
         _ => (addr - 0x8000) as usize % len,
     };
     at as u32
@@ -298,6 +299,7 @@ fn ram_page(cart: &Cart, addr: u16) -> u32
     }
     let at = match &cart.board {
         Board::Mmc1(b) => mmc1_ram(b, len, cart.rom.chr.len() > 0x2000 || chr_seen(cart) > 0x2000, addr),
+        Board::Fme7(b) => bank_offset(len, 0x2000, (b.prg0_ctrl & 0x3F) as usize, addr),
         _ => (addr as usize - 0x6000) % len,
     };
     at as u32
@@ -314,6 +316,9 @@ fn ram_open(cart: &Cart) -> bool
         Board::Paged(b) => paged_roomy(b) && b.ram_readable(),
         Board::Vrc24(b) => b.is_vrc2() || b.prg_ram_enable,
         Board::Fcg(b) => fcg_ram_open(b),
+        // The FME-7 puts RAM there, or a bank of program ROM, or nothing.
+        // https://www.nesdev.org/wiki/Sunsoft_FME-7
+        Board::Fme7(b) => b.prg0_ctrl & 0x40 != 0 && b.prg0_ctrl & 0x80 != 0,
         _ => true,
     }
 }
@@ -367,6 +372,7 @@ fn ram_writes(board: &Board) -> bool
         Board::Nina001(_) => false,
         Board::Latch(b) => !latch_spread(b),
         Board::Paged(b) => b.ram_writable(),
+        Board::Fme7(b) => b.prg0_ctrl & 0xC0 == 0xC0,
         _ => true,
     }
 }

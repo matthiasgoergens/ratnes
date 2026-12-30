@@ -20,12 +20,13 @@
 -- - https://www.nesdev.org/wiki/INES_Mapper_246
 -- - https://www.nesdev.org/wiki/VRC2_and_VRC4
 -- - https://www.nesdev.org/wiki/Bandai_FCG_board
+-- - https://www.nesdev.org/wiki/Sunsoft_FME-7
 -- - https://www.nesdev.org/wiki/Category:Discrete_logic_mappers
 
 from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≤◌
 from Rattle.cart.specs.Addressing use bank_offset, last_bank, read_prg_ram, second_last_bank, write_prg_ram
 from Rattle.cart.specs.Boards use
-    latch_effective_write, latch_has_ram, latch_prg_bank, latch_selected, latch_store, mmc1_a17_direct,
+    fme7_prg_bank, latch_effective_write, latch_has_ram, latch_prg_bank, latch_selected, latch_store, mmc1_a17_direct,
     mmc1_active_chr_bank, mmc1_prg_ram_enabled_for, mmc1_prg_ram_offset, mmc2_prg_bank,
     mmc3_cpu_write_board, mmc3_is_mmc6, mmc3_prg_bank, paged_cpu_write_reg, paged_port, paged_prg_page,
     paged_prg_page_at, paged_ram_addr, paged_ram_readable, paged_ram_window, paged_ram_writable,
@@ -35,7 +36,8 @@ from Rattle.cart.specs.Fcg use fcg_prg_page, fcg_reg
 from Rattle.cart.specs.Iterate use either, if_false, if_true
 from Rattle.cart.specs.Sides use Like, bare, bare_through, chr_seen, latch_sided, paged_sided, worked
 from Rattle.cart.types use
-    Board, Cart, Rom, board-fcg-Fcg as Fcg, board-fcg-FcgKind as FcgKind, board-latch-Latch as Latch,
+    Board, Cart, Rom, board-fcg-Fcg as Fcg, board-fcg-FcgKind as FcgKind, board-fme7-Fme7 as Fme7,
+    board-latch-Latch as Latch,
     board-latch-LatchKind as LatchKind, board-mmc1-Mmc1 as Mmc1, board-mmc24-Mmc24 as Mmc24,
     board-mmc3-Mmc3 as Mmc3, board-paged-Paged as Paged, board-paged-PagedKind as PagedKind,
     board-vrc24-Vrc24 as Vrc24
@@ -82,6 +84,7 @@ rom_paged b = elim b [
     | Board.Paged u ↦ paged_whole u.kind
     | Board.Vrc24 _ ↦ true
     | Board.Fcg _ ↦ true
+    | Board.Fme7 _ ↦ true
     | _ ↦ false
 ]
 
@@ -158,6 +161,7 @@ rom_place mmc1a b len addr = elim b [
     | Board.Paged u ↦ bank_offset len 8192 (paged_prg_page u len (bit_and (addr / 8192) 3)) addr
     | Board.Vrc24 u ↦ bank_offset len 8192 (vrc24_prg_bank u len addr) addr
     | Board.Fcg u ↦ bank_offset len 16384 (fcg_prg_page u len (bit_and (addr / 16384) 1)) addr
+    | Board.Fme7 u ↦ bank_offset len 8192 (fme7_prg_bank u len addr) addr
     | _ ↦ (addr - 32768) % len
 ]
 
@@ -244,6 +248,7 @@ rom_read c a hb ha hl =
         | Board.Paged b ↦ λ w. paged_reads c b a w h0 h1
         | Board.Vrc24 _ ↦ λ _. rw (h0, h1) refl
         | Board.Fcg _ ↦ λ _. rw (h0, h1) refl
+        | Board.Fme7 _ ↦ λ _. rw (h0, h1) refl
         | _ ↦ λ bad. absurd (cc only (bad))
     ] hb
 
@@ -346,6 +351,7 @@ low_read c b a hb hh hl =
         | Board.Paged u ↦ λ _ m. paged_low c u a m h0 h1
         | Board.Vrc24 _ ↦ λ _ _. rw (h0, h1) refl
         | Board.Fcg _ ↦ λ _ _. rw (h0, h1) refl
+        | Board.Fme7 _ ↦ λ _ _. rw (h0, h1) refl
         | _ ↦ λ bad _. absurd (cc only (bad))
     ] hb hh
 
@@ -397,6 +403,11 @@ paged_ram_open b = paged_roomy b.kind && paged_ram_readable b
 abbrev pub fcg_ram_open : Fcg → Bool
 fcg_ram_open b = elim b.kind [ FcgKind.Jump2 ↦ not (eqb (bit_and (fcg_reg b 13) 32) 0) | _ ↦ false ]
 
+-- The FME-7 puts its RAM there, or a bank of program ROM, or nothing.
+-- https://www.nesdev.org/wiki/Sunsoft_FME-7
+abbrev pub fme7_ram_open : Fme7 → Bool
+fme7_ram_open b = not (eqb (bit_and b.prg0_ctrl 64) 0) && not (eqb (bit_and b.prg0_ctrl 128) 0)
+
 -- Whether a read at $6000-$7FFF is one of cartridge RAM.
 abbrev pub opened : (snrom mmc1a : Bool) → Board → Bool
 opened snrom mmc1a board = elim board [
@@ -406,6 +417,7 @@ opened snrom mmc1a board = elim board [
     | Board.Paged b ↦ paged_ram_open b
     | Board.Vrc24 b ↦ vrc24_is_vrc2 b.variant || b.prg_ram_enable
     | Board.Fcg b ↦ fcg_ram_open b
+    | Board.Fme7 b ↦ fme7_ram_open b
     | _ ↦ true
 ]
 
@@ -432,6 +444,7 @@ ram_writes board = elim board [
     | Board.Nina001 _ ↦ false
     | Board.Latch b ↦ not (latch_spread b.kind)
     | Board.Paged b ↦ paged_ram_writable b
+    | Board.Fme7 b ↦ eqb (bit_and b.prg0_ctrl 192) 192
     | _ ↦ true
 ]
 
@@ -439,6 +452,7 @@ ram_writes board = elim board [
 abbrev pub ram_place : (large : Bool) → Board → (len addr : ℕ) → ℕ
 ram_place large board len addr = elim board [
     Board.Mmc1 b ↦ mmc1_prg_ram_offset b len large addr
+    | Board.Fme7 b ↦ bank_offset len 8192 (bit_and b.prg0_ctrl 63) addr
     | _ ↦ (addr - 24576) % len
 ]
 
@@ -543,6 +557,19 @@ fcg_ram_read c b a o h0 h1 h2 =
         | _ ↦ λ bad. absurd (cc only (bad))
     ] o
 
+fme7_ram_read :
+    (c : Cart) (b : Fme7) (a : ℕ)
+    → fme7_ram_open b ≡ true
+    → leb 32768 a ≡ false
+    → leb 24576 a ≡ true
+    → eqb (length c.prg_ram) 0 ≡ false
+    → cart_cpu_read (record c { board = Board.Fme7 b }) a
+        ≡ get_elem? c.prg_ram (bank_offset (length c.prg_ram) 8192 (bit_and b.prg0_ctrl 63) a)
+fme7_ram_read c b a o h0 h1 h2 =
+    let chosen : eqb (bit_and b.prg0_ctrl 64) 0 ≡ false = grind only (o) in
+    let on : eqb (bit_and b.prg0_ctrl 128) 0 ≡ false = grind only (o) in
+    rw (h0, h1, chosen, on, h2) refl
+
 pub ram_read :
     (c : Cart) (a : ℕ)
     → rom_paged c.board ≡ true
@@ -584,6 +611,7 @@ ram_read c a hb ho ha hl some =
         | Board.Paged b ↦ λ _ o. paged_ram_read c b a o h0 h1 h2
         | Board.Vrc24 b ↦ λ _ o. vrc24_ram_read c b a o h0 h1 h2
         | Board.Fcg b ↦ λ _ o. fcg_ram_read c b a o h0 h1 h2
+        | Board.Fme7 b ↦ λ _ o. fme7_ram_read c b a o h0 h1 h2
         | _ ↦ λ bad _. absurd (cc only (bad))
     ] hb ho
 
@@ -749,6 +777,25 @@ fcg_writes c b a v o h0 h1 h2 h4 =
         | _ ↦ λ bad. absurd (cc only (bad))
     ] o
 
+-- The registers and the sound chip are from $8000 on.
+fme7_writes :
+    (c : Cart) (b : Fme7) (a v : ℕ)
+    → eqb (bit_and b.prg0_ctrl 192) 192 ≡ true
+    → a < 32768
+    → leb 24576 a ≡ true
+    → ltb a 32768 ≡ true
+    → eqb (length c.prg_ram) 0 ≡ false
+    → cart_cpu_write (record c { board = Board.Fme7 b }) a v
+        ≡ record c {
+            board = Board.Fme7 b;
+            prg_ram = set c.prg_ram (bank_offset (length c.prg_ram) 8192 (bit_and b.prg0_ctrl 63) a) v;
+        }
+fme7_writes c b a v w small h1 h2 h4 =
+    let h0 : leb 32768 a ≡ false = grind (small) in
+    let h3 : leb 49152 a ≡ false = grind (small) in
+    let h5 : leb 57344 a ≡ false = grind (small) in
+    rw (h0, h1, h2, w, h4, h5, h3) refl
+
 -- An MMC1 remembers the write.
 pub ram_write :
     (c : Cart) (a v : ℕ)
@@ -794,6 +841,7 @@ ram_write c a v hb ho hw ha hl some =
         | Board.Paged b ↦ λ _ o w. paged_writes c b a v o w h0 h1 h2 h4
         | Board.Vrc24 b ↦ λ _ o _. vrc24_writes c b a v o h0 h1 h2 h4
         | Board.Fcg b ↦ λ _ o _. fcg_writes c b a v o h0 h1 h2 h4
+        | Board.Fme7 b ↦ λ _ _ w. fme7_writes c b a v w hl h1 h2 h4
         | _ ↦ λ bad _ _. absurd (cc only (bad))
     ] hb ho hw
 
@@ -1037,6 +1085,19 @@ fcg_page b len a hl hlen =
     place_16k len (fcg_prg_page b len (bit_and (a / 16384) 1)) a hl hlen
     ∙ ap (λ (s : ℕ). bank_offset len 16384 (fcg_prg_page b len (bit_and s 1)) (page_of a) + a % 4096) slot
 
+fme7_page :
+    (b : Fme7) (len a : ℕ) → 0 < len → len % 4096 ≡ 0
+    → bank_offset len 8192 (fme7_prg_bank b len a) a
+        ≡ bank_offset len 8192 (fme7_prg_bank b len (page_of a)) (page_of a) + a % 4096
+fme7_page b len a hl hlen =
+    let bank_at : (p q r : Bool) → ℕ = λ (p q r : Bool).
+        cond p b.prg_bank1 (cond q b.prg_bank2 (cond r b.prg_bank3 (last_bank len 8192))) in
+    place_8k len (fme7_prg_bank b len a) a hl hlen
+    ∙ (λ i. bank_offset len 8192
+            (bank_at (below 40960 a refl i) (below 49152 a refl i) (below 57344 a refl i))
+            (page_of a)
+        + a % 4096)
+
 mmc24_page :
     (b : Mmc24) (len a : ℕ) → 0 < len → len % 4096 ≡ 0
     → mmc24_place b len a ≡ mmc24_place b len (page_of a) + a % 4096
@@ -1093,6 +1154,7 @@ rom_place_page mmc1a b len a ha hl hlen =
         | Board.Paged u ↦ paged_page u len a hl hlen
         | Board.Vrc24 u ↦ vrc24_page u len a ha hl hlen
         | Board.Fcg u ↦ fcg_page u len a hl hlen
+        | Board.Fme7 u ↦ fme7_page u len a hl hlen
         | _ ↦ flat
     ]
 
@@ -1120,6 +1182,7 @@ ram_place_page large b len a ha hl hlen =
                 (either_page large (a % 4096)
                     (bank (bit_and (u.chr_bank0 / 16) 1))
                     (bank (bit_and (u.chr_bank0 / 8) 1)))
+        | Board.Fme7 u ↦ bank (bit_and u.prg0_ctrl 63)
         | _ ↦ flat
     ]
 

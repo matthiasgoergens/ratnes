@@ -13,6 +13,7 @@
 -- - https://www.nesdev.org/wiki/MMC3#CHR_Banks
 -- - https://www.nesdev.org/wiki/VRC2_and_VRC4#CHR_Select_0%E2%80%A67
 -- - https://www.nesdev.org/wiki/Bandai_FCG_board
+-- - https://www.nesdev.org/wiki/Sunsoft_FME-7
 -- - https://www.nesdev.org/wiki/CNROM#Security_CNROM
 -- - https://www.nesdev.org/wiki/Category:Discrete_logic_mappers
 
@@ -115,6 +116,7 @@ tabled b = elim b [
     | Board.Paged u ↦ paged_tabled u.kind
     | Board.Vrc24 _ ↦ true
     | Board.Fcg _ ↦ true
+    | Board.Fme7 _ ↦ true
     | _ ↦ false
 ]
 
@@ -148,6 +150,7 @@ chr_unit b = elim b [
     | Board.Paged _ ↦ 1024
     | Board.Vrc24 _ ↦ 1024
     | Board.Fcg u ↦ cond (fcg_plain_chr u) 8192 1024
+    | Board.Fme7 _ ↦ 1024
     | _ ↦ 8192
 ]
 
@@ -171,6 +174,7 @@ chr_bank b addr = elim b [
     | Board.Paged u ↦ paged_chr_page u (bit_and (addr / 1024) 7)
     | Board.Vrc24 u ↦ vrc24_chr_bank u addr
     | Board.Fcg u ↦ cond (fcg_plain_chr u) 0 (fcg_reg u (bit_and (addr / 1024) 7))
+    | Board.Fme7 u ↦ get_or u.chr_banks (bit_and (addr / 1024) 7) 0
     | _ ↦ 0
 ]
 
@@ -308,6 +312,8 @@ pattern_read c a ciram hb ha some =
             let e : Bool = fcg_plain_chr b in
             let y : ℕ = fcg_reg b (bit_and (a / 1024) 7) in
             rw (here, low) (two-sizes chr ram e 0 y a ∙ read-place chr ram (cond e 8192 1024) (cond e 0 y) a some)
+        | Board.Fme7 b ↦ λ _.
+            rw (here, low) (read-place chr ram 1024 (get_or b.chr_banks (bit_and (a / 1024) 7) 0) a some)
         | _ ↦ λ bad. absurd (cc only (bad))
     ] hb
 
@@ -400,6 +406,7 @@ units b = elim b as (λ k. Unit (chr_unit k)) [
         true ↦ inr (inr refl)
         | false ↦ inl refl
     ]
+    | Board.Fme7 _ ↦ inl refl
     | _ ↦ inr (inr refl)
 ]
 
@@ -445,6 +452,7 @@ one-bank b a =
             | _ ↦ cc only (slot)
         ]
         | Board.Fcg u ↦ ap (λ (s : ℕ). cond (fcg_plain_chr u) 0 (fcg_reg u (bit_and s 7))) slot
+        | Board.Fme7 u ↦ ap (λ (s : ℕ). get_or u.chr_banks (bit_and s 7) 0) slot
         | _ ↦ refl
     ]
 
@@ -607,6 +615,7 @@ names_read c a ciram hb four ha hl =
             rw (here, high, none) (ap (λ (i : ℕ). get_or ciram i 0) (paged_cart_names c b a h four))
         | Board.Vrc24 _ ↦ λ _. rw (here, high, none) refl
         | Board.Fcg _ ↦ λ _. rw (here, high, none) refl
+        | Board.Fme7 _ ↦ λ _. rw (here, high, none) refl
         | _ ↦ λ bad. absurd (cc only (bad))
     ] hb
 

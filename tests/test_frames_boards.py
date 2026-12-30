@@ -306,6 +306,17 @@ FILES = {f"mapper {mapper}, submapper {submapper}": (mapper, submapper, prg, chr
     (64, 0, 256, 256, anywhere(free=1), [(0xE000, 0), (0xE001, 0)]),
 )}
 
+# Boards with a sound chip of their own, whose registers are among the others. While the chip is listened to
+# everything goes cycle by cycle, so these run without sound; what the chip would play next is in the saved
+# console.
+# https://www.nesdev.org/wiki/Sunsoft_FME-7
+SUNSOFT = [(0x8000, 0xFF, 0xFF, 0), (0xA000, 0xFF, 0xFF, 0)] * 10
+CHIPS = {
+    "FME-7": (69, 0, 256, 256, SUNSOFT, [(0x8000, 13), (0xA000, 0x81)]),
+    "FME-7 with the 5B's sound": (69, 0, 256, 256, SUNSOFT + [(0xC000, 0xFF, 0xFF, 0), (0xE000, 0xFF, 0xFF, 0)] * 4,
+                                  [(0x8000, 13), (0xA000, 0x81)]),
+}
+
 
 class Boards(unittest.TestCase):
     def setUp(self):
@@ -316,35 +327,38 @@ class Boards(unittest.TestCase):
     def path(self, name):
         return os.path.join(self.folder, name)
 
-    def run_it(self, name, *options):
-        files = [self.path(name + end) for end in (".wav", ".state")]
-        done = ratnes("run", self.path("board.nes"), "--hash-every", "1", "--wav", files[0],
-                      "--save-state", files[1], *options)
+    def run_it(self, name, listens, *options):
+        files = [self.path(name + ".state")]
+        options = ("--save-state", files[0], *options)
+        if listens:
+            files.append(self.path(name + ".wav"))
+            options = ("--wav", files[1], *options)
+        done = ratnes("run", self.path("board.nes"), "--hash-every", "1", *options)
         self.assertEqual(done.returncode, 0, done.stderr)
-        read = []
+        read = [done.stdout]
         for path in files:
             with open(path, "rb") as f:
                 read.append(f.read())
-        return done.stdout, read[0], read[1]
+        return read + [b""] * (not listens)
 
-    def both(self, rom, *options):
+    def both(self, rom, *options, listens=True):
         frames = 90
         with open(self.path("board.nes"), "wb") as f:
             f.write(rom)
         options = ("--frames", str(frames), *options)
-        blocks = self.run_it("blocks", *options)
-        cycles = self.run_it("cycles", "--coverage", self.path("coverage.txt"), *options)
-        self.assertEqual(blocks[2], cycles[2], "the console")
-        self.assertEqual(blocks[1], cycles[1], "the sound")
+        blocks = self.run_it("blocks", listens, *options)
+        cycles = self.run_it("cycles", listens, "--coverage", self.path("coverage.txt"), *options)
+        self.assertEqual(blocks[1], cycles[1], "the console")
+        self.assertEqual(blocks[2], cycles[2], "the sound")
         self.assertEqual(blocks[0], cycles[0], "the pictures")
         # They are not all the same picture. Each line has the number of its frame too.
         pictures = {part for part in blocks[0].split() if part.startswith(b"sha256=")}
         self.assertGreater(len(pictures), frames // 2)
 
-    def each(self, boards, *options):
+    def each(self, boards, *options, listens=True):
         for name, board in boards.items():
             with self.subTest(name):
-                self.both(board_rom(*board), *options)
+                self.both(board_rom(*board), *options, listens=listens)
 
     def test_single_boards(self):
         self.each(SINGLE)
@@ -361,6 +375,9 @@ class Boards(unittest.TestCase):
     def test_register_files(self):
         self.each(FILES)
 
+    def test_sound_chips(self):
+        self.each(CHIPS, listens=False)
+
     def test_counters_on_pal(self):
         """There the picture goes on by 3.2 dots a cycle, so a block ends elsewhere."""
         counting = {name: KONAMI[name] for name in ("VRC4c", "VRC4e")}
@@ -368,6 +385,7 @@ class Boards(unittest.TestCase):
         for mapper in (18, 65, 67, 73):
             counting[f"mapper {mapper}"] = FILES[f"mapper {mapper}, submapper 0"]
         self.each(counting, "--region", "pal")
+        self.each(CHIPS, "--region", "pal", listens=False)
 
 
 if __name__ == "__main__":
