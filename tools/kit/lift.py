@@ -492,12 +492,19 @@ class Machine(ctypes.Structure):
             if len(places) == 1 and self.kept(places[0][0], value):
                 self.twin[k] = self.cell(places[0][0]) + 1
             return
-        at = places[0][0]
-        require(len(places) == 1 and self.cell(at) is not None, "%s of a port, or of one of several bytes" % name)
-        value = self.modify(name, self.read(at))
-        self.store(at, value)
+        require(all(self.cell(at) is not None for at, _ in places), "%s of a port, or of one of several addresses that isn't RAM" % name)
+        old, new = [self.read(at) for at, _ in places], []
+        carry, after = self.fc, 0
+        for value in old:
+            self.fc = carry
+            new.append(self.modify(name, value))
+            after |= self.fc
+        self.fc, value = after, 0
+        for (at, _), was, now in zip(places, old, new):     # with several places each may have stayed as it was
+            self.store(at, now if len(places) == 1 else was | now)
+            value |= now
         self.fn, self.fz, self.test = flag(value, HIGH), flag(value, 1), 0
-        if self.kept(at, value):
+        if len(places) == 1 and self.kept(at, value):
             self.test, self.than, self.spot = CELL, 0, self.cell(at) + 1
 
     def kept(self, at, value):

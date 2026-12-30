@@ -13,14 +13,15 @@
 
 enum { C = 1, Z = 2, I = 4, D = 8, B = 16, U = 32, V = 64, N = 128 };
 
-enum Mode { BAD, IMP, ACC, IMM, ZP, ZX, ZY, IX, IY, IYW, AB, AX, AXW, AY, AYW, REL, IND };
+enum Mode { BAD, IMP, ACC, IMM, ZP, ZX, ZY, IX, IY, IYW, AB, AX, AXW, AY, AYW, REL, IND,
+            /* and as tools/kit/cpu6502.h calls them */
+            K_IMP = IMP, K_ACC = ACC, K_IMM = IMM, K_ZP = ZP, K_ZPX = ZX, K_ZPY = ZY, K_IZX = IX, K_IZY = IY, K_ABS = AB, K_ABX = AX, K_ABY = AY,
+            K_REL = REL, K_JMP_ABS = AB, K_JMP_IND = IND, K_JSR = AB, K_RTS = IMP, K_RTI = IMP, K_BRK = IMP };
 
 /* Addressing mode and base cycles of the official opcodes. IYW, AXW and AYW always take the
  * extra cycle (stores and read-modify-write). https://www.nesdev.org/wiki/6502_cycle_times */
-enum { K_IMP = IMP, K_ACC = ACC, K_IMM = IMM, K_ZP = ZP, K_ZPX = ZX, K_ZPY = ZY, K_IZX = IX, K_IZY = IY, K_ABS = AB, K_ABX = AX, K_ABY = AY,
-       K_REL = REL, K_JMP_ABS = AB, K_JMP_IND = IND, K_JSR = AB, K_RTS = IMP, K_RTI = IMP, K_BRK = IMP };
 #define ALWAYS(mode, access) ((K_##mode == IY || K_##mode == AX || K_##mode == AY) && ACCESS_##access > ACCESS_READ)
-#define MODE_ROW(code, name, mode, len, cycles, cross, access, tail, official) (official) ? K_##mode + ALWAYS(mode, access) : BAD,
+#define MODE_ROW(code, name, mode, len, cycles, cross, access, tail, official) (official) ? (int)K_##mode + ALWAYS(mode, access) : 0,
 static const uint8_t MODE[256] = {KIT_OPS(MODE_ROW)};
 
 #define CYC_ROW(code, name, mode, len, cycles, cross, access, tail, official) (official) ? (cycles) : 0,

@@ -2,7 +2,8 @@
 
   .rnm    ratnes's movies (docs/movie-format.md)
   .fm2    FCEUX's. Its first line is a frame before the console's first, so it is dropped here and
-          written again on the way out, as `ratnes` does it
+          written again on the way out, as `ratnes` does it. Power-on settings that it has no words
+          for become comments, "comment ratnes power-on.dot-offset 1", and are read back from there
   .bk2    BizHawk's; read only, through tools/movie/bk2_to_rnm.py
   .pad    RLDUTSBA|RLDUTSBA a line (tools/compare)
   .pads   two hexadecimal bytes a line, controller 1 and 2 (tools/banked, tools/clocked)
@@ -19,6 +20,7 @@ from typing import NamedTuple
 
 BUTTONS = "RLDUTSBA"
 START = {"region": "ntsc", "power-on.ram": "fill:00", "power-on.alignment": "0"}
+OURS = "ratnes "         # begins the comments of an .fm2 that hold the settings an .fm2 has no words for
 PORTS = {"port0": "gamepad", "port1": "gamepad", "port2": "none"}
 
 
@@ -93,7 +95,9 @@ def _read_fm2(data):
     for line in data.decode("utf-8", "replace").splitlines():
         if not line.startswith("|"):
             key, _, rest = line.partition(" ")
-            if key == "comment":
+            if key == "comment" and rest.startswith(OURS + "power-on."):
+                head.update([rest[len(OURS):].split(" ", 1)])
+            elif key == "comment":
                 notes.append(rest)
             elif key == "fourscore" and rest.strip() == "1" or key == "binary" and rest.strip() != "0":
                 raise PadError("an .fm2 with %s" % line)
@@ -179,6 +183,7 @@ def _write_fm2(movie, image):
         body = hashlib.md5(image.prg + image.chr).digest()
         out += ["romFilename " + image.name, "romChecksum base64:" + base64.b64encode(body).decode()]
     out += ["guid 00000000-0000-0000-0000-000000000000", "fourscore 0", "port0 1", "port1 1", "port2 0"]
+    out += ["comment %s%s %s" % (OURS, k, v) for k, v in movie.head.items() if k.startswith("power-on.") and v != START.get(k)]
     out += ["comment " + n for n in movie.notes] + ["|0|........|........||"]
     for i, (a, b) in enumerate(movie.pads):
         f = movie.flags.get(i, "")
