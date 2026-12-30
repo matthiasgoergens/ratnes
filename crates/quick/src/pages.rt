@@ -6,6 +6,7 @@ use cart::board::latch::{latch_has_ram, Latch, LatchKind};
 use cart::board::mmc1::Mmc1;
 use cart::board::mmc24::Mmc24;
 use cart::board::mmc3::{Mmc3, Mmc3Revision};
+use cart::board::mmc5::{self, Mmc5};
 use cart::board::ntbank::{Ntbank, NtbankKind};
 use cart::board::paged::{Paged, PagedKind};
 use cart::board::{bank_offset, last_bank, second_last_bank};
@@ -32,9 +33,28 @@ pub fn covers(cart: &Cart) -> bool
 {
     let len = cart.rom.prg.len();
     rom_paged(&cart.board) && len > 0 && len % 4096 == 0 && len < NONE as usize
-        && cart.prg_ram.len() < NONE as usize && cooldown(&cart.board) <= 2
+        && cart.prg_ram.len() < NONE as usize && cooldown(&cart.board) <= 2 && !hears(cart)
 }
 
+/// Whether an MMC5 sends each byte that the program reads to its converter.
+/// https://www.nesdev.org/wiki/MMC5_audio
+fn hears(cart: &Cart) -> bool
+    ensures sem { result ≡ false → specs.converting cart.now ≡ 0 }
+{
+    match &cart.board {
+        Board::Mmc5(_) => mmc5::vram_byte(&cart.vram, 1050) & 0x01 != 0,
+        _ => false,
+    }
+}
+
+/// Whether the board puts its program down by whole pages, which stay where they are until the program
+/// writes to the board. Of an MMC5 that holds for the banks of its program in all four sizes, for its RAM
+/// in every window with the two locks on it, and it is as true of what the program can't see at once: the
+/// pages of the patterns and nametables, the fill tile, the multiplier and what the board's own RAM is used
+/// for. It doesn't hold for the lines that the board counts, so `quiet` gives no cycles while its interrupt
+/// is on, for its split screen, which few programs use, and for a converter that listens (`hears`). The
+/// processor reads the registers and the RAM below 0x6000 cycle by cycle.
+/// https://www.nesdev.org/wiki/MMC5
 fn rom_paged(board: &Board) -> bool
     ensures sem { result ≡ specs.rom_paged board.now }
 {
@@ -46,6 +66,7 @@ fn rom_paged(board: &Board) -> bool
         Board::Latch(b) => latch_sided(b),
         Board::Paged(b) => paged_whole(b),
         Board::Ntbank(b) => ntbank_sided(b),
+        Board::Mmc5(b) => b.split_mode & 0x80 == 0,
         _ => false,
     }
 }
@@ -116,10 +137,21 @@ pub fn find(cart: &Cart, irq: bool) -> Map
         wram: [ram_page(cart, 0x6000), ram_page(cart, 0x7000)],
         wram_writes: ram_writes(&cart.board),
         hollow: hollow(&cart.board),
-        top: 0x1_0000,
+        top: top(&cart.board),
         irq,
         status: 0,
         status_until: 0,
+    }
+}
+
+/// An MMC5 notices when the processor takes the address of the NMI's program.
+/// https://www.nesdev.org/wiki/MMC5#Scanline_Detection_and_Scanline_IRQ
+fn top(board: &Board) -> u32
+    ensures sem { result ≡ specs.rom_top board.now }
+{
+    match board {
+        Board::Mmc5(_) => 0xFFFA,
+        _ => 0x1_0000,
     }
 }
 
@@ -130,6 +162,7 @@ fn hollow(board: &Board) -> bool
     match board {
         Board::Paged(b) => paged_mute(b),
         Board::Ntbank(b) => ntbank_mute(b),
+        Board::Mmc5(_) => false,
         _ => true,
     }
 }
@@ -186,9 +219,21 @@ fn rom_page(cart: &Cart, addr: u16) -> u32
         Board::Fcg(b) => bank_offset(len, 0x4000, b.prg_page(len, ((addr as usize) >> 14) & 0x01), addr),
         Board::Fme7(b) => bank_offset(len, 0x2000, b.prg_bank(len, addr), addr),
         Board::Ntbank(b) => bank_offset(len, 0x2000, b.prg_page(len, ((addr as usize) >> 13) & 0x03), addr),
+        Board::Mmc5(b) => mmc5_rom(b, len, addr),
         _ => (addr - 0x8000) as usize % len,
     };
     at as u32
+}
+
+/// Where an MMC5 has RAM the program can't be found in ROM.
+/// https://www.nesdev.org/wiki/MMC5#PRG_Bankswitching_.28.245113-.245117.29
+fn mmc5_rom(b: &Mmc5, len: usize, addr: u16) -> usize
+    requires some { (0 < len) × (len < 4294967295) × (32768 ≤ addr) }
+    ensures inside { result < 4294967296 }
+    ensures sem { result ≡ specs.mmc5_place b.now len addr }
+{
+    let (ram, bank) = b.prg_slot_mapping(addr);
+    if ram { NONE as usize } else { bank_offset(len, 0x2000, bank, addr) }
 }
 
 /// A bank to choose at 0x8000 and the last one at 0xC000.
@@ -331,6 +376,7 @@ fn ram_page(cart: &Cart, addr: u16) -> u32
     let at = match &cart.board {
         Board::Mmc1(b) => mmc1_ram(b, len, cart.rom.chr.len() > 0x2000 || chr_seen(cart) > 0x2000, addr),
         Board::Fme7(b) => bank_offset(len, 0x2000, (b.prg0_ctrl & 0x3F) as usize, addr),
+        Board::Mmc5(b) => bank_offset(len, 0x2000, mmc5::ram_page(len, b.prg_ram_bank as usize), addr),
         _ => (addr as usize - 0x6000) % len,
     };
     at as u32
@@ -351,6 +397,7 @@ fn ram_open(cart: &Cart) -> bool
         // https://www.nesdev.org/wiki/Sunsoft_FME-7
         Board::Fme7(b) => b.prg0_ctrl & 0x40 != 0 && b.prg0_ctrl & 0x80 != 0,
         Board::Ntbank(b) => b.ram_readable(),
+        Board::Mmc5(b) => mmc5::ram_answers(cart.prg_ram.len(), b.prg_ram_bank as usize),
         _ => true,
     }
 }
@@ -406,6 +453,7 @@ fn ram_writes(board: &Board) -> bool
         Board::Paged(b) => b.ram_writable(),
         Board::Fme7(b) => b.prg0_ctrl & 0xC0 == 0xC0,
         Board::Ntbank(b) => ntbank_ram_writes(b),
+        Board::Mmc5(b) => b.prg_ram_writable(),
         _ => true,
     }
 }

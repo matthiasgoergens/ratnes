@@ -32,6 +32,7 @@ from Rattle.cart.specs.Sides use
     Kept, cart_own, clock_parts, cooldown, kept_addr, kept_beside, kept_none, kept_on, kept_read_state, kept_two_sided,
     kept_write_cart, own_clock, read_leaves, snoop_leaves, two_sided, uncounted,
     uncounted_irq, worked, worked_irq, worked_own
+from Rattle.cart.specs.SidesMmc5 use snoops
 from Rattle.cart.types use Board, Cart
 from Rattle.cpu.types use Cpu, Lines, Pins
 from Rattle.nes.specs.Blocks use Meets, chip_alone, clock-aside, work-is, worked-aside
@@ -577,9 +578,11 @@ found-read nes a v input two t =
       ]
   ]
 
--- The board has the processor's address and byte of every write, but these boards take no note of them.
-snooped : (c : Cart) (a v : ℕ) → two_sided c.board ≡ true → record c { vram = cart_snoop_vram c a v } ≡ c
-snooped c a v two = λ i. record c { vram = snoop_leaves c a v two i }
+-- The board has the processor's address and byte of every write, but these boards take no note of them, or
+-- only of those to the picture chip and of the one that begins a sprite DMA.
+snooped :
+  (c : Cart) (a v : ℕ) → two_sided c.board ≡ true → snoops a ≡ false → record c { vram = cart_snoop_vram c a v } ≡ c
+snooped c a v two other = λ i. record c { vram = snoop_leaves c a v two other i }
 
 -- A write below cartridge space whose decoded form is `made`, but for that.
 abbrev Written : Nes → (a v : ℕ) → Input → (made : Nes) → Type 0
@@ -593,13 +596,14 @@ Written nes a v input made =
 from-written :
   (nes : Nes) (a v : ℕ) (input : Input) (made : Nes)
   → two_sided nes.cart.board ≡ true
+  → snoops a ≡ false
   → length made.ram ≡ length nes.ram
   → Written nes a v input made
   → Found nes (at a v true) input
-from-written nes a v input made two size all =
+from-written nes a v input made two other size all =
   ( over made a true 0 input, v, size
   , λ x k.
-      let same = snooped x.cart a v (kept_two_sided nes.cart x.cart k two) in
+      let same = snooped x.cart a v (kept_two_sided nes.cart x.cart k two) other in
       all x k ∙ (λ i. (record (done (rest_as nes x) (over made a true 0 input) (λ (c : Cart). c)) { cart = same i }, v))
   )
 
@@ -642,13 +646,13 @@ found-write nes a v input two h t =
         dma_on_4015_write nes.dma (dmc_is_active nes.apu.dmc) (apu_dmc_request nes.apu)
           (apu_dmc_request sound) v nes.apu.odd_cycle in
       subst (λ (b : ℕ). Found nes (at b v true) input) (sym is)
-        (from-written nes 16405 v input (record put { apu = sound; dma = dma }) two refl (λ x _. refl))
+        (from-written nes 16405 v input (record put { apu = sound; dma = dma }) two refl refl (λ x _. refl))
     | inr n5 ↦
       elim (either (eqb a 16406)) [
         inl e ↦
           let is : a ≡ 16406 = grind (e) in
           subst (λ (b : ℕ). Found nes (at b v true) input) (sym is)
-            (from-written nes 16406 v input (record put { ports = ports_write nes.ports v }) two refl (λ x k.
+            (from-written nes 16406 v input (record put { ports = ports_write nes.ports v }) two refl refl (λ x k.
               let same = out_leaves x.cart v (kept_two_sided nes.cart x.cart k two) in
               λ i.
                 ( record (done (rest_as nes x)
@@ -659,17 +663,18 @@ found-write nes a v input two h t =
         | inr n6 ↦
           elim (either (ltb a 8192)) [
             inl low ↦
-              from-written nes a v input (record put { ram = set nes.ram (a % 2048) v }) two
+              from-written nes a v input (record put { ram = set nes.ram (a % 2048) v }) two (grind (low))
                 (length-set nes.ram (a % 2048) v) (λ x _. rw (low) refl)
             | inr high ↦
               let past : ltb a 16384 ≡ false = grind (off, high) in
+              let other : snoops a ≡ false = grind (past, n4) in
               elim (either (ltb a 16408)) [
                 inl reg ↦
                   let after : Apu = apu_write nes.apu a v in
-                  from-written nes a v input (record put { apu = after }) two refl
+                  from-written nes a v input (record put { apu = after }) two other refl
                     (sounds-written nes a v input after refl high past n4 n6 n5 reg)
                 | inr none ↦
-                  from-written nes a v input put two refl (λ x _. rw (high, past, n4, n6, n5, none, under) refl)
+                  from-written nes a v input put two other refl (λ x _. rw (high, past, n4, n6, n5, none, under) refl)
               ]
           ]
       ]
