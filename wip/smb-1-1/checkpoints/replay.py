@@ -29,9 +29,38 @@ def require(ok, message):
         raise ValueError(message)
 
 
+EXPECT = [
+    "--expect-before", "17827", "--expect-shifts", "any",
+    "--expect-clock", "from-start", "--expect-flags", "3",
+    "--expect-dmc-silent", "1", "--expect-prg-len", "32768",
+    "--expect-goals", GOALS, "--expect-prg-sha256", PRG,
+]
+
+
+def value(args, flag):
+    """The one value of a flag that must occur exactly once."""
+    require(args.count(flag) == 1, f"{flag} must occur once")
+    return args[args.index(flag) + 1]
+
+
+def chain_arguments(record, case):
+    """A chain of gated books (version 2) lists its arguments in the record.
+    What is claimed is checked here and not taken from the record."""
+    args = list(record["checks"][case]["args"])
+    require(all(type(arg) is str and "/" not in arg for arg in args), "bad argument")
+    require(args[-len(EXPECT):] == EXPECT, "the claim is about another game or goal")
+    require(value(args, "--via") == VIA and value(args, "--via-delay") == "152",
+            "the claim uses another first part")
+    require(value(args, "--remaining") == str(record["lower"] - 152 + int(case == "more")),
+            "the claim asks for another number of frames")
+    return args
+
+
 def arguments(record, case):
     """Exact arguments after the image. The higher claim replaces four inputs."""
     require(case in CASES, "unknown case")
+    if record["version"] == 2:
+        return chain_arguments(record, case)
     suffix = "-more" if case == "more" else ""
     book = "-fact" if case == "fact" else suffix
     remaining = record["lower"] - 152 + int(case == "more")
@@ -51,40 +80,42 @@ def arguments(record, case):
     ]
     for name in record["joint_order"]:
         args.extend(["--gate-joint", name])
-    return args + [
-        "--expect-before", "17827", "--expect-shifts", "any",
-        "--expect-clock", "from-start", "--expect-flags", "3",
-        "--expect-dmc-silent", "1", "--expect-prg-len", "32768",
-        "--expect-goals", GOALS, "--expect-prg-sha256", PRG,
-    ]
+    return args + EXPECT
 
 
 def manifest(record):
     return "".join(f"{sha}  {name}\n" for name, _, sha in record["files"]).encode("ascii")
 
 
-def verdict(lower, case):
+def verdict(lower, case, tables=4, exits=5, gates="chain.rlg", book=None):
+    """The exact line of the checker. `book` is the first book of a chain (version 2)."""
     if case == "claim":
         return (f"segment lower={lower} before=17827 clock=from-start flags=0x0003 "
                 f"goals={GOALS} checkpoint={VIA} entry_l_min=152 remaining={lower - 152} "
-                f"prg_len=32768 prg_sha256={PRG} initial_shifts=any tables=4 exits=5")
+                f"prg_len=32768 prg_sha256={PRG} initial_shifts=any tables={tables} exits={exits}")
     if case == "more":
-        reason = "the price does not leave enough of the claim"
-    else:
-        reason = "a member of the certificate and a row do not fit"
-    return f"rejected: gate=0 row=0: {reason} [chain.rlg]"
+        return f"rejected: gate=0 row=0: the price does not leave enough of the claim [{gates}]"
+    if book is None:
+        return f"rejected: gate=0 row=0: a member of the certificate and a row do not fit [{gates}]"
+    return ("rejected: gate=0 row=0 byte=$075F: the set in the next table lacks a value of a byte "
+            f"[{book}]")
 
 
 def load(lower, *, compact=False):
     base = HERE / "compact" if compact else HERE
     record = json.loads((base / f"{lower}.json").read_text(encoding="utf-8"))
-    require(record["version"] == 1 and record["lower"] == lower, "wrong checkpoint")
-    require(type(record["threads"]) is int and record["threads"] > 0, "bad thread count")
+    require(record["version"] in (1, 2) and record["lower"] == lower, "wrong checkpoint")
     for key in ("manifest_sha256", "checker_sha256", "receipt_manifest_sha256"):
         require(re.fullmatch("[0-9a-f]{64}", record[key]), f"invalid {key}")
-    order = record["joint_order"]
-    expected = {"book.rltj"} | {f"part{i}.rltj" for i in range(1, len(order))}
-    require(len(order) == len(expected) and set(order) == expected, "joint books differ")
+    shape = (4, 5)
+    if record["version"] == 1:
+        require(type(record["threads"]) is int and record["threads"] > 0, "bad thread count")
+        order = record["joint_order"]
+        expected = {"book.rltj"} | {f"part{i}.rltj" for i in range(1, len(order))}
+        require(len(order) == len(expected) and set(order) == expected, "joint books differ")
+    else:
+        shape = (record["tables"], record["exits"])
+        require(all(type(n) is int and n >= 0 for n in shape), "bad counts of tables or exits")
     require(hashlib.sha256(manifest(record)).hexdigest() == record["manifest_sha256"],
             "input manifest mismatch")
     names = set()
@@ -94,8 +125,11 @@ def load(lower, *, compact=False):
         names.add(name)
     used = set()
     for case in CASES:
-        require(record["checks"][case]["result"] == verdict(lower, case), f"{case} result differs")
         args = arguments(record, case)
+        gates = args[args.index("--gates") + 2]
+        book = args[args.index("--gate-joint") + 1] if record["version"] == 2 else None
+        require(record["checks"][case]["result"] == verdict(lower, case, *shape, gates, book),
+                f"{case} result differs")
         used.update(arg for arg in args if "." in arg)
         digest = hashlib.sha256("\0".join(args).encode("ascii")).hexdigest()
         require(digest == record["checks"][case]["args_sha256"], f"{case} arguments differ")

@@ -1,5 +1,7 @@
 # O1: the first 66 columns of level 1-1 (unfinished)
 
+**Update of 30 December 2026: this stretch is closed.** Eight books cover columns 24 to 66, with nothing assumed. The proved checker accepted them as parts of the [769-frame proof](../README.md). The page below shows the state of 25 December. New since then: [why a hit block can’t come back late](put-back.md).
+
 State of 25 December 2026. **Nothing in this folder is proved.** There are four books that the writer has closed, all with named assumptions. One of them (f6) was given to the proved checker and refused, as it should be; the other three were not given to it. "Closed", "rows", "price", "checker" are meant as in `docs/semantics-lift.md`. Words used below: RUN = seen with real buttons, CALCULATED = by a small program, READ = read in the game's code, ARGUED, WRITER = closed by the (untrusted) writer, CHECKER = accepted by `liftcheck`.
 
 ## What O1 is meant to say
