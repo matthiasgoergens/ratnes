@@ -69,12 +69,12 @@ checks it on every push, and `tests/test_rules.py` keeps a crate from quietly lo
 | `crates/apu` | `clock`, `write`, `read_status`, `irq`, the DMC's request and supply, `levels`, reset, the codec | 135 | 0 |
 | `crates/cart` | The iNES and NES 2.0 parser for every byte string; every board's reads, writes, clock and IRQ | 2767 | 0 |
 | `crates/movie` | The `.rnm` and FM2 parsers for every input; SHA-256, MD5, base64; the time arithmetic | 104 | 0 |
-| `crates/ppu` | `tick`, the eight registers' reads and writes, `nmi`, reset, the codec: for every PPU state and cartridge | 227 | 0 |
-| `crates/nes` | `cycle`, `run_frame`, `power_on`, the bus, DMA, the controller ports, `save`, `load`, `restore`, `key`: for every console state, cartridge and input | 147 | 0 |
+| `crates/ppu` | `tick`, the eight registers' reads and writes, `nmi`, reset, the codec: for every PPU state and cartridge | 234 | 0 |
+| `crates/nes` | `cycle`, `run_frame`, `power_on`, the bus, DMA, the controller ports, `save`, `load`, `restore`, `key`: for every console state, cartridge and input | 150 | 0 |
 | `crates/quick` | `run_frame` by whole blocks of instructions: for every console state, cartridge and input | 172 | 0 |
 | `crates/search` | The 128-bit hash, the table of seen states, the search tree, the beam's heap | 31 | 0 |
 | `crates/exact` | Exact breadth-first search, prefix replay, and its edge-replaying certificate checker | 93 | 0 |
-| `crates/lift` | The lifted machine **L**, proved interpreter, bit-level abstract step, R1 console discharge (`R1Console`, `R1Boundary`), RLFT v1/v2/v3 certificate checkers, and `--joint` contract-book verifier | 1041 | 0 |
+| `crates/lift` | The lifted machine **L**, proved interpreter, bit-level abstract step, R1 console discharge (`R1Console`, `R1Boundary`), RLFT v1/v2/v3 certificate checkers, and `--joint` contract-book verifier | 1044 | 0 |
 
 Proving the CPU total found a bug that no test had: the savestate loader refused a state saved
 in the last cycle of an eight-cycle instruction.
@@ -177,7 +177,7 @@ except the last, which says so.
 | A published tool-assisted run of Super Mario Bros. (TASVideos 1715, 17,868 frames of frame-perfect input made on FCEUX) | Everything a game depends on at once, over five minutes | **replays from power-on to the ending**, with the one-frame offset that FCEUX's power-on needs ([movie format](movie-format.md)). Not run by the hosted job: it needs the game |
 
 The rows from blargg's on are a summary of [`tests/expected/blargg.txt`](../tests/expected/blargg.txt)
-(verdicts that a ROM leaves in memory: 114 of 115 pass, 0 unsupported, 1 unreadable),
+(verdicts that a ROM leaves in memory: 113 of 115 pass, 0 unsupported, 1 unreadable),
 [`tests/expected/onscreen.txt`](../tests/expected/onscreen.txt) (verdicts read off the screen: 72
 of 72 pass, including `dmc_dma_during_read4/double_2007_read.nes`), and
 [`tests/expected/pictures.txt`](../tests/expected/pictures.txt) (pixel checks: 15 of 15 pass,

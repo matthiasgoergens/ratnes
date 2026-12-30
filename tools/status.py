@@ -673,7 +673,8 @@ def check_readme(issues, root, m):
         f"{m['expected.blargg.pass']}` blargg · `{m['expected.onscreen.pass']}` onscreen · `{m['expected.pictures.pass']}` picture",
     )
     check_regex(issues, rel, text, "table audio count", r"picture · `(\d+)` audio", str(m["expected.audio.pass"]))
-    check_regex(issues, rel, text, "table unsupported count", r"`0` failures, `(\d+)` unsupported", str(m["expected.blargg.unsupported"]))
+    check_regex(issues, rel, text, "table unsupported count", r"`\d+` failures?(?: \([^\n|]*?\)\))?, `(\d+)` unsupported", str(m["expected.blargg.unsupported"]))
+    check_regex(issues, rel, text, "table failure count", r"judged\) \| `(\d+)` failures?", str(m["tasvideos.total.fail"]))
     check_regex(
         issues, rel, text, "footnote crates count",
         r"every function across all (\w+) machine crates",
