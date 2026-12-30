@@ -278,7 +278,10 @@ away ([`rises.rt`](../crates/quick/src/rises.rt)):
   have their patterns in the same half of the pattern tables ([`Rises.antt`](../crates/ppu/specs/Rises.antt)).
   The code takes that as given with sprites of 8 rows, and with 16 if all that can be seen are in the upper half.
 - The MMC5 begins three of its own lines in one of the picture at most, and nothing happens before the
-  one that `$5203` names ([`QuietMmc5.antt`](../crates/quick/specs/QuietMmc5.antt)).
+  one that `$5203` names ([`QuietMmc5.antt`](../crates/quick/specs/QuietMmc5.antt)). The look ahead can
+  start within a line too: before dot 257 it goes up to there, and from dots 321 to 339 up to the line's
+  end ([`WithinMmc5.antt`](../crates/quick/specs/WithinMmc5.antt)). From dots 257 to 320 and 340 there is
+  none, and the cycles go one by one.
 - The TC0690 (mapper 48) counts once in a line at most under the same condition as the MMC3, and once more
   at the first tile ([`Falls.antt`](../crates/ppu/specs/Falls.antt)). Where that doesn't hold, no block
   begins in the picture while the board waits to ask for its interrupt.
@@ -300,9 +303,11 @@ With rendering on a line of the picture is one step. Where its bytes come from d
 - From the board itself, which gets the line's 170 reads in the chip's order
   ([`reads.rt`](../crates/quick/src/reads.rt), [`Varied.antt`](../crates/ppu/specs/Varied.antt)). So the
   board may hear them and answer by them. This is for every board that no table knows and whose clock has
-  nothing to do with the chip's reads: MMC2 and MMC4, mappers 48, 77, 95, 137 to 139, 141, 150, 207 and 243,
-  a Namco 163 that shows the console's own RAM in the pattern tables, boards with a latch that has switched
-  the patterns off, and cartridges with RAM for four screens on any board but an MMC3.
+  nothing to do with the chip's reads: MMC2 and MMC4, mappers 48, 77 and 141, a Namco 163 that shows the
+  console's own RAM in the pattern tables, boards with a latch that has switched the patterns off, and
+  cartridges with RAM for four screens on any board but an MMC3. An MMC2 or MMC4 answers the four reads of
+  a tile at once if the tile turns none of its latches
+  ([`TilesLatched.antt`](../crates/quick/specs/TilesLatched.antt)).
 - On the MMC5 in the same way, while it knows that a frame is being drawn. No line has three of the
   processor's cycles between two reads, which is what would end the frame, so the cycles can come behind
   the last read ([`WaitsMmc5.antt`](../crates/quick/specs/WaitsMmc5.antt)).
