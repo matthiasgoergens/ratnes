@@ -399,6 +399,6 @@ reads-plain-returns-clause-sem known =
   let starts : Starts p = known.starts.ensures.sem known.if-not-starts.is in
   (λ i. (known.args.ppu.new, known.args.cart.new, known.after.ensures.screen i))
   ∙ plain_line p known.borrow-front-2.new known.borrow-after-2.new known.args.ppu.new c known.borrow-front-3.new
-      known.args.cart.new old new board starts known.if-dot-eq0.is sizes known.front.ensures.sem
+      known.args.cart.new old new board starts (omega (known.if-dot-ne0.is)) sizes known.front.ensures.sem
       known.after.ensures.sem known.ranges.video-pixels-length known.ranges-returned-video.video-pixels-length
       known.decay.ensures.sem
