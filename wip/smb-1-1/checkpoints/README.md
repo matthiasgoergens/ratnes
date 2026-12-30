@@ -3,10 +3,13 @@
 Each JSON file records a completed check of a lower bound **in frames from Start**.
 The [proof notes](../../../docs/optimality.md) describe the machine model, the
 goal and the limits of this result. The bound applies to the full game.
-The 1-1 work in the parent directory is a separate effort.
+The record for 769 is a new certificate that covers World 1-1 up to the
+flagpole; the [parent directory](../README.md) explains how it is put together.
+The records from 424 to 435 belong to an older series of certificates.
 
 | Frames | Split | Inputs including controls | Bytes | Claim time |
 | ---: | ---: | ---: | ---: | ---: |
+| [769](769.json) | 152 + 617 | 36 | 2,132,915,749 | 6,178.4 s |
 | [435 compact](compact/435.json) | 152 + 283 | 105 | 10,381,013,616 | 4,891.27 s |
 | [435](435.json) | 152 + 283 | 222 | 11,281,068,220 | 4,928.48 s |
 | [434](434.json) | 152 + 282 | 197 | 11,831,640,687 | 4,856.60 s |
@@ -83,7 +86,16 @@ python3 -B replay.py 432 --packet "$PACKET" --checker "$LIFTCHECK" --image "$IMA
 Both controls fail early. Only the claim exercises every continuation.
 The tool requires the expected exit status and exact output for each case.
 
+For 769 the same command works with `769` and its packet. That claim has
+one table and no exits, and each control changes one file instead of
+four. There **fact** fails within seconds, because the first book doesn't
+allow the changed byte. **more** fails only after all books have been read, so
+it takes about as long as the claim. The run needs less than 7 GB of memory
+with three threads.
+
 ## Record format
+
+This describes version 1, used from 424 to 435. Version 2, used for 769, is at the end.
 
 The checkpoint number is the lower bound. Each row of `files` holds
 `[name, bytes, sha256]` in the order of the original input manifest.
@@ -97,3 +109,10 @@ and image paths, separated by a single zero byte with no trailing separator.
 The paths can change across machines. The checker digest, PRG digest, book
 order and command arguments must still match. Elapsed times describe the
 recorded run and can vary on replay.
+
+In version 2 the certificate is a chain of books that meet at gates, and its
+command line doesn’t follow a fixed pattern. So each case lists its arguments
+in `args`. The tool doesn’t take the claim from them: it checks the starting
+point, the number of frames, the goal, the game and the other expectations
+itself, and computes the exact line that the checker has to print. The books
+are named in the order of the gates, `book-0.rltj` first.

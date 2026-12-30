@@ -1,5 +1,6 @@
 """Offline checks of the published metadata and the replay guards."""
 import copy
+import hashlib
 import json
 from pathlib import Path
 import subprocess
@@ -105,6 +106,50 @@ class Checkpoints(unittest.TestCase):
             path.write_bytes(b"ab")
             with self.assertRaisesRegex(ValueError, "size mismatch"):
                 replay.check_files(record, path.parent)
+
+    def chain_records(self):
+        found = [json.loads(path.read_text(encoding="utf-8"))
+                 for path in sorted(replay.HERE.glob("[0-9]*.json"))]
+        found = [record for record in found if record["version"] == 2]
+        self.assertTrue(found)
+        return found
+
+    def test_chain_controls(self):
+        for record in self.chain_records():
+            claim = replay.arguments(record, "claim")
+            for case, changes in [("more", 2), ("fact", 1)]:
+                with self.subTest(lower=record["lower"], case=case):
+                    other = replay.arguments(record, case)
+                    self.assertEqual(len(claim), len(other))
+                    self.assertEqual(sum(x != y for x, y in zip(claim, other)), changes)
+
+    def test_chain_claim_is_not_taken_from_the_record(self):
+        """Another claim with a digest that fits it must still be refused."""
+        def swap(old, new):
+            return lambda args: [new if arg == old else arg for arg in args]
+        for record in self.chain_records():
+            lower = record["lower"]
+            for change in [
+                swap(str(lower - 152), str(lower - 153)),
+                swap("152", "151"),
+                swap(replay.GOALS, "0770&FF=02"),
+                swap(replay.VIA, "0770&FF=01"),
+                swap(replay.PRG, "0" * 64),
+                swap("--jobs", "--remaining"),
+                swap("--expect-dmc-silent", "--silent"),
+                lambda args: args[:-2],
+                lambda args: args + ["--gates"],
+                lambda args: args[:-len(replay.EXPECT)] + ["/tmp/x"] + args[-len(replay.EXPECT):],
+            ]:
+                changed = copy.deepcopy(record)
+                check = changed["checks"]["claim"]
+                check["args"] = change(check["args"])
+                self.assertNotEqual(check["args"], record["checks"]["claim"]["args"])
+                digest = hashlib.sha256("\0".join(check["args"]).encode()).hexdigest()
+                check["args_sha256"] = digest
+                with patch.object(Path, "read_text", return_value=json.dumps(changed)):
+                    with self.assertRaises(ValueError):
+                        replay.load(lower)
 
     @patch("replay.subprocess.run")
     def test_replay_requires_exact_controls(self, run):
