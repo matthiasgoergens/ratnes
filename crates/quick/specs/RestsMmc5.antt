@@ -1,0 +1,74 @@
+-- An MMC5's interrupt line while the picture chip reads nothing (`src/copy.rt`).
+--
+-- The board finds the lines by what that chip reads. In cycles without a read no interrupt is asked for, and
+-- one that waits can only be dropped. So the line stays as it is if the interrupt is off, or if none waits
+-- (`mmc5_calm`).
+--
+-- Sources:
+-- - https://www.nesdev.org/wiki/MMC5#Scanline_Detection_and_Scanline_IRQ
+-- - https://www.nesdev.org/wiki/MMC5#Scanline_IRQ_Status_.28.245204.2C_read.2Fwrite.29
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌
+from Rattle.cart.specs.Boards use mmc5_vram_flag
+from Rattle.cart.specs.Cart use cart_irq
+from Rattle.cart.specs.Hush use Hush, hush_beside, hush_line, hush_own
+from Rattle.cart.specs.LineMmc5 use Unasked, unasked_beside, unasked_irq, unasked_own
+from Rattle.cart.specs.Many use cart_clocks, cart_clocks_none, cart_clocks_step
+from Rattle.cart.specs.Sides use apart_sided, clock_parts, own_clock, two_sided
+from Rattle.cart.specs.Sound use mmc5_sound_irq
+from Rattle.cart.types use Board, Cart, board-mmc5-Mmc5 as Mmc5
+from Rattle.ppu.specs.Choice use elim_bool
+from Rattle.quick.specs.Copy use still_two_sided
+from RattleGenerated.Prelude use Bool, false, refl, true, ◌&&◌, ◌≡◌, ◌||◌
+from native.Nat use zero-add
+from std.Path use ap, subst, sym, ◌∙◌
+
+-- The board of the cartridge is the MMC5 `b`.
+abbrev pub OnMmc5 : Mmc5 → Cart → Type 0
+OnMmc5 b c = c.board ≡ Board.Mmc5 b
+
+-- What `Hush` says of a board for `k` cycles more it says of it `k` cycles later.
+hush-clocks :
+  (k n : ℕ) (line : Bool) (c : Cart) → two_sided c.board ≡ true → Hush (k + n) (k + n) line c →
+  Hush n n line (cart_clocks k c)
+hush-clocks zero n line c _ h =
+  subst (Hush n n line) (sym (cart_clocks_none c)) (subst (λ (i : ℕ). Hush i i line c) (zero-add n) h)
+hush-clocks (suc k) n line c sides h =
+  let turned : suc k + n ≡ k + suc n = omega in
+  let z = cart_clocks k c in
+  let hz : Hush (suc n) (suc n) line z =
+    hush-clocks k (suc n) line c sides (subst (λ (i : ℕ). Hush i i line c) turned h) in
+  let sz : two_sided z.board ≡ true = still_two_sided k c sides in
+  let own : Cart = own_clock z in
+  let ho : Hush n (suc n) line own = hush_own n (suc n) line z sz hz in
+  let so : two_sided own.board ≡ true = apart_sided 1 z sz in
+  subst (Hush n n line) (sym (cart_clocks_step k c ∙ clock_parts z sz)) (hush_beside n n line own so ho)
+
+unasked-clocks :
+  (k : ℕ) (line : Bool) (c : Cart) → two_sided c.board ≡ true → Unasked line c → Unasked line (cart_clocks k c)
+unasked-clocks zero line c _ h = subst (Unasked line) (sym (cart_clocks_none c)) h
+unasked-clocks (suc k) line c sides h =
+  let z = cart_clocks k c in
+  let hz : Unasked line z = unasked-clocks k line c sides h in
+  subst (Unasked line) (sym (cart_clocks_step k c ∙ clock_parts z (still_two_sided k c sides)))
+    (unasked_beside 1 line (own_clock z) (unasked_own line z hz))
+
+pub mmc5_calm :
+  (b : Mmc5) (c : Cart) → OnMmc5 b c → two_sided c.board ≡ true →
+  (b.irq_enabled && mmc5_vram_flag c.vram 1024) ≡ false →
+  (k : ℕ) → cart_irq (cart_clocks k c) ≡ cart_irq c
+mmc5_calm b c board sides quiet k =
+  let line : Bool = mmc5_sound_irq c.vram in
+  let z = cart_clocks k c in
+  elim_bool b.irq_enabled
+    (λ on.
+      let none : mmc5_vram_flag c.vram 1024 ≡ false =
+        (λ i. sym on i && mmc5_vram_flag c.vram 1024) ∙ quiet in
+      let now : Unasked line c = (b, board, none, refl) in
+      unasked_irq line z (unasked-clocks k line c sides now) ∙ sym (unasked_irq line c now))
+    (λ off.
+      let with_board : Hush (k + 0) (k + 0) line (record c { board = Board.Mmc5 b }) = (off, refl) in
+      let now : Hush (k + 0) (k + 0) line c =
+        subst (λ (x : Board). Hush (k + 0) (k + 0) line (record c { board = x })) (sym board) with_board in
+      hush_line 0 0 line z (still_two_sided k c sides) (hush-clocks k 0 line c sides now)
+      ∙ sym (hush_line (k + 0) (k + 0) line c sides now))

@@ -25,6 +25,8 @@ from Rattle.ppu.specs.Timing use region_timing
 from Rattle.ppu.types use Ppu, timing-RegionTiming as RegionTiming
 from Rattle.quick.crate.needs use
     quiet-line_cycles-returns-clause-still-goal, quiet-line_cycles-returns-then-few-eq100000-clause-still-goal,
+    rises-counter_blank-returns-clause-hushed-goal,
+    rises-counter_cycles-counter_blank-requires-clause-fits-goal,
     rises-cycles-returns-clause-hushed-goal, rises-falls_blank-returns-clause-hushed-goal,
     rises-falls_cycles-falls_blank-requires-clause-fits-goal,
     rises-falls_cycles-falls_picture-requires-clause-fits-goal, rises-falls_picture-returns-clause-hushed-goal,
@@ -37,6 +39,7 @@ from Rattle.quick.crate.needs use
     rises-one_half-returns-then-ctrl_out-eq0-clause-halved-goal, rises-over_before-add-allowed-goal,
     rises-over_before-returns-clause-count-goal, rises-over_before-sub-allowed-goal
 from Rattle.quick.crate.proofs.Look use bytes_in, element
+from Rattle.quick.specs.QuietCounter use counter_blank_hushed
 from Rattle.quick.specs.QuietFalls use Fits48, bytes48, falls_blank_hushed, falls_lines_hushed
 from Rattle.quick.specs.QuietMmc5 use Fits5, idle-of, mmc5_blank_hushed, mmc5_lines_hushed
 from Rattle.quick.specs.Turns use rises_hushed
@@ -152,6 +155,38 @@ rises-mmc3_cycles-returns-clause-hushed known = λ _.
     (omega (known.if-ppu_wait-cpu_div.is, length_is))
     (cut ((wait + known.dots.result * t.result.ppu_div - 1) / t.result.cpu_div)
       (due nes.region wait (341 * whole + 256)) counted)
+
+-- ---- An MMC3 after the picture ----
+
+pub rises-counter_cycles-counter_blank-requires-clause-fits {𝓁} :
+  rises-counter_cycles-counter_blank-requires-clause-fits-goal {𝓁}
+rises-counter_cycles-counter_blank-requires-clause-fits known =
+  let length_is : known.timing.result.cpu_div ≡ (timing_spec known.args.nes.now.region).cpu_div =
+    λ i. (known.timing.ensures.sem i).cpu_div in
+  (known.requires.board, omega (known.if-wait-eq0.is), omega (known.if-wait-cpu_div.is, length_is))
+
+pub rises-counter_blank-returns-clause-hushed {𝓁} : rises-counter_blank-returns-clause-hushed-goal {𝓁}
+rises-counter_blank-returns-clause-hushed known = λ _.
+  let nes : Nes = known.args.nes.now in
+  let p : Ppu = nes.ppu in
+  let r = known.ranges in
+  let t = known.region_timing-t in
+  let timing : t.result ≡ region_timing p.region = t.ensures.sem in
+  let last : t.result.pre_render_line ≡ (region_timing p.region).pre_render_line = λ i. (timing i).pre_render_line in
+  let count_by : RegionTiming → ℕ = λ y. blank_count y p.rendering_active p.scanline p.dot 100000 in
+  let count = known.blank_room.ensures.sem ∙ ap count_by timing in
+  let few =
+    subst (λ (n : ℕ). known.over_before.result ≤ due nes.region nes.clock.ppu_wait n) count
+      known.over_before.ensures.count in
+  counter_blank_hushed 100000 known.over_before.result known.args.b.now nes known.requires.fits
+    (sym known.settled.ensures.sem ∙ known.if-not-settled.is)
+    known.if-sprite_overflow_pending.is
+    (omega (known.if-scanline-lt240.is))
+    (omega (known.if-scanline-pre_render_line.is, last))
+    (omega (known.if-dot-ge341.is))
+    (r.nes-ppu-frame, r.nes-ppu-vblanks)
+    (r.nes-counters-frames, r.nes-counters-vblanks)
+    few
 
 -- ---- The lines of an MMC5 ----
 
@@ -408,7 +443,7 @@ rises-cycles-returns-clause-hushed known =
   let nes : Nes = known.args.nes.now in
   let Still : ℕ → Type 0 = λ n. 0 < n → Hushed n n (cart_irq nes.cart) nes in
   elim known.match-board.branch [
-    inl way ↦ subst Still (sym way.value-is) way.mmc3_cycles.ensures.hushed
+    inl way ↦ subst Still (sym way.value-is) way.counter_cycles.ensures.hushed
     | inr (inl way) ↦ subst Still (sym way.value-is) way.mmc5_cycles.ensures.hushed
     | inr (inr (inl way)) ↦ subst Still (sym way.value-is) way.falls_cycles.ensures.hushed
     | inr (inr (inr way)) ↦ λ some. absurd (omega (some, way.value-is))
