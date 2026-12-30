@@ -8,7 +8,8 @@ from Rattle.lift.specs.Ring use Decoded, whole
 from Rattle.lift.specs.TypedBond use Sound
 from Rattle.lift.specs.TypedGate use RowAt, Served
 from Rattle.lift.types use
-    ring-Open as Open, typed-Row as Row, typed_gate-Gate as Gate, typed_joint-Aid as Aid, typed_serve-Spot as Spot
+    ring-Open as Open, ring_gate-Entrance as Entrance, typed-Row as Row, typed_gate-Gate as Gate, typed_joint-Aid as Aid,
+    typed_serve-Spot as Spot
 from RattleGenerated.Prelude use Bool, List, length, true, ◌≡◌
 from native.List use get_elem?
 from std.Option use some
@@ -36,3 +37,12 @@ Able prg d o aid =
 -- Every marked member is right.
 abbrev pub Held : List ℕ → List ℕ → Open → List Bool → Type 0
 Held prg d o marks = (i : ℕ) → get_elem? marks i ≡ some true → MemberOkV3 prg (whole d o) o.table.pots i
+
+-- Member i goes on through a gate.
+abbrev pub Guest : List Entrance → ℕ → Type 0
+Guest es i = (k : ℕ) × (e : Entrance) × (get_elem? es k ≡ some e) × (e.member ≡ i)
+
+-- The members before the exits that don't go on through a gate are right. Unlike
+-- the others they need nothing of the gates.
+abbrev pub OthersOk : List ℕ → List ℕ → Open → List Entrance → Type 0
+OthersOk prg d o es = (i : ℕ) → i < o.end → (Guest es i → ⊥) → MemberOkV3 prg (whole d o) o.table.pots i

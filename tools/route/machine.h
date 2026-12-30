@@ -1571,9 +1571,8 @@ SLOW void take_irq(Ctx *c, Regs *r) {
 #undef PUSH_AT
 #endif
 
-/* Runs until an NMI is to be taken (1), the vertical blank has begun without one (0), or an error. */
-FN u32 rt_run(Ctx *c) {
-    RtState *s = c->s;
+/* s is c->s: see rt_blocks. Runs until an NMI is to be taken (1), the vertical blank has begun without one (0), or an error. */
+FN u32 rt_run(Ctx *c, RtState *s) {
     Regs r;
     Turn w = {RT_NEVER, 0, 0, 0, 0};
     u32 taken = 0, ask = dmc_next(s), stop = quiet_until(c), turns = 0;
@@ -1593,7 +1592,7 @@ FN u32 rt_run(Ctx *c) {
     for (;;) {
 #endif
 #ifdef RT_LIFTED
-        if (!s->oam && c->fork != 2u && rt_blocks(c, &r, UNTIL)) {
+        if (!s->oam && c->fork != 2u && rt_blocks(c, s, &r, UNTIL)) {
             w.at = RT_NEVER;
             if (c->err) { c->err_at |= r.pc << 16; break; }
             ask = dmc_next(s); stop = quiet_until(c);
@@ -1970,10 +1969,9 @@ FN void rt_begin(Ctx *c) {
 }
 
 /* On to the next vertical blank, or to where the pads are latched if c->fork is 1. */
-FN u32 rt_go(Ctx *c) {
-    RtState *s = c->s;
+FN u32 rt_go_on(Ctx *c, RtState *s) {
     for (u32 i = 0; i < 64u; i++) {
-        const u32 taken = rt_run(c);
+        const u32 taken = rt_run(c, s);
         if (c->err) return c->err;
         if (c->fork == 3u) {
             c->fork = 0;
@@ -2012,6 +2010,8 @@ FN u32 rt_go(Ctx *c) {
     return RT_OK;
 }
 #endif
+
+FN u32 rt_go(Ctx *c) { return rt_go_on(c, c->s); }
 
 FN void rt_context(Ctx *c, ROMQ RtRom *rom, RtState *s, u32 pad1, u32 pad2) {
     c->rom = rom; c->s = s; c->pad[0] = (u8)pad1; c->pad[1] = (u8)pad2;

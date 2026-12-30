@@ -4,10 +4,11 @@ how it works).
 A line of the picture is drawn from a table where the board's memories lie the same way for all of it
 (crates/quick/src/look.rt has the boards). On the others it is drawn from the board's own answers to the line's 170
 reads, in their order (crates/quick/src/reads.rt). That can be any board on which the picture chip and the
-processor's cycles do nothing to each other. Here is one of each kind that comes there: boards that wire the
-nametables their own way, one that has them in pattern RAM, one that takes tiles from the nametables, one that can
-switch its patterns off, and cartridges with RAM for four screens. (test_frames_mmc24.py has the two whose banks
-change with what is read.)
+processor's cycles do nothing to each other. Here is one of each kind that comes there: one that has the nametables
+in pattern RAM, one that takes tiles from the nametables, one that can switch its patterns off, one with pattern RAM
+without banks, and cartridges with RAM for four screens. (test_frames_mmc24.py has the two whose banks change with
+what is read.) The boards that wire the nametables their own way are here too: they have a table, but its nametables
+have no name.
 https://www.nesdev.org/wiki/PPU_rendering#Line-by-line_timing"""
 import unittest
 

@@ -130,13 +130,14 @@ look_sees c l hc hl =
         ap (λ (b : Bool). length (cond b m ciram)) (aways i few)
         ∙ length_if out m ciram
         ∙ ap (cond out (length m)) long in
-      omega (names i few, size, names_page_inside c.board (length m) (cart_arrangement c) i some whole)
+      omega (names i few, size,
+        names_page_inside c.board (length m) c.rom.header.mirroring (cart_arrangement c) i some whole)
   , λ a ciram low high.
       let i : ℕ = a / 1024 % 4 in
       let few : i < 4 = omega in
       let side : far a ≡ away l a = outside_page c.board a low high ∙ sym (aways i few) in
       let place : cart_name_place c a ≡ name_place l a =
-        names_page c.board (length m) (cart_arrangement c) a some whole low high
+        names_page c.board (length m) c.rom.header.mirroring (cart_arrangement c) a hc.0 some whole low high
         ∙ ap (λ (x : ℕ). x + a % 1024) (sym (names i few)) in
       names_read c a ciram hc.0 hc.1 some low high
       ∙ (λ j. get_or (cond (side j) m ciram) (place j) 0)

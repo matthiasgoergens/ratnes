@@ -583,7 +583,9 @@ class Build:
 
     def kernels(self):
         """The file with the text of the card's kernels."""
-        text = ('#define RT_LIFTED\n#define RT_MEETS %d\n#define RT_STORE %d\n' % (self.meets, self.store) if self.translated else '') + ('#define RT_PLAIN 1\n' + ('#define RT_OWN 1\n' if self.own else '') if self.lifted else '')
+        # measured on an RTX 5090: with 64 registers three whole machines were 1.13 to 1.42 times as fast, `plain` ones 0.83 to 1.08 times
+        most = os.environ.get('ROUTE_REGISTERS', '0' if self.lifted else '64')
+        text = '/* registers: %d */\n' % int(most) + ('#define RT_LIFTED\n#define RT_MEETS %d\n#define RT_STORE %d\n' % (self.meets, self.store) if self.translated else '') + ('#define RT_PLAIN 1\n' + ('#define RT_OWN 1\n' if self.own else '') if self.lifted else '')
         text += inlined(os.path.join(HERE, 'layer.cl'), [self.goal()] + ([self.card] if self.translated else []) + [self.dir, HERE])
         kernel = os.path.join(self.bin, 'kernel-%s.cl' % digest(text)) # gpu.h keeps what the card's compiler makes of it beside it
         with open(kernel + '.%d' % os.getpid(), 'w') as f: f.write(text)

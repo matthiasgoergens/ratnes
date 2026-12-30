@@ -190,7 +190,10 @@ fn complete(gates: &[Gate], done: &[Spot], miss: &mut Miss) -> bool
 }
 
 // The number of the entrance for member i, or how many there are.
-fn entrance(gs: &Gates, i: usize) -> usize {
+fn entrance(gs: &Gates, i: usize) -> usize
+    ensures named { result < length gs.now.enters → specs.ring_gate.Guest gs.now.enters i }
+    ensures none { length gs.now.enters ≤ result → specs.ring_gate.Guest gs.now.enters i → ⊥ }
+{
     let mut k: usize = 0;
     while k < gs.enters.len() {
         if gs.enters[k].member as usize == i { return k; }
@@ -211,7 +214,12 @@ pub fn guests(gs: &Gates) -> Vec<u32> {
 }
 
 /// Marks all members of a table before its exits but the guests.
-pub fn others(o: &Open, gs: &Gates) -> Vec<bool> {
+pub fn others(o: &Open, gs: &Gates) -> Vec<bool>
+    ensures sem {
+        (i : ℕ) → get_elem? result i ≡ some true →
+        (i < o.now.end) × (specs.ring_gate.Guest gs.now.enters i → ⊥)
+    }
+{
     let mut out: Vec<bool> = Vec::new();
     let mut i: usize = 0;
     while i < o.end {
@@ -317,6 +325,10 @@ fn all_hold(
         (i : ℕ) → i < o.now.end →
         specs.MemberOkV3 prg.now (specs.ring.whole d.now o.now) o.now.table.pots i
     }
+    ensures others {
+        result ≡ Ok tt → specs.ring_gate.Held prg.now d.now o.now marks.now →
+        specs.ring_gate.OthersOk prg.now d.now o.now gs.now.enters
+    }
 {
     let f = &o.table;
     let mut raw_outs: Vec<StepOut> = Vec::new();
@@ -348,7 +360,8 @@ fn all_hold(
 /// The rows of table k before its exits, like ring::check_next, when all rows
 /// of its gates are served. The books are for the members that don't go on
 /// through a gate. Those in marks are not looked at here: that they are right is
-/// a premise of what this says.
+/// a premise of what this says. The members that are no guests are right even if
+/// nothing is known of the gates. That is what a receipt for them says.
 pub fn finish(
     prg: &[u8], ds: &[Vec<u8>], os: &[Open], k: usize, contracts: bool, book: &Aid, gs: &Gates, done: &[Spot],
     marks: &[bool], miss: &mut Miss, log: &mut Location, hints: &[u8],
@@ -366,6 +379,11 @@ pub fn finish(
         ((d : List ℕ) (o : types.ring-Open) → specs.ring.At ds.now os.now k d o →
             specs.ring_gate.Marked prg.now d o gs.now.gates done.now) →
         specs.ring.CheckedTo prg.now ds.now os.now (k + 1)
+    }
+    ensures others {
+        result ≡ Ok tt →
+        (d : List ℕ) (o : types.ring-Open) → specs.ring.At ds.now os.now k d o →
+        specs.ring_gate.Held prg.now d o marks.now → specs.ring_gate.OthersOk prg.now d o gs.now.enters
     }
 {
     log.table = k;

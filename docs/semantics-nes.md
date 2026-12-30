@@ -297,15 +297,17 @@ With rendering on a line of the picture is one step. Where its bytes come from d
   [`Given.antt`](../crates/ppu/specs/Given.antt) says what such a line leaves in the chip and on the screen
   for bytes that are read beforehand (`line_given`). [`look.rt`](../crates/quick/src/look.rt) has the
   boards: those where a page of 1 KiB stays where it is for the whole line and has a name in the table.
+  Boards that wire the nametables themselves are among them: mappers 95, 137 to 139, 150, 207 and 243.
 - From the board itself, which gets the line's 170 reads in the chip's order
   ([`reads.rt`](../crates/quick/src/reads.rt), [`Varied.antt`](../crates/ppu/specs/Varied.antt)). So the
   board may hear them and answer by them. This is for every board that no table knows and whose clock has
-  nothing to do with the chip's reads: MMC2 and MMC4, mappers 48, 77, 95, 137 to 139, 141, 150, 207 and 243,
-  a Namco 163 that shows the console's own RAM in the pattern tables, boards with a latch that has switched
+  nothing to do with the chip's reads: MMC2 and MMC4, which answer the four reads of a tile in one step,
+  mappers 48, 77 and 141, a Namco 163 that shows the console's own RAM in the pattern tables, boards with a latch that has switched
   the patterns off, and cartridges with RAM for four screens on any board but an MMC3.
 - On the MMC5 in the same way, while it knows that a frame is being drawn. No line has three of the
   processor's cycles between two reads, which is what would end the frame, so the cycles can come behind
-  the last read ([`WaitsMmc5.antt`](../crates/quick/specs/WaitsMmc5.antt)).
+  the last read ([`WaitsMmc5.antt`](../crates/quick/specs/WaitsMmc5.antt)). A tile's four reads are one
+  look at the board there too ([`TilesMmc5.antt`](../crates/quick/specs/TilesMmc5.antt)).
 
 In each case `quick` draws the pixels ([`Draw.antt`](../crates/quick/specs/Draw.antt)) and finds out whether
 sprite 0 meets the background. A line that has begun goes dot by dot to its end. So do the pre-render line,

@@ -1591,8 +1591,10 @@ What is known about the values that differ, and what is not modelled:
   positions than its author's console did ([nondeterminism.md](nondeterminism.md)).
 - **An access to `$2007` that starts in the vertical blank and ends on the pre-render line.**
 - **The picture's own byte** in the dot in which the first of two writes stores.
-- **Two accesses in neighbouring cycles at the ends of the picture.** When the first is a write to `$2004` whose
-  pulse comes in line 240 or in dot 0 of the pre-render line, it stores its own byte and not the next one.
+- **Two accesses in neighbouring cycles at the start of the pre-render line.** When the first is a write to `$2004` whose
+  pulse comes in dot 0 of that line, and the clocks are in position 2, the chip stores the byte that the second one
+  puts on the PPU's bus, and ratnes the written one. Only a sprite DMA from the PPU's own registers and
+  opcodes like `INC $2004` can meet this. Two of the tests in `tools/hwtests` show it.
 - **`$2002`'s low bits** right after a write of 0 to `$2001`. In positions 2 and 3 the simulation puts bits
   of the sprite unit's bus into the I/O latch as rendering ends. For less than half a dot two switches join
   the two there, each 7 units wide, against drivers of 101. On a chip the latch wins by that ratio, and the
