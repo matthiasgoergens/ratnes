@@ -34,6 +34,7 @@ typedef struct {
     uint8_t test, than;         /* the subject: 0 none, 1 a, 2 x, 3 y, or 4 the cell `spot` - 1 */
     uint16_t spot;
     uint16_t twin[3];           /* of a, x, y: 1 + the cell, or 0 */
+    uint16_t roof;              /* no pull goes above this, and no store to the three bytes above it */
 } Regs;
 enum { A, X, Y, CELL = 4, SETS_C = 8 };
 
@@ -171,12 +172,20 @@ static const Row ROWS[256] = {KIT_OPS(ROW)};
 typedef struct {
     Regs *s;
     Id *ram;
-    const uint8_t *prg, *guard;
+    const uint8_t *prg, *guard, *mute;
     uint32_t cells;             /* 2048, or with cartridge RAM 2048 + 8192 */
     uint32_t size;
 } Run;
 
 static int bit(const uint8_t *map, uint32_t i) { return map[i >> 3] >> (i & 7) & 1; }
+
+/* Whether an access to a port does nothing that the program could notice: a write is lost, a read gives any
+ * byte. `mute` has a bit for each port and direction (lift.py, `mute_ports`). */
+static int muted(const Run *r, uint32_t addr, int write) {
+    if (addr < 0x2000 || addr >= 0x6000) return 0;
+    uint32_t i = addr < 0x4000 ? addr & 7 : addr < 0x4020 ? 8 + (addr & 31) : 40;
+    return bit(r->mute, i + (write ? 48 : 0));
+}
 
 /* The cell of RAM that an address names, or -1. */
 static int32_t cell(const Run *r, uint32_t addr) {
@@ -195,6 +204,12 @@ static int32_t peek(const Run *r, uint32_t addr) {
     return c < 0 ? -1 : r->ram[c];
 }
 
+/* The same with the ports that give any byte. */
+static int32_t look(const Run *r, uint32_t addr) {
+    int32_t v = peek(r, addr);
+    return v < 0 && muted(r, addr, 0) ? ALL : v;
+}
+
 /* A pointer, whose high byte comes from the same page; -1 unless both bytes are known. */
 static int32_t word(const Run *r, uint32_t addr) {
     int32_t lo = peek(r, addr), hi = peek(r, (addr & 0xFF00) | ((addr + 1) & 0xFF));
@@ -209,6 +224,12 @@ static void set(Regs *s, int reg, Id v, uint16_t twin) {
     s->twin[reg] = twin;
     s->test = (uint8_t)(reg + 1); s->than = 0;
     nz(s, v);
+}
+
+/* A store that needs the caller's rules. */
+static int guarded(const Run *r, int32_t c) {
+    uint32_t top = 0x100u + r->s->roof, i = (uint32_t)c;
+    return c < 0 || bit(r->guard, i) || (i > top && i <= top + 3 && i < 0x200);
 }
 
 static void put(const Run *r, uint32_t c, Id v) {
@@ -227,13 +248,13 @@ static int32_t load(const Run *r, int mode, uint32_t arg, int *least, int *most,
     int32_t base = (int32_t)arg;
     *least = *most = 0;
     switch (mode) {
-    case AM_ZP: case AM_ABS: *twin = (uint16_t)(cell(r, arg) + 1); return peek(r, arg);
+    case AM_ZP: case AM_ABS: *twin = (uint16_t)(cell(r, arg) + 1); return look(r, arg);
     case AM_IZX:
         if (s->x > 255) return -1;
         base = word(r, (arg + s->x) & 0xFF);
         if (base < 0) return -1;
         *twin = (uint16_t)(cell(r, (uint32_t)base) + 1);
-        return peek(r, (uint32_t)base);
+        return look(r, (uint32_t)base);
     case AM_ZPX: index = s->x; mask = 0xFF; break;
     case AM_ZPY: index = s->y; mask = 0xFF; break;
     case AM_ABX: index = s->x; break;
@@ -249,7 +270,7 @@ static int32_t load(const Run *r, int mode, uint32_t arg, int *least, int *most,
         uint32_t at = ((uint32_t)base + is[k]) & mask;
         int over = mask != 0xFF && ((at ^ (uint32_t)base) >> 8);
         if (over && peek(r, ((uint32_t)base & 0xFF00) | (at & 0xFF)) < 0) return -1;   /* the read before the carry */
-        v = peek(r, at);
+        v = n > 1 ? peek(r, at) : look(r, at);
         if (v < 0) return -1;
         cross |= over ? YES : NO;
         if (n > 1) unite(all, (Id)v);
@@ -260,18 +281,24 @@ static int32_t load(const Run *r, int mode, uint32_t arg, int *least, int *most,
     return n > 1 ? kit_intern(all) : v;
 }
 
-/* The RAM cell that a write goes to; -1: not plain. */
+/* The RAM cell that a write goes to; -1: not plain, LOST: a mute port. */
+enum { LOST = -2 };
+static int32_t target(const Run *r, uint32_t addr) {
+    int32_t c = cell(r, addr);
+    return c < 0 && muted(r, addr, 1) ? LOST : c;
+}
+
 static int32_t place(const Run *r, int mode, uint32_t arg) {
     const Regs *s = r->s;
     int32_t base = (int32_t)arg;
     switch (mode) {
-    case AM_ZP: case AM_ABS: return cell(r, arg);
+    case AM_ZP: case AM_ABS: return target(r, arg);
     case AM_ZPX: return s->x > 255 ? -1 : (int32_t)((arg + s->x) & 0xFF);
     case AM_ZPY: return s->y > 255 ? -1 : (int32_t)((arg + s->y) & 0xFF);
     case AM_IZX:
         if (s->x > 255) return -1;
         base = word(r, (arg + s->x) & 0xFF);
-        return base < 0 ? -1 : cell(r, (uint32_t)base);
+        return base < 0 ? -1 : target(r, (uint32_t)base);
     case AM_IZY: base = word(r, arg); break;
     default: break;
     }
@@ -279,7 +306,7 @@ static int32_t place(const Run *r, int mode, uint32_t arg) {
     if (base < 0 || index > 255) return -1;
     uint32_t at = ((uint32_t)base + index) & 0xFFFF;
     if (peek(r, ((uint32_t)base & 0xFF00) | (at & 0xFF)) < 0) return -1;     /* the read before the write */
-    return cell(r, at);
+    return target(r, at);
 }
 
 static int alu(Regs *s, int op, Id v, uint16_t twin) {
@@ -379,7 +406,8 @@ static int step(const Run *r) {
         return STOP;
     case OP_STA: case OP_STX: case OP_STY: {
         int32_t c = place(r, o.mode, arg);
-        if (c < 0 || bit(r->guard, (uint32_t)c)) { *s = old; return HAND; }
+        if (c == LOST) break;
+        if (guarded(r, c)) { *s = old; return HAND; }
         put(r, (uint32_t)c, o.op == OP_STA ? s->a : o.op == OP_STX ? s->x : s->y);
         s->twin[o.op == OP_STA ? A : o.op == OP_STX ? X : Y] = (uint16_t)(c + 1);
         break;
@@ -388,7 +416,7 @@ static int step(const Run *r) {
         Id v;
         if (o.mode == AM_ACC) { ok = change(s, o.op, s->a, &v); if (ok) set(s, A, v, 0); break; }
         int32_t c = place(r, o.mode, arg);
-        if (c < 0 || bit(r->guard, (uint32_t)c)) { *s = old; return HAND; }
+        if (guarded(r, c)) { *s = old; return HAND; }
         ok = change(s, o.op, r->ram[c], &v);
         if (!ok) break;
         put(r, (uint32_t)c, v);
@@ -417,7 +445,7 @@ static int step(const Run *r) {
         put(r, 0x100u + s->sp--, s->a);
         break;
     case OP_PLA:
-        if (s->sp == 255) { *s = old; return HAND; }
+        if (s->sp >= s->roof) { *s = old; return HAND; }
         s->sp++;
         set(s, A, r->ram[0x100 + s->sp], (uint16_t)(0x101 + s->sp));
         break;
@@ -435,7 +463,7 @@ static int step(const Run *r) {
         next = arg;
         break;
     case OP_RTS: {
-        if (s->sp > 253) { *s = old; return HAND; }
+        if (s->sp + 2 > s->roof) { *s = old; return HAND; }
         Id lo = r->ram[0x101 + s->sp], hi = r->ram[0x102 + s->sp];
         if (lo > 255 || hi > 255) { *s = old; return HAND; }
         s->sp = (uint16_t)(s->sp + 2);
@@ -462,8 +490,8 @@ static int step(const Run *r) {
 /* Runs until the program counter is at one of `stops` (after at least one instruction) or at one of `traps`
  * (before the first one too), `hi` reaches the ceiling, or an instruction isn't plain. */
 EXPORT int kit_run(Regs *s, Id *ram, uint32_t cells, const uint8_t *prg, uint32_t size, const uint8_t *stops,
-                   const uint8_t *traps, const uint8_t *guard, int32_t ceiling, uint32_t limit) {
-    Run r = {s, ram, prg, guard, cells, size};
+                   const uint8_t *traps, const uint8_t *guard, const uint8_t *mute, int32_t ceiling, uint32_t limit) {
+    Run r = {s, ram, prg, guard, mute, cells, size};
     s->count = 0;
     while (s->count < limit) {
         if (bit(traps, s->pc)) return HAND;

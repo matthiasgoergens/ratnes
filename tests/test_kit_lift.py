@@ -19,12 +19,17 @@ OFFICIAL = [o for o in cpu.OPS if o.official]
 class Open(Machine):
     """A machine whose ports take everything and give back anything."""
     noted = ()
+    mute = lift.mute_ports((0x2001, 0x2006), (0x2003, 0x2006))
 
     def io_read(self, addr):
+        if 0x2000 <= addr < 0x4000 and addr & 7 in (1, 6):
+            return ANY
         self.noted += (("r", addr, self.at, self.lo, self.hi),)
         return ANY
 
     def io_write(self, addr, value):
+        if 0x2000 <= addr < 0x4000 and addr & 7 in (3, 6):
+            return
         self.noted += (("w", addr, value, self.at, self.lo, self.hi),)
 
     def unmasked(self):
@@ -89,7 +94,7 @@ def randomcode(rng, n):
         elif o.length == 2:
             out.append(rng.randrange(256) if o.mode == "imm" else rng.randrange(0x20))
         elif o.length == 3:
-            addr = rng.choice((rng.randrange(0x800), rng.randrange(0x20), rng.randrange(0x8000, 0x10000), 0x2000 + rng.randrange(8),
+            addr = rng.choice((rng.randrange(0x800), rng.randrange(0x20), rng.randrange(0x8000, 0x10000), 0x2000 + rng.randrange(8), 0x2000 + rng.randrange(8),
                                0x7F0 + rng.randrange(16)))
             out += bytes((addr & 255, addr >> 8))
     return bytes(out)
@@ -215,6 +220,7 @@ class Engine(unittest.TestCase):
                 continue
             for t in singles:
                 t.io_read = lambda addr: BYTE[rng.randrange(256)]
+                t.mute = lift.mute_ports((), ())
                 try:
                     self.assertIsNone(t.run(stops))
                 except Rejected:

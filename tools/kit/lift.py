@@ -17,6 +17,9 @@ caller are right. That caller is a subclass of Machine:
     late                  `hi` has reached `ceiling`
     unmasked              an instruction that lets the IRQ through
 
+`roof` protects a caller: a routine that is looked at alone, or an interrupt's handler, may not pull what was on
+the stack before it. Set it to `sp` at its start.
+
 A state is a ctypes structure with the processor's registers, and has the RAM as `ram`, the board's registers
 as `map` (tools/kit/boards.py) and the cycles since the caller last cleared them as `lo` and `hi`, at least and
 at most. When a port is asked, `lo` and `hi` include the whole instruction, `at` is its address.
@@ -91,7 +94,7 @@ if ENGINE:
     _P, _N = ctypes.c_void_p, ctypes.c_uint32
     ENGINE.kit_intern.argtypes = [_P]
     ENGINE.kit_join.argtypes = ENGINE.kit_covers.argtypes = [_P, _P, _N]
-    ENGINE.kit_run.argtypes = [_P, _P, _N, _P, _N, _P, _P, _P, ctypes.c_int32, _N]
+    ENGINE.kit_run.argtypes = [_P, _P, _N, _P, _N, _P, _P, _P, _P, ctypes.c_int32, _N]
 
 
 def _learn():
@@ -205,6 +208,14 @@ IDS_OF = ("a_id", "x_id", "y_id")
 FLAGS = ("fn", "fz", "fc", "v", "i", "d")
 
 
+def mute_ports(reads, writes):
+    """A map for `mute`: ports of which `io_read` just gives any byte, and on which `io_write` does nothing. An address
+    from $4020 to $5FFF stands for all of those."""
+    def bit(a):
+        return a & 7 if a < 0x4000 else 8 + (a & 31) if a < 0x4020 else 40
+    return mark([bit(a) for a in reads] + [48 + bit(a) for a in writes], 96)
+
+
 def marked(there, i):
     return there[i >> 3] >> (i & 7) & 1
 
@@ -237,11 +248,13 @@ class Machine(ctypes.Structure):
                 ("a_id", ctypes.c_uint16), ("x_id", ctypes.c_uint16), ("y_id", ctypes.c_uint16),
                 ("fn", ctypes.c_uint8), ("fz", ctypes.c_uint8), ("fc", ctypes.c_uint8), ("v", ctypes.c_uint8),
                 ("i", ctypes.c_uint8), ("d", ctypes.c_uint8), ("test", ctypes.c_uint8), ("than", ctypes.c_uint8),
-                ("spot", ctypes.c_uint16), ("twin", ctypes.c_uint16 * 3)]
+                ("spot", ctypes.c_uint16), ("twin", ctypes.c_uint16 * 3), ("roof", ctypes.c_uint16)]
     traps = NOWHERE             # places where `instruction` has a rule
     guard = mark((), 0x2800)    # cells of RAM where `store` has a rule: 0000-07FF, then the cartridge's from 0800 on
+    mute = mute_ports((), ())   # ports that the engine may pass over, if `io_read` and `io_write` do no more than that
     ceiling = 1 << 30           # `late` is called when `hi` gets there
     quick = True                # False: don't use the engine
+    halt = False                # set by a rule that wants `run` to return after this instruction
     careful = False             # True: an `Unknown` has the state before the instruction as `before`
 
     def __init__(self, program, state=None, cartridge=False):
@@ -255,7 +268,7 @@ class Machine(ctypes.Structure):
         self.program = program
         self.remap(state)
         self.ram = Ram(array("H", [0]) * (0x2800 if cartridge else 0x800))
-        self.pc, self.sp = program.word(state, 0xFFFC), 0xFD
+        self.pc, self.sp, self.roof = program.word(state, 0xFFFC), 0xFD, 0xFF
         self.forget()
         self.i, self.d = YES, BOTH
 
@@ -311,7 +324,7 @@ class Machine(ctypes.Structure):
 
     def group(self):
         """What must agree for two states to be joined. A subclass adds what its rules keep."""
-        return self.pc, self.sp, self.map
+        return self.pc, self.sp, self.roof, self.map
 
     def key(self):
         """All that decides how the state goes on, but for the time."""
@@ -383,6 +396,7 @@ class Machine(ctypes.Structure):
     def store(self, addr, value):
         c = self.cell(addr)
         if c is not None:
+            require(not STACK + self.roof < c <= min(STACK + self.roof + 3, 0x1FF), "a store over a return address at $%04X" % self.at)
             self.put(c, value)
         elif addr >= 0x8000:
             self.board_write(addr, value)
@@ -414,7 +428,7 @@ class Machine(ctypes.Structure):
         self.sp -= 1
 
     def pull(self):
-        require(self.sp < 255, "a pull from an empty stack")
+        require(self.sp < self.roof, "a pull of what isn't its own, at $%04X" % self.at)
         self.sp += 1
         return self.ram[STACK + self.sp]
 
@@ -692,7 +706,7 @@ class Machine(ctypes.Structure):
             self.settle()
             if ENGINE and self.quick:
                 why = ENGINE.kit_run(ctypes.addressof(self), self.ram.ids.buffer_info()[0], len(self.ram), self.program.prg,
-                                     len(self.program.prg), stops, self.traps, self.guard, self.ceiling, limit)
+                                     len(self.program.prg), stops, self.traps, self.guard, self.mute, self.ceiling, limit)
                 if _count.value > len(SETS):
                     _learn()
                 limit -= self.count
@@ -715,6 +729,7 @@ class Machine(ctypes.Structure):
             limit -= 1
             if self.hi >= self.ceiling:
                 self.late()
-            if other is not None or marked(stops, self.pc):
+            if other is not None or self.halt or marked(stops, self.pc):
+                self.halt = False
                 return other
         raise Rejected("no end after so many instructions, at $%04X" % self.pc)
