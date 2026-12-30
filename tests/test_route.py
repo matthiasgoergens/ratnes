@@ -636,11 +636,11 @@ class RouteTests(unittest.TestCase):
         if os.path.exists(self.path("q.fm2")):
             os.remove(self.path("q.fm2"))
 
-    def search(self, more, *args, first=True):
+    def search(self, more, *args, first=True, form=""):
         self.write(more)
         out = self.path("q.fm2")
         r = subprocess.run([sys.executable, "-B", os.path.join(ROUTE, "route.py"), "search", self.path("q.txt"), "--every", "10", *args],
-                           env=dict(os.environ, ROUTE_CACHE=self.path("cache")), capture_output=True, text=True, timeout=600)
+                           env=dict(os.environ, ROUTE_CACHE=self.path("cache"), ROUTE_FORM=form), capture_output=True, text=True, timeout=600)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         if self.best is None:
             self.best = int(re.search(r"goal after (\d+) inputs", r.stdout).group(1))
@@ -670,6 +670,8 @@ class RouteTests(unittest.TestCase):
         self.assertEqual(one, five)
         self.assertEqual(one, self.layers(self.search(more, "--interpret")))
         self.assertEqual(one, self.layers(self.search(more + "lift = plain\n")))
+        self.assertEqual(one, self.layers(self.search(more, form="card")))
+        self.assertEqual(one, self.layers(self.search(more + "lift = plain\n", form="card")))
 
     def test_memory_that_carries_nothing(self):
         text = self.search("width = 200000\nlift = plain\nignore = auto 0x1A 0x70-0x7F\n")

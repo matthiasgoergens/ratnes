@@ -307,6 +307,7 @@ class Build:
     """The programs for one question. A reduced one is made of another, by `reduced`."""
     def __init__(self, q, translated=True, **more):
         self.q, self.more = q, more
+        self.as_card = os.environ.get('ROUTE_FORM') == 'card' # the processor runs the translated code in its form for a card: for the tests
         self.game = lift.Game(q.rom, phase=q.phase, **more)
         if self.game.left_out and any('wram' in str(v) for v in q.text.values()): raise Needs('wram')
         home = os.path.join(cache(), self.game.sha[:16])
@@ -366,13 +367,15 @@ class Build:
 
     def compile(self, name, source, extra, where=None):
         where = where or self.dir
-        flags = ['-march=native', '-w'] + ([] if '-O1' in extra else ['-O3']) + (['-DRT_LIFTED'] if self.translated else []) + (['-DRT_PLAIN'] + (['-DRT_OWN=1'] if self.own else []) if self.lifted else []) + extra
-        key = digest(*(self.sources + [os.path.join(self.dir, 'spec.h'), os.path.join(self.dir, 'blocks.inc') if self.translated else 'none', os.path.join(where, 'goal.h') if source != 'replay.c' else 'none', self.cc, ' '.join(flags)]))
+        as_card = self.translated and self.as_card
+        blocks = os.path.join(self.card if as_card else self.dir, 'blocks.inc')
+        flags = ['-march=native', '-w'] + ([] if '-O1' in extra else ['-O3']) + (['-DRT_LIFTED'] if self.translated else []) + (['-DRT_CARD=1', '-DRT_MEETS=%d' % self.meets, '-DRT_STORE=%d' % self.store] if as_card else []) + (['-DRT_PLAIN'] + (['-DRT_OWN=1'] if self.own else []) if self.lifted else []) + extra
+        key = digest(*(self.sources + [os.path.join(self.dir, 'spec.h'), blocks if self.translated else 'none', os.path.join(where, 'goal.h') if source != 'replay.c' else 'none', self.cc, ' '.join(flags)]))
         exe = os.path.join(self.bin, '%s-%s' % (name, key))
         if os.path.exists(exe): os.utime(exe); return exe
-        apart = source in ('beam.c', 'again.c', 'sense.c')
+        apart = source in ('beam.c', 'again.c', 'sense.c') and not as_card
         parts = self.engine([f for f in flags if f not in ('-shared', '-fPIC', '-fvisibility=hidden')]) if apart else []
-        self.compilers([(exe, flags + ['-DRT_ELSEWHERE'] * apart + ['-I' + where, '-I' + self.dir, '-I' + HERE, os.path.join(HERE, source)] + parts + ['-lm', '-ldl', '-lpthread'])])
+        self.compilers([(exe, flags + ['-DRT_ELSEWHERE'] * apart + ['-I' + where] + (['-I' + self.card] if as_card else []) + ['-I' + self.dir, '-I' + HERE, os.path.join(HERE, source)] + parts + ['-lm', '-ldl', '-lpthread'])])
         return exe
 
     def engine(self, flags):
@@ -420,6 +423,7 @@ class Build:
         os.makedirs(self.card, exist_ok=True)
         t.write(os.path.join(self.card, 'blocks.inc'))
         with open(os.path.join(self.card, 'lifted.bin'), 'wb') as f: f.write(self.game.image() + t.index())
+        if self.as_card: self.image = os.path.join(self.card, 'lifted.bin')
 
     def goal(self):
         text = self.q.goal_h(self.game.wram)
