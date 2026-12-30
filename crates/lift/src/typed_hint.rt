@@ -17,14 +17,13 @@ pub(crate) struct Brief {
     val: u64,
 }
 
-fn add(b: Brief, mask: u8, val: u8, bits: u32) -> Brief {
-    Brief { mask: (b.mask << bits) | mask as u64, val: (b.val << bits) | (val & mask) as u64 }
+fn add_byte(b: Brief, x: AbsByte) -> Brief {
+    Brief { mask: (b.mask << 8) | x.mask as u64, val: (b.val << 8) | (x.val & x.mask) as u64 }
 }
 
-fn add_byte(b: Brief, x: AbsByte) -> Brief { add(b, x.mask, x.val, 8) }
-
 fn add_flag(b: Brief, x: u8) -> Brief {
-    if x == TB_ANY { add(b, 0, 0, 1) } else { add(b, 1, x & 1, 1) }
+    let known = x != TB_ANY;
+    Brief { mask: (b.mask << 1) | known as u64, val: (b.val << 1) | (known && x != 0) as u64 }
 }
 
 pub(crate) fn brief(n: &AbsState) -> Brief {

@@ -353,7 +353,7 @@ class OtherAnswerTests(ChainCase):
     # claim about it would be right. Without the short cut the checker takes them all. With the
     # short cut the claim has to fit as for any other row.
     def test_a_row_without_a_state_because_of_y(self):
-        self.rejects(self.extra([(CELL_Y, itself())], CLAIM + 6, sets=[set()], ones=[(CELL_Y, 3)]), PRICE)
+        self.rejects(self.extra([(CELL_Y, itself())], CLAIM + 6, sets=[set()], ones=[(CELL_Y, 3)]), self.LATE)
 
     def test_a_row_without_a_state_because_of_y_with_a_claim_that_fits(self):
         self.accepted(self.extra([(CELL_Y, itself())], CLAIM + 5, sets=[set()], ones=[(CELL_Y, 3)]))
