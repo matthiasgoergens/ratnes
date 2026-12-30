@@ -2189,15 +2189,31 @@ that program and those goals. Everything else is checked as always: what the fil
 about its entries and exits, the rows of the gates that it serves, and the prices. A file
 without a line that fits is read in full, and so is one of format 1, 2 or 3.
 
+The members of a table with gates can have a receipt too. Whether a member is right depends
+on the table and the program only, not on the gates or the books between them, unless it
+goes on through a gate. So a run that changes nothing but gates and books can do without
+another look at the others:
+
+```sh
+liftcheck ROM CERT ... --gates T GATES --gate-joint FILE ... --issue-members 1
+```
+
+This is a run like any other. If it accepts, it prints one more line before its answer for each
+table with gates. The line has the SHA-256 of the table and of the program, how many members
+come before the exits, and the numbers of those that go on through a gate (`but=`). Add it to
+the file for `--receipts`. A later run uses it if all of this is the same. It still looks at the
+header of the table, at the members that go on through a gate, and at everything about the gates.
+
 **An answer that used receipts says so.** It starts with `if-receipts` and ends with the number
 of lines that it used and their SHA-256. What is proved of it has one more premise, that
-those files are right (`Vouched` in [`Parts.antt`](../crates/lift/specs/Parts.antt)). So such an
+those files, or those members, are right (`Vouched` in [`Parts.antt`](../crates/lift/specs/Parts.antt)). So such an
 answer is for the way there. Before a bound is published, run the command once without
 `--receipts`: then nothing is left to believe, and the statement is the one from before.
 
 The digest can't protect against a line that somebody wrote by hand. The number after `form=`
-goes up when the check of a book changes or a fault in it is repaired, and then all older lines
-are refused.
+goes up when the check of books or members changes or a fault in it is repaired, and then all
+older lines are refused. Both kinds share it: a member can be right by the books of its table,
+so its line is only as good as the check of books was.
 
 #### Locating a failed check
 

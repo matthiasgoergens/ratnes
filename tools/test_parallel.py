@@ -46,6 +46,7 @@ SLOW = {
     "test_liftcheck_round9": 69,
     "test_banked": 52,
     "test_route.RouteTests.test_the_board_s_interrupts_are_those_of_ratnes": 50,
+    "test_frames_mmc5": 46,
     "test_lift_compact": 45,
     "test_liftcheck_round7": 41,
     "test_kit_lift": 40,

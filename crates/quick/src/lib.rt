@@ -20,6 +20,7 @@ pub mod line;
 pub mod look;
 pub mod pages;
 pub mod quiet;
+pub mod reads;
 pub mod rises;
 
 use apu::Apu;

@@ -243,7 +243,7 @@ tile_at ppu v c = tile_of (column_read (record ppu { v = v }) c) v
 abbrev pub RealTile : Tile → Type 0
 RealTile t = (t.0 < 256) × (t.1 < 256) × (t.2 < 256) × (t.3 < 256)
 
-filled-small : (bit colors : ℕ) → filled bit colors < 256
+pub filled-small : (bit colors : ℕ) → filled bit colors < 256
 filled-small bit colors = cond_holds (λ x. x < 256) (not (eqb (bit_and colors bit) 0)) 255 0 omega omega
 
 -- ---- The shift registers ----
@@ -272,10 +272,10 @@ Wide ppu =
 halves : (s : ℕ) → s ≡ s / 256 * 256 + s % 256
 halves s = omega
 
-upper-small : (s : ℕ) → s < 65536 → s / 256 < 256
+pub upper-small : (s : ℕ) → s < 65536 → s / 256 < 256
 upper-small s h = omega (h)
 
-lower-small : (s : ℕ) → s % 256 < 256
+pub lower-small : (s : ℕ) → s % 256 < 256
 lower-small s = omega
 
 pub holds_held : (ppu : Ppu) → Holds ppu (held_left ppu) (held_right ppu)
@@ -398,11 +398,11 @@ one-more (suc n) k p c =
 abbrev pub Inside : ℕ → ℕ → Type 0
 Inside k n = (k + n ≤ 31) ⊎ (32 ≤ k)
 
-fewer : (k n : ℕ) → Inside k (suc n) → Inside k n
+pub fewer : (k n : ℕ) → Inside k (suc n) → Inside k n
 fewer k n (inl h) = inl (omega (h))
 fewer _ _ (inr h) = inr h
 
-not-last : (k n : ℕ) → Inside k (suc n) → eqb (k + n) 31 ≡ false
+pub not-last : (k n : ℕ) → Inside k (suc n) → eqb (k + n) 31 ≡ false
 not-last k n (inl h) = eqb_no (k + n) 31 (λ e. omega (e, h))
 not-last k n (inr h) = eqb_no (k + n) 31 (λ e. omega (e, h))
 
@@ -537,7 +537,7 @@ fetched_palette k v i =
   ∙ palette-is colors (two-bits (k.1 / 2 ^ bit_or (bit_and (v / 16) 4) (bit_and v 2)))
 
 -- That a window shows pixel `i` of the tile `t` where `fine_x` picks.
-abbrev ShowsTile : Ppu → Window → Tile → ℕ → Type 0
+abbrev pub ShowsTile : Ppu → Window → Tile → ℕ → Type 0
 ShowsTile ppu w t i =
   let bit = 7 - bit_and ppu.pixel.fine_x 7 in
   (bit_and (w.0 / 2 ^ bit) 1 ≡ bit_and (t.0 / 2 ^ (7 - i)) 1)
@@ -545,7 +545,7 @@ ShowsTile ppu w t i =
   × (bit_and (w.2 / 2 ^ bit) 1 ≡ bit_and (t.2 / 2 ^ (7 - i)) 1)
   × (bit_and (w.3 / 2 ^ bit) 1 ≡ bit_and (t.3 / 2 ^ (7 - i)) 1)
 
-as-tile :
+pub as-tile :
   (ppu : Ppu) (w : Window) (t : Tile) (front i x : ℕ) → ppu.out_wait ≡ 0 → ShowsTile ppu w t i →
   pixel_background (with_kept ppu (w, front)) x ≡ tile_pixel ppu t i x
 as-tile ppu w t front i x waits h =
@@ -565,7 +565,7 @@ as-tile ppu w t front i x waits h =
 
 -- In the `j`th dot of a column that is the left one of the two tiles, or where `fine_x` reaches into it
 -- the right one.
-shows-left :
+pub shows-left :
   (ppu q : Ppu) (a b : Tile) (j : ℕ) → Holds q a b → RealTile b → j + bit_and ppu.pixel.fine_x 7 < 8 →
   ShowsTile ppu (tile_window q j) a (j + bit_and ppu.pixel.fine_x 7)
 shows-left ppu q a b j h hb hm =
@@ -583,7 +583,7 @@ shows-left ppu q a b j h hb hm =
   (plane q.bg.shift_pat_lo a.0 b.0 h.0 hb.0, plane q.bg.shift_pat_hi a.1 b.1 h.1 hb.1,
    plane q.bg.shift_at_lo a.2 b.2 h.2 hb.2, plane q.bg.shift_at_hi a.3 b.3 h.3 hb.3)
 
-shows-right :
+pub shows-right :
   (ppu q : Ppu) (a b : Tile) (j : ℕ) → Holds q a b → j < 8 → 8 ≤ j + bit_and ppu.pixel.fine_x 7 →
   ShowsTile ppu (tile_window q j) b (j + bit_and ppu.pixel.fine_x 7 - 8)
 shows-right ppu q a b j h hj hm =
@@ -774,7 +774,7 @@ abbrev pub line_value : Ppu → Cart → ℕ → ℕ
 line_value p c x =
   cond (is_border_pixel p.region p.scanline x) 15 (pack_pixel (color_in p (line_dot p c x).1) p.mask_out)
 
-below-four : (P : ℕ → Type 0) → P 0 → P 1 → P 2 → P 3 → (j : ℕ) → j < 4 → P j
+pub below-four : (P : ℕ → Type 0) → P 0 → P 1 → P 2 → P 3 → (j : ℕ) → j < 4 → P j
 below-four _ p _ _ _ zero _ = p
 below-four _ _ p _ _ (suc zero) _ = p
 below-four _ _ _ p _ (suc (suc zero)) _ = p
@@ -962,7 +962,7 @@ line_hit p c vid two h fresh =
 
 -- `p` with what whole columns can change taken from `q`: `v`, the buses, the background's registers and
 -- `pixel.own`.
-abbrev columns-of : Ppu → Ppu → Ppu
+abbrev pub columns-of : Ppu → Ppu → Ppu
 columns-of p q = record p {
   v = q.v;
   addr_latch = q.addr_latch;
@@ -1012,7 +1012,7 @@ with_columns p v v1 left k =
   }
 
 -- A column more, whatever it does to `v`.
-after-column :
+pub after-column :
   (p q : Ppu) (a b : Tile) (k : Column) (last : Bool) →
   Holds q a b → RealTile b → k.2 < 256 → k.3 < 256 → q ≡ columns-of p q →
   take_column q k last ≡ with_columns p q.v (column_v last q.v) b k

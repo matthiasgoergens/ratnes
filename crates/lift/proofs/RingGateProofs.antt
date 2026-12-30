@@ -8,7 +8,6 @@ from Rattle.lift.crate.needs {𝓁} use
     ring_gate-ahead-loop-i-preserved-goal,
     ring_gate-complete-loop-q-preserved-goal,
     ring_gate-complete-returns-clause-sem-goal,
-    ring_gate-finish-all_hold-requires-clause-marked-goal,
     ring_gate-finish-check_prefix_v3-requires-clause-sound-goal,
     ring_gate-finish-returns-clause-checked-goal,
     ring_gate-serve_all-loop-i-preserved-goal,
@@ -134,21 +133,13 @@ ring_gate-ahead-loop-i-preserved k =
            subst (Held prg d o) (sym way.marks-is) before)
     ]
 
-pub ring_gate-finish-all_hold-requires-clause-marked : ring_gate-finish-all_hold-requires-clause-marked-goal
-ring_gate-finish-all_hold-requires-clause-marked k =
-    let e = k.element-ds.value in
-    let q = k.element-os.value in
-    let bytes : e ≡ k.deref-4.result.now = grind_qf only k.deref-4.ensures.value in
-    subst (λ (x : List ℕ). Held k.args.prg.now x q k.args.marks.now) bytes
-        (k.requires.marked e q (k.element-ds.is, k.element-os.is))
-
 pub ring_gate-finish-check_prefix_v3-requires-clause-sound :
     ring_gate-finish-check_prefix_v3-requires-clause-sound-goal
 ring_gate-finish-check_prefix_v3-requires-clause-sound k =
     k.requires.sound k.element-ds.value k.element-os.value (k.element-ds.is, k.element-os.is)
 
 pub ring_gate-finish-returns-clause-checked : ring_gate-finish-returns-clause-checked-goal
-ring_gate-finish-returns-clause-checked k ok before marks =
+ring_gate-finish-returns-clause-checked k ok held before marks =
     let prg = k.args.prg.now in
     let e = k.element-ds.value in
     let q = k.element-os.value in
@@ -162,13 +153,15 @@ ring_gate-finish-returns-clause-checked k ok before marks =
     let served : AllServed prg (whole k.deref-4.result.now q) q.table.pots gs =
         subst (λ (x : List ℕ). AllServed prg (whole x q) q.table.pots gs) bytes
             (all_served prg e q gs done all marked) in
+    let known : Held prg k.deref-4.result.now q k.args.marks.now =
+        subst (λ (x : List ℕ). Held prg x q k.args.marks.now) bytes (held e q (k.element-ds.is, k.element-os.is)) in
     let first = k.check_prefix_v3.ensures.checked k.in_ok-check_prefix_v3.is in
     let head : Piece prg (whole e q) q.table.pots 0 =
         subst (λ ps. Piece prg (whole e q) ps 0) k.deref-2.ensures.value
             (subst (λ x. Piece prg (whole x q) k.deref-2.result.now 0) k.deref-3.ensures.value first) in
     let rows : (i : ℕ) → i < q.end → MemberOkV3 prg (whole e q) q.table.pots i =
         subst (λ x. (i : ℕ) → i < q.end → MemberOkV3 prg (whole x q) q.table.pots i) k.deref-4.ensures.value
-            (k.all_hold.ensures.sem ok served) in
+            (k.all_hold.ensures.sem ok served known) in
     let size : q.end ≤ length q.table.cert.members = omega only (k.if-end-len.is, k.len-2.ensures.value) in
     let here : Piece prg (whole e q) q.table.pots q.end = (size, head.1, head.2, head.3, head.4, rows) in
     one_further {P = λ d o. Piece prg (whole d o) o.table.pots o.end} k.args.ds.now k.args.os.now k.args.k
