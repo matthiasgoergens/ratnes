@@ -117,6 +117,7 @@ all reads and one all writes, and only the first position was right.
 | The CPU reads a register of the cartridge that follows the PPU, such as the MMC5's `$5204` (`read_at`) | 5 | UNPINNED. The byte stays on the bus until M2 falls, at 10, so a change up to two dots later could still be seen; we know of no program or measurement that tells |
 | Greyscale from a write to `$2001`, in the picture (`byte_at`) | 5, or 6 if the byte before had bit 0 clear | `nmi_sync/demo_ntsc.nes`: its line begins at 80 and 81 in all four positions with 5 only |
 | M2 falls, for what waits for it: `$2001`'s other bits, `$2004`, `$2007` (`SEND_DELAY`) | 10 | AccuracyCoin in all four positions: neither 9 nor 11 passes |
+| A byte written to `$2004` outside the picture is stored: the next cycle's access to a PPU register still replaces it | the end of the next CPU cycle | for `INC $2004`: the simulated chips in all four positions, and a console on which all 42 opcodes of `cpu_dummy_writes_oam.nes` failed ([forum](https://forums.nesdev.org/viewtopic.php?t=8738&start=30), 2012). For sprite DMA out of `$20`: the simulated chips, and two consoles on which number 67 of `test_ppu_read_buffer.nes` failed in every run ([forum](https://forums.nesdev.org/viewtopic.php?t=8847), 2012). For a write right before a read: the simulated chips only, UNPINNED by a console. Whether the second write of `INC` stores as well hangs on 23 ns in two of the positions |
 | The second write to `$2006` ends, for the copy of `t` to `v` (`COPY_DELAY`) | 11 | `split_scroll_test_v2` with its author's counts from 90 resets of a console; AccuracyCoin passes with 10 and with 11 |
 
 `tests/test_pin_clock.py` pins the ones that a program can see to one master clock each,
@@ -233,7 +234,7 @@ are its values.
   - Moving bits 1–2 gating from `sample_pixel` (pipe entry) to `gate_pipe_pixel` (pipe exit, keeping live `(self.mask & 0x06) == 0x06` for sprite-0 hit) passes AccuracyCoin 147/147, `scanline/scanline.nes`, `scanline-a1/scanline.nes`, `nmi_sync/demo_ntsc.nes`, and `sprite_hit_tests_2005.10.05/05.left_clip.nes`. **Not pinned** by existing hardware tests.
 - **`V_COPY_DELAY_DOTS`** (`crates/ppu/src/lib.rt`):
   - At `2`: AccuracyCoin: `Advanced Background Evaluation / Hybrid Addresses` (`fail 2`); synthetic: `test_hybrid_address_nt_fetch_uses_new_high_and_old_low`, `probe:p14_v_copy_delay`
-  - At `4`: tied by proof to `Ppu::v_copy_delay_ok: { v_copy_delay ≤ 3 }` (`registers-write_addr`, `state-load_regs_and_flags`)
+  - At `4`: a wait of 4 now means the second dot after the copy (`V_COPIED`), so it can't be tried without another change. Before, the proof of `Ppu::v_copy_delay_ok` refused it.
 - **`sprite0_hit` pipeline** (`crates/ppu/src/lib.rt`):
   - At `0` dots: AccuracyCoin: `Sprite Evaluation / $2002 flag timing` (`fail 2`); synthetic: `test_sprite0_hit_exact_dot_and_behind_bg`, `probe:p03_sprite0_hit`
   - At `2` dots: AccuracyCoin: `Sprite Evaluation / $2002 flag timing` (`fail 2`); onscreen: `sprite_hit_tests_2005.10.05/09.timing_basics.nes` (`FAILED #3`), `sprite_hit_tests_2005.10.05/10.timing_order.nes` (`FAILED #3`); synthetic: `test_sprite0_hit_exact_dot_and_behind_bg`, `test_sprite0_hit_suppressed_at_x255_and_left_edge`, `probe:p03_sprite0_hit`
@@ -295,6 +296,12 @@ are its values.
     parities. **Not checked on a console**, and no document that we know has it. UNPINNED for the 2A07, which gets the same rule.
   - ratnes before 2026-12-30 kept the old mode until the restart, and failed 16 of the 136 tests "FRAME COUNTER" of `tools/hwtests`.
     Synthetic: `test_4017_mode_changes_before_the_reset`, and the ROM itself in `tests/test_hwtests.py`.
+- **Two `$4017` writes in neighbouring cycles**, as in `INC $4017` (`crates/apu/src/frame.rt`):
+  - If the first waits for 3 cycles, its reset comes, and the second makes none of its own. The second's mode is the one
+    that the sequence goes on in. The clocks of bit 7 go by the first, since they ask for the mode of the cycle before.
+  - If the first waits for 4 cycles, both resets fall on the same cycle, and nothing tells them apart.
+  - Read off the 2A03's transistor netlist with `ASL`, `LSR`, `ROR` and `DEC` at both parities. **Not checked on a console.**
+    UNPINNED for the 2A07. ratnes before 2026-12-30 let the second write wait for 4 cycles more in the first case.
 - **The noise's first shift, `NOISE_RESET_TIMER` `4095`** (`crates/apu/src/noise.rt`):
   - No test ROM can see it. In the same simulation the noise's shift register first moves with the 4,096th cycle after
     `/RST` rises, and always in the half of the APU cycle in which the pulses' sequencers move. Synthetic:

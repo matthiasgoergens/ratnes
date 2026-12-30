@@ -1,0 +1,331 @@
+-- An interrupt line that stays as it is because something holds of the cartridge all along.
+--
+-- `Hushed` speaks of any moment in the cycles that the picture chip owes, whatever the program has stored in
+-- the cartridge by then and however long its sound chip has gone on. `hushed_along` gets that from a `P` that
+-- a clock of the sound chip leaves, and that holds in all of these cycles where neither has happened
+-- (`Holds`). `holds_through` gets this from the dots with the cycles in their places between them (`Woven`),
+-- if a cycle alone leaves `P` as well.
+--
+-- Sources:
+-- - https://www.nesdev.org/wiki/Cycle_reference_chart
+-- - https://www.nesdev.org/wiki/MMC5#Scanline_Detection_and_Scanline_IRQ
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≤◌
+from Rattle.cart.specs.Cart use cart_irq
+from Rattle.cart.specs.ManyParts use cart_beside
+from Rattle.cart.specs.Sides use
+    Kept, apart_none, apart_sided, cart_beside_none, cart_own, cart_own_append, kept_beside, kept_none, kept_on,
+    kept_two_sided, own_clock, two_sided, worked, worked_irq
+from Rattle.cart.types use Cart, Dendy, Ntsc, Pal, Region
+from Rattle.nes.specs.Blocks use Meets, clock-aside, worked-aside
+from Rattle.nes.specs.Clock use ppu_div, timing_spec
+from Rattle.nes.specs.Dots use Counts, after_dots
+from Rattle.nes.specs.Hushed use Hushed
+from Rattle.nes.specs.Picture use Aside, Dots, dots, dots-apart, parts, picture, with-cart
+from Rattle.nes.specs.Woven use between, due, given, woven_skips, woven_tick_more
+from Rattle.nes.types use Nes, Output
+from Rattle.ppu.specs.Ppu use ppu_tick
+from Rattle.ppu.specs.Woven use woven_tick
+from Rattle.ppu.types use Ppu, Video
+from RattleGenerated.Prelude use Bool, cond, false, leb, refl, true, ◌≡◌, ◌⊎◌
+from native.Bool use leb-eq-false_iff, leb-eq-true_iff
+from std.Logic use inl, inr
+from std.Path use ap, subst, sym, ◌∙◌
+
+either : (b : Bool) → (b ≡ true) ⊎ (b ≡ false)
+either true = inl refl
+either false = inr refl
+
+-- ============================================================================
+-- What else happens to the cartridge
+-- ============================================================================
+
+-- The chip is where it would be if `s` had not been done to the cartridge, however many cycles it does.
+aside-alone :
+  (s : Cart → Cart) (k : ℕ) (nes y : Nes) (out : Output)
+  → Aside (Meets nes.cart) s
+  → two_sided nes.cart.board ≡ true
+  → y.region ≡ nes.region
+  → y.ppu ≡ nes.ppu
+  → y.clock ≡ nes.clock
+  → y.cart ≡ s nes.cart
+  → let a = picture k (nes, out) in
+    let b = picture k (y, out) in
+    (b.0.region ≡ a.0.region) × (b.0.ppu ≡ a.0.ppu) × (b.0.clock ≡ a.0.clock)
+    × (b.0.cart ≡ s a.0.cart) × (b.1 ≡ a.1) × Kept nes.cart a.0.cart
+unfolding picture
+aside-alone s zero nes y out aside sides hr hp hw hs = (hr, hp, hw, hs, refl, kept_none nes.cart)
+aside-alone s (suc k) nes y out aside sides hr hp hw hs =
+  let a = picture k (nes, out) in
+  let b = picture k (y, out) in
+  let (r, p, w, e, o, kept) = aside-alone s k nes y out aside sides hr hp hw hs in
+  let c : Cart = nes.cart in
+  let d = (timing_spec a.0.region).cpu_div in
+  let step = ppu_div a.0.region in
+  let v : Dots = dots step d 5 (parts a.0 a.1) in
+  let one = dots-apart (Kept c) s (aside.0 0) 5 step d (parts a.0 a.1) kept in
+  let same : dots (ppu_div b.0.region) (timing_spec b.0.region).cpu_div 5 (parts b.0 b.1) ≡ with-cart s v =
+    (λ i. dots (ppu_div (r i)) (timing_spec (r i)).cpu_div 5 (p i, e i, (o i).video, (w i).ppu_wait)) ∙ one.0 in
+  let next : Kept c (cart_beside 1 v.1) =
+    kept_on c v.1 (cart_beside 1 v.1) one.1 (kept_beside v.1 (kept_two_sided c v.1 one.1 sides)) in
+  ( r
+  , ap (λ (z : Dots). z.0) same
+  , (λ i. record (w i) { ppu_wait = (same i).3 - (timing_spec (r i)).cpu_div })
+  , ap (λ (z : Dots). cart_beside 1 z.1) same ∙ aside.1 0 v.1 one.1
+  , (λ i. record (o i) { video = (same i).2 })
+  , next
+  )
+
+-- Some dots of the cycle after the first `k`.
+abbrev pub partway : Nes → Output → (k until : ℕ) → Dots
+partway nes out k until = let a = picture k (nes, out) in dots (ppu_div a.0.region) until 5 (parts a.0 a.1)
+
+partway-alone :
+  (s : Cart → Cart) (k until : ℕ) (nes y : Nes) (out : Output)
+  → Aside (Meets nes.cart) s
+  → two_sided nes.cart.board ≡ true
+  → y.region ≡ nes.region
+  → y.ppu ≡ nes.ppu
+  → y.clock ≡ nes.clock
+  → y.cart ≡ s nes.cart
+  → ((picture k (y, out)).0.region ≡ (picture k (nes, out)).0.region)
+    × ((partway y out k until).1 ≡ s (partway nes out k until).1)
+partway-alone s k until nes y out aside sides hr hp hw hs =
+  let a = picture k (nes, out) in
+  let b = picture k (y, out) in
+  let (r, p, w, e, o, kept) = aside-alone s k nes y out aside sides hr hp hw hs in
+  let one = dots-apart (Kept nes.cart) s (aside.0 0) 5 (ppu_div a.0.region) until (parts a.0 a.1) kept in
+  let same : partway y out k until ≡ with-cart s (partway nes out k until) =
+    (λ i. dots (ppu_div (r i)) until 5 (p i, e i, (o i).video, (w i).ppu_wait)) ∙ one.0 in
+  (r, ap (λ (z : Dots). z.1) same)
+
+-- ============================================================================
+-- What holds all along
+-- ============================================================================
+
+-- `P` holds of the cartridge in each of the `beside` cycles that the chip does from where it stands.
+abbrev pub Holds : (Cart → Type 0) → (beside : ℕ) → Nes → Type 0
+Holds P beside nes =
+  (out : Output) (k until : ℕ) → k < beside → until ≤ (timing_spec (picture k (nes, out)).0.region).cpu_div
+  → P (partway nes out k until).1
+
+own-more : (m : ℕ) (c : Cart) → cart_own (suc m) c ≡ own_clock (cart_own m c)
+own-more m c =
+  let more : suc m ≡ m + 1 = omega in
+  ap (λ (j : ℕ). cart_own j c) more ∙ cart_own_append m 1 c
+
+-- So it does after any number of the sound chip's clocks.
+own-holds :
+  (P : Cart → Type 0) (beside m : ℕ) (nes : Nes)
+  → two_sided nes.cart.board ≡ true
+  → ((c : Cart) → P c → P (own_clock c))
+  → Holds P beside nes
+  → Holds P beside (record nes { cart = cart_own m nes.cart })
+own-holds P beside zero nes sides clocks h =
+  subst (λ (c : Cart). Holds P beside (record nes { cart = c })) (sym (apart_none nes.cart sides)) h
+own-holds P beside (suc m) nes sides clocks h = λ out k until few early.
+  let x : Nes = record nes { cart = cart_own m nes.cart } in
+  let y : Nes = record nes { cart = cart_own (suc m) nes.cart } in
+  let t : two_sided x.cart.board ≡ true = apart_sided m nes.cart sides in
+  let one =
+    partway-alone own_clock k until x y out (clock-aside x.cart t) t refl refl refl (own-more m nes.cart) in
+  let within : until ≤ (timing_spec (picture k (x, out)).0.region).cpu_div =
+    subst (λ (r : Region). until ≤ (timing_spec r).cpu_div) one.0 early in
+  subst P (sym one.1) (clocks (partway x out k until).1 (own-holds P beside m nes sides clocks h out k until few within))
+
+own-keeps :
+  (P : Cart → Type 0) (m : ℕ) (c : Cart)
+  → two_sided c.board ≡ true → ((k : Cart) → P k → P (own_clock k)) → P c → P (cart_own m c)
+own-keeps P zero c sides clocks h = subst P (sym (apart_none c sides)) h
+own-keeps P (suc m) c sides clocks h =
+  subst P (sym (own-more m c)) (clocks (cart_own m c) (own-keeps P m c sides clocks h))
+
+pub hushed_along :
+  (P : Cart → Type 0) (own beside : ℕ) (line : Bool) (nes : Nes)
+  → two_sided nes.cart.board ≡ true
+  → ((c : Cart) → P c → cart_irq c ≡ line)
+  → ((c : Cart) → P c → P (own_clock c))
+  → P nes.cart
+  → Holds P beside nes
+  → Hushed own beside line nes
+hushed_along P own beside line nes sides says clocks now h =
+  ( says nes.cart now
+  , λ y out m k x work _ few region ppu clock cart until early.
+      let n : Nes = record nes { cart = cart_own m nes.cart } in
+      let t : two_sided n.cart.board ≡ true = apart_sided m nes.cart sides in
+      let work_on : Cart → Cart = worked x work in
+      let one =
+        partway-alone work_on k until n y out (worked-aside n.cart x work work_on t (λ _ _. refl)) t region ppu
+          clock cart in
+      let within : until ≤ (timing_spec (picture k (n, out)).0.region).cpu_div =
+        subst (λ (r : Region). until ≤ (timing_spec r).cpu_div) one.0 early in
+      let v : Cart = (partway n out k until).1 in
+      ap cart_irq one.1 ∙ worked_irq x work v ∙ says v (own-holds P beside m nes sides clocks h out k until few within)
+  , λ m _. says (cart_own m nes.cart) (own-keeps P m nes.cart sides clocks now)
+  )
+
+-- ============================================================================
+-- From one dot to the next
+-- ============================================================================
+
+-- `g` cycles are over and `n` dots done, and the next dot is `u` master clocks away. If it is in the next
+-- cycle, then all the `g` cycles have their place before it.
+now-due :
+  (r : Region) (w n g u : ℕ) →
+  let d = (timing_spec r).cpu_div in
+  0 < u → u ≤ d → g * d + u ≡ w + n * ppu_div r → due r w n ≡ g
+now-due Ntsc w n g u some few sum = omega (some, few, sum)
+now-due Pal w n g u some few sum = omega (some, few, sum)
+now-due Dendy w n g u some few sum = omega (some, few, sum)
+
+next-sum :
+  (r : Region) (w n g u : ℕ) →
+  let d = (timing_spec r).cpu_div in
+  g * d + u ≡ w + n * ppu_div r → (g * d + (u + ppu_div r) ≡ w + suc n * ppu_div r) × (0 < u + ppu_div r)
+next-sum Ntsc w n g u sum = (omega (sum), omega)
+next-sum Pal w n g u sum = (omega (sum), omega)
+next-sum Dendy w n g u sum = (omega (sum), omega)
+
+more-left : (r : Region) (w n t g : ℕ) → due r w n ≡ g → g < due r w t → suc n ≤ t
+more-left Ntsc w n t g now less = omega (now, less)
+more-left Pal w n t g now less = omega (now, less)
+more-left Dendy w n t g now less = omega (now, less)
+
+-- The dots of a part of one cycle, from the state after `n` dots and `g` cycles.
+some-dots :
+  (P : Cart → Type 0) (r : Region) (w t until : ℕ) (p : Ppu) (c : Cart) (vid : Video) →
+  let after : ℕ → (Ppu × Cart × Video) = λ n. woven_tick (between r w) n p c vid in
+  ((j : ℕ) (e : Cart) → P e → P (cart_beside j e)) →
+  ((n : ℕ) → n ≤ t → P (after n).1) →
+  until ≤ (timing_spec r).cpu_div →
+  (fuel n g u : ℕ) → n ≤ t → g < due r w t → given r w n ≤ g → 0 < u →
+  g * (timing_spec r).cpu_div + u ≡ w + n * ppu_div r →
+  P (dots (ppu_div r) until fuel ((after n).0, cart_beside (g - given r w n) (after n).1, (after n).2, u)).1
+some-dots P r w t until p c vid cycles h early zero n g u few less over some sum =
+  cycles (g - given r w n) (woven_tick (between r w) n p c vid).1 (h n few)
+some-dots P r w t until p c vid cycles h early (suc fuel) n g u few less over some sum =
+  let after : ℕ → (Ppu × Cart × Video) = λ m. woven_tick (between r w) m p c vid in
+  let step = ppu_div r in
+  let e : Cart = cart_beside (g - given r w n) (after n).1 in
+  let x : Dots = ((after n).0, e, (after n).2, u) in
+  let q = ppu_tick (after n).0 e (after n).2 in
+  let next : Dots = (q.0, q.1, q.2, u + step) in
+  let on : Dots = dots step until fuel next in
+  elim (either (leb u until)) [
+    inl soon ↦
+      let near : u ≤ (timing_spec r).cpu_div = omega ((leb-eq-true_iff u until).0 soon, early) in
+      let now : due r w n ≡ g = now-due r w n g u some near sum in
+      let n1 : ℕ = suc n in
+      let place : g - given r w n ≡ due r w n - given r w n = omega (now) in
+      let one : q ≡ after n1 =
+        (λ i. ppu_tick (after n).0 (cart_beside (place i) (after n).1) (after n).2)
+        ∙ sym (woven_tick_more (between r w) n p c vid) in
+      let none : g - given r w n1 ≡ 0 = omega (now) in
+      let done : given r w n1 ≤ g = omega (now) in
+      let sums = next-sum r w n g u sum in
+      let rest =
+        some-dots P r w t until p c vid cycles h early fuel n1 g (u + step) (more-left r w n t g now less) less done
+          sums.1 sums.0 in
+      let state : ((after n1).0, cart_beside (g - given r w n1) (after n1).1, (after n1).2, u + step) ≡ next =
+        (λ i. ((after n1).0, cart_beside (none i) (after n1).1, (after n1).2, u + step))
+        ∙ (λ i. ((after n1).0, cart_beside_none (after n1).1 i, (after n1).2, u + step))
+        ∙ (λ i. let y = sym one i in (y.0, y.1, y.2, u + step)) in
+      let goes : dots step until (suc fuel) x ≡ on = ap (λ (b : Bool). cond b on x) soon in
+      subst (λ (z : Dots). P z.1) (sym goes) (subst (λ (z : Dots). P (dots step until fuel z).1) state rest)
+    | inr late ↦
+      let stops : dots step until (suc fuel) x ≡ x = ap (λ (b : Bool). cond b on x) late in
+      subst (λ (z : Dots). P z.1) (sym stops)
+        (cycles (g - given r w n) (after n).1 (h n few))
+  ]
+
+-- Which dot is the last of the first `k` cycles, if `k` of them are over before dot `t`.
+last-of :
+  (r : Region) (w k t : ℕ) →
+  let d = (timing_spec r).cpu_div in
+  let step = ppu_div r in
+  let n = suc ((k * d - w) / step) in
+  0 < k → w ≤ d → k ≤ due r w t
+  → (n ≤ t) × (w + n * step ≤ k * d + step) × (given r w n ≤ k) × (k * d < w + n * step)
+last-of Ntsc w k t some small few = (omega (some, small, few), omega (some, small), omega (some, small), omega)
+last-of Pal w k t some small few = (omega (some, small, few), omega (some, small), omega (some, small), omega)
+last-of Dendy w k t some small few = (omega (some, small, few), omega (some, small), omega (some, small), omega)
+
+parted : (a b : ℕ) → b < a → (0 < a - b) × (b + (a - b) ≡ a)
+parted a b h = (omega (h), omega (h))
+
+-- What holds after each of the next `t` dots, with the cycles in their places between them, holds in all the
+-- cycles that are over before the dot after them, if a cycle alone leaves it.
+pub holds_through :
+  (P : Cart → Type 0) (t beside : ℕ) (nes : Nes)
+  → ((j : ℕ) (c : Cart) → P c → P (cart_beside j c))
+  → Counts nes.ppu.frame nes.ppu.vblanks
+  → Counts nes.counters.frames nes.counters.vblanks
+  → 0 < nes.clock.ppu_wait
+  → nes.clock.ppu_wait ≤ (timing_spec nes.region).cpu_div
+  → beside ≤ due nes.region nes.clock.ppu_wait t
+  → ((vid : Video) (n : ℕ) → n ≤ t
+      → P (woven_tick (between nes.region nes.clock.ppu_wait) n nes.ppu nes.cart vid).1)
+  → Holds P beside nes
+unfolding picture woven_tick
+holds_through P t beside nes cycles chip fits some small all h out zero until few early =
+  let r = nes.region in
+  let w = nes.clock.ppu_wait in
+  let first : 0 < due r w t = omega (few, all) in
+  let from : (nes.ppu, cart_beside (0 - given r w 0) nes.cart, out.video, w) ≡ parts nes out =
+    λ i. (nes.ppu, cart_beside_none nes.cart i, out.video, w) in
+  subst (λ (z : Dots). P (dots (ppu_div r) until 5 z).1) from
+    (some-dots P r w t until nes.ppu nes.cart out.video cycles (h out.video) early 5 0 0 w omega first omega some
+      omega)
+holds_through P t beside nes cycles chip fits some small all h out (suc i) until few early =
+  let k : ℕ = suc i in
+  let r = nes.region in
+  let w = nes.clock.ppu_wait in
+  let d = (timing_spec r).cpu_div in
+  let step = ppu_div r in
+  let n = suc ((k * d - w) / step) in
+  let one : 0 < k = omega in
+  let less : k < due r w t = omega (few, all) in
+  let f = last-of r w k t one small (omega (less)) in
+  let u : ℕ = w + n * step - k * d in
+  let v = woven_tick (between r w) n nes.ppu nes.cart out.video in
+  let x : Nes × Output = after_dots nes out u (v.0, cart_beside (k - given r w n) v.1, v.2) in
+  let skip : picture k (nes, out) ≡ picture (k - k) x =
+    woven_skips n k k (nes, out) chip fits one f.1 f.2 omega f.3 in
+  let none : k - k ≡ 0 = omega in
+  let there : picture k (nes, out) ≡ x = skip ∙ ap (λ (j : ℕ). picture j x) none in
+  let within : until ≤ d =
+    subst (λ (z : Nes × Output). until ≤ (timing_spec z.0.region).cpu_div) there early in
+  let left = parted (w + n * step) (k * d) f.3 in
+  let rest =
+    some-dots P r w t until nes.ppu nes.cart out.video cycles (h out.video) within 5 n k u f.0 less f.2 left.0 left.1 in
+  subst (λ (z : Nes × Output). P (dots (ppu_div z.0.region) until 5 (parts z.0 z.1)).1) (sym there) rest
+
+-- ============================================================================
+-- How the cycles lie between the dots
+-- ============================================================================
+
+pub given_grows : (r : Region) (w n : ℕ) → given r w n ≤ given r w (suc n)
+given_grows _ _ zero = omega
+given_grows Ntsc w (suc n) = omega
+given_grows Pal w (suc n) = omega
+given_grows Dendy w (suc n) = omega
+
+-- At most two of them end in four dots, and at most one before the third dot from here.
+due-few : (r : Region) (w n : ℕ) → w ≤ (timing_spec r).cpu_div → due r w (n + 3) ≤ given r w n + 2
+due-few Ntsc w zero h = omega (h)
+due-few Pal w zero h = omega (h)
+due-few Dendy w zero h = omega (h)
+due-few Ntsc w (suc n) h = omega
+due-few Pal w (suc n) h = omega
+due-few Dendy w (suc n) h = omega
+
+pub given_few :
+  (r : Region) (w : ℕ) → w ≤ (timing_spec r).cpu_div → (n : ℕ) → given r w (n + 4) ≤ given r w n + 2
+given_few r w small n =
+  let turned : suc (n + 3) ≡ n + 4 = omega in
+  subst (λ (j : ℕ). given r w j ≤ given r w n + 2) turned (due-few r w n small)
+
+pub given_first : (r : Region) (w : ℕ) → w ≤ (timing_spec r).cpu_div → given r w 3 ≤ 1
+given_first Ntsc w h = omega (h)
+given_first Pal w h = omega (h)
+given_first Dendy w h = omega (h)

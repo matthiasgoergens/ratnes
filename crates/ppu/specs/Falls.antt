@@ -1,0 +1,581 @@
+-- How often a TC0690 (mapper 48) counts in the lines that are to come, where all sprites of a line have their
+-- patterns in the same half of the pattern tables.
+--
+-- The board looks only at the reads of patterns, and counts where address line 12 is low in one and was high
+-- in the one before. A line reads the patterns of its tiles, those of the next line's sprites and those of
+-- the next line's first two tiles. The tiles' are all in one half. So with the sprites' in one half as well
+-- there is one fall in a line at most: at the first sprite if only the tiles' patterns are in the upper half,
+-- and behind the last one if only the sprites' are (`line-falls`). The first tile of all can bring one more, if the
+-- last pattern before it was in the other half. In the first 256 dots of a line there is none besides.
+--
+-- Which addresses a line reads comes from `Board.antt`, since what the board counts doesn't change its answers
+-- (`falls_plain`). That says how it stands after the last of the dots, and asks for no interrupt there
+-- (`falls_lines`). Nothing that the picture chip does ends a request: that takes a write to $C002, or one that
+-- turns the interrupt off (https://www.nesdev.org/wiki/INES_Mapper_048#IRQ_Acknowledge_($C002)). So if there
+-- is no request after the last dot, there was none before (`falls_quiet`).
+--
+-- References:
+-- - https://www.nesdev.org/wiki/INES_Mapper_048
+-- - https://www.nesdev.org/wiki/PPU_rendering#Line-by-line_timing
+-- - https://www.nesdev.org/wiki/PPU_pattern_tables#Addressing
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≤◌
+from Rattle.cart.specs.Boards use paged_clock_48, paged_ppu_addr, paged_ppu_read_step
+from Rattle.cart.specs.Cart use
+    cart_ppu_addr, cart_ppu_read_state, cart_ppu_read_val, cart_ppu_write_cart, cart_ppu_write_chr,
+    cart_ppu_write_ciram
+from Rattle.cart.types use
+    Board, Cart, Mirroring, board-paged-Paged as Paged, board-paged-PagedKind as PagedKind
+from Rattle.ppu.specs.Background use at_addr, nt_addr, pt_addr
+from Rattle.ppu.specs.Board use
+    asked, board_columns, board_lines, column_board, columns_board, line_board, lines_board, loads_board,
+    sprite_board, sprites_board, start_addr
+from Rattle.ppu.specs.Choice use cond_holds, elim_bool, eqb_no
+from Rattle.ppu.specs.Columns use nt_addr_small, picture_line, take_column, take_columns, tile_addr, tile_addr_high
+from Rattle.ppu.specs.Commute use
+    iter_dot, iter_dot_add, settled_is_idle, ticks_are_dots
+from Rattle.ppu.specs.Ends use first_dot
+from Rattle.ppu.specs.Evaluation use evaluated
+from Rattle.ppu.specs.Forget use Going, crossed
+from Rattle.ppu.specs.Hears use
+    Small, attributes-above, found_small, name-above, sprite-low, tile-high-low, tile-low
+from Rattle.ppu.specs.Jump use Starting, lines, lines_are_dots, lines_keep, place_on, start_going
+from Rattle.ppu.specs.Levels use a12_on_bus, a12_sprite_high, a12_tile, a12_tile_high, sprite_in_row
+from Rattle.ppu.specs.Loads use entry_byte, entry_of, sprite_addr, sprite_row, take_sprite
+from Rattle.ppu.specs.Lookalikes use LooksAlike, tick-alike
+from Rattle.ppu.specs.Many use
+    decay_dots_zero, iter_tick, iter_tick_add, iter_tick_suc, iter_tick_zero
+from Rattle.ppu.specs.Plain use
+    OnBus, PlainPicture, column_read, first_read, on_bus_columns, plain_columns, plain_sprites, sprite_read
+from Rattle.ppu.specs.Ppu use ppu_tick
+from Rattle.ppu.specs.Rises use Halved
+from Rattle.ppu.specs.Tiles use Bytes
+from Rattle.ppu.specs.Units use chip, reloaded_v
+from Rattle.ppu.specs.Watch use a12, sprite_high, tiles_high
+from Rattle.ppu.specs.Whole use loads_at
+from Rattle.ppu.specs.Woven use woven_tick, woven_tick_suc, woven_tick_zero
+from Rattle.ppu.types use Ppu, Video
+from RattleGenerated.Prelude use
+    Bool, List, bit_and, bit_or, cond, eqb, false, leb, length, ltb, not, refl, true, ◌&&◌, ◌≡◌
+from native.Bits use bit_and-le_left, bit_and-le_right, bit_and-zero, bit_and_run, mul-two-pow-bit_or
+from native.Bool use ltb-eq-false_iff, ltb-eq-true_iff
+from native.List use set
+from std.Bool use true≢false
+from std.Path use ap, subst, sym, ◌∙◌
+
+-- ---- The board ----
+
+-- `b` as a TC0690 that stands at `n`, with a request or without one. The last pattern that was read lies in the
+-- upper half if `high`.
+abbrev pub board48 : Paged → (n : ℕ) → (request high : Bool) → Paged
+board48 b n request high =
+  record b { kind = PagedKind.M48; irq_count = n; irq_pending = request; a12_last = high }
+
+abbrev pub cart48 : Cart → Paged → (n : ℕ) → (request high : Bool) → Cart
+cart48 c b n request high = record c { board = Board.Paged (board48 b n request high) }
+
+-- That `k` is `c` with such a board, however it stands.
+abbrev pub Here48 : Cart → Paged → Cart → Type 0
+Here48 c b k = (n : ℕ) × (request : Bool) × (high : Bool) × (k ≡ cart48 c b n request high)
+
+abbrev Some48 : Paged → Paged → Type 0
+Some48 b x = (n : ℕ) × (request : Bool) × (high : Bool) × (x ≡ board48 b n request high)
+
+read-some : (b : Paged) (n a : ℕ) (request high : Bool) → Some48 b (paged_ppu_read_step (board48 b n request high) a)
+read-some b n a request high =
+  let own : Paged = board48 b n request high in
+  let level : Bool = not (eqb (bit_and a 4096) 0) in
+  let Seen : Paged → Type 0 = λ x. Some48 b (record x { a12_last = level }) in
+  let more : Seen (paged_clock_48 own) =
+    cond_holds Seen (eqb n 255)
+      (record own { irq_count = 0; irq_pending = true }) (record own { irq_count = (n + 1) % 65536 })
+      (0, true, level, refl) ((n + 1) % 65536, request, level, refl) in
+  let falls : Bool = high && not level in
+  let seen : Seen (cond falls (paged_clock_48 own) own) =
+    cond_holds Seen falls (paged_clock_48 own) own more (n, request, level, refl) in
+  cond_holds (Some48 b) (ltb a 8192) (record (cond falls (paged_clock_48 own) own) { a12_last = level }) own
+    seen (n, request, high, refl)
+
+-- What it counts changes none of its answers.
+pub falls_plain : (c : Cart) (b : Paged) → PlainPicture OnBus (Here48 c b)
+falls_plain c b =
+  ( (λ k a _ h. (h.0, h.1, h.2, ap (λ (x : Cart). cart_ppu_addr x a) h.3))
+  , (λ k a _ h.
+      let s = read-some b h.0 a h.1 h.2 in
+      ( s.0, s.1, s.2
+      , ap (λ (x : Cart). cart_ppu_read_state x a) h.3
+        ∙ ap (λ (x : Paged). record c { board = Board.Paged x }) s.3))
+  , (λ k1 k2 a ciram _ h1 h2.
+      ap (λ (x : Cart). cart_ppu_read_val x a ciram) h1.3
+      ∙ sym (ap (λ (x : Cart). cart_ppu_read_val x a ciram) h2.3))
+  )
+
+-- ---- What one read does ----
+
+-- `k` is the cartridge `c` whose TC0690 has asked for nothing and has room for `left` falls more. The last
+-- pattern that was read lies in the upper half if `high`.
+abbrev pub Paced : Cart → Paged → (left : ℕ) → (high : Bool) → Cart → Type 0
+Paced c b left high k = (n : ℕ) × (n + left ≤ 255) × (k ≡ cart48 c b n false high)
+
+-- 1 if the line falls between two patterns.
+abbrev pub drop : (from to : Bool) → ℕ
+drop from to = cond (from && not to) 1 0
+
+drop-none : (t : Bool) → drop t t ≡ 0
+drop-none true = refl
+drop-none false = refl
+
+drop-few : (s t : Bool) → drop t s + drop s t ≤ 1
+drop-few true true = omega
+drop-few true false = omega
+drop-few false true = omega
+drop-few false false = omega
+
+less-room : (c : Cart) (b : Paged) (left more : ℕ) (high : Bool) (k : Cart) → left ≤ more →
+  Paced c b more high k → Paced c b left high k
+less-room c b left more high k le h = (h.0, omega (h.1, le), h.2)
+
+-- The same half again is no fall.
+again : (c : Cart) (b : Paged) (left : ℕ) (high : Bool) (k : Cart) →
+  Paced c b left high k → Paced c b (left + drop high high) high k
+again c b left high k h = (h.0, omega (h.1, drop-none high), h.2)
+
+-- The board doesn't look at an address alone.
+shown : (c : Cart) (b : Paged) (left a : ℕ) (high : Bool) (k : Cart) →
+  Paced c b left high k → Paced c b left high (cart_ppu_addr k a)
+shown c b left a high k h = (h.0, h.1, ap (λ (x : Cart). cart_ppu_addr x a) h.2)
+
+-- Nor at a read above the patterns.
+passed : (c : Cart) (b : Paged) (left a : ℕ) (high : Bool) (k : Cart) → 8192 ≤ a →
+  Paced c b left high k → Paced c b left high (cart_ppu_read_state k a)
+passed c b left a high k far h =
+  let own : Paged = board48 b h.0 false high in
+  let level : Bool = not (eqb (bit_and a 4096) 0) in
+  let seen : Paged = record (cond (high && not level) (paged_clock_48 own) own) { a12_last = level } in
+  let above : ltb a 8192 ≡ false = (ltb-eq-false_iff a 8192).1 far in
+  ( h.0
+  , h.1
+  , ap (λ (x : Cart). cart_ppu_read_state x a) h.2
+    ∙ ap (λ (t : Bool). record c { board = Board.Paged (cond t seen own) }) above
+  )
+
+named : (c : Cart) (b : Paged) (left a : ℕ) (high : Bool) (k : Cart) → 8192 ≤ a →
+  Paced c b left high k → Paced c b left high (asked a k)
+named c b left a high k far h = passed c b left a high (cart_ppu_addr k a) far (shown c b left a high k h)
+
+counted : (c : Cart) (b : Paged) (left n : ℕ) (from to : Bool) → n + (left + drop from to) ≤ 255 →
+  let own = board48 b n false from in
+  Paced c b left to
+    (record c { board = Board.Paged (record (cond (from && not to) (paged_clock_48 own) own) { a12_last = to }) })
+counted c b left n true false few =
+  let some : n + (left + 1) ≤ 255 = few in
+  let own : Paged = board48 b n false true in
+  let not_last : eqb n 255 ≡ false = eqb_no n 255 (λ e. omega (some, e)) in
+  let next : (n + 1) % 65536 ≡ n + 1 = omega (some) in
+  ( n + 1
+  , omega (some)
+  , λ i. record c {
+      board = Board.Paged (record (cond (not_last i)
+        (record own { irq_count = 0; irq_pending = true }) (record own { irq_count = next i })) { a12_last = false })
+    }
+  )
+counted c b left n true true few =
+  let some : n + (left + 0) ≤ 255 = few in
+  (n, omega (some), refl)
+counted c b left n false to few =
+  let some : n + (left + 0) ≤ 255 = few in
+  (n, omega (some), refl)
+
+-- A read of a pattern in the half `to`.
+fetched : (c : Cart) (b : Paged) (left a : ℕ) (from to : Bool) (k : Cart) → a < 8192 → a12 a ≡ to →
+  Paced c b (left + drop from to) from k → Paced c b left to (asked a k)
+fetched c b left a from to k low level h =
+  let n : ℕ = h.0 in
+  let own : Paged = board48 b n false from in
+  let seen : Bool → Paged = λ t. record (cond (from && not t) (paged_clock_48 own) own) { a12_last = t } in
+  let below : ltb a 8192 ≡ true = (ltb-eq-true_iff a 8192).1 low in
+  let one : asked a k ≡ record c { board = Board.Paged (seen to) } =
+    ap (asked a) h.2
+    ∙ ap (λ (t : Bool). record c { board = Board.Paged (cond t (seen (a12 a)) own) }) below
+    ∙ ap (λ (t : Bool). record c { board = Board.Paged (seen t) }) level in
+  subst (Paced c b left to) (sym one) (counted c b left n from to h.1)
+
+-- ---- The tiles of a line ----
+
+column-falls : (c : Cart) (b : Paged) (left : ℕ) (from : Bool) (p : Ppu) (name : ℕ) (d : Cart) → name < 256 →
+  Paced c b (left + drop from (tiles_high p)) from d → Paced c b left (tiles_high p) (column_board p name d)
+column-falls c b left from p name d small h =
+  let t : Bool = tiles_high p in
+  let room : ℕ = left + drop from t in
+  let low : ℕ = bit_and (tile_addr p name) 16383 in
+  let high : ℕ = tile_addr_high p name in
+  let d1 : Cart = asked (nt_addr p.v) d in
+  let d2 : Cart = asked (at_addr p.v) d1 in
+  let h1 : Paced c b room from d1 = named c b room (nt_addr p.v) from d (name-above p.v) h in
+  let h2 : Paced c b room from d2 = named c b room (at_addr p.v) from d1 (attributes-above p.v) h1 in
+  let low_is : low < 8192 = omega (tile-low p name small, bit_and-le_left (tile_addr p name) 16383) in
+  let level : a12 low ≡ t = a12_on_bus (tile_addr p name) ∙ a12_tile p name small in
+  let h3 : Paced c b left t (asked low d2) = fetched c b left low from t d2 low_is level h2 in
+  fetched c b left high t t (asked low d2) (tile-high-low p name small) (a12_tile_high p name small)
+    (again c b left t (asked low d2) h3)
+
+-- Columns after another one, with the bytes that `e` answers with.
+columns-stay : (c : Cart) (b : Paged) (left : ℕ) (t : Bool) (n k : ℕ) (p : Ppu) (e d : Cart) →
+  Bytes p e → tiles_high p ≡ t → Paced c b left t d → Paced c b left t (columns_board n k p e d)
+unfolding columns_board
+columns-stay c b left t zero k p e d bytes high h = h
+columns-stay c b left t (suc n) k p e d bytes high h =
+  let r = column_read p e in
+  let small : r.0 < 256 = bytes (nt_addr p.v) (nt_addr_small p.v) in
+  let before : Paced c b (left + drop t (tiles_high p)) t d =
+    subst (λ (x : Bool). Paced c b (left + drop t x) t d) (sym high) (again c b left t d h) in
+  let one : Paced c b left t (column_board p r.0 d) =
+    subst (λ (x : Bool). Paced c b left x (column_board p r.0 d)) high (column-falls c b left t p r.0 d small before) in
+  columns-stay c b left t n (k + 1) (take_column p r (eqb k 31)) e (column_board p r.0 d) bytes high one
+
+-- Columns after whatever was read before.
+columns-fall : (c : Cart) (b : Paged) (left : ℕ) (from t : Bool) (n k : ℕ) (p : Ppu) (e d : Cart) →
+  Bytes p e → tiles_high p ≡ t → Paced c b (left + drop from t) from d →
+  Paced c b left t (columns_board (suc n) k p e d)
+unfolding columns_board
+columns-fall c b left from t n k p e d bytes high h =
+  let r = column_read p e in
+  let small : r.0 < 256 = bytes (nt_addr p.v) (nt_addr_small p.v) in
+  let before : Paced c b (left + drop from (tiles_high p)) from d =
+    subst (λ (x : Bool). Paced c b (left + drop from x) from d) (sym high) h in
+  let one : Paced c b left t (column_board p r.0 d) =
+    subst (λ (x : Bool). Paced c b left x (column_board p r.0 d)) high (column-falls c b left from p r.0 d small before) in
+  columns-stay c b left t n (k + 1) (take_column p r (eqb k 31)) e (column_board p r.0 d) bytes high one
+
+-- ---- The sprites of the next line ----
+
+-- The first of the two names that a sprite's fetches begin with comes through the latch.
+first-above : (v v1 : ℕ) → 8192 ≤ first_read v v1
+first-above v v1 =
+  let a = nt_addr v1 in
+  let low = bit_and (nt_addr v) 255 in
+  let small : low < 256 = omega (bit_and-le_right (nt_addr v) 255) in
+  let high : bit_and a 16128 ≡ a % 16384 / 256 * 256 = omega (bit_and_run a 16128, bit_and-zero a) in
+  let sum : bit_or (bit_and a 16128) low ≡ a % 16384 / 256 * 256 + low =
+    ap (λ (x : ℕ). bit_or x low) high ∙ mul-two-pow-bit_or 8 (a % 16384 / 256) low small in
+  omega (sum, name-above v1, nt_addr_small v1)
+
+sprite-falls : (c : Cart) (b : Paged) (left : ℕ) (from s : Bool) (v1 i : ℕ) (p : Ppu) (d : Cart) →
+  sprite_high p i ≡ s → entry_byte p i 1 < 256 → Paced c b (left + drop from s) from d →
+  Paced c b left s (sprite_board v1 p i d)
+sprite-falls c b left from s v1 i p d half small h =
+  let room : ℕ = left + drop from s in
+  let e = entry_of p i in
+  let row : ℕ = sprite_row p.scanline e.0 in
+  let attr : ℕ = bit_and e.2 227 in
+  let a : ℕ = sprite_addr p e in
+  let r : ℕ = first_read p.v v1 in
+  let d1 : Cart = cart_ppu_read_state (cart_ppu_addr d (nt_addr p.v)) r in
+  let d2 : Cart = asked (nt_addr v1) d1 in
+  let h1 : Paced c b room from d1 =
+    passed c b room r from (cart_ppu_addr d (nt_addr p.v)) (first-above p.v v1)
+      (shown c b room (nt_addr p.v) from d h) in
+  let h2 : Paced c b room from d2 = named c b room (nt_addr v1) from d1 (name-above v1) h1 in
+  let below : a < 8192 = sprite-low p.ctrl_out row e.1 attr small in
+  let place : a % 16 < 8 = sprite_in_row p.ctrl_out row e.1 attr in
+  let one : ℕ = bit_and a 16383 in
+  let two : ℕ = bit_and (a + 8) 16383 in
+  let one_is : one < 8192 = omega (below, bit_and-le_left a 16383) in
+  let two_is : two < 8192 = omega (below, place, bit_and-le_left (a + 8) 16383) in
+  let h3 : Paced c b left s (asked one d2) = fetched c b left one from s d2 one_is (a12_on_bus a ∙ half) h2 in
+  fetched c b left two s s (asked one d2) two_is
+    (a12_on_bus (a + 8) ∙ a12_sprite_high p.ctrl_out row e.1 attr ∙ half)
+    (again c b left s (asked one d2) h3)
+
+-- What holds of all sprites that evaluation has found.
+abbrev Kinds : Bool → Ppu → Type 0
+Kinds s p = (i : ℕ) → i < 8 → (sprite_high p i ≡ s) × (entry_byte p i 1 < 256)
+
+sprites-stay : (c : Cart) (b : Paged) (left : ℕ) (s : Bool) (n i : ℕ) (p : Ppu) (e d : Cart) → i + n ≤ 8 →
+  Kinds s p → Paced c b left s d → Paced c b left s (sprites_board false n i p e d)
+unfolding sprites_board
+sprites-stay c b left s zero i p e d few kinds h = h
+sprites-stay c b left s (suc n) i p e d few kinds h =
+  let v1 : ℕ = reloaded_v false p.dot p.t p.v in
+  let k = kinds i (omega (few)) in
+  let one : Paced c b left s (sprite_board v1 p i d) =
+    sprite-falls c b left s s v1 i p d k.0 k.1 (again c b left s d h) in
+  sprites-stay c b left s n (i + 1) (take_sprite v1 (reloaded_v false (p.dot + 7) p.t v1) p i (sprite_read v1 p i e))
+    e (sprite_board v1 p i d) (omega (few)) kinds one
+
+sprites-fall : (c : Cart) (b : Paged) (left : ℕ) (from s : Bool) (p : Ppu) (e d : Cart) →
+  Kinds s p → Paced c b (left + drop from s) from d → Paced c b left s (sprites_board false 8 0 p e d)
+unfolding sprites_board
+sprites-fall c b left from s p e d kinds h =
+  let v1 : ℕ = reloaded_v false p.dot p.t p.v in
+  let k = kinds 0 omega in
+  let one : Paced c b left s (sprite_board v1 p 0 d) = sprite-falls c b left from s v1 0 p d k.0 k.1 h in
+  sprites-stay c b left s 7 1 (take_sprite v1 (reloaded_v false (p.dot + 7) p.t v1) p 0 (sprite_read v1 p 0 e))
+    e (sprite_board v1 p 0 d) omega kinds one
+
+-- The sprites' fetches leave the control bits and the names.
+sprites-leave : (n i : ℕ) (p : Ppu) (e : Cart) →
+  let q = plain_sprites false n i p e in (q.ctrl_out ≡ p.ctrl_out) × (q.ciram ≡ p.ciram)
+unfolding plain_sprites
+sprites-leave zero i p e = (refl, refl)
+sprites-leave (suc n) i p e =
+  let v1 : ℕ = reloaded_v false p.dot p.t p.v in
+  sprites-leave n (i + 1) (take_sprite v1 (reloaded_v false (p.dot + 7) p.t v1) p i (sprite_read v1 p i e)) e
+
+-- ---- A line, and many ----
+
+-- From dot 1 of a line to its end the board counts once at most, besides what its first tile brings.
+line-falls : (c : Cart) (b : Paged) (left : ℕ) (from s : Bool) (p : Ppu) (e d : Cart) →
+  Bytes p e → Kinds s (evaluated p) → Paced c b (left + 1 + drop from (tiles_high p)) from d →
+  Paced c b left (tiles_high p) (line_board p e d)
+unfolding line_board
+line-falls c b left from s p e d bytes kinds h =
+  let t : Bool = tiles_high p in
+  let x : Ppu = chip p 257 (evaluated p) (plain_columns 32 0 p e) p in
+  let y = loads_at false x e in
+  let kept = sprites-leave 8 0 x e in
+  let d1 : Cart = columns_board 32 0 p e d in
+  let d2 : Cart = sprites_board false 8 0 x e d1 in
+  let d3 : Cart = columns_board 2 40 y.0 e d2 in
+  let h1 : Paced c b (left + 1) t d1 = columns-fall c b (left + 1) from t 31 0 p e d bytes refl h in
+  let room : left + drop s t + drop t s ≤ left + 1 = omega (drop-few s t) in
+  let h2 : Paced c b (left + drop s t) s d2 =
+    sprites-fall c b (left + drop s t) t s x e d1 kinds
+      (less-room c b (left + drop s t + drop t s) (left + 1) t d1 room h1) in
+  let bytes1 : Bytes y.0 e =
+    subst (λ (names : List ℕ). (a : ℕ) → a < 16384 → cart_ppu_read_val e a names < 256) (sym kept.1) bytes in
+  let high : tiles_high y.0 ≡ t = ap (λ (ctrl : ℕ). not (eqb (bit_and ctrl 16) 0)) kept.0 in
+  let h3 : Paced c b left t d3 = columns-fall c b left s t 1 40 y.0 e d2 bytes1 high h2 in
+  let a : ℕ = nt_addr y.1.v in
+  named c b left a t (asked a d3) (name-above y.1.v) (named c b left a t d3 (name-above y.1.v) h3)
+
+-- What evaluation finds on each line of the picture.
+all-kinds : (s : Bool) (p q : Ppu) → Halved s p → Small p.oam → q.oam ≡ p.oam → q.ctrl_out ≡ p.ctrl_out →
+  q.scanline < 240 → Kinds s (evaluated q)
+all-kinds s p q halved small oam ctrl low i few =
+  ( halved q oam ctrl low i few
+  , found_small q (subst Small (sym oam) small) (4 * i + 1)
+  )
+
+-- After `n` lines, each up to dot 1 of the next: `lvl` says where the last pattern was.
+lines-fall : (c : Cart) (b : Paged) (from s : Bool) (n left : ℕ) (p : Ppu) (e d : Cart) →
+  Halved s p → Small p.oam → Bytes p e → p.scanline + n ≤ 240 →
+  Paced c b (left + n + drop from (tiles_high p)) from d →
+  (lvl : Bool) × Paced c b (left + drop lvl (tiles_high p)) lvl (lines_board n p e d)
+unfolding lines_board
+lines-fall c b from s zero left p e d halved small bytes low h =
+  let t : Bool = tiles_high p in
+  let same : left + drop from t ≤ left + 0 + drop from t = omega in
+  (from, less-room c b (left + drop from t) (left + 0 + drop from t) from d same h)
+lines-fall c b from s (suc n) left p e d halved small bytes low h =
+  let t : Bool = tiles_high p in
+  let q : Ppu = place_on n p in
+  let more : left + 1 + n + drop from t ≤ left + suc n + drop from t = omega in
+  let before =
+    lines-fall c b from s n (left + 1) p e d halved small bytes (omega (low))
+      (less-room c b (left + 1 + n + drop from t) (left + suc n + drop from t) from d more h) in
+  let x : Cart = lines_board n p e d in
+  let inside : q.scanline < 240 = omega (low) in
+  let kinds : Kinds s (evaluated q) = all-kinds s p q halved small refl refl inside in
+  let one : Paced c b left t (line_board q e x) = line-falls c b left before.0 s q e x bytes kinds before.1 in
+  let y : Cart = line_board q e x in
+  let a : ℕ = start_addr q e in
+  (t, again c b left t (cart_ppu_addr y a) (shown c b left a t y one))
+
+-- `w` lines from dot 0 of one on and the first 256 dots of the next one behind its dot 0: the board has asked
+-- for nothing if it has room for a fall in each of the lines and for one at the first tile.
+pub falls_lines : (c : Cart) (b : Paged) (from s : Bool) (w : ℕ) (p : Ppu) (vid : Video) →
+  Starting p c → Halved s p → Small p.oam → p.scanline + w < 240 →
+  Paced c b (w + drop from (tiles_high p)) from c →
+  Paced c b 0 (tiles_high p) (iter_dot (341 * w + 257) p c vid).1
+falls_lines c b from s w p vid start halved small low h =
+  let here : Cart → Type 0 = Here48 c b in
+  let plain : PlainPicture OnBus here = falls_plain c b in
+  let hc : here c = (h.0, false, from, h.2) in
+  let t : Bool = tiles_high p in
+  let a : ℕ = bit_and (pt_addr p) 16383 in
+  let d : Cart = cart_ppu_addr c a in
+  let on_bus : a < 16384 = omega (bit_and-le_right (pt_addr p) 16383) in
+  let hd : here d = plain.0 c a on_bus hc in
+  let p1 : Ppu = crossed p in
+  let going : Going p1 c = start_going p c start in
+  let near : p.scanline < 240 = omega (low) in
+  let first : iter_dot 1 p c vid ≡ (p1, d, vid) = first_dot p c vid start.0.0 start.0.1 near start.3 start.0.2 in
+  let m : ℕ = w * 341 in
+  let r = iter_dot m p1 d vid in
+  let q = lines w p1 c vid in
+  let before = lines_are_dots here plain w p1 c d vid hc hd going low in
+  let board : r.1 ≡ lines_board w p1 c d = board_lines here plain w p1 c d vid hc hd going low in
+  let k = lines_keep w p1 c vid going in
+  let line : q.0.scanline ≡ p.scanline + w = ap (λ (x : Ppu). x.scanline) k.1 in
+  let inside : q.0.scanline < 240 = omega (line, low) in
+  let ready = k.0.0 in
+  let at : 341 * w + 257 ≡ 1 + (m + 256) = omega in
+  let all : iter_dot (341 * w + 257) p c vid ≡ iter_dot 256 q.0 r.1 q.1 =
+    ap (λ (j : ℕ). iter_dot j p c vid) at
+    ∙ iter_dot_add 1 (m + 256) p c vid
+    ∙ (λ i. let x = first i in iter_dot (m + 256) x.0 x.1 x.2)
+    ∙ iter_dot_add m 256 p1 d vid
+    ∙ (λ i. iter_dot 256 (before.0 i) r.1 (before.2 i)) in
+  let seen : (iter_dot 256 q.0 r.1 q.1).1 ≡ (take_columns 32 0 q.0 r.1).1 =
+    ap (λ (x : Ppu × Cart × Video). x.1) (picture_line q.0 r.1 q.1 ready.0 ready.1 inside k.0.3 ready.2) in
+  let columns : (take_columns 32 0 q.0 r.1).1 ≡ columns_board 32 0 q.0 c r.1 =
+    board_columns OnBus here plain 32 0 q.0 c r.1 hc before.1 (on_bus_columns 32 0 q.0 c) in
+  let reached : p1.scanline + w ≤ 240 = omega (low) in
+  let past =
+    lines-fall c b from s w 0 p1 c d halved small going.1.0 reached
+      (shown c b (0 + w + drop from t) a from c
+        (less-room c b (0 + w + drop from t) (w + drop from t) from c omega h)) in
+  let last : Paced c b (0 + drop past.0 t) past.0 r.1 = subst (Paced c b (0 + drop past.0 t) past.0) (sym board) past.1 in
+  let high : tiles_high q.0 ≡ t = ap (λ (x : Ppu). not (eqb (bit_and x.ctrl_out 16) 0)) k.1 in
+  subst (Paced c b 0 t) (sym ((λ i. (all i).1) ∙ seen ∙ columns))
+    (columns-fall c b 0 past.0 t 31 0 q.0 c r.1 k.0.1.0 high last)
+
+-- ---- A request stays ----
+
+-- The board of `k` is a TC0690, and it has asked for an interrupt if `request`.
+abbrev pub Stands48 : Bool → Cart → Type 0
+Stands48 request k =
+  (b : Paged) × (k.board ≡ Board.Paged b) × (b.kind ≡ PagedKind.M48) × (request ≡ true → b.irq_pending ≡ true)
+
+abbrev Asks48 : Bool → Paged → Type 0
+Asks48 request b = (b.kind ≡ PagedKind.M48) × (request ≡ true → b.irq_pending ≡ true)
+
+read-keeps : (request : Bool) (b : Paged) (a : ℕ) → (request ≡ true → b.irq_pending ≡ true) →
+  Asks48 request (paged_ppu_read_step (record b { kind = PagedKind.M48 }) a)
+read-keeps request b a h =
+  let own : Paged = record b { kind = PagedKind.M48 } in
+  let level : Bool = not (eqb (bit_and a 4096) 0) in
+  let falls : Bool = b.a12_last && not level in
+  let same : Asks48 request own = (refl, h) in
+  let more : Asks48 request (paged_clock_48 own) =
+    cond_holds (Asks48 request) (eqb b.irq_count 255)
+      (record own { irq_count = 0; irq_pending = true }) (record own { irq_count = (b.irq_count + 1) % 65536 })
+      (refl, λ _. refl) (refl, h) in
+  let next : Asks48 request (cond falls (paged_clock_48 own) own) =
+    cond_holds (Asks48 request) falls (paged_clock_48 own) own more same in
+  cond_holds (Asks48 request) (ltb a 8192)
+    (record (cond falls (paged_clock_48 own) own) { a12_last = level }) own (next.0, next.1) same
+
+-- A write of the picture chip's is for the memory beside the board.
+write-keeps : (k : Cart) (b : Paged) (a byte : ℕ) →
+  let own = Board.Paged (record b { kind = PagedKind.M48 }) in
+  (cart_ppu_write_cart (record k { board = own }) a byte).board ≡ own
+write-keeps k b a byte =
+  let own : Board = Board.Paged (record b { kind = PagedKind.M48 }) in
+  let c : Cart = record k { board = own } in
+  let at : ℕ = bit_and a 16383 in
+  let Is : Cart → Type 0 = λ x. x.board ≡ own in
+  let wide : Bool =
+    elim k.rom.header.mirroring [ Mirroring.FourScreen ↦ leb 4096 (length k.vram) | _ ↦ false ] in
+  let names : Cart = record c { vram = set k.vram (bit_and at 4095) byte } in
+  cond_holds Is (ltb at 8192)
+    (record c { chr_ram = cart_ppu_write_chr own k.rom.chr k.chr_ram k.vram at byte }) (cond wide names c)
+    refl (cond_holds Is wide names c refl refl)
+
+-- What the picture chip does at an address leaves it so, and `d` is `k` all along.
+stands-alike : (request : Bool) → LooksAlike (λ k d. Stands48 request k × (d ≡ k))
+stands-alike request =
+  let On : Cart → Type 0 = Stands48 request in
+  let addr : (k : Cart) (a : ℕ) → On k → On (cart_ppu_addr k a) = λ k a h.
+    let b : Paged = h.0 in
+    let to : PagedKind → Paged = λ x. paged_ppu_addr (record b { kind = x }) a in
+    ( to b.kind
+    , ap (λ (z : Board). (cart_ppu_addr (record k { board = z }) a).board) h.1
+    , ap (λ (x : PagedKind). (to x).kind) h.2
+    , λ e. ap (λ (x : PagedKind). (to x).irq_pending) h.2 ∙ h.3 e
+    ) in
+  let read : (k : Cart) (a : ℕ) → On k → On (cart_ppu_read_state k a) = λ k a h.
+    let b : Paged = h.0 in
+    let to : PagedKind → Paged = λ x. paged_ppu_read_step (paged_ppu_addr (record b { kind = x }) a) a in
+    let one : Asks48 request (to b.kind) =
+      subst (λ (x : PagedKind). Asks48 request (to x)) (sym h.2) (read-keeps request b a h.3) in
+    ( to b.kind
+    , ap (λ (z : Board). (cart_ppu_read_state (record k { board = z }) a).board) h.1
+    , one.0
+    , one.1
+    ) in
+  let write : (k : Cart) (a byte : ℕ) → On k → On (cart_ppu_write_cart k a byte) = λ k a byte h.
+    let b : Paged = h.0 in
+    let is : k.board ≡ Board.Paged (record b { kind = PagedKind.M48 }) =
+      h.1 ∙ (λ i. Board.Paged (record b { kind = h.2 i })) in
+    ( record b { kind = PagedKind.M48 }
+    , ap (λ (z : Board). (cart_ppu_write_cart (record k { board = z }) a byte).board) is ∙ write-keeps k b a byte
+    , refl
+    , h.3
+    ) in
+  ( (λ k d a h. (addr k a h.0, ap (λ (x : Cart). cart_ppu_addr x a) h.1))
+  , (λ k d a h. (read k a h.0, ap (λ (x : Cart). cart_ppu_read_state x a) h.1))
+  , (λ k d a byte h. (write k a byte h.0, ap (λ (x : Cart). cart_ppu_write_cart x a byte) h.1))
+  , (λ k d a ciram h. ap (λ (x : Cart). cart_ppu_read_val x a ciram) (sym h.1))
+  , (λ k d a byte ciram h. ap (λ (x : Cart). cart_ppu_write_ciram x a byte ciram) (sym h.1))
+  )
+
+tick-stays : (request : Bool) (p : Ppu) (vid : Video) (k : Cart) → Stands48 request k →
+  Stands48 request (ppu_tick p k vid).1
+tick-stays request p vid k h =
+  (tick-alike (λ x d. Stands48 request x × (d ≡ x)) (stands-alike request) p vid k k (h, refl)).1.0
+
+ticks-stay : (request : Bool) (n : ℕ) (p : Ppu) (k : Cart) (vid : Video) → Stands48 request k →
+  Stands48 request (iter_tick n p k vid).1
+ticks-stay request zero p k vid h =
+  subst (λ (x : Ppu × Cart × Video). Stands48 request x.1) (sym (iter_tick_zero p k vid)) h
+ticks-stay request (suc n) p k vid h =
+  let r = ppu_tick p k vid in
+  subst (λ (x : Ppu × Cart × Video). Stands48 request x.1) (sym (iter_tick_suc n p k vid))
+    (ticks-stay request n r.0 r.1 r.2 (tick-stays request p vid k h))
+
+-- Such a cartridge has no steps of its own beside the picture chip.
+woven-plain : (own : ℕ → Cart → Cart) → ((j : ℕ) (k : Cart) → Stands48 false k → own j k ≡ k) →
+  (n : ℕ) (p : Ppu) (k : Cart) (vid : Video) → Stands48 false k → woven_tick own n p k vid ≡ iter_tick n p k vid
+woven-plain own still zero p k vid h = woven_tick_zero own p k vid ∙ sym (iter_tick_zero p k vid)
+woven-plain own still (suc n) p k vid h =
+  let r = ppu_tick p k vid in
+  let later : ℕ → Cart → Cart = λ j. own (suc j) in
+  woven_tick_suc own n p k vid
+  ∙ ap (λ (x : Cart). let y = ppu_tick p x vid in woven_tick later n y.0 y.1 y.2) (still 0 k h)
+  ∙ woven-plain later (λ j. still (suc j)) n r.0 r.1 r.2 (tick-stays false p vid k h)
+  ∙ sym (iter_tick_suc n p k vid)
+
+abbrev request-of : Board → Bool
+request-of board = elim board [ Board.Paged b ↦ b.irq_pending | _ ↦ false ]
+
+-- The board of `k` is a TC0690 that has asked for nothing.
+abbrev pub Unasked48 : Cart → Type 0
+Unasked48 k = (b : Paged) × (k.board ≡ Board.Paged b) × (b.kind ≡ PagedKind.M48) × (b.irq_pending ≡ false)
+
+-- With the room of `falls_lines` there is no request after any of the dots before the last, since one would
+-- still be there after it.
+pub falls_quiet : (c : Cart) (b : Paged) (from s : Bool) (w : ℕ) (p : Ppu) (vid : Video) (own : ℕ → Cart → Cart) →
+  ((j : ℕ) (k : Cart) → Stands48 false k → own j k ≡ k) →
+  Starting p c → Halved s p → Small p.oam → p.scanline + w < 240 →
+  Paced c b (w + drop from (tiles_high p)) from c →
+  (n : ℕ) → n ≤ 341 * w + 256 → Unasked48 (woven_tick own n p c vid).1
+falls_quiet c b from s w p vid own still start halved small low h n few =
+  let t : Bool = tiles_high p in
+  let has : Stands48 false c =
+    ( board48 b h.0 false from, ap (λ (k : Cart). k.board) h.2, refl
+    , λ bad. absurd (true≢false (sym bad))) in
+  let x = iter_tick n p c vid in
+  let there : Stands48 false x.1 = ticks-stay false n p c vid has in
+  let all : ℕ = 341 * w + 257 in
+  let m : ℕ = all - n in
+  let at : n + m ≡ all = omega (few) in
+  let y = iter_tick m x.0 x.1 x.2 in
+  let last : y.1 ≡ (iter_dot all p c vid).1 =
+    ap (λ (z : Ppu × Cart × Video). z.1) (sym (iter_tick_add n m p c vid))
+    ∙ ap (λ (j : ℕ). (iter_tick j p c vid).1) at
+    ∙ ap (λ (q : Ppu). (iter_tick all q c vid).1) (sym (decay_dots_zero p))
+    ∙ ap (λ (z : Ppu × Cart × Video). z.1) (ticks_are_dots all 0 p c vid (settled_is_idle p start.0.0)) in
+  let end : Paced c b 0 t (iter_dot all p c vid).1 = falls_lines c b from s w p vid start halved small low h in
+  let down : there.0.irq_pending ≡ false =
+    elim_bool there.0.irq_pending
+      (λ up.
+        let late : Stands48 true y.1 = ticks-stay true m x.0 x.1 x.2 (there.0, there.1, there.2, λ _. up) in
+        let same : Board.Paged late.0 ≡ Board.Paged (board48 b end.0 false t) =
+          sym late.1 ∙ ap (λ (k : Cart). k.board) (last ∙ end.2) in
+        let clash : true ≡ false = sym (late.3 refl) ∙ ap request-of same in
+        absurd (true≢false clash))
+      (λ e. e) in
+  subst Unasked48 (ap (λ (z : Ppu × Cart × Video). z.1) (sym (woven-plain own still n p c vid has)))
+    (there.0, there.1, there.2, down)

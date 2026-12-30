@@ -41,18 +41,21 @@ Formulas have Python's grammar and 32-bit whole numbers. They know `ram[a]`, `wr
 | `rom`, `start`, `inputs` | The game; a movie (`.fm2`, `.rnm`, or two hexadecimal numbers a line); the inputs to try in every frame |
 | `score` | The states with the highest score go on. It decides what the search finds: see below |
 | `goal`, `dead` | When the search has arrived, and which states are given up |
-| `niche`, `quota` | At most `quota` states of a layer are in the same niche. A niche is a number below 65,536, or several things with commas, which must all agree |
+| `stage` | A place to come by before the goal. There may be up to 30 such lines, and their order counts: see below |
+| `niche`, `quota` | At most `quota` states (3) of a layer are in the same niche, as long as other niches have some. A niche is a number below 65,536, or several things with commas, which must all agree, or `auto`: see below |
 | `ignore` | Memory in which two states may differ and still count as the same: addresses and ranges, and `auto` |
 | `lift` | `no`, `plain`, or the name of a C file: how a frame is played, below |
 | `reduce` | `no`, `safe` or `bold`: leave out calls of the game that the question doesn't need, below |
 | `learn` | Movies from the same start that show more of the game, for `ignore = auto`, `reduce` and the translation |
 | `width` | How many states of a layer go on (10,000) |
+| `time` | Seconds. As long as they last, the search begins again with a beam four times as wide and looks for something shorter |
+| `memory` | Megabytes that a search with `time` may take for its states (4,096) |
 | `frames`, `more` | When to give up (1,000 inputs), and how many layers to go on after the first arrival |
 | `hold` | How many frames each input is held (1) |
 | `seen` | Megabytes for remembering the states of earlier layers (256) |
 | `picture` | 1 if states also differ by their video memory (0) |
 
-The last six can also be given as options, for example `--width 100000`.
+Those from `width` on can also be given as options, for example `--width 100000`.
 
 ### What makes a search good
 
@@ -61,8 +64,33 @@ timer that differs. They push out the others. On a whole level of a platform gam
 for each place, speed and height found a run of 1,262 inputs. Without that limit the best was 1,322 inputs, and at width
 3,000 still 1,315.
 
+**`niche = auto` finds the niche.** It stops at 128 places on the way, makes one byte of memory 1 larger or smaller, plays
+random inputs for 24 frames and looks whether the score comes out differently. It does so with every byte that `ignore` leaves.
+Those that change the score in at least 8 % of the tries make the niche. First the places come from random inputs, then from a
+narrow search. On that level it finds the place, the speed and the height, each with its fraction, and a few more, 15 bytes in all.
+
+Inputs from the start of World 1-1 of *Super Mario Bros.* to the flagpole, with `reduce = bold`, and frames played in the last search:
+
+| Width | No niche | `niche = auto` | Frames |
+|---:|---:|---:|---:|
+| 300 | 1,345 | 1,283 | 4 million |
+| 500 | | 1,262 | 7 million |
+| 1,000 | 1,320 | 1,262 | 14 million |
+| 3,000 | 1,313 | | 43 million |
+| 10,000 | 1,262 | | 138 million |
+
+A niche of place, speed and height written by hand has the 1,262 at width 300 already.
+
 **The score has to look ahead.** Place alone rewards a jump into a wall. Place plus some frames' worth of speed is a
-good beginning. A detour that pays off later, such as a pipe that lies behind, needs a question of its own.
+good beginning.
+
+**A detour needs stages.** If the way leads through a pipe that lies behind, or up before it goes on, the score alone keeps the
+beam away from it. `stage = FORMULA` lines name what has to happen on the way, one after another. A state that has passed
+more of them always ranks before one that has passed fewer, and the goal only counts after the last. In formulas `stage` is
+the number passed so far, so that the score can point somewhere else after each: `score = -x if stage == 0 else x`.
+
+**Give it time.** `time = 600` begins at the given width, keeps the best way so far and tries wider beams for a
+shorter one until the time is over or nothing was left out.
 
 `ignore = auto` plays random inputs and finds the bytes in which a frame leaves something that a later frame reads. All
 others can't make a difference, as far as these tries show. In one game that leaves 531 of 2,048 bytes.
@@ -77,16 +105,37 @@ counted, and a frame whose work would not fit into a frame is given up. Some gam
 that draw random numbers from a loop that runs until the interrupt; the planner says so. It first plays 16 random
 runs of 240 frames on both machines, prints how many frames have the same memory, and stops if most of them differ.
 
-**`reduce`** leaves out calls of the game: those for sound, for drawing, for enemies far away. It replaces one call after
+**`reduce`** leaves out parts of the game. First come calls: those for sound, for drawing, for enemies far away. It replaces one call after
 another by nothing and plays some runs again. With `safe` all memory that isn't ignored has to stay the same, with `bold`
 only the score, the goal, `dead` and the niche. It learns from
 
 1. random runs;
 2. a narrow search on the whole program, which goes first and shows what matters later in the level;
-3. its own mistakes. Every 64 layers and at the goal, some ways of the search are played on both programs. If they
-   differ anywhere, the calls go back in and the search begins again.
+3. its own mistakes, as described next.
 
-That is a test and no proof. A reduced program can hide a faster way that nothing in these runs hints at.
+The reduced program only ranks the children of a state. Those that are chosen are played by the whole program, from a state
+that the whole program has made. So a mistake can't grow from frame to frame, and a state whose work doesn't fit into a frame is
+given up. If a child comes out differently than the reduced program said, the whole program is right, and another child
+takes a place that became free. If more than about 1 in 256 come out differently, the search stops, the reduction learns from
+them, and the search begins again.
+
+The reduced program can also hang where the whole one goes on, because it waits for something that was left out. Then its children
+would all be lost, and with them perhaps the fastest way. So when children fail, the whole program plays up to 64 of them. If
+one goes on there, the reduction learns from it in the same way. Children that fail in small numbers are looked at again
+after 16 layers at the earliest.
+
+With `lift = plain` and `bold`, single instructions go as well. The recorded runs are followed backwards from the bytes that
+the question looks at: an instruction stays if one that stays needs its result, or if it decides whether one that stays is
+run. The rest is left out and the shorter program tried in the same way. In World 1-1 of *Super Mario Bros.*, on the
+way to the first pipe, that leaves 1,405 of 3,874 instructions a frame, where leaving out calls alone leaves 1,979. This is
+known as program slicing ([Weiser 1984](https://doi.org/10.1109/TSE.1984.5010248), [Korel and Laski 1988](https://doi.org/10.1016/0020-0190(88)90054-3)).
+
+All of that is a test and no proof. A run is always right, since the whole program has made it. But a reduced program can rank a
+child too low and so hide a faster way that nothing in these runs hints at.
+
+We also tried a still shorter program that only has to be right for one input from a right state, and may be wrong in one case of
+a hundred. It isn't in the planner. Where it was much shorter it had left out memory that changes in every frame whatever the
+input is, so that children of two states looked equal, and a search missed a goal. With that put right it gained little.
 
 **A lift of your own.** If you know a game well, write its frame yourself: `lift = step.h` names a C file with this function.
 
@@ -122,17 +171,37 @@ A proof is something else: [optimality.md](optimality.md).
 
 ## How fast it is
 
-Frames of the whole game per second, on *Super Mario Bros.*, World 1-1, ten inputs, on a Mac mini (Apple M6) that had other
-work at the same time:
+Frames of the whole game per second, on *Super Mario Bros.*, World 1-1, ten inputs, measured on 30 December 2026. The PC has
+a GeForce RTX 5090 and a Ryzen 7 9850X3D (8 cores, 16 threads) and did nothing else. The question is the way to the first pipe, 180 inputs.
 
-| Machine | Processor, 8 threads | Processor, for each second of its time | Graphics card |
-|---|---:|---:|---:|
-| whole machine, every cycle | 1.3 to 1.8 million | 0.41 million | 1.5 to 1.7 million |
-| `lift = plain` | 2.5 to 2.8 million | 0.70 to 0.85 million | 5.2 million |
-| `lift = plain`, `reduce = bold` | 2.8 to 4.5 million | 0.73 to 1.15 million | 5.7 to 6.9 million |
+| Machine | PC, graphics card | Width | PC, processor | Width |
+|---|---:|---:|---:|---:|
+| whole machine, every cycle | 11.6 million | 300,000 | 4.9 million | 60,000 |
+| `lift = plain` | 40.4 million | 1,000,000 | not measured | |
+| `lift = plain`, `reduce = bold` | 88.1 million | 1,000,000 | 15.8 million | 200,000 |
 
-A search over the whole level (1,262 inputs) at width 3,000 takes 15 seconds, and about two minutes with everything
-before it. At width 100,000 on the card it is 1.38 billion frames in 244 seconds.
+The whole level, 1,262 inputs to the flagpole, with `lift = plain` and `reduce = bold`:
+
+| Width | PC, graphics card | PC, processor |
+|---:|---:|---:|
+| 20,000 | 276 million frames in 10 seconds | 21 seconds |
+| 100,000 | not measured | 1.38 billion frames in 104 seconds |
+| 1,000,000 | 13.8 billion frames in 175 seconds | not measured |
+
+All of these find the flagpole after the same 1,262 inputs. On the way to the pipe every layer was compared between the card and the
+processor, at width 20,011, for the whole machine and for the reduced one: the same number of states, of equal children and the
+same best score in all 179. The test suite has no graphics card, so such a comparison is worth repeating after a change to the card's code.
+
+A Mac mini (Apple M6, 8 threads) with other work at the same time reaches 1.3 to 1.8 million frames a second for the whole machine,
+2.5 to 2.8 million with `lift = plain` and 2.8 to 4.5 million with `reduce = bold` as well; its graphics card up to 6.9 million.
+
+A hosted runner with 4 threads (EPYC 9V74), on a question whose goal lies at frame 110:
+
+| Machine | Frames per second |
+|---|---:|
+| whole machine | 2.0 million |
+| `lift = plain` | 5.9 to 6.5 million |
+| `lift = plain`, `reduce = bold` | 6.8 to 7.6 million |
 
 A search begins with work of its own: the game is translated and compiled, and `reduce` tries its calls. The card's compiler
 takes the longest, about half a minute for a long search. All of that is kept for the next search with the same files.
@@ -147,7 +216,9 @@ the way. It refuses two of them because of their boards. In the other 49 every b
 
 The planner stops with a message where it doesn't know what the console does:
 
-- a write to `$2007` while the picture is drawn, a read of it outside the background's part of a line, or two in a row;
+- a write to `$2007` while the picture is drawn;
+- a read of it there while sprite 0 can still be hit (but for dots 265 to 320 of a line), two within one tile's fetches,
+  one in the line in which the picture was switched on, and some dots of the line before the picture;
 - a read of `$2004`, or of a register of the picture chip that can only be written;
 - `INC`, `DEC` or a shift on a register;
 - the MMC6 and the MMC3 made by Acclaim;
@@ -156,7 +227,8 @@ The planner stops with a message where it doesn't know what the console does:
 One thing it does not notice: if the picture is switched on in the middle of a line, that line can't set the flag for too
 many sprites.
 
-`lift = plain` knows the MMC3's interrupts as well. It lets them come one after another while the program waits.
+`lift = plain` knows the MMC3's interrupts as well. It lets them come one after another while the program waits. Some games
+read `$2007` in the middle of the picture only to move the chip's address, and don't use the byte. Such reads are left out of the lift.
 
 ## How it works
 
@@ -167,10 +239,14 @@ many sprites.
 - **Forks.** The pads don't matter until the program reads them. The machine runs up to that point once and goes on
   from there for each input.
 - **Two passes.** A layer first gives 16 bytes for each child: a hash, the score, the niche. The best are chosen, and only
-  those are played again for their full state.
+  those are played again for their full state. With `reduce` the second pass is played by the whole program.
 - **Choosing on the card.** Equal children are found with a table that many lanes fill at once, and the edge of the beam with
   histograms of the score. Children with equal scores at the edge go out together, so the result doesn't depend on the order
   of the work, on the number of threads, or on whether a processor or a card did it.
+- **Keeping the card busy.** It gets as many states at once as its number of compute units asks for, always a multiple of 256 but
+  for a small rest: with a prime number of them it ran ten times slower. Its lanes meet again where the pads are latched. Between
+  siblings only those lines of RAM are put back that a child has written. Siblings stay side by side in the next layer; in the
+  order of their inputs instead, the whole machine took 1.6 times as long.
 - **Waiting loops** are skipped after a check at run time that a turn changes nothing.
 
 The ideas come from the literature on beam search and on emulators for graphics cards:
@@ -178,14 +254,14 @@ The ideas come from the literature on beam search and on emulators for graphics 
 [rectangle search](https://arxiv.org/pdf/2312.12554),
 [monotonic beam search](https://ar5iv.labs.arxiv.org/html/2204.02929),
 [CuLE](https://arxiv.org/abs/1907.08467) and [NeSLE](https://github.com/hbofz/NeSLE).
-[mochiOnSpeed](https://github.com/supermochi64/mochiOnSpeed), another planner for the NES, translates games too.
 
 ## Tests
 
 `python3 -m unittest tests.test_route` makes its own games. It compares the machine with `ratnes` in every frame,
 interpreted, translated and forked: the clock, sprite 0 and too many sprites, the interrupts of the sound chip and of the MMC3,
-and addresses where nothing answers. The sound chip's counters are also held against 308 programs whose results a simulation
+addresses where nothing answers, and reads of video memory in the middle of the picture. The sound chip's counters are also held against 308 programs whose results a simulation
 of the chip's netlist has recorded. It searches a small game whose shortest run a model in Python knows, on
-one and on several threads, with every kind of lift, with a reduction that is wrong at first and with a lift that is wrong.
+one and on several threads, with every kind of lift, with a reduction that is wrong at first and with a lift that is wrong. A
+reduced search has to agree with a whole one in every layer, in a game where memory changes whatever the input is.
 Every run found there is played on `ratnes`. The kernels for the card have no test there, because the hosted
 machines have none.

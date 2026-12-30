@@ -67,7 +67,7 @@ mmc5_clocks_vram n b vram = (mmc5_clocks n (b, vram)).1
 
 -- The chip counts the cycles since the picture chip read, up to three. What a clock does depends on
 -- whether that is `over`, on whether the chip is in the frame, and on whether $2001 has the picture on.
-abbrev clocked : Mmc5 → (count : ℕ) → (over frame on : Bool) → Mmc5
+abbrev pub clocked : Mmc5 → (count : ℕ) → (over frame on : Bool) → Mmc5
 clocked b count over frame on =
     let b1 : Mmc5 = record b {
         m2_idle = count;
@@ -76,10 +76,10 @@ clocked b count over frame on =
     } in
     cond (frame && on) b1 (record b1 { shown = 0; split_pipe = 0; split_line = b.split_scroll })
 
-abbrev left_by : List ℕ → (over : Bool) → List ℕ
+abbrev pub left_by : List ℕ → (over : Bool) → List ℕ
 left_by v over = cond over (mmc5_set_vram_flag v 1027 0) v
 
-abbrev flagged : List ℕ → (over frame starting : Bool) → List ℕ
+abbrev pub flagged : List ℕ → (over frame starting : Bool) → List ℕ
 flagged v over frame starting =
     cond (not (cond over false frame) && starting) (mmc5_set_vram_flag (left_by v over) 1024 0) (left_by v over)
 
@@ -88,7 +88,7 @@ idled b count = record b { m2_idle = count }
 
 -- ---- Bytes 1024, 1026 and 1027 ----
 
-byte_put_there : (v : List ℕ) (i : ℕ) → mmc5_vram_byte (mmc5_set_vram_flag v i 0) i ≡ 0
+pub byte_put_there : (v : List ℕ) (i : ℕ) → mmc5_vram_byte (mmc5_set_vram_flag v i 0) i ≡ 0
 byte_put_there v i =
     ap (λ (u : List ℕ). get_or u i 0) (put_is_set v i 0)
     ∙ (elim (either (ltb i (length v))) [
@@ -142,7 +142,7 @@ on_left : (v : List ℕ) (over : Bool) → mmc5_vram_flag (left_by v over) 1026 
 on_left v true = ap (λ x. not (eqb x 0)) (byte_put_other v 1027 1026 apart_27_26)
 on_left v false = refl
 
-own_is : (b : Mmc5) (v : List ℕ)
+pub own_is : (b : Mmc5) (v : List ℕ)
     → mmc5_own_clock (b, v)
         ≡ ( clocked b (mmc5_idle b) (leb 3 (mmc5_idle b))
                 (cond (leb 3 (mmc5_idle b)) false (mmc5_vram_flag v 1027)) (mmc5_vram_flag v 1026)

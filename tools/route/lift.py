@@ -13,6 +13,7 @@ from tools.kit import image
 BOARDS = {0: (lambda s: False, 0x8000), 1: (lambda s: False, 0x4000), 2: (lambda s: s != 1, 0x4000), 3: (lambda s: s != 1, 0x8000), 4: (lambda s: False, 0x2000), 7: (lambda s: s == 2, 0x8000),
           11: (lambda s: s == 2, 0x8000), 34: (lambda s: True, 0x8000), 66: (lambda s: True, 0x8000)}
 LOOK, POLL, STIR = 1, 2, 255   # the marks at waiting loops, as in machine.h
+ALWAYS = 0x80                  # in a program that slice.h has changed: a branch that is always taken
 
 
 READS = {op for op in OPS if OPS[op] in LOADS and MODES[op] in ('AB', 'AX', 'AY')}
@@ -53,8 +54,25 @@ class Game:
             if self.wram not in (0, 8192) or len(self.prg) > 0x80000: raise Refused('MMC1 boards with more than 8 KiB of RAM or 512 KiB of program are not supported')
         if self.wram & (self.wram - 1) or 0 < self.wram < 256 or self.wram > 8192: raise Refused('%d bytes of RAM on the cartridge are not supported' % self.wram)
         if self.mapper == 34 and (self.sub == 1 or len(self.chr) > 8192): raise Refused('of the boards of mapper 34 only BNROM is supported')
+        self.sliced, self.marks = False, None
         self.left_out = self.wram if self.mapper not in (1, 4) and not wram else 0
         self.wram -= self.left_out
+
+    def reduce(self, prg, sliced):
+        """Another program in the place of this one: reduce.c. sliced: its NOPs take no time, and 0x80 is a branch that is
+        always taken. The waiting loops stay those of the whole program."""
+        self.marks = self.waits()
+        self.prg, self.sliced = prg, sliced
+
+    def without_reads(self):
+        """For plain.h, which has no picture chip: a load from $2007 with the next one right behind it, whose byte nobody uses,
+        reads the program instead. It takes as long."""
+        prg = bytearray(self.prg)
+        for load in 0xAD, 0xAE, 0xAC:
+            for p in places(self.prg, bytes([load, 0x07, 0x20])):
+                after = self.decode(p + 3) if self.decode(p) else None
+                if after and OPS[after[0]] == OPS[load]: prg[p + 1:p + 3] = b'\xFA\xFF'
+        self.prg = bytes(prg)
 
     # -- places: offsets into the program. A place can answer at more than one address if banks move.
 
@@ -70,6 +88,7 @@ class Game:
     def decode(self, p):
         """(opcode, mode, operand), or None where no whole instruction stands in this 8 KiB."""
         op = self.prg[p] if p < len(self.prg) else 0x02
+        if op == ALWAYS and self.sliced and p % 0x2000 < 0x1FFF: return op, 'REL', self.prg[p + 1]
         if op not in OPS or p % 0x2000 + LEN[MODES[op]] > 0x2000: return None
         n = LEN[MODES[op]]
         return op, MODES[op], 0 if n == 1 else self.prg[p + 1] if n == 2 else self.prg[p + 1] | self.prg[p + 2] << 8
@@ -77,6 +96,7 @@ class Game:
     def waits(self):
         """Marks for loops that only look at memory until an interrupt changes it, at the jump that closes the
         loop. They say where machine.h should look for a loop, no more: it checks what it finds."""
+        if self.marks: return self.marks
         out, prg = bytearray(len(self.prg)), self.prg
         for p in range(len(prg)):
             d = self.decode(p)
@@ -111,8 +131,8 @@ class Game:
         return 0
 
     def spec(self):
-        return ('#define RT_MAPPER %d\n#define RT_PRG 0x%X\n#define RT_CHR 0x%X\n#define RT_MIRROR %d\n#define RT_WRAM %d\n#define RT_CONFLICTS %d\n#define RT_RAM_CODE %d\n#define RT_DOT_OFFSET %d\n#define RT_GET_FIRST %d\n#define RT_SOUND %d\n#define RT_WRAM_LEFT_OUT %d\n'
-                % ((self.mapper, len(self.prg), len(self.chr), self.vertical, self.wram, self.conflicts, self.ram_code) + self.phase + (self.sound, self.left_out > 0))) + m6502.table()
+        return ('#define RT_MAPPER %d\n#define RT_PRG 0x%X\n#define RT_CHR 0x%X\n#define RT_MIRROR %d\n#define RT_WRAM %d\n#define RT_CONFLICTS %d\n#define RT_RAM_CODE %d\n#define RT_DOT_OFFSET %d\n#define RT_GET_FIRST %d\n#define RT_SOUND %d\n#define RT_WRAM_LEFT_OUT %d\n#define RT_SLICED %d\n'
+                % ((self.mapper, len(self.prg), len(self.chr), self.vertical, self.wram, self.conflicts, self.ram_code) + self.phase + (self.sound, self.left_out > 0, self.sliced))) + m6502.table()
 
     def image(self): return self.prg + (self.chr or bytes(16)) + self.waits()
 

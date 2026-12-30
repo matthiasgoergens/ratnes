@@ -15,6 +15,9 @@
 -- goes by it (`SidesMmc5.antt`). It counts here while its split screen is off, and a read leaves it alone
 -- while its converter doesn't listen to those (`converting`).
 --
+-- A TC0690 (`M48`) counts reads of patterns. The program finds no more of that than the interrupt line, so it
+-- is here too, and `paged_unheard` leaves its counter out.
+--
 -- Sources:
 -- - https://www.nesdev.org/wiki/MMC1
 -- - https://www.nesdev.org/wiki/MMC2
@@ -30,23 +33,26 @@
 -- - https://www.nesdev.org/wiki/VRC7
 -- - https://www.nesdev.org/wiki/Category:Discrete_logic_mappers
 
-from Prim.Native.Nat use suc, ℕ, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≤◌
+from Prim.Native.Nat use suc, ℕ, ◌%◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≤◌
 from Rattle.cart.specs.Addressing use bank_offset, write_chr
 from Rattle.cart.specs.Boards use
     latch_ppu_addr, mmc1_ppu_write_chr, mmc3_clock_irq, mmc3_cpu_clock, mmc3_is_mcacc, mmc3_ppu_addr,
-    mmc3_watch_pulse, mmc3_watch_rise, mmc5_vram_byte, paged_cpu_read_ack, paged_ppu_addr, paged_ppu_read_step
+    mmc3_watch_pulse, mmc3_watch_rise, mmc5_vram_byte, paged_clock_48, paged_cpu_read_ack, paged_ppu_addr,
+    paged_ppu_read_step
 from Rattle.cart.specs.Cart use
     cart_cpu_clock, cart_cpu_read_ack, cart_irq, cart_ppu_addr, cart_ppu_read_state,
     cart_ppu_read_val, cart_ppu_write_cart, cart_ppu_write_chr, cart_ppu_write_ciram,
     cart_snoop_vram
-from Rattle.cart.specs.Iterate use if_false, iterate_none, iterate_one
+from Rattle.cart.specs.Iterate use either, if_false, if_true, iterate_none, iterate_one
 from Rattle.cart.specs.Many use cart_clocks_none, cart_clocks_step
 from Rattle.cart.specs.ManyCounters use mmc1_clocks_eq, mmc3_clocks, mmc3_clocks_is
 from Rattle.cart.specs.ManyAccess use byte_mmc5, cart_split_fits, data_port
 from Rattle.cart.specs.ManyInner use inner_none
 from Rattle.cart.specs.ManyLate use cart_sounded_none
 from Rattle.cart.specs.ManyMmc5 use mmc5_clocks_is, mmc5_own_clock
-from Rattle.cart.specs.ManyOwn use board_apart, board_apart_is, board_bare, counters_clock, rest_apart
+from Rattle.cart.specs.ManyOwn use
+    board_apart, board_apart_is, board_bare, counters_clock, paged_apart, paged_known_after, rest_apart
+from Rattle.cart.specs.ManyPaged use paged_clocks, paged_known
 from Rattle.cart.specs.ManyParts use
     board_sounded, cart_apart, cart_apart_append, cart_beside, cart_clocks_parts, cart_in_parts,
     cart_sounded, cart_sounded_apart, cart_sounded_append
@@ -64,7 +70,7 @@ from Rattle.cart.types use
 from RattleGenerated.Prelude use
     Bool, List, bit_and, cond, eqb, false, leb, length, ltb, not, refl, true, ◌&&◌, ◌≡◌, ◌||◌
 from native.List use length-set, set
-from std.Logic use inl
+from std.Logic use inl, inr
 from std.Path use ap, subst, sym, ◌∙◌
 
 -- Of the boards with a latch one listens to the picture chip's bus.
@@ -72,14 +78,12 @@ from std.Path use ap, subst, sym, ◌∙◌
 abbrev pub latch_sided : LatchKind → Bool
 latch_sided kind = elim kind [ LatchKind.M96 ↦ false | _ ↦ true ]
 
--- Of those with a register file three do, and two have a chip that a read moves on.
--- https://www.nesdev.org/wiki/INES_Mapper_048
+-- Of those with a register file two do, and two have a chip that a read moves on.
 -- https://www.nesdev.org/wiki/RAMBO-1
 abbrev pub paged_sided : PagedKind → Bool
 paged_sided kind =
     elim kind [
-        PagedKind.M48 ↦ false
-        | PagedKind.M64 ↦ false
+        PagedKind.M64 ↦ false
         | PagedKind.M158 ↦ false
         | PagedKind.Vs126 ↦ false
         | PagedKind.Vs127 ↦ false
@@ -177,13 +181,15 @@ paged_deaf b a s =
         | _ ↦ λ _. refl
     ] s
 
-pub paged_unread : (b : Paged) (a : ℕ) → paged_sided b.kind ≡ true → paged_ppu_read_step b a ≡ b
-paged_unread b a s =
-    elim b.kind as (λ (k : PagedKind). paged_sided k ≡ true
+-- A read of the picture chip's is nothing to those that don't watch it (`paged_known`).
+pub paged_unread : (b : Paged) (a : ℕ) → paged_sided b.kind ≡ true → paged_known b ≡ true
+    → paged_ppu_read_step b a ≡ b
+paged_unread b a s known =
+    elim b.kind as (λ (k : PagedKind). paged_sided k ≡ true → paged_known (record b { kind = k }) ≡ true
         → paged_ppu_read_step (record b { kind = k }) a ≡ record b { kind = k }) [
-        PagedKind.M48 ↦ λ bad. absurd (cc only (bad))
-        | _ ↦ λ _. refl
-    ] s
+        PagedKind.M48 ↦ λ _ bad. absurd (cc only (bad))
+        | _ ↦ λ _ _. refl
+    ] s known
 
 paged_unmoved : (b : Paged) (a : ℕ) → paged_sided b.kind ≡ true → paged_cpu_read_ack b a ≡ b
 paged_unmoved b a s =
@@ -286,6 +292,15 @@ mmc3_unheard b = record b {
     a12_low_cycles = 0;
 }
 
+-- A TC0690 without its counter and what it knows of that bus. The boards of `paged_known` don't watch it.
+-- https://www.nesdev.org/wiki/INES_Mapper_048
+abbrev pub paged_unheard : Paged → Paged
+paged_unheard b = record b {
+    irq_count = cond (paged_known b) b.irq_count 0;
+    irq_pending = cond (paged_known b) b.irq_pending false;
+    a12_last = cond (paged_known b) b.a12_last false;
+}
+
 -- A board without what it heard on the picture chip's bus.
 abbrev pub unheard : Board → Board
 unheard board =
@@ -294,6 +309,7 @@ unheard board =
         | Board.Mmc3 b ↦ Board.Mmc3 (mmc3_unheard b)
         | Board.Mmc24 b ↦ Board.Mmc24 (record b { latch0_fe = false; latch1_fe = false })
         | Board.Mmc5 b ↦ Board.Mmc5 (mmc5_unheard b)
+        | Board.Paged b ↦ Board.Paged (paged_unheard b)
         | other ↦ other
     ]
 
@@ -747,6 +763,50 @@ clock_unheard b =
     ∙ unheard_if (not (mmc3_is_mcacc b) && not b.a12_last && ltb b.a12_low_cycles 8)
         (record b { a12_low_cycles = b.a12_low_cycles + 1 }) b b refl refl
 
+known_unheard : (b : Paged) → paged_known b ≡ true → paged_unheard b ≡ b
+known_unheard b known i = record b {
+    irq_count = cond (known i) b.irq_count 0;
+    irq_pending = cond (known i) b.irq_pending false;
+    a12_last = cond (known i) b.a12_last false;
+}
+
+-- The TC0690 counts a fall of address line 12, or it doesn't.
+fall_unheard : (b : Paged) (a : ℕ)
+    → paged_unheard (paged_ppu_read_step (record b { kind = PagedKind.M48 }) a)
+        ≡ paged_unheard (record b { kind = PagedKind.M48 })
+fall_unheard b a =
+    let own : Paged = record b { kind = PagedKind.M48 } in
+    let a12 : Bool = not (eqb (bit_and a 4096) 0) in
+    let Same : Paged → Type 0 = λ x. paged_unheard (record x { a12_last = a12 }) ≡ paged_unheard own in
+    let counted : Same (paged_clock_48 own) =
+        elim (eqb b.irq_count 255) as (λ (t : Bool).
+            Same (cond t (record own { irq_count = 0; irq_pending = true })
+                (record own { irq_count = (b.irq_count + 1) % 65536 }))) [
+            true ↦ refl
+            | false ↦ refl
+        ] in
+    let both : Same (cond (b.a12_last && not a12) (paged_clock_48 own) own) =
+        elim (b.a12_last && not a12) as (λ (t : Bool). Same (cond t (paged_clock_48 own) own)) [
+            true ↦ counted
+            | false ↦ refl
+        ] in
+    elim (ltb a 8192) as (λ (t : Bool).
+        paged_unheard (cond t
+            (record (cond (b.a12_last && not a12) (paged_clock_48 own) own) { a12_last = a12 }) own)
+            ≡ paged_unheard own) [
+        true ↦ both
+        | false ↦ refl
+    ]
+
+read_unheard : (b : Paged) (a : ℕ) → paged_sided b.kind ≡ true
+    → paged_unheard (paged_ppu_read_step b a) ≡ paged_unheard b
+read_unheard b a s =
+    elim b.kind as (λ (k : PagedKind). paged_sided k ≡ true
+        → paged_unheard (paged_ppu_read_step (record b { kind = k }) a) ≡ paged_unheard (record b { kind = k })) [
+        PagedKind.M48 ↦ λ _. fall_unheard b a
+        | _ ↦ λ _. refl
+    ] s
+
 pub kept_addr : (c : Cart) (a : ℕ) → two_sided c.board ≡ true → Kept c (cart_ppu_addr c a)
 kept_addr c a t =
     ( elim c.board as (λ (k : Board). two_sided k ≡ true
@@ -754,7 +814,7 @@ kept_addr c a t =
           Board.Mmc1 _ ↦ λ _. refl
           | Board.Mmc3 b ↦ λ _. ap Board.Mmc3 (addr_unheard b a)
           | Board.Latch b ↦ λ s. ap Board.Latch (latch_deaf b a s)
-          | Board.Paged b ↦ λ s. ap Board.Paged (paged_deaf b a s)
+          | Board.Paged b ↦ λ s. ap (λ (x : Paged). Board.Paged (paged_unheard x)) (paged_deaf b a s)
           | Board.Mmc5 _ ↦ λ _. refl
           | _ ↦ λ s. cc only (s)
       ] t
@@ -786,8 +846,8 @@ kept_read_state c a t =
           | Board.Mmc24 _ ↦ λ _. refl
           | Board.Latch b ↦ λ s. ap Board.Latch (latch_deaf b a s)
           | Board.Paged b ↦ λ s.
-              ap (λ (x : Paged). Board.Paged (paged_ppu_read_step x a)) (paged_deaf b a s)
-              ∙ ap Board.Paged (paged_unread b a s)
+              ap (λ (x : Paged). Board.Paged (paged_unheard (paged_ppu_read_step x a))) (paged_deaf b a s)
+              ∙ ap Board.Paged (read_unheard b a s)
           | Board.Mmc5 b ↦ λ _. ap Board.Mmc5 (step_unheard b a c.vram)
           | _ ↦ λ s. cc only (s)
       ] t
@@ -812,7 +872,7 @@ kept_beside c t =
     ( elim c.board as (λ (k : Board). two_sided k ≡ true
           → unheard (cart_beside 1 (record c { board = k })).board ≡ unheard k) [
           Board.Mmc3 b ↦ λ _. ap Board.Mmc3 (clock_unheard b)
-          | Board.Paged b ↦ λ s. ap Board.Paged (paged_unwatching b 1 s)
+          | Board.Paged b ↦ λ s. ap (λ (x : Paged). Board.Paged (paged_unheard x)) (paged_unwatching b 1 s)
           | Board.Mmc5 b ↦ λ _. ap Board.Mmc5 (tick_unheard b c.vram)
           | _ ↦ λ s. cc only (s)
       ] t
@@ -984,6 +1044,19 @@ apart_none c t =
     let bytes : board_sounded 0 c.board c.vram ≡ c.vram = ap (λ (z : Cart). z.vram) (cart_sounded_none c) in
     apart_is 0 c t ∙ (λ i. record c { board = board i; vram = bytes i })
 
+-- A TC0690 has no counter of the processor's cycles, and the others don't hear the picture chip.
+paged_apart_unheard : (n : ℕ) (b : Paged) → paged_unheard (paged_apart n b) ≡ paged_apart n (paged_unheard b)
+paged_apart_unheard n b =
+    elim (either (paged_known b)) [
+        inl known ↦
+            let after : paged_known (paged_apart n b) ≡ true =
+                ap paged_known (if_true (paged_clocks n b) b known) ∙ paged_known_after n b ∙ known in
+            known_unheard (paged_apart n b) after ∙ ap (paged_apart n) (sym (known_unheard b known))
+        | inr other ↦
+            ap paged_unheard (if_false (paged_clocks n b) b other)
+            ∙ sym (if_false (paged_clocks n (paged_unheard b)) (paged_unheard b) other)
+    ]
+
 -- What the picture chip has told the board has no part in it.
 apart_unheard : (n : ℕ) (b : Board) → unheard (board_apart n b) ≡ board_apart n (unheard b)
 apart_unheard n b =
@@ -991,6 +1064,7 @@ apart_unheard n b =
         Board.Mmc1 m ↦ ap Board.Mmc1
             (ap (λ (x : Mmc1). record x { ppu_a12 = false }) (mmc1_clocks_eq n m)
             ∙ sym (mmc1_clocks_eq n (record m { ppu_a12 = false })))
+        | Board.Paged m ↦ ap Board.Paged (paged_apart_unheard n m)
         | _ ↦ refl
     ]
 

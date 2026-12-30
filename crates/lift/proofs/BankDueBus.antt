@@ -7,20 +7,23 @@
 from Prim.Native.Nat use ℕ, bit_and
 from Rattle.cart.types use Cart, Ntsc
 from Rattle.lift.crate.proofs.BankDueView use at
+from Rattle.lift.crate.proofs.R1LateStore use ppu-read-from, ppu-write-from
 from Rattle.lift.crate.proofs.R1Clock use cases-bit
 from Rattle.lift.crate.proofs.R1LineReg use mirror
 from Rattle.lift.crate.proofs.R1Reg use rules
 from Rattle.lift.specs.Machine use is_ppu_addr, is_ppu_ctrl, is_ppu_status
 from Rattle.nes.specs.Clock use is_pal
 from Rattle.nes.specs.CpuView use is_ppu_status_read_for_spec
+from Rattle.nes.specs.Dma use dma_replaced
 from Rattle.nes.specs.MemoryMap use ppu_moment
 from Rattle.nes.specs.NesCycle use
     perform_bus_access_spec, read_cpu_spec, read_dma_bus_spec, read_external_spec, write_spec
 from Rattle.nes.types use Input, Nes, dma-BusOwner as Owner
 from Rattle.ppu.specs.Facts use
-    reg_read_keeps_beam, reg_read_keeps_warming, reg_write_keeps_beam, reg_write_keeps_warming,
+    reg_read_keeps_beam, reg_read_keeps_warming,
     reg_write_with_bus_keeps_beam, reg_write_with_bus_keeps_warming, reg_write_with_bus_nmi_fields
-from Rattle.ppu.specs.Registers use reg_misses_set, reg_read, reg_write_with_bus
+from Rattle.ppu.specs.Registers use
+    reg_misses_set, reg_read, reg_read_after, reg_store_late, reg_write_with_bus
 from Rattle.ppu.specs.Timing use region_timing
 from Rattle.ppu.types use Ppu, registers-Moment as Moment
 from RattleGenerated.Prelude use Bool, cond, eqb, false, leb, ltb, not, true, ◌&&◌, ◌||◌, ◌≡◌
@@ -88,11 +91,32 @@ store p c x v old m put eq mapped =
         cold = reg_write_with_bus_keeps_warming p (bit_and x 7) v old m c
     }
 
+-- The same from the PPU as it was: what is taken back and stored again is in OAM.
+read-after : (n : Nes) (q : Ppu) (byte v : ℕ) (m : Moment) (see : Bool) →
+    Touch (ppu-read-from n) q m see false v →
+    Touch n.ppu (reg_store_late (dma_replaced n.dma) byte q) m see false v
+read-after n q byte v m see t = record {
+    spot = t.spot; flag = t.flag; hush = t.hush; miss = t.miss; ctrl = t.ctrl; cold = t.cold }
+
+store-after : (n : Nes) (q : Ppu) (byte v : ℕ) (m : Moment) (put : Bool) →
+    Touch (ppu-write-from n byte) q m false put v → Touch n.ppu q m false put v
+store-after n q byte v m put t = record {
+    spot = t.spot; flag = t.flag; hush = t.hush; miss = t.miss; ctrl = t.ctrl; cold = t.cold }
+
 abbrev To : Nes → Nes → Bool → Bool → ℕ → Type 0
 To n z see put v = Touch n.ppu z.ppu (ppu_moment n.region n.clock) see put v
 
 mapped : (x : ℕ) → ltb x 8192 ≡ false → ltb x 16384 ≡ true → is_ppu_addr x ≡ true
 mapped x low high = grind only (low, high)
+
+answered : (n : Nes) (x v : ℕ) (see : Bool) → see ≡ is_ppu_status x → n.ppu.region ≡ Ntsc →
+    is_ppu_addr x ≡ true →
+    let m = ppu_moment n.region n.clock in
+    Touch n.ppu (reg_read_after (dma_replaced n.dma) n.ppu (bit_and x 7) m n.cart).0 m see false v
+answered n x v see eq ntsc hit =
+    let m = ppu_moment n.region n.clock in
+    let q = (reg_read (ppu-read-from n) (bit_and x 7) m n.cart).0 in
+    read-after n q q.io_latch v m see (read (ppu-read-from n) n.cart x v m see eq ntsc hit)
 
 external : (n : Nes) (x v : ℕ) (see : Bool) → see ≡ is_ppu_status x → n.ppu.region ≡ Ntsc →
     To n (read_external_spec n x).0 see false v
@@ -103,7 +127,7 @@ external n x v see eq ntsc =
     elim (cases-bit (ltb x 8192)) [
       inl ram ↦ rw ram (calm (grind only ram))
     | inr r ↦ elim (cases-bit (ltb x 16384)) [
-        inl ppu ↦ rw (r, ppu) (read n.ppu n.cart x v m see eq ntsc (mapped x r ppu))
+        inl ppu ↦ rw (r, ppu) (answered n x v see eq ntsc (mapped x r ppu))
       | inr p ↦ elim (cases-bit (ltb x 16416)) [
           inl bus ↦ rw (r, p, bus) (calm (grind only p))
         | inr cart ↦ rw (r, p, cart) (calm (grind only p)) ] ] ]
@@ -123,7 +147,7 @@ load n x v i see eq ntsc =
         | inr c ↦ elim (cases-bit (ltb x 8192)) [
             inl ram ↦ rw (a, b, c, ram) (calm (grind only ram))
           | inr r ↦ elim (cases-bit (ltb x 16384)) [
-              inl ppu ↦ rw (a, b, c, r, ppu) (read n.ppu n.cart x v m see eq ntsc (mapped x r ppu))
+              inl ppu ↦ rw (a, b, c, r, ppu) (answered n x v see eq ntsc (mapped x r ppu))
             | inr p ↦ elim (cases-bit (ltb x 16416)) [
                 inl bus ↦ rw (a, b, c, r, p, bus) (calm (grind only p))
               | inr cart ↦ rw (a, b, c, r, p, cart) (calm (grind only p)) ] ] ] ] ] ]
@@ -137,7 +161,8 @@ write n x v i put eq =
     elim (cases-bit (ltb x 8192)) [
       inl ram ↦ rw ram (calm (grind only ram))
     | inr r ↦ elim (cases-bit (ltb x 16384)) [
-        inl ppu ↦ rw (r, ppu) (store n.ppu n.cart x v n.bus m put eq (mapped x r ppu))
+        inl ppu ↦ rw (r, ppu) (store-after n _ v v m put
+            (store (ppu-write-from n v) n.cart x v n.bus m put eq (mapped x r ppu)))
       | inr p ↦ let out = calm (grind only p) in elim (cases-bit (eqb x 16404)) [
           inl oam ↦ rw (r, p, oam) out
         | inr a ↦ elim (cases-bit (eqb x 16406)) [
@@ -193,10 +218,11 @@ touch n Owner.HaltRepeat x v w i region ntsc =
 touch n (Owner.OamRead a) x v w i _ ntsc = dma n a x v i false ntsc
 touch n (Owner.DmcRead a) x v w i _ ntsc = dma n a x v i true ntsc
 touch n (Owner.OamWrite d) x v w i _ _ =
-    let f = rules.flags.2 n.ppu 4 d n.cart in
-    let beam = reg_write_keeps_beam n.ppu 4 d n.cart in
+    let m = ppu_moment n.region n.clock in
+    let f = reg_write_with_bus_nmi_fields n.ppu 4 d n.bus m n.cart in
+    let beam = reg_write_with_bus_keeps_beam n.ppu 4 d n.bus m n.cart in
     record {
         spot = omega only (beam.1, beam.2);
         flag = f.0; hush = f.1; miss = f.2; ctrl = f.3;
-        cold = reg_write_keeps_warming n.ppu 4 d n.cart
+        cold = reg_write_with_bus_keeps_warming n.ppu 4 d n.bus m n.cart
     }

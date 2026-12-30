@@ -30,7 +30,7 @@ from Rattle.nes.specs.Clock use cpu_div, is_pal, ppu_div, timing_spec
 from Rattle.nes.specs.CpuView use access_at, is_ppu_status_read_for_spec, lines_moment
 from Rattle.nes.specs.Dma use
     dma_advance_dmc_trigger, dma_note_dmc_output_empty, dma_step, dmc_phase_eq
-from Rattle.nes.specs.MemoryMap use core_of
+from Rattle.nes.specs.MemoryMap use core_of, ppu_moment
 from Rattle.nes.specs.NesCycle use
     RunFramePrefix, irq_seen, nes_cycle_body, nes_cycle_step, opt_is_none, opt_is_some,
     perform_bus_access_spec, rf_base, rf_snoc, run_ppu_spec, takes_again, update_dmc_after_apu_spec
@@ -38,15 +38,16 @@ from Rattle.nes.specs.Picture use
     Done, Post, clocked, closing, ending, lines-by, lines-early, louder, pick, settling, stepped
 from Rattle.nes.specs.Ports use ports_finish_bus, ports_tick
 from Rattle.nes.types use
-    Input, Nes, Output, dma-BusOwner as BusOwner, dma-Dma as Dma, dma-DmcPhase as DmcPhase,
+    Input, Nes, Output, clock-Clock as Clock, dma-BusOwner as BusOwner, dma-Dma as Dma, dma-DmcPhase as DmcPhase,
     dma-LastAccess as LastAccess, ports-Ports as Ports
-from Rattle.ppu.specs.Choice use eqb_no, leb_no, ltb_no, ltb_yes
+from Rattle.ppu.specs.Choice use cond_holds, elim_bool, eqb_no, leb_no, ltb_no, ltb_yes
 from Rattle.ppu.specs.Many use with_latch
 from Rattle.ppu.specs.Ppu use ppu_blank_line, ppu_nmi, ppu_vblank_ends_next
-from Rattle.ppu.specs.Registers use reg_replaced, reg_write, reg_write_oam_data
+from Rattle.ppu.specs.Registers use
+    reg_enters, reg_replaced, reg_step_wait, reg_write_oam_data, reg_write_with_bus
 from Rattle.ppu.specs.Stretches use fades
 from Rattle.ppu.specs.Timing use ppu_is_rendering, region_timing
-from Rattle.ppu.types use Ppu
+from Rattle.ppu.types use Ppu, registers-Moment as Moment
 from Rattle.quick.specs.Behind use Went, last-step, told
 from Rattle.quick.specs.Blank use
     Rests, Stays, aged, aged_more, blank_end, due, due_more, due_next, fades_long, late_dots, late_is,
@@ -59,6 +60,7 @@ from Rattle.quick.specs.Lag use ports_rest
 from RattleGenerated.Prelude use
     Bool, List, None, Option, Some, [], bit_and, bit_or, cond, eqb, false, leb, length, ltb, not, refl, true,
     ◌&&◌, ◌∷◌, ◌≡◌, ◌⊎◌, ◌||◌
+from native.Bool use ltb-eq-false_iff
 from native.Bits use bit_and-zero, mul-two-pow-bit_or, zero-bit_or
 from native.List use get_or, set
 from std.List use append_assoc, ◌++◌
@@ -425,44 +427,95 @@ all-new (_ ∷ _ ∷ _ ∷ _ ∷ _ ∷ _ ∷ _ ∷ []) bad = absurd (omega (bad)
 all-new (_ ∷ _ ∷ _ ∷ _ ∷ _ ∷ _ ∷ _ ∷ _ ∷ []) _ = refl
 all-new (_ ∷ _ ∷ _ ∷ _ ∷ _ ∷ _ ∷ _ ∷ _ ∷ _ ∷ l) bad = absurd (omega (bad))
 
+-- The write's pulse comes up to three dots later, and so before line `end`.
+-- https://www.nesdev.org/wiki/PPU_registers#OAMDATA
+pulse-place :
+  (end line dot m pre : ℕ) → m ≤ 2 → line * 341 + dot + 3 < end * 341
+  → let at = cond (ltb (dot + 1 + m) 341 || eqb line pre) line (line + 1) in
+    (line ≤ at) × (at < end)
+pulse-place end line dot m pre few h =
+  let Place : ℕ → Type 0 = λ at. (line ≤ at) × (at < end) in
+  let here : Place line = (omega, omega (h)) in
+  elim_bool (ltb (dot + 1 + m) 341)
+    (λ e. subst (λ (b : Bool). Place (cond (b || eqb line pre) line (line + 1))) (sym e) here)
+    (λ e.
+      let late : 341 ≤ dot + 1 + m = (ltb-eq-false_iff (dot + 1 + m) 341).0 e in
+      let there : Place (line + 1) = (omega, omega (h, late, few)) in
+      cond_holds Place (ltb (dot + 1 + m) 341 || eqb line pre) line (line + 1) here there)
+
 -- In the vertical blank neither the picture nor the 2C07's refresh is in the way of a write.
 -- https://www.nesdev.org/wiki/PPU_OAM#Dynamic_RAM_decay
 open-for-writes :
-  (r : Region) (line dot : ℕ)
+  (r : Region) (line dot m : ℕ) (on : Bool)
   → dot < 341
+  → m ≤ 2
   → (region_timing r).vblank_start_line * 341 + 1 < line * 341 + dot
-  → line * 341 + dot < blank_end r * 341
+  → line * 341 + dot + 3 < blank_end r * 341
   → let t = region_timing r in
-    ((ltb line t.visible_lines || eqb line t.pre_render_line) ≡ false)
-    × ((t.forced_oam_refresh && leb 265 line && leb line 310) ≡ false)
-open-for-writes Ntsc line dot hd h1 h2 =
-  let a : ltb line 240 ≡ false = ltb_no line 240 (omega (h1, hd)) in
-  let b : eqb line 261 ≡ false = eqb_no line 261 (λ e. omega (e, h2)) in
-  (rw (a, b) refl, refl)
-open-for-writes Pal line dot hd h1 h2 =
-  let a : ltb line 240 ≡ false = ltb_no line 240 (omega (h1, hd)) in
-  let b : eqb line 311 ≡ false = eqb_no line 311 (λ e. omega (e, h2)) in
-  let c : leb 265 line ≡ false = leb_no 265 line (omega (h2)) in
-  (rw (a, b) refl, rw c refl)
-open-for-writes Dendy line dot hd h1 h2 =
-  let a : ltb line 240 ≡ false = ltb_no line 240 (omega (h1, hd)) in
-  let b : eqb line 311 ≡ false = eqb_no line 311 (λ e. omega (e, h2)) in
-  (rw (a, b) refl, refl)
+    let at = cond (ltb (dot + 1 + m) 341 || eqb line t.pre_render_line) line (line + 1) in
+    (ltb line t.visible_lines ≡ false)
+    × ((((ltb at t.visible_lines || eqb at t.pre_render_line) && on)
+        || (t.forced_oam_refresh && leb 265 at && leb at 310)) ≡ false)
+open-for-writes Ntsc line dot m on hd few h1 h2 =
+  let at = cond (ltb (dot + 1 + m) 341 || eqb line 261) line (line + 1) in
+  let place = pulse-place 261 line dot m 261 few h2 in
+  let low : 240 ≤ line = omega (h1, hd) in
+  let a : ltb at 240 ≡ false = ltb_no at 240 (omega (low, place.0)) in
+  let b : eqb at 261 ≡ false = eqb_no at 261 (λ e. omega (e, place.1)) in
+  (ltb_no line 240 low, λ i. ((a i || b i) && on) || false)
+open-for-writes Pal line dot m on hd few h1 h2 =
+  let at = cond (ltb (dot + 1 + m) 341 || eqb line 311) line (line + 1) in
+  let place = pulse-place 265 line dot m 311 few h2 in
+  let low : 240 ≤ line = omega (h1, hd) in
+  let a : ltb at 240 ≡ false = ltb_no at 240 (omega (low, place.0)) in
+  let b : eqb at 311 ≡ false = eqb_no at 311 (λ e. omega (e, place.1)) in
+  let c : leb 265 at ≡ false = leb_no 265 at place.1 in
+  (ltb_no line 240 low, λ i. ((a i || b i) && on) || (c i && leb at 310))
+open-for-writes Dendy line dot m on hd few h1 h2 =
+  let at = cond (ltb (dot + 1 + m) 341 || eqb line 311) line (line + 1) in
+  let place = pulse-place 311 line dot m 311 few h2 in
+  let low : 240 ≤ line = omega (h1, hd) in
+  let a : ltb at 240 ≡ false = ltb_no at 240 (omega (low, place.0)) in
+  let b : eqb at 311 ≡ false = eqb_no at 311 (λ e. omega (e, place.1)) in
+  (ltb_no line 240 low, λ i. ((a i || b i) && on) || false)
+
+-- No more than two dots reach their middle before M2 falls.
+few-middles : (r : Region) (k : Clock) → (ppu_moment r k).middles ≤ 2
+few-middles r k =
+  let t = timing_spec r in
+  let until = (t.cpu_div * 2 - 4 - t.ppu_div) / 2 in
+  let Few : ℕ → Type 0 = λ n. n ≤ 2 in
+  cond_holds Few (ltb until k.ppu_wait) 0 (cond (ltb (until - k.ppu_wait) t.ppu_div) 1 2) omega
+    (cond_holds Few (ltb (until - k.ppu_wait) t.ppu_div) 1 2 omega omega)
 
 stores :
-  (p : Ppu) (byte : ℕ) (c : Cart) → Stays 0 p → length p.latch_age ≡ 8
-  → reg_write p 4 byte c ≡ (stored byte p, c)
-stores p byte c (hd, h1, h2) hl =
+  (p : Ppu) (byte before : ℕ) (m : Moment) (c : Cart) → m.middles ≤ 2 → Stays 3 p → length p.latch_age ≡ 8
+  → reg_write_with_bus p 4 byte before m c ≡ (stored byte p, c)
+stores p byte before m c few (hd, h1, h2) hl =
   let io : bit_or (bit_and p.io_latch 0) (bit_and byte 255) ≡ bit_and byte 255 =
     ap (λ (a : ℕ). bit_or a (bit_and byte 255)) (bit_and-zero p.io_latch) ∙ zero-bit_or (bit_and byte 255) in
   let ages = all-new p.latch_age hl in
-  let free = open-for-writes p.region p.scanline p.dot hd h1 (omega (h2)) in
-  (λ i. (reg_write_oam_data (record p { io_latch = io i; latch_age = ages i }) byte, c))
-  ∙ rw (free.0, free.1) refl
+  let free = open-for-writes p.region p.scanline p.dot m.middles p.rendering_active hd few h1 h2 in
+  let entering = reg_enters p m in
+  let val = cond (eqb (bit_and p.oam_addr 3) 2) (bit_and byte 227) byte in
+  let goes : Bool → Bool → Ppu = λ drawn only. record p {
+    io_latch = bit_and byte 255;
+    latch_age = 0 ∷ 0 ∷ 0 ∷ 0 ∷ 0 ∷ 0 ∷ 0 ∷ 0 ∷ [];
+    oam = cond (not only || entering) (set p.oam p.oam_addr val) p.oam;
+    oam_addr = cond only p.oam_addr ((p.oam_addr + 1) % 256);
+    spr = record p.spr {
+      addr_held = cond (only || (drawn && p.rendering_active))
+        (bit_or (bit_and p.spr.addr_held 252) (reg_step_wait m)) p.spr.addr_held;
+      secondary_oam = cond (only && entering)
+        (set p.spr.secondary_oam (p.oam_addr / 8) byte) p.spr.secondary_oam;
+    };
+  } in
+  (λ i. (reg_write_oam_data (record p { io_latch = io i; latch_age = ages i }) byte m, c))
+  ∙ (λ i. (goes (free.0 i) (free.1 i), c))
 
 lands :
   (n : Nes) (byte own other : ℕ) (w : Bool) (input : Input)
-  → Stays 0 n.ppu
+  → Stays 3 n.ppu
   → length n.ppu.latch_age ≡ 8
   → two_sided n.cart.board ≡ true
   → perform_bus_access_spec n (BusOwner.OamWrite byte) own other w input
@@ -475,18 +528,22 @@ lands :
 lands n byte own other w input hs hl ht =
   let note : Option ℕ → Dma = λ b.
     record n.dma { last_access = elim b [ None ↦ LastAccess.Nothing | Some v ↦ LastAccess.Stored v ] } in
-  let free = open-for-writes n.ppu.region n.ppu.scanline n.ppu.dot hs.0 hs.1 (omega (hs.2)) in
-  let was : reg_replaced n.ppu ≡ Some (get_or n.ppu.oam n.ppu.oam_addr 0) = rw (free.0, free.1) refl in
+  let at = ppu_moment n.region n.clock in
+  let few = few-middles n.region n.clock in
+  let byte0 = get_or n.ppu.oam n.ppu.oam_addr 0 in
+  let free = open-for-writes n.ppu.region n.ppu.scanline n.ppu.dot at.middles n.ppu.rendering_active
+    hs.0 few hs.1 hs.2 in
+  let was : reg_replaced n.ppu at ≡ Some byte0 = λ i. cond (free.1 i) None (Some byte0) in
   let done : (Ppu × Cart) → (Nes × ℕ) = λ rp.
     (record n {
        bus = byte;
        ppu = rp.0;
        cart = record rp.1 { vram = cart_snoop_vram rp.1 8196 byte };
-       dma = note (reg_replaced n.ppu);
+       dma = note (reg_replaced n.ppu at);
        ports = ports_finish_bus n.ports 0 input.pads;
      }, byte) in
   let leaves = snoop_leaves n.cart 8196 byte ht refl in
-  ap done (stores n.ppu byte n.cart hs hl)
+  ap done (stores n.ppu byte n.bus at n.cart few hs hl)
   ∙ (λ i. (record n {
        bus = byte;
        ppu = stored byte n.ppu;
@@ -517,7 +574,7 @@ write_goes :
   → y.apu.odd_cycle ≡ false
   → length y.ppu.latch_age ≡ 8
   → two_sided y.cart.board ≡ true
-  → Stays (due (ppu_div y.region) (timing_spec y.region).cpu_div y.clock.ppu_wait) y.ppu
+  → Stays (due (ppu_div y.region) (timing_spec y.region).cpu_div y.clock.ppu_wait + 3) y.ppu
   → nes_cycle_step y o input (written y) (louder (apu_levels (apu_clock y.apu) ∷ []) o)
 write_goes y o input fine hdmc hactive hbyte hodd hages hsides hstays =
   let r = y.region in
@@ -537,15 +594,16 @@ write_goes y o input fine hdmc hactive hbyte hodd hages hsides hstays =
   let m = due step t.write_at w in
   let k = due step d (w + m * step) in
   let split : due step d w ≡ m + k = due_more r t.write_at d w (omega (early.1, lines-early r)) in
-  let both : Stays (m + k) p = subst (λ (j : ℕ). Stays j p) split hstays in
-  let after : Stays k (aged m p) = stays_on m k p both in
+  let longer : due step d w + 3 ≡ m + (k + 3) = omega (split) in
+  let both : Stays (m + (k + 3)) p = subst (λ (j : ℕ). Stays j p) longer hstays in
+  let after : Stays (k + 3) (aged m p) = stays_on m (k + 3) p both in
   let long : length (aged m p).latch_age ≡ 8 = fades_long m p.latch_decay_dots 8 (p.io_latch, p.latch_age) hages in
   let q = stored byte (aged m p) in
   let body = body-goes y o input owner dma1 t.write_at q byte dma2 fine early.1 hstep refl
-    (stays_less (m + k) m p omega both)
+    (stays_less (m + (k + 3)) m p omega both)
     (lands (seen m (record y { dma = dma1 })) byte pins.addr pins.«data» pins.write input
-      (stays_less k 0 (aged m p) omega after) long hsides)
-    refl refl fine.1 after hdmc in
+      (stays_less (k + 3) 3 (aged m p) omega after) long hsides)
+    refl refl fine.1 (stays_less (k + 3) k (aged m p) omega after) hdmc in
   cycle-goes y o input (w + m * step) q k byte dma2 fine refl refl body
 
 -- ============================================================================
@@ -656,7 +714,8 @@ pair-goes y o input hreset room =
   let w1 = w + m * step - d in
   let twice : 2 * d ≡ d + d = omega in
   let split : dots_in 2 y ≡ m + due step d w1 = ap (λ (c : ℕ). due step c w) twice ∙ due_next r d d w in
-  let both : Stays (m + due step d w1) p = subst (λ (j : ℕ). Stays j p) split hstays in
+  let longer : dots_in 2 y + 3 ≡ m + (due step d w1 + 3) = omega (split) in
+  let both : Stays (m + (due step d w1 + 3)) p = subst (λ (j : ℕ). Stays j p) longer hstays in
   let once : cart_clocks 1 y.cart ≡ cart_cpu_clock y.cart =
     cart_clocks_step 0 y.cart ∙ ap cart_cpu_clock (cart_clocks_none y.cart) in
   let byte = byte_of y.ram (source y.dma) in
@@ -670,14 +729,14 @@ pair-goes y o input hreset room =
   let level1 = apu_levels (apu_clock (apu_clock y.apu)) in
   let o1 = louder (level ∷ []) o in
   let read = read_goes y o input fine hnext (omega (hoff)) hodd hfar
-    (stays_less (m + due step d w1) m p omega both) in
+    (stays_less (m + (due step d w1 + 3)) m p omega both) in
   let sides : two_sided z.cart.board ≡ true =
     subst (λ (c : Cart). two_sided c.board ≡ true) once (still_two_sided 1 y.cart hsides) in
   let write = write_goes z o1 input fine1 hnext.0 hnext.1 refl
     (ap not hodd)
     (fades_long m p.latch_decay_dots 8 (p.io_latch, p.latch_age) hages)
     sides
-    (stays_on m (due step d w1) p both) in
+    (stays_on m (due step d w1 + 3) p both) in
   let ends : nes_cycle_step z o1 input (copied 1 y) (louder (level ∷ level1 ∷ []) o) =
     subst (λ (x : Nes × Output). nes_cycle_step z o1 input x.0 x.1)
       (λ i. (one_is y room i, louder_more (level ∷ []) (level1 ∷ []) o i)) write in

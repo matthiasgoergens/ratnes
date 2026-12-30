@@ -454,9 +454,10 @@ class PpuRegisterTests(unittest.TestCase):
             "w 3 0x02",
             "t 10",
             "r 4",  # secondary OAM clear phase -> FF
-            "w 4 0x99",  # ignored, bumps oam_addr = (2 + 4) & FC = 04
+            "w 4 0x99",  # goes nowhere; its pulse, in dot 13, bumps oam_addr = (2 + 4) & FC = 04
+            "t 4",
             "state",
-            "oam 2",
+            "oam 2",  # the pulse stores the $FF of the clear
         )
         self.assertEqual(out[0], "E3")
         self.assertEqual(out[1], "E3")

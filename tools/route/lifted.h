@@ -38,6 +38,11 @@ SLOW void lifted_write(Ctx *c, u32 ad, u32 m, u32 cyc) {
 #define INSTR (void)0
 #endif
 #define RAM(e) ram[e]
+#ifdef __OPENCL_VERSION__
+#define WROTE(e) MARK(low, high, e)
+#else
+#define WROTE(e)
+#endif
 /* Statements are plain braces, not do-while: in OpenCL C, LEAVE is a `break` and TO a `continue`. */
 #define PRG(e) c->rom->prg[e]
 #define PRG_MAPPED(e) c->rom->prg[rt_place(c, (e))]
@@ -71,12 +76,18 @@ SLOW void lifted_write(Ctx *c, u32 ad, u32 m, u32 cyc) {
 #define DO_LDY y = m; nz = m
 /* Memory that isn't known when the block is made. */
 #ifdef __OPENCL_VERSION__
-/* On a graphics card registers are the interpreter's, or each access would bring a copy of the picture chip. */
-#define READ_IO(pc, n, act) LEAVE(pc)
+/* On a graphics card registers are the interpreter's, or each access would bring a copy of the picture chip. Only the
+ * pads are read here: a program does that many times for each child. */
+FN u32 lifted_pad(RtState *s, u32 ad) {
+    const u32 bit = s->shift[ad & 1u] & 1u;
+    s->shift[ad & 1u] = (u8)(s->shift[ad & 1u] >> 1 | 0x80u);
+    return 0x40u | bit;
+}
+#define READ_IO(pc, n, act) { if (ad - 0x4016u > 1u || c->s->strobe) LEAVE(pc); INSTR; T(n); m = lifted_pad(c->s, ad); act }
 #define WRITE_IO(pc, n, act) LEAVE(pc)
-#define READ_ANY(pc, n, act) { if (ad - 0x2000u < 0x6000u) LEAVE(pc); INSTR; T((n) + over); \
-    m = ad < 0x2000u ? (u32)ram[ad & 0x7FFu] : PRG_MAPPED(ad); act }
-#define WRITE_ANY(pc, n, act) { if (ad >= 0x2000u) LEAVE(pc); INSTR; act T(n); ram[ad & 0x7FFu] = (u8)m; }
+#define READ_ANY(pc, n, act) { if (ad - 0x2000u < 0x6000u && (ad - 0x4016u > 1u || over || c->s->strobe)) LEAVE(pc); INSTR; T((n) + over); \
+    m = ad < 0x2000u ? (u32)ram[ad & 0x7FFu] : ad < 0x8000u ? lifted_pad(c->s, ad) : PRG_MAPPED(ad); act }
+#define WRITE_ANY(pc, n, act) { if (ad >= 0x2000u) LEAVE(pc); INSTR; act T(n); WROTE(ad) ram[ad & 0x7FFu] = (u8)m; }
 #else
 /* An index may make the processor read twice: the interpreter knows how. */
 #define TWICE(ad) ((ad) - 0x2000u < 0x4000u && (((ad) & 0xE007u) == 0x2002u || ((ad) & 0xE007u) == 0x2007u || (ad) - 0x4015u < 3u))
@@ -90,7 +101,7 @@ SLOW void lifted_write(Ctx *c, u32 ad, u32 m, u32 cyc) {
     if (ad < 0x2000u) ram[ad & 0x7FFu] = (u8)m; else { lifted_write(c, ad, m, t - 1u); lim = rt_limit(c); } }
 #endif
 #define RMW_IO(pc, n, act) LEAVE(pc)
-#define RMW_ANY(pc, n, act) { if (UNLIKELY(ad >= 0x2000u)) LEAVE(pc); INSTR; T(n); m = ram[ad & 0x7FFu]; act ram[ad & 0x7FFu] = (u8)m; }
+#define RMW_ANY(pc, n, act) { if (UNLIKELY(ad >= 0x2000u)) LEAVE(pc); INSTR; T(n); m = ram[ad & 0x7FFu]; act WROTE(ad) ram[ad & 0x7FFu] = (u8)m; }
 
 /* The block that begins at an address, or 0. rom->block: its number and the 8 KiB slot it was made for. */
 FN u32 rt_block_at(const Ctx *c, u32 pc) {
@@ -169,7 +180,7 @@ FN u32 rt_blocks(Ctx *c, Regs *r, u32 lim) {
     u32 b = rt_block_at(c, r->pc);
     if (!b) return 0;
     const u32 from = r->cyc;
-    u32 t = from, a = r->a, x = r->x, y = r->y, sp = r->sp, nz = r->nz, cf = r->cf, m, ad, by, over;
+    u32 t = from, a = r->a, x = r->x, y = r->y, sp = r->sp, nz = r->nz, cf = r->cf, m, ad, by, over, low = 0, high = 0;
     u8 *ram = c->s->ram;
     c->vf = r->vf; c->r.id = r->id;
     while (b) {
@@ -179,6 +190,7 @@ FN u32 rt_blocks(Ctx *c, Regs *r, u32 lim) {
         }
     }
     r->a = a; r->x = x; r->y = y; r->sp = sp; r->nz = nz; r->cf = cf; r->cyc = t;
+    c->dirty[0] |= low; c->dirty[1] |= high;
     r->vf = c->vf; r->id = c->r.id;
     return t != from;
 }

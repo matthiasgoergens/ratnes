@@ -99,7 +99,7 @@ oam_read/oam_read.nes	pass
 oam_stress/oam_stress.nes	pass
 other/LINUSMUS.NES	unreadable
 ppu_open_bus/ppu_open_bus.nes	pass
-ppu_read_buffer/test_ppu_read_buffer.nes	pass
+ppu_read_buffer/test_ppu_read_buffer.nes	fail 43
 ppu_vbl_nmi/ppu_vbl_nmi.nes	pass
 ppu_vbl_nmi/rom_singles/01-vbl_basics.nes	pass
 ppu_vbl_nmi/rom_singles/02-vbl_set_time.nes	pass

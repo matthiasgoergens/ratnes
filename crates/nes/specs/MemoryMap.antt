@@ -269,10 +269,10 @@ cpu_write_spec h nes addr byte _ =
     | OpenBus ↦ write_open_bus_nes nes addr byte
   ]
 
--- The byte that a write to `addr` replaces in OAM, if it stores one there.
-abbrev pub stored_by : Ppu → (addr : ℕ) → Option ℕ
-stored_by ppu addr = elim (decode_cpu_write addr) [
-  PpuReg reg ↦ cond (eqb reg 4) (reg_replaced ppu) None
+-- The byte that a write to `addr` at `moment` replaces in OAM, if it stores one there.
+abbrev pub stored_by : Ppu → Moment → (addr : ℕ) → Option ℕ
+stored_by ppu moment addr = elim (decode_cpu_write addr) [
+  PpuReg reg ↦ cond (eqb reg 4) (reg_replaced ppu moment) None
   | _ ↦ None
 ]
 

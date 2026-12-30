@@ -67,7 +67,7 @@ held_shape p k =
 
 -- The eight pixels from pixel `place` of the row on, where `l` are the opaque ones of the tile that it is in
 -- and `r` those of the next.
-abbrev under : ℕ → ℕ → ℕ → ℕ
+abbrev pub under : ℕ → ℕ → ℕ → ℕ
 under place l r = (l * 256 + r) / 2 ^ (8 - place % 8) % 256
 
 -- Whether `bits` meet them.
@@ -85,7 +85,7 @@ OnlyFirst p = (i : ℕ) → 0 < i → i < 8 → get_or p.spr.is_zero i false ≡
 
 -- ---- Small tools ----
 
-both-ways : (a b : Bool) → (a ≡ true → b ≡ true) → (b ≡ true → a ≡ true) → a ≡ b
+pub both-ways : (a b : Bool) → (a ≡ true → b ≡ true) → (b ≡ true → a ≡ true) → a ≡ b
 both-ways true _ f _ = sym (f refl)
 both-ways false true _ g = g refl
 both-ways false false _ _ = refl
@@ -118,7 +118,7 @@ find (suc k) f =
         ])
 
 -- A byte that isn't 0 has a digit that is set.
-digit-of : (n : ℕ) → n < 256 → n ≢ 0 → (j : ℕ) × (j < 8) × (test_bit n j ≡ true)
+pub digit-of : (n : ℕ) → n < 256 → n ≢ 0 → (j : ℕ) × (j < 8) × (test_bit n j ≡ true)
 digit-of n h some =
   elim (find 8 (test_bit n))
     [ inl s ↦ s
@@ -169,7 +169,7 @@ both-left m =
 
 -- That a hit in column `x` counts: it isn't the last one, and neither the background nor the sprites are
 -- clipped there.
-abbrev counts : Ppu → ℕ → Bool
+abbrev pub counts : Ppu → ℕ → Bool
 counts p x =
   ltb x 255 && not (ltb x 8 && eqb (bit_and p.mask_out 2) 0) && not (ltb x 8 && eqb (bit_and p.mask_out 4) 0)
 
@@ -192,14 +192,14 @@ counts-near p x h =
 -- ---- The sprite's side ----
 
 -- That the first slot shows an opaque pixel in column `x`.
-abbrev own-pixel : Ppu → ℕ → Bool
+abbrev pub own-pixel : Ppu → ℕ → Bool
 own-pixel p x =
   let x0 = get_or p.spr.x 0 0 in
   leb x0 x && ltb x (x0 + 8)
     && test_bit (bit_or (get_or p.spr.pat_lo 0 0) (get_or p.spr.pat_hi 0 0)) (7 + x0 - x)
 
 -- That sprite 0 can hit there.
-abbrev can-hit : Ppu → ℕ → Bool
+abbrev pub can-hit : Ppu → ℕ → Bool
 can-hit p x =
   get_or p.spr.is_zero 0 false && not (eqb (bit_and p.mask_out 8) 0) && not (eqb (bit_and p.mask_out 16) 0)
     && counts p x && own-pixel p x
@@ -322,7 +322,7 @@ and-join true _ _ = refl
 and-join false _ _ = refl
 
 -- Bit `7 - i` of `zero_bits` is the sprite's pixel `i`.
-zero-digit :
+pub zero-digit :
   (p : Ppu) (i : ℕ) → i < 8 → p.sprite0_hit ≡ false →
   test_bit (zero_bits p) (7 - i) ≡ can-hit p (get_or p.spr.x 0 0 + i)
 zero-digit p i hi unhit =
@@ -456,7 +456,7 @@ flag-seen true = refl
 flag-seen false = refl
 
 -- So the sprites' pixel has the bit of sprite 0 where the first slot shows a pixel and holds it.
-shows-zero :
+pub shows-zero :
   (p : Ppu) (x : ℕ) → OnlyFirst p →
   not (eqb (bit_and (sprites_show 8 0 x p) 32) 0) ≡ (own-pixel p x && get_or p.spr.is_zero 0 false)
 shows-zero p x alone =
@@ -481,7 +481,7 @@ shows-zero p x alone =
         ∙ ap (λ y. not (eqb y 0)) (others-clear 7 1 x p clean)
         ∙ ap (λ b. b && z) (sym e ∙ own))
 
-hidden-front :
+pub hidden-front :
   (a b : Bool) (n : ℕ) →
   not (eqb (bit_and (cond (a || b) 0 n) 32) 0) ≡ (not a && not b && not (eqb (bit_and n 32) 0))
 hidden-front true _ _ = refl
@@ -504,7 +504,7 @@ hidden-back false true _ _ _ = refl
 hidden-back false false true _ _ = refl
 hidden-back false false false _ h = ap not (h refl)
 
-back-seen :
+pub back-seen :
   (p : Ppu) (t : Tile) (i x : ℕ) →
   not (eqb (tile_pixel p t i x) 0)
     ≡ (not (eqb (bit_and p.mask_out 8) 0) && test_bit (shape_of t) (7 - i)
@@ -533,7 +533,7 @@ over-tile p c x =
   let at = x + bit_and p.pixel.fine_x 7 in
   test_bit (shape_of (row_tile p c (at / 8))) (7 - at % 8)
 
-shuffled :
+pub shuffled :
   (a t b d e w z l : Bool) →
   ((a && t && b) && (d && e && (w && z)) && l) ≡ (t && (z && a && d && (l && b && e) && w))
 shuffled a t b d e w z l = grind_qf

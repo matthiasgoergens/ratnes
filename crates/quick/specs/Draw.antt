@@ -17,13 +17,12 @@ from Rattle.ppu.specs.Counters use sprite_pixel, sprites_show
 from Rattle.ppu.specs.Loads use color_in
 from Rattle.ppu.specs.Palette use pack_pixel
 from Rattle.ppu.specs.Pixel use is_border_pixel
-from Rattle.ppu.specs.Tiles use
-    Tile, line_dot, line_value, mix, row_tile, sprites_on, tile_color, tile_palette, tile_pixel
+from Rattle.ppu.specs.Tiles use Tile, line_value, row_tile, sprites_on, tile_color, tile_palette, tile_pixel
+from Rattle.ppu.specs.Varied use dot_by, value_by
 from Rattle.ppu.types use Ppu, Video
 from Rattle.quick.types use draw-Colors as Colors
 from RattleGenerated.Prelude use
-    Bool, List, bit_and, bit_or, cond, eqb, false, leb, length, ltb, not, refl, true, ◌&&◌, ◌≡◌, ◌⊎◌,
-    ◌||◌
+    Bool, List, bit_and, bit_or, cond, eqb, false, leb, length, ltb, not, refl, true, ◌&&◌, ◌≡◌, ◌⊎◌, ◌||◌
 from native.Bits use
     bit_and-le_right, bit_and-one, bit_and-two-pow, bit_or-lt-two-pow, test_bit, test_bit-div-two-pow
 from native.List use get_or
@@ -73,6 +72,10 @@ column_code lo hi colors i = visible (two_bits lo hi i) (colors * 4)
 -- ============================================================================
 -- A line's row of tiles
 -- ============================================================================
+
+-- That `codes` has the first `n + 2` tiles of the row `ts`, pixel by pixel.
+abbrev pub Laid : (ℕ → Tile) → ℕ → List ℕ → Type 0
+Laid ts n codes = (j : ℕ) → j < 8 * n + 16 → at codes j ≡ code (ts (j / 8)) (j % 8)
 
 -- Pixel `j` of the line's row of tiles.
 abbrev pub row_code : Ppu → Cart → ℕ → ℕ
@@ -255,13 +258,13 @@ masked false true false _ = refl
 masked false false true _ = refl
 masked false false false _ = refl
 
-pub shown_is_line :
-  (p : Ppu) (c : Cart) (codes : List ℕ) (x : ℕ) → Filled p c 31 codes → x < 256
-  → shown p codes x ≡ line_value p c x
-shown_is_line p c codes x h hx =
+pub shown_by :
+  (p : Ppu) (ts : ℕ → Tile) (codes : List ℕ) (x : ℕ) → Laid ts 31 codes → x < 256
+  → shown p codes x ≡ value_by p (dot_by p ts) x
+shown_by p ts codes x h hx =
   let j : ℕ = x + fine p in
   let inside : j < 8 * 31 + 16 = omega (hx, bit_and-le_right p.pixel.fine_x 7) in
-  let t : Tile = row_tile p c (j / 8) in
+  let t : Tile = ts (j / 8) in
   let i : ℕ = j % 8 in
   let off : Bool = eqb (bit_and p.mask_out 8) 0 in
   let clipped : Bool = ltb x 8 && eqb (bit_and p.mask_out 2) 0 in
@@ -272,6 +275,11 @@ shown_is_line p c codes x h hx =
   ap (λ (y : ℕ).
       cond (is_border_pixel p.region p.scanline x) 15
         (pack_pixel (color_in p (mix_code y front)) p.mask_out)) back
+
+pub shown_is_line :
+  (p : Ppu) (c : Cart) (codes : List ℕ) (x : ℕ) → Filled p c 31 codes → x < 256
+  → shown p codes x ≡ line_value p c x
+shown_is_line p c = shown_by p (row_tile p c)
 
 -- ============================================================================
 -- Bits
