@@ -4,37 +4,42 @@
 -- `mmc3_rises` is how many of them it takes until the counter is at 0, and before each the line must
 -- have been low for three cycles (`a12_low_cycles`). So many cycles are quiet for certain
 -- (`mmc3_quiet`). An MMC5 counts lines, and here it is quiet as long as the program has the interrupt
--- off; the converter's changes at a read or a write of the program's only. The other boards of `two_sided`
--- that interrupt count the processor's cycles, and `Many.antt` says how long those leave the line alone
--- (`cart_quiet`).
+-- off; the converter's changes at a read or a write of the program's only. A TC0690 counts reads of patterns,
+-- and here it is quiet with its interrupt off, and once it has asked for one (`paged_rests`). The other boards
+-- of `two_sided` that interrupt count the processor's cycles, and `Many.antt` says how long those leave the
+-- line alone (`cart_quiet`).
 --
 -- Sources:
 -- - https://www.nesdev.org/wiki/MMC3#IRQ_Specifics
 -- - https://www.nesdev.org/wiki/VRC_IRQ
 -- - https://www.nesdev.org/wiki/MMC5#Scanline_Detection_and_Scanline_IRQ
 -- - https://www.nesdev.org/wiki/MMC5_audio
+-- - https://www.nesdev.org/wiki/INES_Mapper_048
 
 from Prim.Native.Nat use suc, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
 from Rattle.cart.specs.Boards use
     mmc3_clock_irq, mmc3_cpu_clock, mmc3_irq_on_change, mmc3_is_mcacc, mmc3_ppu_addr, mmc3_watch_pulse,
-    mmc3_watch_rise, mmc5_vram_byte, mmc5_vram_flag, paged_ppu_read_step
+    mmc3_watch_rise, mmc5_vram_byte, mmc5_vram_flag, paged_clock_48, paged_ppu_read_step
 from Rattle.cart.specs.Cart use
     cart_irq, cart_ppu_addr, cart_ppu_read_state, cart_ppu_write_cart
 from Rattle.cart.specs.Iterate use either, if_false, if_true, iterate_one
 from Rattle.cart.specs.Many use cart_clocks, cart_quiet, cart_quiet_holds
 from Rattle.cart.specs.ManyAccess use byte_mmc5
 from Rattle.cart.specs.ManyCounters use mmc3_clocks, mmc3_clocks_is, quiet_forever
+from Rattle.cart.specs.ManyOwn use paged_apart, paged_known_after
+from Rattle.cart.specs.ManyPaged use paged_clocks, paged_known
 from Rattle.cart.specs.ManyParts use
     cart_apart, cart_beside, cart_beside_apart, cart_beside_apart_swap, cart_clocks_parts, cart_mixes,
     cart_sounded, cart_sounded_beside
 from Rattle.cart.specs.Sides use
     after_is, apart_none, apart_sided, by_fetches, cart_after, cart_own, cart_own_append, cooldown, fetches,
     kept_addr, kept_two_sided, mmc5_stores, mmc5_written, mmc5_written_past, own_clock, paged_deaf, paged_plain,
-    paged_unread, paged_unwatching, sided_parts, two_sided, uncounted, uncounted_irq, worked, written_board
+    paged_sided, paged_unwatching, sided_parts, two_sided, uncounted, uncounted_irq, worked, written_board
 from Rattle.cart.specs.SidesMmc5 use step_past, step_unheard, tick_past, tick_unheard
 from Rattle.cart.specs.Sound use mmc5_sound_irq
 from Rattle.cart.types use
-    Board, Cart, board-mmc3-Mmc3 as Mmc3, board-mmc5-Mmc5 as Mmc5, board-paged-Paged as Paged
+    Board, Cart, board-mmc3-Mmc3 as Mmc3, board-mmc5-Mmc5 as Mmc5, board-paged-Paged as Paged,
+    board-paged-PagedKind as PagedKind
 from RattleGenerated.Prelude use
     Bool, List, bit_and, cond, eqb, false, leb, ltb, min, not, refl, true, ◌&&◌, ◌≡◌, ◌⊎◌, ◌||◌, ⊤
 from std.Logic use inl, inr
@@ -222,17 +227,103 @@ hush_clock3 n line b h =
             ]))
 
 -- ============================================================================
+-- The TC0690
+-- ============================================================================
+
+-- Its interrupt is off, or it has asked for one already. The other boards with a register file count no reads.
+abbrev pub paged_rests : Paged → Bool
+paged_rests b =
+    elim b.kind [
+        PagedKind.M48 ↦ b.irq_pending || eqb (bit_and b.irq_ctl 1) 0
+        | _ ↦ true
+    ]
+
+known_rests : (b : Paged) → paged_known b ≡ true → paged_rests b ≡ true
+known_rests b known =
+    elim b.kind as (λ (k : PagedKind). paged_known (record b { kind = k }) ≡ true
+        → paged_rests (record b { kind = k }) ≡ true) [
+        PagedKind.M48 ↦ λ bad. absurd (cc only (bad))
+        | _ ↦ λ _. refl
+    ] known
+
+-- The line of the cartridge `c` with the board `b`, after `m` clocks.
+abbrev line_with : Cart → ℕ → Paged → Bool
+line_with c m b = cart_irq (cart_own m (record c { board = Board.Paged b }))
+
+-- A count more changes nothing for the program then.
+fall_rests : (c : Cart) (b : Paged) (a : ℕ) → let own = record b { kind = PagedKind.M48 } in
+    paged_rests own ≡ true →
+    (paged_rests (paged_ppu_read_step own a) ≡ true)
+        × ((m : ℕ) → line_with c m (paged_ppu_read_step own a) ≡ line_with c m own)
+fall_rests c b a rests =
+    let own : Paged = record b { kind = PagedKind.M48 } in
+    let a12 : Bool = not (eqb (bit_and a 4096) 0) in
+    let off : Bool = eqb (bit_and b.irq_ctl 1) 0 in
+    let Same : Paged → Type 0 = λ x.
+        (paged_rests x ≡ true) × ((m : ℕ) → line_with c m x ≡ line_with c m own) in
+    let Watched : Paged → Type 0 = λ x. Same (record x { a12_last = a12 }) in
+    let asked : (true && not off) ≡ (b.irq_pending && not off) =
+        elim (either b.irq_pending) [
+            inl up ↦ λ i. sym up i && not off
+            | inr down ↦
+                let shut : off ≡ true = (λ i. sym down i || off) ∙ rests in
+                (λ i. true && not (shut i)) ∙ sym (λ i. down i && not off)
+        ] in
+    let counted : Watched (paged_clock_48 own) =
+        elim (eqb b.irq_count 255) as (λ (t : Bool).
+            Watched (cond t (record own { irq_count = 0; irq_pending = true })
+                (record own { irq_count = (b.irq_count + 1) % 65536 }))) [
+            true ↦ (refl, λ _. asked)
+            | false ↦ (rests, λ _. refl)
+        ] in
+    let both : Watched (cond (b.a12_last && not a12) (paged_clock_48 own) own) =
+        elim (b.a12_last && not a12) as (λ (t : Bool). Watched (cond t (paged_clock_48 own) own)) [
+            true ↦ counted
+            | false ↦ (rests, λ _. refl)
+        ] in
+    elim (ltb a 8192) as (λ (t : Bool).
+        Same (cond t (record (cond (b.a12_last && not a12) (paged_clock_48 own) own) { a12_last = a12 }) own)) [
+        true ↦ both
+        | false ↦ (rests, λ _. refl)
+    ]
+
+read_rests : (c : Cart) (b : Paged) (a : ℕ) → paged_sided b.kind ≡ true → paged_rests b ≡ true →
+    (paged_rests (paged_ppu_read_step b a) ≡ true)
+        × ((m : ℕ) → line_with c m (paged_ppu_read_step b a) ≡ line_with c m b)
+read_rests c b a s rests =
+    elim b.kind as (λ (k : PagedKind). paged_sided k ≡ true → paged_rests (record b { kind = k }) ≡ true →
+        (paged_rests (paged_ppu_read_step (record b { kind = k }) a) ≡ true)
+            × ((m : ℕ) → line_with c m (paged_ppu_read_step (record b { kind = k }) a)
+                ≡ line_with c m (record b { kind = k }))) [
+        PagedKind.M48 ↦ λ _ r. fall_rests c b a r
+        | _ ↦ λ _ r. (r, λ _. refl)
+    ] s rests
+
+-- Nor do the board's own clocks.
+apart_rests : (n : ℕ) (b : Paged) → paged_rests b ≡ true → paged_rests (paged_apart n b) ≡ true
+apart_rests n b rests =
+    elim (either (paged_known b)) [
+        inl known ↦
+            let x : Paged = paged_apart n b in
+            let after : paged_known x ≡ true =
+                ap paged_known (if_true (paged_clocks n b) b known) ∙ paged_known_after n b ∙ known in
+            known_rests x after
+        | inr other ↦ ap paged_rests (if_false (paged_clocks n b) b other) ∙ rests
+    ]
+
+-- ============================================================================
 -- A cartridge
 -- ============================================================================
 
 -- The interrupt line is `line` for as long as the board has at most `own` clocks of its own, and at most
 -- `beside` of those that go with the picture chip. An MMC3 has none of its own. On an MMC5 without the
--- interrupt of its counter there is only the converter's.
+-- interrupt of its counter there is only the converter's. A TC0690 has to rest.
 abbrev pub Hush : (own beside : ℕ) → (line : Bool) → Cart → Type 0
 Hush own beside line c =
     elim c.board [
         Board.Mmc3 b ↦ Mmc3Hush beside line b
         | Board.Mmc5 b ↦ (b.irq_enabled ≡ false) × (mmc5_sound_irq c.vram ≡ line)
+        | Board.Paged b ↦ ((m : ℕ) → m ≤ own → cart_irq (cart_own m c) ≡ line) × (paged_rests b ≡ true)
         | _ ↦ (m : ℕ) → m ≤ own → cart_irq (cart_own m c) ≡ line
     ]
 
@@ -249,6 +340,8 @@ hush_line own beside line c t h =
         → Hush own beside line (record c { board = k }) → cart_irq (record c { board = k }) ≡ line) [
         Board.Mmc3 _ ↦ λ _ g. g.0
         | Board.Mmc5 _ ↦ λ _ g i. (g.0 i && mmc5_vram_flag c.vram 1024) || g.1 i
+        | Board.Paged b ↦ λ s g.
+            ap cart_irq (sym (apart_none (record c { board = Board.Paged b }) s)) ∙ g.0 0 omega
         | k ↦ λ s g. ap cart_irq (sym (apart_none (record c { board = k }) s)) ∙ g 0 omega
     ] t h
 
@@ -259,6 +352,7 @@ hush_raised n c u up =
         → Hush 1 n true (record c { board = k })) [
         Board.Mmc3 _ ↦ λ _ high. (high, inl (inr high))
         | Board.Mmc5 _ ↦ λ bad _. absurd (cc only (bad))
+        | Board.Paged _ ↦ λ bad _. absurd (cc only (bad))
         | k ↦ λ s high m _. uncounted_irq m (record c { board = k }) s ∙ high
     ] u up
 
@@ -273,6 +367,7 @@ hush_less own own1 beside beside1 line c le le1 h =
             | inr waits ↦ inr (waits.0, waits.1, waits.2, omega (waits.3, le1))
         ])
         | Board.Mmc5 _ ↦ λ g. g
+        | Board.Paged _ ↦ λ g. ((λ m few. g.0 m (omega (few, le))), g.1)
         | _ ↦ λ g m few. g m (omega (few, le))
     ] h
 
@@ -307,9 +402,10 @@ hush_addr own beside line c a t h =
         | Board.Fcg _ ↦ λ _ g. g
         | Board.Fme7 _ ↦ λ _ g. g
         | Board.Ntbank _ ↦ λ _ g. g
-        | Board.Paged b ↦ λ s g m few.
-            ap (λ (x : Paged). cart_irq (cart_own m (record c { board = Board.Paged x }))) (paged_deaf b a s)
-            ∙ g m few
+        | Board.Paged b ↦ λ s g.
+            ( (λ m few. ap (line_with c m) (paged_deaf b a s) ∙ g.0 m few)
+            , ap paged_rests (paged_deaf b a s) ∙ g.1
+            )
         | _ ↦ λ s g m few. cc only (s, g m few)
     ] t h
 
@@ -330,11 +426,14 @@ hush_read_state own beside line c a t h =
         | Board.Fcg _ ↦ λ _ g. g
         | Board.Fme7 _ ↦ λ _ g. g
         | Board.Ntbank _ ↦ λ _ g. g
-        | Board.Paged b ↦ λ s g m few.
-            let line_with : Paged → Bool = λ x. cart_irq (cart_own m (record c { board = Board.Paged x })) in
-            ap (λ (x : Paged). line_with (paged_ppu_read_step x a)) (paged_deaf b a s)
-            ∙ ap line_with (paged_unread b a s)
-            ∙ g m few
+        | Board.Paged b ↦ λ s g.
+            let read = read_rests c b a s g.1 in
+            ( (λ m few.
+                ap (λ (x : Paged). line_with c m (paged_ppu_read_step x a)) (paged_deaf b a s)
+                ∙ read.1 m
+                ∙ g.0 m few)
+            , ap (λ (x : Paged). paged_rests (paged_ppu_read_step x a)) (paged_deaf b a s) ∙ read.0
+            )
         | _ ↦ λ s g m few. cc only (s, g m few)
     ] t h
 
@@ -389,10 +488,10 @@ hush_beside own beside line c t h =
         | Board.Fcg _ ↦ λ _ g. g
         | Board.Fme7 _ ↦ λ _ g. g
         | Board.Ntbank _ ↦ λ _ g. g
-        | Board.Paged b ↦ λ s g m few.
-            ap (λ (x : Paged). cart_irq (cart_own m (record c { board = Board.Paged x })))
-                (paged_unwatching b 1 s)
-            ∙ g m few
+        | Board.Paged b ↦ λ s g.
+            ( (λ m few. ap (line_with c m) (paged_unwatching b 1 s) ∙ g.0 m few)
+            , ap paged_rests (paged_unwatching b 1 s) ∙ g.1
+            )
         | _ ↦ λ s g m few. cc only (s, g m few)
     ] t h
 
@@ -425,6 +524,12 @@ hush_apart n own beside line c le h =
             , converter_kept (cart_own n (record c { board = Board.Mmc5 b })).vram c.vram
                 (byte_mmc5 n c.vram 1050 refl) (byte_mmc5 n c.vram 1051 refl)
                 ∙ g.1
+            )
+        | Board.Paged b ↦ λ g.
+            ( (λ m few.
+                ap cart_irq (sym (cart_own_append n m (record c { board = Board.Paged b })))
+                ∙ g.0 (n + m) (omega (few, le)))
+            , apart_rests n b g.1
             )
         | k ↦ λ g m few.
             ap cart_irq (sym (cart_own_append n m (record c { board = k }))) ∙ g (n + m) (omega (few, le))
@@ -459,6 +564,7 @@ cart_hush c =
     elim c.board [
         Board.Mmc3 b ↦ mmc3_quiet b
         | Board.Mmc5 b ↦ cond b.irq_enabled 0 quiet_forever
+        | Board.Paged b ↦ cond (paged_rests b) (cart_quiet c) 0
         | _ ↦ cart_quiet c
     ]
 
@@ -518,7 +624,16 @@ hush_holds c t fits some =
                     absurd (omega (more, none))
                 | inr off ↦ (off, λ i. (sym off i && mmc5_vram_flag c.vram 1024) || mmc5_sound_irq c.vram)
             ]
-        | Board.Paged b ↦ λ s _ _. holds (Board.Paged b) s (paged_plain b s)
+        | Board.Paged b ↦ λ s _ more.
+            let d : Cart = record c { board = Board.Paged b } in
+            elim (either (paged_rests b)) [
+                inl rests ↦
+                    let all : cond (paged_rests b) (cart_quiet d) 0 ≡ cart_quiet d = if_true (cart_quiet d) 0 rests in
+                    ((λ m few. holds (Board.Paged b) s (paged_plain b s) m (omega (few, all))), rests)
+                | inr busy ↦
+                    let none : cond (paged_rests b) (cart_quiet d) 0 ≡ 0 = if_false (cart_quiet d) 0 busy in
+                    absurd (omega (more, none))
+            ]
         | Board.Fme7 b ↦ λ s _ _. holds (Board.Fme7 b) s refl
         | Board.Ntbank b ↦ λ s _ _. holds (Board.Ntbank b) s refl
         | k ↦ λ s _ _. holds k s (cc only (s))
