@@ -412,9 +412,22 @@ impl AbsState {
         true
     }
 
+    /// Where the first 32 bytes of RAM begin that the states don't both have,
+    /// or 0. This is only advice on where to look first in the next state.
+    pub fn apart(&self, other: &AbsState) -> usize
+        ensures inside { result + 32 ≤ 2048 }
+    {
+        let mut i: usize = 0;
+        while i < 2048 {
+            if !typed_fast::alike(self, other, i) { return i; }
+            i += 32;
+        }
+        0
+    }
+
     // The same for the 32 bytes of RAM from i on. Two states of one loop differ
     // in few bytes, so most blocks are equal and are compared in one piece.
-    fn block_subsumes(&self, sub: &AbsState, i: usize) -> bool
+    pub(crate) fn block_subsumes(&self, sub: &AbsState, i: usize) -> bool
         requires inside { i + 32 ≤ 2048 }
         ensures sem { result ≡ true → specs.RamCovers self.now sub.now i (i + 32) }
     {

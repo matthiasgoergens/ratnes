@@ -29,6 +29,7 @@ use crate::pot::{
     word_max_u16, wt_seed_freeze, wt_seed_slot, wt_step_instr, wt_step_interrupt, wt_subsumes,
 };
 use crate::routine;
+use crate::typed_fast;
 use crate::typed_joint::{self, Aid};
 use crate::carry::abs_step_instr;
 use crate::state::{power_on, prg_read};
@@ -1097,11 +1098,17 @@ fn find_subsuming_v3(nodes: &[ExecNodeV3], target: &ExecNodeV3, idx: &PcIndex) -
           × ((p : types.pot-PotRecV3) → specs.NodeV3Subsumes p w target.now)
     }
 {
+    // The states of a loop mostly differ in its counter, so the place where one
+    // of them differs is the best place to begin with the next.
+    let mut spot: usize = 0;
     let mut j = first_v3(idx, target, nodes.len());
     while j > 0 && j <= nodes.len() {
         let pos = j - 1;
-        if node_v3_subsumes(&nodes[pos], target) {
-            return true;
+        if nodes[pos].exec.st.block_subsumes(&target.exec.st, spot) {
+            if node_v3_subsumes(&nodes[pos], target) {
+                return true;
+            }
+            spot = nodes[pos].exec.st.apart(&target.exec.st);
         }
         j = prior_v3(idx, j, nodes.len());
     }
@@ -1110,9 +1117,15 @@ fn find_subsuming_v3(nodes: &[ExecNodeV3], target: &ExecNodeV3, idx: &PcIndex) -
 
 fn count_loop_partners_v3(nodes: &[ExecNodeV3], target: &ExecNodeV3, idx: &PcIndex) -> usize {
     let mut cnt: usize = 0;
+    let mut spot: usize = 0;
     let mut j = first_v3(idx, target, nodes.len());
     while j > 0 && j <= nodes.len() {
         let pos = j - 1;
+        if !typed_fast::alike(&target.exec.st, &nodes[pos].exec.st, spot) {
+            j = prior_v3(idx, j, nodes.len());
+            continue;
+        }
+        spot = target.exec.st.apart(&nodes[pos].exec.st);
         if target.exec.same_loop_core(&nodes[pos].exec)
             && wt_subsumes(&nodes[pos].wt0, &target.wt0)
             && wt_subsumes(&nodes[pos].wt1, &target.wt1)
