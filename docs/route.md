@@ -67,18 +67,19 @@ for each place, speed and height found a run of 1,262 inputs. Without that limit
 **`niche = auto` finds the niche.** It stops at 128 places on the way, makes one byte of memory 1 larger or smaller, plays
 random inputs for 24 frames and looks whether the score comes out differently. It does so with every byte that `ignore` leaves.
 Those that change the score in at least 8 % of the tries make the niche. First the places come from random inputs, then from a
-narrow search. On that level it finds the place, the speed and the height, each with its fraction, and a few more, 14 bytes in all.
+narrow search. On that level it finds the place, the speed and the height, each with its fraction, and a few more, 15 bytes in all.
 
-Frames played in World 1-1 of *Super Mario Bros.* until the search had the same 1,262 inputs:
+Inputs from the start of World 1-1 of *Super Mario Bros.* to the flagpole, with `reduce = bold`, and frames played in the last search:
 
-| | Width | Frames |
-|---|---:|---:|
-| no niche | 10,000 | 138 million |
-| a niche written by hand | 300 | 4.2 million |
-| `niche = auto` | 300 | 4.2 million |
+| Width | No niche | `niche = auto` | Frames |
+|---:|---:|---:|---:|
+| 300 | 1,345 | 1,283 | 4 million |
+| 500 | | 1,262 | 7 million |
+| 1,000 | 1,320 | 1,262 | 14 million |
+| 3,000 | 1,313 | | 43 million |
+| 10,000 | 1,262 | | 138 million |
 
-At width 300 that hangs on luck: with a limit of 5 or 10 % instead of 8 the result was 1,314 and 1,289 inputs. From width 1,000 on
-both niches found 1,262.
+A niche of place, speed and height written by hand has the 1,262 at width 300 already.
 
 **The score has to look ahead.** Place alone rewards a jump into a wall. Place plus some frames' worth of speed is a
 good beginning.
