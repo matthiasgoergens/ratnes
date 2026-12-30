@@ -22,5 +22,6 @@ def rom(which, some=None, look=True):
 
 
 def order(which):
-    """The tests as the ROM runs them, which is also the order of its results."""
-    return [c for bank, _ in rom(which, look=False).banks() for c in bank]
+    """The tests as the ROM runs them, which is also the order of its results. It hangs on how much room each test takes with its
+    expected values, so it must be asked of the ROM that has them."""
+    return [c for bank, _ in rom(which).banks() for c in bank]

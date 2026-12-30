@@ -14,6 +14,7 @@ import random
 import subprocess
 import sys
 import tempfile
+import time
 import zlib
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -172,9 +173,13 @@ def run_chips(folder, cases, jobs, checks, most=200000):
                 todo.append((place, start, listing))
         running = []
 
-        def take(one):
-            place, process = one
-            for line in process.communicate()[0].splitlines():
+        def take():
+            """Waits until one of them is done, whichever it is."""
+            while all(process.poll() is None for _, process, _ in running):
+                time.sleep(0.05)
+            place, process, said = running.pop([process.poll() is None for _, process, _ in running].index(False))
+            said.seek(0)
+            for line in said.read().splitlines():
                 path, cycles, left, rings = line.split()
                 case = cases[int(os.path.basename(path)[:-4])]
                 bad = "it never ends" if int(cycles) < 0 else "a node never settled" if int(rings) else None
@@ -185,12 +190,13 @@ def run_chips(folder, cases, jobs, checks, most=200000):
 
         for place, start, listing in todo:
             if len(running) >= jobs:
-                take(running.pop(0))
+                take()
+            said = tempfile.TemporaryFile("w+")
             running.append((place, subprocess.Popen(
                 [os.path.join(folder, "chips"), "tests", states[place, start], listing, "%x" % rom.names["done"], str(most)],
-                stdout=subprocess.PIPE, text=True)))
-        for one in running:
-            take(one)
+                stdout=said), said))
+        while running:
+            take()
     return answers
 
 
@@ -202,6 +208,16 @@ def read_expected(which):
                 key, check, want = line.rstrip("\n").split("|")
                 table[key] = (check, 0, b"".join(bytes.fromhex(w) for w in want.split(" ")))
     return table
+
+
+# Where consoles are known to do something else than the simulated chips: {test: {place: the place whose answer is right there}}.
+# In place 0 a read of `$2002` ends 23 ns after the pulse that raises the vertical blank flag, in the simulation, which has no
+# delays, and so the flag is lost, as in place 1. AccuracyCoin's author found one position of the clocks in which that happens a
+# dot sooner than in the others, not two ("NMI Suppression": "With a single CPU/PPU clock alignment, this will be off by 1").
+# https://github.com/100thCoin/AccuracyCoin
+CONSOLES = {key: {0: 3} for key in (
+    "FLAGS/START OF BLANK -3", "BLANK INTERRUPT/LOOK AT THE START -3", "TWO WRITES/$2002 READ, START -3",
+    "TWO WRITES/$2002 READ, START +0", "TWO WRITES/$2002, INTERRUPT -3", "TWO WRITES/$2002, INTERRUPT +0")}
 
 
 def fill(which, folder, jobs, everything, groups):
@@ -227,6 +243,8 @@ def fill(which, folder, jobs, everything, groups):
         if any(not isinstance(g, bytes) for g in got):
             failed.append("%s: %s" % (case.key, got))
             continue
+        if case.key in found:
+            got = [got[CONSOLES.get(case.key, {}).get(place, place)] for place in range(PLACES)]
         lines.append("%s|%s|%s" % (case.key, checks[case.key], " ".join(g.hex().upper() for g in got)))
     with open(path_of(which), "w") as f:
         f.write("\n".join(lines) + "\n")

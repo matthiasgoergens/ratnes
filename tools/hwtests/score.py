@@ -173,8 +173,10 @@ def main():
     parser.add_argument("--list", action="store_true", help="name each test that somebody gets wrong")
     args = parser.parse_args()
     frames, runs = 2 * roms.FRAMES[args.which], []
-    if args.ratnes:
+    if args.ratnes and args.which == "cpu":
         runs.append(("ratnes", run_ratnes(args.ratnes, args.rom, frames)))
+    elif args.ratnes:
+        runs += [("ratnes, place %d" % place, run_ratnes(args.ratnes, args.rom, frames, place=place)) for place in range(len(PLACES))]
     if args.mesen:
         runs.append(("Mesen", run_mesen(args.mesen, args.rom, frames)))
     for core in args.core:

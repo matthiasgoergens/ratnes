@@ -187,11 +187,14 @@ def looks():
 
 
 def jumps():
-    """JMP takes the low half of its address from one register and the high half from the next, and never leaves the page."""
+    """JMP takes the low half of its address from one register and the high half from the next, and never leaves the page. It
+    goes to a JMP in RAM, because the test itself is at another address in the ROM than on the simulated chips."""
     page = "bit $2002\nlda #$21\nsta $2006\nldx #0\nstx $2006\nldx #8\nlda #%s\nj1: sta $2007\ndex\nbne j1\nlda #$21\nsta $2006\nldx #0\nstx $2006\nbit $2007\n"
     back = "j2: " + seen(0x300)
-    yield Case(GROUP, "JMP ($2006)", page % ">j2" + "lda #<j2\nsta $2002\n.byte $6C,$06,$20\nldy #9\nsty $0303\n" + back, 4, timed=False)
-    code = "lda #$4C\nsta $0202\nlda #<j2\nsta $0203\nlda #>j2\nsta $0204\n"
+    code = "lda #$4C\nsta $%04X\nlda #<j2\nsta $%04X\nlda #>j2\nsta $%04X\n"
+    there = code % (0x020A, 0x020B, 0x020C) + "lda #$0A\nsta $2002\n"
+    yield Case(GROUP, "JMP ($2006)", page % "$02" + there + ".byte $6C,$06,$20\nldy #9\nsty $0303\n" + back, 4, timed=False)
+    code %= (0x0202, 0x0203, 0x0204)
     yield Case(GROUP, "JMP ($2007)", page % "$02" + code + ".byte $6C,$07,$20\nldy #9\nsty $0303\n" + back, 4, timed=False)
     code = "lda #$5A\nsta $2006\nlda #$A5\nsta $2002\ninc $2002\nlda $2000\nsta $0300\nlda $2002\nsta $0301\nlda #$21\nsta $2006\nlda #8\nsta $2006\n"
     yield Case(GROUP, "INC $2002", code + seen(0x302), 5, timed=False)

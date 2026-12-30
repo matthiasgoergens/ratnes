@@ -30,16 +30,25 @@ other two the Visual 2C02 (https://www.nesdev.org/wiki/Visual_2C02) runs next to
 - `TWICE IN A ROW` in `bus` is about accesses in cycles next to each other. For `$2007` they hang on delays that the
   simulation doesn't have, so those answers are from consoles: blargg's `double_2007_read` and the readme of 100thCoin's
   [NES-INC2007Alignment](https://github.com/100thCoin/NES-INC2007Alignment). For `$2004` the simulation and a console's record
-  agree ([test-roms.md](../../docs/test-roms.md#a-test-that-a-console-fails)). What stays open there, whether the second of two writes
+  agree ([test-roms.md](../../docs/test-roms.md#two-tests-that-consoles-fail)). What stays open there, whether the second of two writes
   stores a byte as well, no test asks.
 - A switch is open or closed in the simulation, and takes no time. Where two signals race, their order has to be put in
   by hand. `chip.c` lists the four places in the 2A03, each settled by what consoles do.
-- Two such orders in the 2C02 are settled by hand as well. A read of `$2002` in the dot in which the vertical blank begins
-  finds the flag still down in place 1, where the two fall on the same instant: consoles say so (AccuracyCoin, "VBlank
-  beginning"). It matters far beyond that one read, because the runner looks for this flag to find the dot from which it
-  starts. And as rendering ends, a switch between the sprites' data bus and the latch behind the CPU's data bus is open for
-  an instant. It is 7 units wide in the drawing and the latch's own drivers are 101, so the latch keeps its byte. That one is
-  inferred from the sizes; no console's record of it is known.
+- Four things in the 2C02 and between the chips are settled by hand as well:
+  - **A read of `$2002` in the dot in which the vertical blank begins.** In place 1 the read and the flag fall on the same
+    instant, and the simulation sees the flag. Consoles don't (AccuracyCoin, "VBlank beginning"). It matters far beyond that one
+    read, because the runner looks for this flag to find the dot from which it starts.
+  - **The same read in place 0** ends 23 ns after the flag goes up, which is less than the chip needs for it. On consoles only one
+    of the four places is unlike the others there ("NMI Suppression" in AccuracyCoin), and place 1 is that one already. So the six
+    tests that ask take the answer of place 3 (`CONSOLES` in `ppu.py`).
+  - **As rendering ends**, a switch between the sprites' data bus and the latch behind the CPU's data bus is open for an
+    instant. It is 7 units wide in the drawing and the latch's own drivers are 101, so the latch keeps its byte. That one is
+    inferred from the sizes; no console's record of it is known.
+  - **A byte that the CPU writes stays on the bus** after the write has ended, until something else drives it. The 6502's
+    data sheets call this the hold time. Without it the PPU finds the
+    wrong byte on the bus between the two writes of `DEC $2001`.
+- `SCROLL 05` of `RANDOM SCROLL` is left out (`UNKNOWN` in `cases_ppu.py`), because its result hangs on a race
+  that nothing we know of decides.
 - The simulation of both chips has more of that: how late the PPU sees the CPU's lines and its memories answer, and four
   numbers for long wires in the 2C02. They were chosen so that it agrees with `tests/expected/clock_edges.txt`, the rows
   of an earlier simulation. A fault that both simulations share would be in these tests too.
@@ -99,7 +108,8 @@ several emulators and sorts the tests by who gives the same bytes. It finds the 
 of them fail in the same way is either a mistake that they share or a wrong expected value. It never decides which.
 
 **OAM in ratnes.** The simulated 2C02G copies rows of OAM when `$2003` is written, or rendering switched, at a bad moment.
-Consoles differ there, so ratnes does it only with `--oam-addr-copies on`, and the groups about OAM must be scored with it.
+Consoles differ there, so ratnes does it only with `--oam-addr-copies on`. `score.py` turns it on
+for `ppu` and `bus`, which it runs once for each place of the clocks.
 
 The board is a UNROM of up to 512 KiB (NES 2.0, mapper 2) with 8 KiB of character RAM.
 
