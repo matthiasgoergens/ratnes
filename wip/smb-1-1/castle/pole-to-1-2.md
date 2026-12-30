@@ -5,10 +5,10 @@ Checked on 30 December 2026 by the proved `liftcheck` of hosted run
 (SHA-256 `5356febc3f44…`).
 
 This is a section on its own, for three touches of the pole. The bound for the whole game,
-[1,803 frames](../../../docs/optimality.md#the-1803-frame-check), has the same way for every touch
-that the sections before it allow, and with the clock as well. There this part counts 1,042 frames,
-because on the cheapest way that the books can’t rule out yet the clock still has 391 units at the
-touch.
+[1,965 frames](../../../docs/optimality.md#the-1965-frame-check), has the same way for every touch
+that the sections before it allow, with the clock and, for most of them, the flag on the castle. There
+this part counts 1,037 frames, because on the cheapest way that the books can’t rule out yet the clock still has
+386 units at the touch.
 
 ## What is proved
 
