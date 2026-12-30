@@ -130,7 +130,7 @@ fn exec_command(runner: &mut Runner, parts: &[&str]) -> Result<(), String> {
                 Some(v) => v,
                 None => return Err(format!("bad byte: {}", parts[1])),
             };
-            runner.apu.dmc_supply(data);
+            runner.apu.dmc_supply(data, false);
         }
         "trace" => exec_trace(runner, parts)?,
         other => return Err(format!("unknown command: {}", other)),

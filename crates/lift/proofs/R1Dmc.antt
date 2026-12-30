@@ -43,7 +43,10 @@ output a =
         let bits : (dmc_clock_output_unit a).bits_remaining ≡ 8 =
             elim (buffer a.sample_buffer) [
               inl empty ↦ rw (load, empty) refl
-            | inr full ↦ rw (load, full.1) refl
+            | inr full ↦ elim (cases-bit a.unseen) [
+                inl late ↦ rw (load, full.1, late) refl
+              | inr seen ↦ rw (load, full.1, seen) refl
+              ]
             ] in
         (omega only (low, bits), inl (low, bits))
     ]
@@ -59,8 +62,8 @@ tick a = elim (cases-bit (eqb a.timer_counter 0)) [
   | inr idle ↦ rw idle (omega, inr (refl, refl))
   ]
 
-pub supply : (a : Dmc) (v : ℕ) → (dmc_supply a v).bits_remaining ≡ a.bits_remaining
-supply a v =
+pub supply : (a : Dmc) (v : ℕ) (early : Bool) → (dmc_supply a v early).bits_remaining ≡ a.bits_remaining
+supply a v _ =
     elim (buffer a.sample_buffer) [
       inr full ↦ rw full.1 refl
     | inl empty ↦ elim (cases-bit (eqb a.bytes_remaining 0)) [

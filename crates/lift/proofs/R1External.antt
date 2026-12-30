@@ -15,6 +15,7 @@ from Rattle.lift.crate.proofs.R1Reg use Still, read as reg-in, write as reg-out,
 from Rattle.lift.crate.proofs.R1Warm use
     Hold, Law, read as warm-read, same as warm, write as warm-write, write-bus as warm-write-bus
 from Rattle.nes.specs.Clock use is_pal
+from Rattle.nes.specs.Dma use dma_loads_early
 from Rattle.nes.specs.MemoryMap use ppu_moment, read_cart_val
 from Rattle.nes.specs.NesCycle use
     perform_bus_access_spec, read_cpu_spec, read_dma_bus_spec, read_external_spec, write_spec
@@ -126,7 +127,7 @@ sample a x y i =
     let reg = bit_and x 31 in
     let ext = read_external_spec a x in
     let old = external a x in
-    let kept = supply ext.0.apu.dmc ext.1 ∙ ap (λ m. m.bits_remaining) old.4 in
+    let kept = supply ext.0.apu.dmc ext.1 (dma_loads_early ext.0.dma) ∙ ap (λ m. m.bits_remaining) old.4 in
     elim (cases-bit (active && eqb reg 21)) [
       inl status ↦ rw status (old.0, old.1, old.2, old.3, kept)
     | inr s ↦ elim (cases-bit (active && (eqb reg 22 || eqb reg 23))) [

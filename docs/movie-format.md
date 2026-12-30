@@ -209,8 +209,8 @@ check as `replayable: yes`, `replayable: with a disk` or `replayable: no (line N
 - `PowerOn` parameters (`power-on.ram`, `power-on.alignment`,
   `power-on.ane-magic`, `power-on.lxa-magic`, `power-on.unexpected-dmc-reload`,
   `power-on.palette`, `power-on.get-first`, `power-on.dot-offset`). Passing
-  `--power-on-palette`, `--power-on-get-first` or `--power-on-dot-offset` on the
-  command line overrides the movie header.
+  `--power-on-palette`, `--power-on-get-first`, `--power-on-dot-offset` or
+  `--power-on-unexpected-dmc-reload` on the command line overrides the movie header.
 - ROM hash verification (`rom-sha256`, `rom-md5`) unless `--force` is passed.
 - Non-hardware metadata keys: `fm2-version`, `emu-version`, `guid`,
   `rerecord-count`, `rom-filename`, `new-ppu`/`NewPPU`, `comment`, `subtitle`,
