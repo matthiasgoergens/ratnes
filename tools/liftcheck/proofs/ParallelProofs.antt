@@ -7,7 +7,6 @@ from Rattle.core.specs.Lemmas.Unsafe.Elements use at_bound, at_end, at_front, at
 from Rattle.lift.specs.Parts use Fit, Right, Shown
 from Rattle.liftcheck.crate.needs {𝓁} use
     parallel-block-loop-from-init-goal,
-    parallel-gang-returns-clause-marked-goal,
     parallel-work-loop-turn-init-goal,
     parallel-work-loop-turn-preserved-goal,
     parallel-either-loop-t-preserved-goal,
@@ -50,14 +49,6 @@ pub parallel-block-loop-from-init : parallel-block-loop-from-init-goal
 parallel-block-loop-from-init k i is =
     absurd (no_marks k.size-n.result i
         (subst (λ (xs : List Bool). get_elem? xs i ≡ some true) k.vec!from_zero-marks.ensures.elements is))
-
--- A row is right if one of the two has marked it.
-pub parallel-gang-returns-clause-marked : parallel-gang-returns-clause-marked-goal
-parallel-gang-returns-clause-marked k i is =
-    elim (k.either.ensures.sem i is) [
-      | inl one ↦ k.join.ensures.left i one
-      | inr other ↦ k.join.ensures.right i other
-    ]
 
 pub parallel-work-loop-turn-preserved : parallel-work-loop-turn-preserved-goal
 parallel-work-loop-turn-preserved k =
