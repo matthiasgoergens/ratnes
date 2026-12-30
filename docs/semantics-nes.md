@@ -268,20 +268,49 @@ of `picture`, and the rest part of `side`.
 [`Blocks.antt`](../crates/nes/specs/Blocks.antt) says it of all the cycles of a block at once
 (`block_behind`), and [`Beam.antt`](../crates/nes/specs/Beam.antt) for how many cycles the chip's
 interrupt line holds still and no vertical blank begins (`calm_by`). For how many the cartridge's line
-does is in [`Hush.antt`](../crates/cart/specs/Hush.antt): an MMC3 needs so many rises of the chip's
-address line 12 until its counter is at 0, and three cycles before each.
+does, whatever the chip reads, is in [`Hush.antt`](../crates/cart/specs/Hush.antt): an MMC3 needs so many
+rises of the chip's address line 12 until its counter is at 0, and three cycles before each.
+
+Three boards count what the chip reads, and with a look at the lines to come their interrupt is further
+away ([`rises.rt`](../crates/quick/src/rises.rt)):
+
+- The MMC3 counts once in a line of the picture at most, not before dot 257, if all sprites of a line
+  have their patterns in the same half of the pattern tables ([`Rises.antt`](../crates/ppu/specs/Rises.antt)).
+  The code takes that as given with sprites of 8 rows, and with 16 if all that can be seen are in the upper half.
+- The MMC5 begins three of its own lines in one of the picture at most, and nothing happens before the
+  one that `$5203` names ([`QuietMmc5.antt`](../crates/quick/specs/QuietMmc5.antt)).
+- The TC0690 (mapper 48) counts once in a line at most under the same condition as the MMC3, and once more
+  at the first tile ([`Falls.antt`](../crates/ppu/specs/Falls.antt)). Where that doesn't hold, no block
+  begins in the picture while the board waits to ask for its interrupt.
 
 The dots that the chip owes needn't go from cycle to cycle.
 [`Dots.antt`](../crates/nes/specs/Dots.antt) says how many of them can come at once: as many as the
-board's clock can wait for (`CanWait`, `picture_skips`). On every board but the MMC3 and the MMC5 that
-clock has nothing to do with the chip's bus, and all of them can (`picture_at_once`). `quick` does
-those of the lines after the picture, and with rendering off those of the others, in closed form
-([`Stretches.antt`](../crates/ppu/specs/Stretches.antt)). With rendering on a line of the picture is one
-step ([`line.rt`](../crates/quick/src/line.rt)), but not on the MMC5, which counts what the chip reads.
-[`Given.antt`](../crates/ppu/specs/Given.antt) says what such a line leaves in the chip and on
-the screen for bytes that are read beforehand (`line_given`). `quick` reads them where the board has them
-([`Look.antt`](../crates/quick/specs/Look.antt)), draws the pixels
-([`Draw.antt`](../crates/quick/specs/Draw.antt)) and finds out whether sprite 0 meets the background.
+board's clock can wait for (`CanWait`, `picture_skips`). Of the boards on which blocks run, only the MMC3
+and the MMC5 have a clock that acts on the same state as the chip's reads (`cart::many::mixes`), and on
+the others all of them can (`picture_at_once`). `quick` does those of the lines after the picture, and with
+rendering off those of the others, in closed form ([`Stretches.antt`](../crates/ppu/specs/Stretches.antt)).
+
+With rendering on a line of the picture is one step. Where its bytes come from depends on the board:
+
+- From a table of where the board's memories lie, made once for all the lines that are owed
+  ([`line.rt`](../crates/quick/src/line.rt), [`Look.antt`](../crates/quick/specs/Look.antt)).
+  [`Given.antt`](../crates/ppu/specs/Given.antt) says what such a line leaves in the chip and on the screen
+  for bytes that are read beforehand (`line_given`). [`look.rt`](../crates/quick/src/look.rt) has the
+  boards: those where a page of 1 KiB stays where it is for the whole line and has a name in the table.
+- From the board itself, which gets the line's 170 reads in the chip's order
+  ([`reads.rt`](../crates/quick/src/reads.rt), [`Varied.antt`](../crates/ppu/specs/Varied.antt)). So the
+  board may hear them and answer by them. This is for every board that no table knows and whose clock has
+  nothing to do with the chip's reads: MMC2 and MMC4, mappers 48, 77, 95, 137 to 139, 141, 150, 207 and 243,
+  a Namco 163 that shows the console's own RAM in the pattern tables, boards with a latch that has switched
+  the patterns off, and cartridges with RAM for four screens on any board but an MMC3.
+- On the MMC5 in the same way, while it knows that a frame is being drawn. No line has three of the
+  processor's cycles between two reads, which is what would end the frame, so the cycles can come behind
+  the last read ([`WaitsMmc5.antt`](../crates/quick/specs/WaitsMmc5.antt)).
+
+In each case `quick` draws the pixels ([`Draw.antt`](../crates/quick/specs/Draw.antt)) and finds out whether
+sprite 0 meets the background. A line that has begun goes dot by dot to its end. So do the pre-render line,
+the lines of an MMC3 with RAM for four screens, and those of an MC-ACC, whose counter would have to hear of
+every pattern.
 
 The MMC3 counts the rises of the chip's address line 12, and only those that come after some cycles of
 the processor in which the line was low. So there the cycles have to come in their places within the
@@ -302,11 +331,24 @@ console that `nes` stands for while the picture chip is `owed` cycles behind and
 leads from one such console to the next by cycles of `Nes::cycle` (`Went`), and only the last of a
 frame begins a vertical blank.
 
-A block can start on NROM, MMC1, UxROM, CNROM, MMC3, AxROM, MMC2, MMC4, BNROM, NINA-001, GxROM,
-Color Dreams, CPROM and Camerica, if program ROM is made of whole 4 KiB pages. On these boards the
-program finds the same memory whatever the picture chip has done meanwhile, and the chip can't tell
-what the program does to cartridge RAM ([`Sides.antt`](../crates/cart/specs/Sides.antt)). Every other
-board goes by `Nes::cycle` alone.
+A block can start on these boards ([`pages.rt`](../crates/quick/src/pages.rt)), if program ROM is made of
+whole 4 KiB pages:
+
+- NROM, MMC1, UxROM, CNROM, MMC3, AxROM, MMC2, MMC4, BNROM, NINA-001, GxROM, Color Dreams, CPROM, Camerica,
+  Irem's mapper 78, UNROM with the first bank fixed (mapper 180), VRC2, VRC4, Bandai's boards with an FCG or
+  an LZ93D50, and the FME-7
+- the MMC5, while its split screen is off and its converter doesn't listen to what the program reads
+- the boards made of one latch (`cart::board::latch`) but for mapper 96
+- the boards made of a register file (`cart::board::paged`), the TC0690 of mapper 48 among them, but for
+  mappers 64, 158 and 246 and the two Vs. System boards with the chips marked 126 and 127
+- of the boards that map the nametables page by page (`cart::board::ntbank`) the Namco 163, the VRC6, the
+  VRC7 and the Sunsoft 4 without a second cartridge
+
+On these boards a block finds the same memory whatever the picture chip has done meanwhile, and the chip
+can't tell what the program does to cartridge RAM ([`Sides.antt`](../crates/cart/specs/Sides.antt)). Of what
+the chip does to the board a block finds the interrupt line alone, which the bounds above are about. Every
+other board goes by `Nes::cycle` alone. So does any cartridge with a sound chip of its own while the sound is
+wanted, since [`src/cartsound.rt`](../src/cartsound.rt) listens to it after each cycle.
 
 ## Lifting-theorem facts (issue #25, reduction R1 in [optimality.md](optimality.md))
 
