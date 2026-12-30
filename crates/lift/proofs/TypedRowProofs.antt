@@ -7,6 +7,7 @@ from Rattle.core.specs.Lemmas.Unsafe.Elements use at_bound
 from Rattle.lift.crate.needs {𝓁} use
     typed_step-one_ok-returns-clause-sem-goal,
     typed_step-ones_ok-returns-clause-sem-goal,
+    typed_step-stood-returns-clause-sem-goal,
     typed_step-two_ok-returns-clause-sem-goal,
     typed_step-twos_ok-loop-i-preserved-goal,
     typed_step-twos_ok-returns-clause-sem-goal,
@@ -15,12 +16,13 @@ from Rattle.lift.crate.proofs.Typed use one_more
 from Rattle.lift.crate.proofs.TypedFast use types_calm
 from Rattle.lift.crate.proofs.TypedStep use lands_case, ram_fixed, tied_case, types_next
 from Rattle.lift.specs.Machine use LState
-from Rattle.lift.specs.Typed use Fixed, In, Pair, cell, look
+from Rattle.lift.specs.Typed use Fixed, In, Pair, Tied, cell, look
 from Rattle.lift.specs.TypedStep use Case, TypesTo
 from Rattle.lift.types use typed-One as One, typed-Two as Two
 from RattleGenerated.Prelude use List, ◌≡◌, ◌⊎◌
-from native.List use get_or, get_or-replicate
+from native.List use get_elem?, get_or, get_or-replicate
 from std.Logic use inl, inr
+from std.Option use some
 from std.Path use subst, sym, ◌∙◌
 
 pub typed_step-one_ok-returns-clause-sem : typed_step-one_ok-returns-clause-sem-goal
@@ -76,6 +78,39 @@ typed_step-types_ok-loop-c-preserved k =
                     (way.one_ok.ensures.sem way.if-not-one_ok.is s u h)) ] in
         (omega only (next, k.loop-c-test.is), subst To (sym next) (types_next prg t a w d e how r c old new)) ]
 
+pub typed_step-stood-returns-clause-sem : typed_step-stood-returns-clause-sem-goal
+typed_step-stood-returns-clause-sem k ok prg d e how s u case =
+    let a = k.args.a.now in
+    let f = k.args.f in
+    let g = k.element-value.value in
+    let rels = k.args.t.now.rels in
+    let twos : k.deref.result.now ≡ a.twos = grind_qf only k.deref.ensures.value in
+    let at : get_elem? a.twos k.args.k ≡ some g =
+        subst (λ (ts : List Two). get_elem? ts k.args.k ≡ some g) twos k.element-value.is in
+    let pair : Pair k.args.t.now a.st s g = case.0.0.4 k.args.k g at in
+    let loose : Pair k.args.t.now a.st s g → Tied rels g.r (cell s g.c) (cell s g.d) = λ one. elim one [
+        inl both ↦
+          let c : (look a.st f.c).mask ≡ 255 = subst (λ x. (look a.st x).mask ≡ 255) k.if-c-c.is both.0 in
+          let d : (look a.st f.d).mask ≡ 255 = subst (λ x. (look a.st x).mask ≡ 255) k.if-d-d.is both.1 in
+          elim k.not-then-mask-eq255.branch [
+            inl way ↦ absurd (way.if-mask-eq255.is (grind_qf only (k.peek.ensures.sem, c)))
+          | inr way ↦ absurd (way.if-mask-eq255-then-mask-eq255.is
+              (grind_qf only (way.peek-then-mask-eq255.ensures.sem, d))) ]
+      | inr tied ↦ tied ] in
+    let one : Tied rels f.r (cell s g.c) (cell s g.d) =
+        subst (λ x. Tied rels x (cell s g.c) (cell s g.d)) k.if-r-r.is (loose pair) in
+    let two : Tied rels f.r (cell s f.c) (cell s g.d) =
+        subst (λ x. Tied rels f.r (cell s x) (cell s g.d)) k.if-c-c.is one in
+    let three : Tied rels f.r (cell s f.c) (cell s f.d) =
+        subst (λ x. Tied rels f.r (cell s f.c) (cell s x)) k.if-d-d.is two in
+    elim k.after-if-untouched.branch [
+      inl way ↦
+        let c = k.untouched.ensures.sem way.if-untouched.is s u case.1 in
+        let d = way.untouched-then-untouched.ensures.sem way.if-untouched-then-untouched.is s u case.1 in
+        subst (λ x. Tied rels f.r x (cell u f.d)) (sym c)
+            (subst (λ x. Tied rels f.r (cell s f.c) x) (sym d) three)
+    | inr way ↦ absurd (grind_qf only (way.value-is, ok)) ]
+
 pub typed_step-twos_ok-loop-i-preserved : typed_step-twos_ok-loop-i-preserved-goal
 typed_step-twos_ok-loop-i-preserved k =
     let prg = k.args.prg.now in
@@ -84,15 +119,18 @@ typed_step-twos_ok-loop-i-preserved k =
     let f = k.element-ts.value in
     let new : (s u : LState) →
             Case prg t k.args.a.now k.args.w.now k.args.d.now k.args.e.now k.args.how s u → Pair t r u f =
-        elim k.not-then-not-both.branch [
-          inl way ↦ λ s u h. elim k.after-if-mask-eq255.branch [
-              inl both ↦
-                let one : (look r f.c).mask ≡ 255 = grind_qf only (k.peek.ensures.sem, both.if-mask-eq255.is) in
-                let two : (look r f.d).mask ≡ 255 =
-                    grind_qf only (both.peek-then-mask-eq255.ensures.sem, both.if-mask-eq255-then-mask-eq255.is) in
-                inl (one, two)
-            | inr loose ↦ absurd (grind_qf only (loose.both-is, way.if-not-both.is)) ]
-        | inr way ↦ λ s u h. inr (way.two_ok.ensures.sem way.if-not-two_ok.is s u h) ] in
+        elim k.if-stood.branch [
+          inl way ↦ λ s u h. inr (k.stood.ensures.sem way.if-stood.is k.args.prg.now k.args.d.now k.args.e.now
+              k.args.how s u h)
+        | inr slow ↦ elim slow.not-then-not-both.branch [
+            inl way ↦ λ s u h. elim slow.after-if-mask-eq255.branch [
+                inl both ↦
+                  let one : (look r f.c).mask ≡ 255 = grind_qf only (slow.peek.ensures.sem, both.if-mask-eq255.is) in
+                  let two : (look r f.d).mask ≡ 255 =
+                      grind_qf only (both.peek-then-mask-eq255.ensures.sem, both.if-mask-eq255-then-mask-eq255.is) in
+                  inl (one, two)
+              | inr loose ↦ absurd (grind_qf only (loose.both-is, way.if-not-both.is)) ]
+          | inr way ↦ λ s u h. inr (way.two_ok.ensures.sem way.if-not-two_ok.is s u h) ] ] in
     (omega only (k.i.is, k.loop-i-test.is, k.len.ensures.value),
      rw k.i.is (λ s u h. one_more (Pair t r u) k.args.ts.now k.loop-i.i f
         (k.loop-i.invariant.1 s u h) k.element-ts.is (new s u h)))

@@ -8,10 +8,11 @@ from Rattle.lift.crate.needs {𝓁} use
     typed_sum-grounds-loop-i-preserved-goal,
     typed_side-holds-returns-then-fits-clause-sem-goal,
     typed_side-facts_ok-loop-i-preserved-goal,
+    typed_side-facts_ok-loop-i-preserved-2-goal,
     typed_side-deep-returns-then-k-len-clause-sem-goal,
     typed_side-deep-returns-clause-sem-goal,
     typed_side-fan-loop-v-preserved-goal
-from Rattle.lift.crate.proofs.TypedDeep use facts_next, grounds_next, leaf, strip_all, strip_next
+from Rattle.lift.crate.proofs.TypedDeep use facts_next, facts_run, grounds_next, leaf, strip_all, strip_next
 from Rattle.lift.crate.proofs.TypedLine use grown_length
 from Rattle.lift.crate.proofs.TypedStep use resettle
 from Rattle.lift.specs.Machine use LState
@@ -78,6 +79,13 @@ typed_sum-grounds-loop-i-preserved k =
 
 pub typed_side-facts_ok-loop-i-preserved : typed_side-facts_ok-loop-i-preserved-goal
 typed_side-facts_ok-loop-i-preserved k =
+    let a = k.args in
+    (k.standing-j.ensures.bound.1,
+     facts_run a.prg.now a.t.now a.a.now a.w.now a.d.now a.e.now a.how a.v.now a.us.now a.fs.now k.loop-i.i
+        k.standing-j.result k.loop-i.invariant.1 k.standing-j.ensures.sem)
+
+pub typed_side-facts_ok-loop-i-preserved-2 : typed_side-facts_ok-loop-i-preserved-2-goal
+typed_side-facts_ok-loop-i-preserved-2 k =
     let prg = k.args.prg.now in
     let t = k.args.t.now in
     let a = k.args.a.now in
