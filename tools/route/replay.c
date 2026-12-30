@@ -103,7 +103,7 @@ static void *play_some(void *arg) {
 #endif
             rt_context(&c, &rom, &s, way[i][0], way[i][1]);
             const u32 e = rt_frame(&c);
-            if (e == RT_UNMODELLED) __atomic_store_n(&unmodelled, c.err_at | 1u << 31, __ATOMIC_RELAXED);
+            if (e == RT_UNMODELLED || e == RT_PC_OPEN) __atomic_store_n(&unmodelled, c.err_at | 1u << 31, __ATOMIC_RELAXED);
             if (e) break;
         }
     }

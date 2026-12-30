@@ -40,8 +40,9 @@ NUMBERS = dict(width=10000, quota=0, hold=1, frames=1000, more=0, picture=0, see
 class Mistake(Exception): pass
 
 
-class Hears(Exception):
-    """The program hears of the sound chip's counters, and the machine was built without them."""
+class Needs(Exception):
+    """The machine was built without something that the program uses: 'sound' for the sound chip's counters and their
+    interrupts, 'ram_code' for programs in RAM."""
 
 
 # ---- formulas: Python's grammar, C's 32-bit numbers
@@ -266,11 +267,12 @@ def inlined(path, dirs, done=None):
 
 class Build:
     """The programs for one question. A reduced one is made of another, by `reduced`."""
-    def __init__(self, q, translated=True, sound=None):
-        self.q, self.game = q, lift.Game(q.rom, phase=q.phase, sound=sound)
+    def __init__(self, q, translated=True, **more):
+        self.q, self.more = q, more
+        self.game = lift.Game(q.rom, phase=q.phase, **more)
         home = os.path.join(cache(), self.game.sha[:16])
         # a folder for each question, so that two searches in one game don't meet; what is compiled they share
-        self.dir = os.path.join(home, digest(str((q.text, q.lift, q.reduce, q.numbers, q.start, q.phase, translated, self.game.sound))))
+        self.dir = os.path.join(home, digest(str((q.text, q.lift, q.reduce, q.numbers, q.start, q.phase, translated, self.game.sound, self.game.ram_code))))
         self.bin = os.path.join(home, 'bin')
         for d in (self.dir, self.bin): os.makedirs(d, exist_ok=True)
         self.alone()
@@ -290,7 +292,7 @@ class Build:
         self.fast, self.translated, self.whole, self.lifted, self.hand = translated, False, None, False, None
         self.auto = 'auto' in q.text.get('ignore', '').split()
         self.own = q.lift if q.lift not in ('plain', 'no') else None
-        if not self.game.sound: self.tries(self.dir, '--cover') # raises Hears if it should be
+        if not self.game.sound or not self.game.ram_code: self.tries(self.dir, '--cover') # raises Needs if it lacks one
         if self.own and q.reduce != 'no': raise Mistake('reduce is for the whole game and for lift = plain')
         if self.own and self.auto: self.find_carried() # what the whole machine carries
         if q.lift != 'no': self.take_plain()
@@ -300,7 +302,7 @@ class Build:
     def reduced(self, q):
         """The programs for the same question, without the calls that make no difference to it. q.ways has what to learn from."""
         b = copy.copy(self)
-        b.q, b.game, b.image, b.translated = q, lift.Game(q.rom, phase=q.phase, sound=self.game.sound), self.plain, False
+        b.q, b.game, b.image, b.translated = q, lift.Game(q.rom, phase=q.phase, **self.more), self.plain, False
         b.leave_out()
         if b.auto: b.find_carried()
         if b.fast: b.translate()
@@ -427,7 +429,8 @@ class Build:
         if self.lifted: how += ['--hand', self.hand]
         elif self.whole: how += ['--then', self.image]
         r = subprocess.run(how, capture_output=True, text=True)
-        if not self.game.sound and re.search('(ends|error %d) at (....)?(4010|4015|4017)' % 4, r.stdout): raise Hears
+        if not self.game.sound and re.search('(ends|error 4) at (....)?(4010|4015|4017)', r.stdout): raise Needs('sound')
+        if not self.game.ram_code and re.search('(ends|error 2) at (0000)?[01]...(?![0-9A-F])', r.stdout): raise Needs('ram_code')
         if r.returncode: raise Mistake('cannot see what the program runs: %s' % r.stdout.strip())
         with open(out, 'rb') as f: return f.read()
 
@@ -554,10 +557,14 @@ def search(a):
     q = Question(a.question)
     for k in NUMBERS:
         if getattr(a, k, None) is not None: q.numbers[k] = getattr(a, k)
-    try: first = b = Build(q, not a.interpret)
-    except Hears:
-        print('the program hears of the sound chip: its counters and interrupts are played too', file=sys.stderr)
-        first = b = Build(q, not a.interpret, True)
+    more = {}
+    while True:
+        try: first = b = Build(q, not a.interpret, **more); break
+        except Needs as e:
+            if str(e) in more: raise
+            more[str(e)] = True
+            print({'sound': 'the program hears of the sound chip: its counters and interrupts are played too',
+                   'ram_code': 'the program also runs from RAM'}[str(e)], file=sys.stderr)
     judge = b.judge(b.goal())
     if q.reduce != 'no':
         q = copy.copy(q)

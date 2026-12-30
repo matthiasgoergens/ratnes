@@ -8,6 +8,8 @@
  * flag once and sprite 0's in turns, so every loop that waits for one of them goes on at once. The time of
  * that hit is a guess from the sprite's height; it only matters for RT_LONG. Writes to picture and sound
  * are left out. Reading them back, or a number that a waiting loop stirs, ends the step with RT_UNMODELLED.
+ * The interrupts of an MMC3 come when the program waits, one after another, as many as fit into the picture's
+ * lines.
  *
  * A question can also bring a step of its own (RT_OWN, `lift = FILE.h`): a function
  *   FN u32 lift_step(Ctx *c)
@@ -88,10 +90,41 @@ FN void rt_begin(Ctx *c) {
     s->cyc = 7;
 }
 
+#if RT_MAPPER == 4
+/* The board's counter: b[3] what it starts from, b[4] 1 while it may interrupt, b[5] 1 if it is to start again, b[6]
+ * where it stands. It counts line -1 and the 240 of the picture, if tiles and sprites have different tables; sprites of
+ * 16 rows are taken to have the upper one. */
+SLOW void rt_lines(Ctx *c) {
+    RtState *s = c->s;
+    const u32 back = s->ctrl >> 4 & 1u, front = (s->ctrl >> 3 & 1u) | (s->ctrl >> 5 & 1u);
+    if (!(s->mask & 0x18u) || back == front) return;
+    for (u32 left = 241; left; ) {
+        const u32 n = s->b[5] || !s->b[6] ? s->b[3] + 1u : s->b[6];
+        if (n > left) { s->b[6] = (u8)(n - left); s->b[5] = 0; return; }
+        left -= n;
+        s->b[5] = s->b[6] = 0;
+        if (!s->b[4] || (s->p & FI)) continue;
+        SET(0x100u | s->s); SET(0x100u | (u8)(s->s - 1u)); SET(0x100u | (u8)(s->s - 2u));
+        s->ram[0x100u | s->s--] = (u8)(s->pc >> 8);
+        s->ram[0x100u | s->s--] = (u8)s->pc;
+        s->ram[0x100u | s->s--] = (u8)((s->p & ~(u32)FB) | FU);
+        s->p |= FI;
+        s->pc = (u16)(rt_read(c, 0xFFFEu, 0) | rt_read(c, 0xFFFFu, 0) << 8);
+        s->cyc += 7u;
+        rt_run(c);
+        if (c->err || c->fork == 3u) return;
+    }
+}
+#endif
+
 FN u32 rt_go(Ctx *c) {
     RtState *s = c->s;
     rt_run(c);
     if (c->err) return c->err;
+#if RT_MAPPER == 4
+    if (c->fork != 3u) rt_lines(c);
+    if (c->err) return c->err;
+#endif
     if (c->fork == 3u) { c->fork = 0; return RT_FORKED; }
     s->cyc = 0;
     s->flag = s->turn = 0;

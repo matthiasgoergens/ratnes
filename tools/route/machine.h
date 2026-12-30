@@ -4,8 +4,9 @@
  *
  * It follows tools/clocked: every CPU cycle is counted, the vertical blank flag, the NMI, sprite DMA and
  * the sample channel's DMA come in the cycle in which `ratnes` has them, and the picture is followed as
- * far as sprite 0 goes. There is no sound and no picture to look at. What the machine doesn't know it
- * refuses with an error; it never guesses, but for the sprite overflow flag, which always reads 0.
+ * far as sprite 0 and the sprite overflow flag go. There is no sound and no picture to look at. What the
+ * machine doesn't know it refuses with an error; it never guesses, but for the overflow flag in a line in
+ * the middle of which the picture is switched on.
  * It is untrusted. A run that a search finds counts when `ratnes` has replayed it.
  *
  * The game's board is fixed when this file is compiled. lift.py writes these into spec.h:
@@ -120,6 +121,7 @@ typedef struct {
     u8 chr[8192];
 #endif
     u8 nt[2048];
+    u8 sprites[256];
     u8 pal[32];
     u32 cyc;     /* the first cycle of the next instruction */
     u32 vbl;     /* the dot that sets the next vertical blank flag */
@@ -131,6 +133,7 @@ typedef struct {
     u32 frame;   /* vertical blanks begun: 0, 1, then 2 or 3 by the frame's parity */
     i32 drawn;   /* the dot of this picture up to which it was followed: 0 is the start of line 0 */
     i32 fetched; /* the last line in which sprites were looked up for the next one */
+    i32 looked;  /* the dot up to which the lines were looked at for one with too many sprites */
     u16 pc, left, length, period, begin, next, v, t, v0;
     u8 a, x, y, s, p;
     u8 ctrl, mask, flag, seen, nmi, oam;
@@ -139,7 +142,8 @@ typedef struct {
     u8 fine, second, buffer, known, hit, past, oam_at, bus, sprite[4];
     u8 quiet;    /* bit 6 of the last write to $4017: no frame interrupt */
     u8 b[RT_BOARD]; /* the board's registers, see the boards below */
-    u8 pad_[RT_BOARD == 16 ? 7 : 15];
+    u8 over;     /* the sprite overflow flag */
+    u8 pad_[RT_BOARD == 16 ? 2 : 10];
 #if RT_SOUND
     i32 beat;      /* frame counter: the cycle at whose end its sequence began */
     u32 heard;     /* ... its clocks at the ends of all cycles before this one are done */
@@ -149,7 +153,6 @@ typedef struct {
 #endif
 #if RT_MMC3
     Counter count;
-    u8 sprites[256];
 #endif
 #if RT_IRQ
     u32 ack_from, ack_to; /* the line was low from here to before there, and then let go */
@@ -208,6 +211,7 @@ typedef struct {
     u32 see;     /* the first cycle in which the processor can see its NMI: `cut` or one later */
     u32 nmi_at;  /* the cycle in which an NMI was seen already, or RT_NEVER */
     i32 hit_dot; /* the dot of the last hit */
+    i32 over_at; /* the dot after s->looked in which the overflow flag shows, or a later picture's; -1: to be looked for */
     u32 err;
     u32 err_at;
     u32 fork;    /* 1: stop after the pads are latched; 2: they were; 3: it has stopped there */
@@ -279,7 +283,7 @@ FN void rt_banks(Ctx *c) {
     c->map[0] = low; c->map[1] = low + 0x2000u; c->map[2] = high; c->map[3] = high + 0x2000u;
 #elif RT_MAPPER == 4
     /* https://www.nesdev.org/wiki/MMC3: b[0] the byte at 8000, b[1] 1 for horizontal mirroring, b[2] the byte at A001,
-     * b[8] to b[15] the bank registers R0 to R7. */
+     * b[8] to b[15] the bank registers R0 to R7. b[3] to b[6] are for plain.h, from `count` at the end of a frame. */
     const u32 swap = s->b[0] >> 5 & 2u;
     c->map[swap] = s->b[14] * 0x2000u % RT_PRG; c->map[1] = s->b[15] * 0x2000u % RT_PRG;
     c->map[swap ^ 2u] = RT_PRG - 0x4000u; c->map[3] = RT_PRG - 0x2000u;
@@ -337,7 +341,7 @@ FN u8 rt_chr(const Ctx *c, u32 a) {
 FN void dots_to(RtState *s, u32 m) {
     if (s->seen == 3u || !s->frame) return;
     const u32 base = s->vbl - FRAME_DOTS; /* where the last flag rose; it may lie before 0 */
-    if (!(s->seen & 1u) && m >= done_at(base + FLAG_END)) { s->flag = 0; s->seen |= 1u; s->hit = 0; }
+    if (!(s->seen & 1u) && m >= done_at(base + FLAG_END)) { s->flag = 0; s->seen |= 1u; s->hit = s->over = 0; }
     if (!(s->seen & 2u) && m >= done_at(base + SKIP_AT)) {
         /* blank f belongs to picture f - 1, and the first picture is even */
 #if RT_MMC3
@@ -450,6 +454,49 @@ SLOW void draw_to(Ctx *c, i32 to) {
         s->drawn = start + end;
     }
     if (s->past) { s->known = 0; s->drawn = to; }
+}
+
+/* ---- the sprite overflow flag. https://www.nesdev.org/wiki/PPU_sprite_evaluation */
+
+/* The dot of line `line` in which a ninth sprite is found, or 0. Behind the eighth the chip takes other bytes for rows
+ * as well: the one after the last each time. */
+FN i32 ninth_sprite(const RtState *s, i32 line) {
+    const i32 high = s->ctrl & 0x20u ? 16 : 8;
+    u32 n = 0, found = 0, byte = 0;
+    for (i32 dot = 66; n < 64u; n++, dot += 2) {
+        const i32 row = line - (i32)s->sprites[4u * n + byte];
+        const u32 on = row >= 0 && row < high;
+        if (found == 8u) { if (on) return dot; byte = (byte + 1u) & 3u; }
+        else if (on) { found++; dot += 6; }
+    }
+    return 0;
+}
+
+/* The first dot after `at` in which the flag shows, if the picture stays on. */
+SLOW i32 overflow_after(const RtState *s, i32 at) {
+    u8 n[33];
+    for (u32 i = 0; i < 33u; i++) n[i] = 0;
+    for (u32 i = 0; i < 64u; i++) n[s->sprites[4u * i] >> 3]++;
+    /* a line can only be crowded if three eighths of a sprite's place, or two, hold eight */
+    for (i32 line = at < 0 ? 0 : at / (i32)LINE; line < 240; line++) {
+        const i32 k = line >> 3;
+        const u32 near = (u32)n[k] + (k > 0 ? n[k - 1] : 0u) + (k > 1 && (s->ctrl & 0x20u) ? n[k - 2] : 0u);
+        if (near < 8u) { line |= 7; continue; }
+        const i32 dot = ninth_sprite(s, line), then = line * (i32)LINE + dot + 1;
+        if (dot && then > at) return then;
+    }
+    return (i32)FRAME_DOTS;
+}
+
+/* Follows the flag up to dot `to` of the picture, before something changes that it depends on. */
+FN void look_to(Ctx *c, i32 to) {
+    RtState *s = c->s;
+    if (to <= s->looked) return;
+    if (!s->over && to > 0 && (s->mask & 0x18u)) {
+        if (c->over_at < 0) c->over_at = overflow_after(s, s->looked);
+        s->over = to >= c->over_at;
+    }
+    s->looked = to;
 }
 
 /* The dot of this picture that is done by master clock `m`. */
@@ -799,7 +846,8 @@ FN u32 read_status(Ctx *c, u32 cyc) {
     const u32 m = 12u * cyc + 2u, up = done_at(0); (void)up;
     draw(c, m);
     s->second = 0;
-    const u32 rest = (u32)s->hit << 6 | (s->bus & 0x1Fu);
+    if (s->frame) look_to(c, dot_of(s, m + 5u));
+    const u32 rest = (u32)s->hit << 6 | (u32)s->over << 5 | (s->bus & 0x1Fu);
     const u32 rises = done_at(s->vbl);
     u32 v = s->flag;
     s->flag = 0;
@@ -867,6 +915,7 @@ FN void write_ctrl(Ctx *c, u32 v, u32 cyc) {
 #if RT_MMC3
     if ((was ^ v) & 0x38u) count_through(c, 3 * (i32)cyc + 1);
 #endif
+    if ((was ^ v) & 0x20u) { look_to(c, dot_of(s, 12u * cyc + 7u)); c->over_at = -1; }
     s->t = (u16)((s->t & 0x73FFu) | (v & 3u) << 10);
     s->ctrl = (u8)v;
     if ((was ^ v) & 0x80u) {
@@ -924,6 +973,9 @@ FN void write_board(Ctx *c, u32 a, u32 v, u32 cyc, u32 again) {
     if (a >= 0xC000u) {
 #if RT_MMC3
         write_counter(c, a, v, cyc);
+#else
+        if (a < 0xE000u) { if (a & 1u) s->b[5] = 1; else s->b[3] = (u8)v; }
+        else s->b[4] = a & 1u;
 #endif
         return;
     }
@@ -979,6 +1031,12 @@ SLOW void write_io(Ctx *c, u32 a, u32 v, u32 cyc) {
                     else s->count.since = place_of(s, &s->count, 3 * (i32)cyc + 2);
                 }
 #endif
+                if (!(s->mask & 0x18u) != !(v & 0x18u)) {
+                    const i32 at = dot_of(s, 12u * cyc + 7u), next = (at / (i32)LINE + 1) * (i32)LINE;
+                    look_to(c, at);
+                    if ((v & 0x18u) && at > 0) s->looked = next; /* not in the line in which it goes on */
+                    c->over_at = -1;
+                }
                 s->mask = (u8)v;
             }
         } else if (s->frame > 1u || (s->seen & 1u)) write_picture(c, a & 7u, v, cyc);
@@ -990,11 +1048,13 @@ SLOW void write_io(Ctx *c, u32 a, u32 v, u32 cyc) {
         draw(c, 12u * cyc + 7u);
         if (v >= 0x20u || s->oam_at) rt_fail(c, RT_UNMODELLED, a);
         else {
+            if (s->frame) look_to(c, dot_of(s, 12u * cyc + 7u));
+            c->over_at = -1;
 #if RT_MMC3
             count_through(c, 3 * (i32)cyc);
-            for (u32 i = 0; i < 256u; i++) s->sprites[i] = s->ram[(v & 7u) * 256u + i];
             c->rows_known = 0;
 #endif
+            for (u32 i = 0; i < 256u; i++) s->sprites[i] = s->ram[(v & 7u) * 256u + i];
             for (u32 i = 0; i < 4u; i++) s->sprite[i] = s->ram[(v & 7u) * 256u + i];
             s->bus = s->ram[(v & 7u) * 256u + 255u]; /* the copy goes through $2004 */
         }
@@ -1077,6 +1137,13 @@ FN u32 status_changes(Ctx *c) {
     u32 at = RT_NEVER;
     if (!s->frame) return at;
     if (!(s->seen & 1u)) at = cycle_of(s->vbl - FRAME_DOTS + FLAG_END, 2u);
+    if (!s->over && (s->mask & 0x18u)) {
+        if (c->over_at < 0) c->over_at = overflow_after(s, s->looked);
+        if (c->over_at < 240 * (i32)LINE) {
+            const u32 then = cycle_of((u32)(c->over_at - 1 - 241 * (i32)LINE + (i32)s->vbl), 7u);
+            if (then < at) at = then;
+        }
+    }
     if (s->hit || s->past || (s->mask & 0x18u) != 0x18u) return at;
     const i32 drawn = s->drawn, fetched = s->fetched;
     const u16 v = s->v, v0 = s->v0;
@@ -1559,7 +1626,11 @@ FN u32 rt_go(Ctx *c) {
     draw_to(c, 241 * (i32)LINE);
 #if RT_MMC3
     count_to(c, &s->count, 241 * (i32)LINE, 0);
+    s->b[3] = s->count.latch; s->b[4] = s->count.on; s->b[5] = s->count.reload; s->b[6] = s->count.counter;
 #endif
+    look_to(c, 240 * (i32)LINE);
+    c->over_at = -1;
+    s->looked = TOP;
     s->drawn = TOP;
     s->fetched = -2;
     s->past = 0;
@@ -1575,6 +1646,9 @@ FN u32 rt_go(Ctx *c) {
 FN void rt_context(Ctx *c, ROMQ RtRom *rom, RtState *s, u32 pad1, u32 pad2) {
     c->rom = rom; c->s = s; c->pad[0] = (u8)pad1; c->pad[1] = (u8)pad2;
     c->err = 0; c->err_at = 0; c->fork = 0;
+#if !RT_PLAIN
+    c->over_at = -1;
+#endif
 #if RT_MMC3
     c->rows_known = 0;
 #endif
