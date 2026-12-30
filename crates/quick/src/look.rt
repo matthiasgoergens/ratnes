@@ -59,18 +59,15 @@ fn latch_tables(b: &Latch) -> bool
     }
 }
 
-/// Of those with a register file some listen to the picture chip, and some wire the nametables in a way
-/// that has no name.
-/// https://www.nesdev.org/wiki/INES_Mapper_095
-/// https://www.nesdev.org/wiki/INES_Mapper_150
-/// https://www.nesdev.org/wiki/Sachen_8259
+/// Of those with a register file some listen to the picture chip, and one can have pattern RAM without its
+/// banks.
+/// https://www.nesdev.org/wiki/Sachen_8259#Errata
 fn paged_tabled(b: &Paged) -> bool
     ensures sem { result ≡ specs.paged_tabled b.now.kind }
 {
     match b.kind {
         PagedKind::M48 | PagedKind::M64 | PagedKind::M158 | PagedKind::Vs126 | PagedKind::Vs127
-        | PagedKind::M95 | PagedKind::M207 | PagedKind::M150 | PagedKind::M243 | PagedKind::M137
-        | PagedKind::M138 | PagedKind::M139 | PagedKind::M141 => false,
+        | PagedKind::M141 => false,
         _ => true,
     }
 }
@@ -139,14 +136,21 @@ pub fn find(cart: &Cart) -> Look
     }
 }
 
-/// Where the console's 2 KiB have the page of the nametables at `addr`, or pattern memory (`outside`).
+/// Where the console's 2 KiB have the page of the nametables at `addr`, or pattern memory (`outside`). Some
+/// boards with a register file wire it in a way that has no name.
 /// https://www.nesdev.org/wiki/Mirroring
+/// https://www.nesdev.org/wiki/INES_Mapper_095
+/// https://www.nesdev.org/wiki/INES_Mapper_150
 fn name_page(cart: &Cart, way: Arrangement, addr: u16) -> u32
     requires paged { specs.Paged cart.now }
-    ensures sem { result ≡ specs.board_name_place cart.now.board (length (specs.pattern_memory cart.now)) way addr }
+    ensures sem {
+        result ≡ specs.board_name_place
+            cart.now.board (length (specs.pattern_memory cart.now)) cart.now.rom.header.mirroring way addr
+    }
 {
     let at = match &cart.board {
         Board::Ntbank(b) => chosen_page(b, pattern_length(cart), addr),
+        Board::Paged(b) => b.ciram_index(cart.rom.header.mirroring, addr),
         _ => ciram_index(way, addr),
     };
     at as u32
