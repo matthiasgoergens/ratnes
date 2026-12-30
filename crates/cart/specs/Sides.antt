@@ -624,7 +624,7 @@ mmc5_written_past b a v j c far =
     ]
 
 -- What holds on an MMC5 because of its own way, and on the others because of `write_is`.
-by_fetches : (P : Board → Type 0) (b : Board) → ((m : Mmc5) → P (Board.Mmc5 m)) → (fetches b ≡ false → P b) → P b
+pub by_fetches : (P : Board → Type 0) (b : Board) → ((m : Mmc5) → P (Board.Mmc5 m)) → (fetches b ≡ false → P b) → P b
 by_fetches P b own others =
     elim b as (λ (k : Board). (fetches k ≡ false → P k) → P k) [
         Board.Mmc5 m ↦ λ _. own m
