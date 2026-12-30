@@ -13,9 +13,8 @@ from Rattle.apu.specs.Held use expand, levels-add, levels_each
 from Rattle.apu.specs.Many use Quiet, apu_clocks, apu_clocks-add
 from Rattle.apu.types use Apu, Levels, held-Held as Held
 from Rattle.cart.specs.Cart use cart_irq
-from Rattle.cart.specs.ManyParts use cart_apart
 from Rattle.cart.specs.Sides use
-    Like, apart_few, apart_like, apart_sided, cooldown, two_sided
+    Like, apart_few, apart_like, apart_sided, cart_own, cooldown, two_sided
 from Rattle.cart.types use Cart
 from Rattle.cpu.specs.Block use Env, env, nowhere, plain, put_wram, takes
 from Rattle.cpu.types use Cpu, Pins, block-Map as Map
@@ -136,7 +135,7 @@ nearly-less q map left nes input less same (h0, h1, h2, h3, h4) =
 -- After the board's own clock.
 abbrev Ticked : (own beside : ℕ) → (line : Bool) → Nes → Type 0
 Ticked own beside line nes =
-  let z : Cart = cart_apart 1 nes.cart in
+  let z : Cart = cart_own 1 nes.cart in
   (two_sided z.board ≡ true) × (cooldown z.board ≤ 2) × Hushed own beside line (record nes { cart = z })
   × Like nes.cart z
 
@@ -235,7 +234,7 @@ nearly-after :
         × ((m : ℕ) → m ≤ q1.left
             → (apu_irq (apu_clocks m (apu_clocks q1.behind n.apu)) || cart_irq (served pins nes.cart))
               ≡ q1.map.irq))
-  → let n1 = left-from nes n (cart_apart 1 (served pins nes.cart)) in
+  → let n1 = left-from nes n (cart_own 1 (served pins nes.cart)) in
     Nearly q1 n1 input
     × (n1.counters.vblanks ≡ nes.counters.vblanks)
     × (to_go q1 n1 input < to_go q nes input)
@@ -256,7 +255,7 @@ nearly-after q q1 nes n input pins (r0, r1, hv, hfar, hleft) some t howed hless 
   let div : ℕ = (timing_spec nes.region).cpu_div in
   let far : Far (total * div) nes = hfar (omega (some)) in
   let less : (q1.owed + q1.left) * div ≤ total * div = mul-le-mul_right div most in
-  let n1 : Nes = left-from nes n (cart_apart 1 d) in
+  let n1 : Nes = left-from nes n (cart_own 1 d) in
   let rests : 0 < q1.left → Rests q1.left (q1.owed + q1.left) line1 q1.map.irq (settled q1.behind n1) input = λ more.
     let h = hrest more in
     ( tk.0
@@ -295,7 +294,7 @@ Passed q nes pins input listens q1 nes1 =
   × (nes1.counters.vblanks ≡ nes.counters.vblanks)
   × (to_go q1 nes1 input < to_go q nes input)
   × ((out : Output) → out.want_audio ≡ listens → Went input (real q nes out) (real q1 nes1 out))
-  × (nes1.cart ≡ cart_apart 1 (served pins nes.cart))
+  × (nes1.cart ≡ cart_own 1 (served pins nes.cart))
   × (q1.map ≡ record q.map { irq = q1.map.irq })
 
 -- ============================================================================
@@ -462,7 +461,7 @@ sounding_goes q q1 nes nes1 input pins listens h some t hpins (next, hcpu, hnes)
   let n1 : Nes = ended (done s r.0 (served pins)) next input in
   let to1 : nes1 ≡ n1 = hnes ∙ ap (λ (n : Nes). ended n next input) lv.0 in
   let apu1 : n1.apu ≡ nes1.apu = ap (λ (n : Nes). n.apu) (sym to1) in
-  let cart1 : nes1.cart ≡ cart_apart 1 d = ap (λ (n : Nes). n.cart) to1 in
+  let cart1 : nes1.cart ≡ cart_own 1 d = ap (λ (n : Nes). n.cart) to1 in
   let onward : (m : ℕ) → apu_clocks m (apu_clocks q1.behind n1.apu) ≡ apu_clocks m nes1.apu = λ m i.
     apu_clocks m (apu_clocks (hbehind i) (apu1 i)) in
   let line1 : cart_irq d ≡ cart_irq nes1.cart = sym (sv.4.2 1 (omega (some))) ∙ ap cart_irq (sym cart1) in
@@ -529,8 +528,8 @@ alone_stays q q1 nes nes1 input pins listens h some none (near, count, less, wen
   let line : Bool = hl.0.0 in
   let hb : Begins (env c.rom.prg q.map) q.left total line (settled q.behind nes) input = hl.0.1 in
   let same : served pins c ≡ c = rw (none) refl in
-  let z : Cart = cart_apart 1 c in
-  let to : nes1.cart ≡ z = hcart ∙ ap (cart_apart 1) same in
+  let z : Cart = cart_own 1 c in
+  let to : nes1.cart ≡ z = hcart ∙ ap (cart_own 1) same in
   let like : Like c z = apart_like 1 c hb.0 in
   let there : Fits (env c.rom.prg q1.map) z =
     subst (λ (m : Map). Fits (env c.rom.prg m) z) (sym hmap)

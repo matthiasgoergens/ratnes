@@ -256,6 +256,14 @@ pub fn sound(cart: &mut Cart, n: u32)
     }
 }
 
+/// All that `n` clocks do beside the picture chip's part: the sound chip's and the counters'.
+pub fn own(cart: &mut Cart, n: u32)
+    ensures sem { cart.new ≡ specs.cart_own n cart.old }
+{
+    sound(cart, n);
+    apart(cart, n);
+}
+
 /// Whether the program's access to `addr` has to do with the sound chip, so that the chip must have had its
 /// clocks before. Any other can be before them or after them: `specs/ManyAccess.antt`. An MMC5's converter
 /// may take what is read from ROM, so all of that is taken to concern it.

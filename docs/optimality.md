@@ -1615,6 +1615,29 @@ Whether a stronger certificate can establish 436 remains open.
 | Input manifest | `670746115fddb1fe8e9283a1c1ee273f72657ef2b1ca0a92ee67100ab0607450` |
 | Run and control log manifest | `f95fc5e24c9b1e0917ad20719048fde3a5061eb0dacd87d42248f7f187742aa6` |
 
+#### A smaller certificate for 435
+
+On 29 December 2026 the same checker accepted a second
+[435-frame certificate](../wip/smb-1-1/checkpoints/compact/435.json)
+from Start. It has the same endpoint, starting states and clock. Contracts
+that fit together are shared and books are joined, so that 89 ordered books
+do the work of 206. The checker still verified every remaining body and
+transfer.
+
+| Quantity | First | Smaller |
+|---|---:|---:|
+| Inputs including controls | 222 | 105 |
+| Bytes | 11,281,068,220 | 10,381,013,616 |
+| Instruction rows | 202,741,749 | 193,189,756 |
+| Claim time | 4,928.48 s | 4,891.27 s |
+
+The packet is 900,054,604 bytes smaller (7.98%). The times come from one
+run of each, so the 37 seconds between them say little. The checker again
+refused a request for 436 at the old prices (1.81 s) and a changed starting
+fact (1.77 s), both at gate 0, row 0. Neither run settles 436.
+The [replay instructions](../wip/smb-1-1/checkpoints/README.md#compare-two-certificates-for-the-same-bound)
+explain how to select and compare the two input sets.
+
 ### The 434-frame check
 
 On 28 December 2026 the [proof-checked `liftcheck` binary](https://github.com/mikolalysenko/ratnes/actions/runs/51712393736)

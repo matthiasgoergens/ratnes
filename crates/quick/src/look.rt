@@ -3,8 +3,9 @@
 
 use cart::board::latch::{Latch, LatchKind};
 use cart::board::mmc1::Mmc1;
+use cart::board::ntbank::{ciram_at, window, Ntbank, NtbankKind};
 use cart::board::paged::{Paged, PagedKind};
-use cart::board::{bank_offset, ciram_index};
+use cart::board::{bank_offset, ciram_index, Arrangement};
 use cart::{Board, Cart, Mirroring};
 
 /// The pages of 1 KiB that a board shows to the picture chip.
@@ -34,10 +35,11 @@ fn tabled(board: &Board) -> bool
         Board::Nrom | Board::Mmc1(_) | Board::Uxrom(_) | Board::Cnrom(_) | Board::Axrom(_)
         | Board::Bnrom(_) | Board::Nina001(_) | Board::Gxrom(_) | Board::ColorDreams(_)
         | Board::Cprom(_) | Board::Camerica(_) | Board::Mmc3(_) | Board::Irem78(_)
-        | Board::Unrom180(_) | Board::Vrc24(_) | Board::Fcg(_) => true,
+        | Board::Unrom180(_) | Board::Vrc24(_) | Board::Fcg(_) | Board::Fme7(_) => true,
         // Some of these switch the pattern tables off. https://www.nesdev.org/wiki/CNROM#Security_CNROM
         Board::Latch(b) => latch_tables(b) && !b.chr_disabled(),
         Board::Paged(b) => paged_tabled(b),
+        Board::Ntbank(b) => ntbank_tabled(b),
         _ => false,
     }
 }
@@ -71,6 +73,37 @@ fn paged_tabled(b: &Paged) -> bool
     }
 }
 
+/// These choose each page of the nametables, the VRC6 and the Sunsoft 4 from pattern ROM too.
+/// https://www.nesdev.org/wiki/VRC6#PPU_Banking_Style_($B003)
+/// https://www.nesdev.org/wiki/VRC7
+/// https://www.nesdev.org/wiki/INES_Mapper_068
+/// https://www.nesdev.org/wiki/INES_Mapper_019
+fn ntbank_tabled(b: &Ntbank) -> bool
+    ensures sem { result ≡ specs.ntbank_tabled b.now }
+{
+    match b.kind {
+        NtbankKind::N163 => n163_tables(b) && n163_names(b),
+        NtbankKind::Vrc6a | NtbankKind::Vrc6b | NtbankKind::Sunsoft4 => b.mode & 0x10 == 0,
+        NtbankKind::Vrc7 | NtbankKind::Vrc7a | NtbankKind::Vrc7b => true,
+        _ => false,
+    }
+}
+
+/// Whether the Namco 163 has all of its pattern tables in pattern memory.
+fn n163_tables(b: &Ntbank) -> bool
+    ensures sem { result ≡ specs.n163_tables b.now }
+{
+    !b.in_ciram(0) && !b.in_ciram(1) && !b.in_ciram(2) && !b.in_ciram(3) && !b.in_ciram(4) && !b.in_ciram(5)
+        && !b.in_ciram(6) && !b.in_ciram(7)
+}
+
+/// Whether it has all of its nametables in the console's 2 KiB.
+fn n163_names(b: &Ntbank) -> bool
+    ensures sem { result ≡ specs.n163_names b.now }
+{
+    b.in_ciram(8) && b.in_ciram(9) && b.in_ciram(10) && b.in_ciram(11)
+}
+
 fn four_screens(cart: &Cart) -> bool
     ensures sem { result ≡ specs.four_screens cart.now }
 {
@@ -100,10 +133,22 @@ pub fn find(cart: &Cart) -> Look
             chr_page(cart, 0x1000), chr_page(cart, 0x1400), chr_page(cart, 0x1800), chr_page(cart, 0x1C00),
         ],
         names: [
-            ciram_index(way, 0x2000) as u16, ciram_index(way, 0x2400) as u16,
-            ciram_index(way, 0x2800) as u16, ciram_index(way, 0x2C00) as u16,
+            name_page(&cart.board, way, 0x2000) as u16, name_page(&cart.board, way, 0x2400) as u16,
+            name_page(&cart.board, way, 0x2800) as u16, name_page(&cart.board, way, 0x2C00) as u16,
         ],
         ram: cart.rom.chr.is_empty(),
+    }
+}
+
+/// Where the console's 2 KiB have the page of the nametables at `addr`.
+/// https://www.nesdev.org/wiki/Mirroring
+fn name_page(board: &Board, way: Arrangement, addr: u16) -> usize
+    ensures inside { result < 2048 }
+    ensures sem { result ≡ specs.board_name_place board.now way addr }
+{
+    match board {
+        Board::Ntbank(b) => ciram_at(b.page(window(addr)), addr),
+        _ => ciram_index(way, addr),
     }
 }
 
@@ -123,7 +168,8 @@ fn bank_size(board: &Board) -> usize
     match board {
         Board::Mmc1(b) => if b.control & 0x10 == 0 { 0x2000 } else { 0x1000 },
         Board::Nina001(_) | Board::Cprom(_) => 0x1000,
-        Board::Mmc3(_) | Board::Paged(_) | Board::Vrc24(_) => 0x400,
+        Board::Mmc3(_) | Board::Paged(_) | Board::Vrc24(_) | Board::Fme7(_)
+        | Board::Ntbank(_) => 0x400,
         Board::Latch(b) => latch_unit(b),
         Board::Fcg(b) => if b.plain_chr() { 0x2000 } else { 0x400 },
         _ => 0x2000,
@@ -167,6 +213,8 @@ fn bank(board: &Board, addr: u16) -> usize
         Board::Paged(b) => b.chr_page(((addr as usize) >> 10) & 0x07),
         Board::Vrc24(b) => b.chr_bank(addr),
         Board::Fcg(b) => if b.plain_chr() { 0 } else { b.reg(((addr as usize) >> 10) & 0x07) },
+        Board::Fme7(b) => b.chr_banks[((addr as usize) >> 10) & 0x07] as usize,
+        Board::Ntbank(b) => b.page(((addr as usize) >> 10) & 0x07),
         _ => 0,
     }
 }
