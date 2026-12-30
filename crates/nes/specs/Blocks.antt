@@ -24,15 +24,19 @@ from Rattle.cart.specs.Cart use
     cart_cpu_clock, cart_cpu_read, cart_cpu_read_ack, cart_cpu_write, cart_irq, cart_ppu_addr,
     cart_ppu_read_state, cart_ppu_read_val, cart_ppu_write_cart, cart_ppu_write_ciram,
     cart_snoop_vram
+from Rattle.cart.specs.ManyAccess use
+    cart_sounded_ppu_addr, cart_sounded_ppu_read_state, cart_sounded_ppu_read_val, cart_sounded_ppu_write_cart,
+    cart_sounded_ppu_write_ciram
 from Rattle.cart.specs.ManyApart use
     cart_apart_ppu_addr, cart_apart_ppu_read_state, cart_apart_ppu_read_val, cart_apart_ppu_write_cart,
     cart_apart_ppu_write_ciram
-from Rattle.cart.specs.ManyParts use cart_apart, cart_beside, cart_beside_apart_swap
+from Rattle.cart.specs.ManyParts use
+    cart_apart, cart_beside, cart_beside_apart_swap, cart_sounded, cart_sounded_beside
 from Rattle.cart.specs.Sides use
     Kept, Like, after_first, after_like, after_next, after_two_sided, cart_after, cart_next,
     clock_parts, cooldown, kept_addr, kept_beside, kept_cooldown, kept_like, kept_none, kept_on,
-    kept_read_state, kept_two_sided, kept_worked, kept_write_cart, like_on, own_clock, own_counts,
-    read_leaves, snoop_leaves, two_sided, worked, worked_addr, worked_beside, worked_irq, worked_none,
+    kept_read_state, kept_two_sided, kept_worked, kept_write_cart, like_on, own_clock, read_leaves,
+    sided_split, snoop_leaves, two_sided, worked, worked_addr, worked_beside, worked_irq, worked_none,
     worked_read_state, worked_read_val, worked_two_sided, worked_write_cart, worked_write_ciram
 from Rattle.cart.types use Cart
 from Rattle.cpu.specs.Block use
@@ -339,33 +343,41 @@ Meets c i z = Kept c z
 abbrev Past : (Cart → Cart) → Type 0
 Past g =
   ((k : Cart) (a : ℕ) → cart_ppu_addr (g k) a ≡ g (cart_ppu_addr k a))
-  × ((k : Cart) (a : ℕ) → cart_ppu_read_state (g k) a ≡ g (cart_ppu_read_state k a))
+  × ((k : Cart) (a : ℕ) → two_sided k.board ≡ true
+      → cart_ppu_read_state (g k) a ≡ g (cart_ppu_read_state k a))
   × ((k : Cart) (a v : ℕ) → two_sided k.board ≡ true
       → cart_ppu_write_cart (g k) a v ≡ g (cart_ppu_write_cart k a v))
-  × ((k : Cart) (a : ℕ) (ciram : List ℕ) → cart_ppu_read_val (g k) a ciram ≡ cart_ppu_read_val k a ciram)
+  × ((k : Cart) (a : ℕ) (ciram : List ℕ) → two_sided k.board ≡ true
+      → cart_ppu_read_val (g k) a ciram ≡ cart_ppu_read_val k a ciram)
   × ((k : Cart) (a v : ℕ) (ciram : List ℕ)
       → cart_ppu_write_ciram (g k) a v ciram ≡ cart_ppu_write_ciram k a v ciram)
   × ((k : Cart) → cart_beside 1 (g k) ≡ g (cart_beside 1 k))
 
--- That is so of the program's work, and of the clock of the board's own counters.
+-- That is so of the program's work, and of the clocks of the board's own counters and its sound chip.
 worked-past : (x : ℕ) (work : List ℕ) → Past (worked x work)
 worked-past x work =
   ( λ k a. worked_addr x work k a
-  , λ k a. worked_read_state x work k a
+  , λ k a _. worked_read_state x work k a
   , λ k a v t. worked_write_cart x work k a v t
-  , λ k a ciram. worked_read_val x work k a ciram
+  , λ k a ciram _. worked_read_val x work k a ciram
   , λ k a v ciram. worked_write_ciram x work k a v ciram
   , λ k. worked_beside 1 x work k
   )
 
-counters-past : Past (cart_apart 1)
-counters-past =
-  ( λ k a. cart_apart_ppu_addr 1 k a
-  , λ k a. cart_apart_ppu_read_state 1 k a
-  , λ k a v _. cart_apart_ppu_write_cart 1 k a v
-  , λ k a ciram. cart_apart_ppu_read_val 1 k a ciram
-  , λ k a v ciram. cart_apart_ppu_write_ciram 1 k a v ciram
-  , λ k. cart_beside_apart_swap 1 1 k
+clocks-past : Past own_clock
+clocks-past =
+  let s : Cart → Cart = cart_sounded 1 in
+  ( λ k a. cart_apart_ppu_addr 1 (s k) a ∙ ap (cart_apart 1) (cart_sounded_ppu_addr 1 k a)
+  , λ k a t.
+      cart_apart_ppu_read_state 1 (s k) a
+      ∙ ap (cart_apart 1) (cart_sounded_ppu_read_state 1 k a (sided_split k t))
+  , λ k a v _.
+      cart_apart_ppu_write_cart 1 (s k) a v ∙ ap (cart_apart 1) (cart_sounded_ppu_write_cart 1 k a v)
+  , λ k a ciram t.
+      cart_apart_ppu_read_val 1 (s k) a ciram ∙ cart_sounded_ppu_read_val 1 k a ciram (sided_split k t)
+  , λ k a v ciram.
+      cart_apart_ppu_write_ciram 1 (s k) a v ciram ∙ cart_sounded_ppu_write_ciram 1 k a v ciram
+  , λ k. cart_beside_apart_swap 1 1 (s k) ∙ ap (cart_apart 1) (sym (cart_sounded_beside 1 1 k))
   )
 
 -- `s` is such a thing on the cartridge as the chip meets it.
@@ -387,7 +399,7 @@ past-apart c g s past hc hs =
     let kz = cart_ppu_read_state k a in
     let hz : Kept c kz = kept_on c k kz h.0 (kept_read_state k a (sides k h.0)) in
     ( hz
-    , ap (λ (y : Cart). cart_ppu_read_state y a) (is k d h) ∙ past.1 k a ∙ sym (hs kz hz)) in
+    , ap (λ (y : Cart). cart_ppu_read_state y a) (is k d h) ∙ past.1 k a (sides k h.0) ∙ sym (hs kz hz)) in
   let three : (k d : Cart) (a v : ℕ) → R k d → R (cart_ppu_write_cart k a v) (cart_ppu_write_cart d a v) =
     λ k d a v h.
       let t = sides k h.0 in
@@ -397,7 +409,7 @@ past-apart c g s past hc hs =
       , ap (λ (y : Cart). cart_ppu_write_cart y a v) (is k d h) ∙ past.2 k a v t ∙ sym (hs kz hz)) in
   let four : (k d : Cart) (a : ℕ) (ciram : List ℕ) → R k d
       → cart_ppu_read_val k a ciram ≡ cart_ppu_read_val d a ciram = λ k d a ciram h.
-    sym (ap (λ (y : Cart). cart_ppu_read_val y a ciram) (is k d h) ∙ past.3 k a ciram) in
+    sym (ap (λ (y : Cart). cart_ppu_read_val y a ciram) (is k d h) ∙ past.3 k a ciram (sides k h.0)) in
   let five : (k d : Cart) (a v : ℕ) (ciram : List ℕ) → R k d
       → cart_ppu_write_ciram k a v ciram ≡ cart_ppu_write_ciram d a v ciram = λ k d a v ciram h.
     sym (ap (λ (y : Cart). cart_ppu_write_ciram y a v ciram) (is k d h) ∙ past.4 k a v ciram) in
@@ -427,7 +439,7 @@ worked-aside c x work s hc hs = past-aside c (worked x work) s (worked-past x wo
 
 pub clock-aside : (c : Cart) → two_sided c.board ≡ true → Aside (Meets c) own_clock
 clock-aside c hc =
-  past-aside c (cart_apart 1) own_clock counters-past hc (λ k h. own_counts k (kept_two_sided c k h hc))
+  past-aside c own_clock own_clock clocks-past hc (λ _ _. refl)
 
 -- The chip is where it would be without the program's work, however many cycles it does.
 pub chip_alone :

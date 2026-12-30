@@ -39,8 +39,9 @@ from Rattle.cart.specs.ManyCounters use mmc3_clocks
 from Rattle.cart.specs.ManyParts use cart_beside, cart_beside_append
 from Rattle.cart.specs.Sides use
     Kept, addr_unheard, cart_beside_none, chr_seen, in_patterns, kept_addr, kept_beside, kept_none,
-    kept_on, kept_read_state, kept_two_sided, kept_write_cart, mmc3_unheard, own_tables, pattern_seen,
-    read_leaves, seen_through, taken_then, two_sided, uncounted, unheard, with_pattern, with_table, write_is
+    kept_on, kept_read_state, kept_two_sided, kept_write_cart, maps_tables, mmc3_unheard, own_tables,
+    pattern_seen, read_leaves, seen_through, taken_then, to_patterns, two_sided, uncounted, unheard, unmapped,
+    with_pattern, with_table, write_is
 from Rattle.cart.types use
     Board, Cart, Mirroring, Rom, board-Arrangement as Arrangement, board-action53-Action53 as Action53,
     board-axrom-Axrom as Axrom, board-camerica-Camerica as Camerica, board-cnrom-Cnrom as Cnrom,
@@ -707,7 +708,7 @@ abbrev tabled : (a v : ℕ) → Cart → Cart
 tabled a v c = with_table c.board c a v
 
 abbrev put_down : (a v : ℕ) → Cart → Cart
-put_down a v c = cond (in_patterns a) (patterned a v c) (cond (own_tables c) (tabled a v c) c)
+put_down a v c = cond (to_patterns c.board a) (patterned a v c) (cond (own_tables c) (tabled a v c) c)
 
 swap_patterned : (c : Cart) (a v addr byte : ℕ) → cart_write_apart c addr byte ≡ true
     → patterned a v (cart_cpu_write c addr byte) ≡ cart_cpu_write (patterned a v c) addr byte
@@ -739,10 +740,13 @@ swap_put_down : (c : Cart) (a v addr byte : ℕ) → cart_write_apart c addr byt
 swap_put_down c a v addr byte t =
     let w : Cart → Cart = λ z. cart_cpu_write z addr byte in
     let tables : own_tables (w c) ≡ own_tables c = ap own_tables (write_leaves c addr byte t) in
-    (λ i. cond (in_patterns a)
+    let plain : maps_tables (w c).board ≡ maps_tables c.board =
+        unmapped (w c).board (write_uncounted c addr byte t)
+        ∙ sym (unmapped c.board (apart_uncounted c addr byte t)) in
+    (λ i. cond (plain i || in_patterns a)
         (swap_patterned c a v addr byte t i)
         (cond (tables i) (swap_tabled c a v addr byte t i) (w c)))
-    ∙ taken_then (in_patterns a) (own_tables c) w (patterned a v c) (tabled a v c) c
+    ∙ taken_then (to_patterns c.board a) (own_tables c) w (patterned a v c) (tabled a v c) c
 
 swap_write : (c : Cart) (a v addr byte : ℕ) → cart_write_apart c addr byte ≡ true
     → cart_ppu_write_cart (cart_cpu_write c addr byte) a v ≡ cart_cpu_write (cart_ppu_write_cart c a v) addr byte
