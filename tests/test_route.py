@@ -1,0 +1,489 @@
+"""tools/route: the planner's machine against `ratnes`, and its searches against a small game whose best run is known.
+
+The images of test_clocked.py ask the most of the clock: sample DMA at changing moments, a loop that stirs a number
+until the next interrupt, handlers longer than a frame, sprite 0 and pictures that are switched on in the middle.
+
+The game for the searches is made here. Right speeds up, A jumps for twelve frames and halves the speed, and a pit has
+to be crossed in the air. Behind it, whoever is fast enough gets faster still. A model in Python tries everything, so
+the fewest frames are known. A routine that only stirs memory of its own stands for the sound.
+
+The kernels for a graphics card are the same source, but no test here runs them: the hosted machines have no card.
+"""
+import contextlib
+import io
+import os
+import random
+import re
+import subprocess
+import sys
+import tempfile
+import unittest
+import unittest.mock
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import harness
+import test_apu_edges
+from test_clocked import FRAMES, asm, game, h, inputs, split_game
+
+ROUTE = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "tools", "route")
+sys.path.insert(0, ROUTE)
+import lift
+import route
+import translate
+from tools.kit import pads as kit
+
+
+def heard_game(seed):
+    """A program that hears of the sound chip: it reads $4015 at changing moments and lets in the interrupts of the frame
+    counter and of the sample channel, also inside its NMI handler. $34 is stirred until the next interrupt, $61 counts
+    interrupts, $62 to $64 hold what $4015 said. The buttons start and stop samples, load length counters and change
+    $4017."""
+    rnd = random.Random(seed)
+    lda_sta = lambda v, reg: bytes([0xA9, v, 0x8D, reg & 0xFF, reg >> 8])
+    from_34 = lambda *regs: h("A5 34") + b"".join(bytes([0x8D, r & 0xFF, r >> 8]) for r in regs)
+    on = lambda bit, name, code: [bytes([0xA5, 0x04, 0x29, bit]), (0xF0, name)] + code + [(name,)]
+    reset = asm(0xC000, [
+        h("78 D8 A2 FF 9A A9 00 8D 00 20 8D 01 20 AA"), ("ram",), h("95 00 CA"), (0xD0, "ram"),
+        ("w1",), h("2C 02 20"), (0x10, "w1"), ("w2",), h("2C 02 20"), (0x10, "w2"),
+        lda_sta(0x1E, 0x2001), lda_sta(rnd.choice([0, 0x40, 0x80]), 0x4017), lda_sta(0x90, 0x2000), h("58")] + rnd.choice([
+        [("idle",), h("A5 1A 65 34 85 34"), (0x4C, "idle")],
+        [("idle",), h("A5 1A"), ("same",), h("C5 1A"), (0xF0, "same"), h("E6 35"), (0x4C, "idle")],
+        [("idle",), h("AD 15 40 85 64 E6 34"), (0x4C, "idle")]]))
+    busy = []
+    for i in range(4):
+        busy += [bytes([0xA6, rnd.choice([0x34, 0x34, 0x04, 0x1A])]), ("b%d" % i,), h("CA"), (0xD0, "b%d" % i),
+                 rnd.choice([h("AD 15 40 65 34 85 34"), h("AD 15 40 85 62 45 34 85 34"), h("2C 02 20 A5 34 69 07 85 34"), h("00 EA A5 34 69 03 85 34")])]
+    nmi = asm(0xD000, [
+        h("48 8A 48 98 48 A5 1B"), (0xF0, "first"), (0x4C, "nested"), ("first",), h("E6 1B E6 1A"),
+        lda_sta(0, 0x2003), lda_sta(2, 0x4014), h("A2 01 8E 16 40 CA 8E 16 40 A0 08"),
+        ("pad",), h("AD 16 40 4A 26 04 AD 17 40 4A 26 05 88"), (0xD0, "pad")] + busy
+        + on(0x80, "a", [h("A5 34 29") + bytes([rnd.choice([0x8F, 0xCF, 0x4F])]) + h("8D 10 40 A5 34 8D 12 40 29 03 8D 13 40"), lda_sta(0x0F, 0x4015), lda_sta(0x1F, 0x4015)])
+        + on(0x40, "b", [lda_sta(0x0F, 0x4015)])
+        + on(0x20, "s", [from_34(0x4017)])
+        + on(0x10, "t", [lda_sta(0x1F, 0x4015), from_34(0x4003, 0x4007), h("49 FF 8D 0B 40 8D 0F 40")])
+        + on(0x08, "u", [from_34(0x4000, 0x4008, 0x400C), h("0A 8D 04 40")])
+        + on(0x04, "d", [from_34(0x4015)])
+        + on(0x02, "l", [h("58 E6 36 EA EA 78")])
+        + on(0x01, "r", [h("A0") + bytes([rnd.randrange(20, 50)]) + h("A2 00"), ("long",), h("CA"), (0xD0, "long"), h("88"), (0xD0, "long")])
+        + [h("AD 15 40 85 63 A9 00 85 1B"), (0x4C, "out"), ("nested",), h("E6 50"), ("out",), h("68 A8 68 AA 68 40")])
+    # one way to let go of the line and then the other; a sample's flag stays up until $4015 or $4010 is written
+    irq = asm(0xE000, [h("48 E6 61 A5 61 4A"), (0x90, "even"), h("AD 15 40 65 34 85 34"), lda_sta(0x0F, 0x4010), (0x4C, "end"),
+                       ("even",), h("AD 15 40 85 62"), lda_sta(rnd.choice([0x0F, 0x1F]), 0x4015), ("end",), h("68 40")])
+    prg = bytearray(rnd.randrange(256) for _ in range(0x4000))
+    for at, code in ((0xC000, reset), (0xD000, nmi), (0xE000, irq), (0xFFFA, h("00 D0 00 C0 00 E0"))):
+        prg[at - 0xC000:at - 0xC000 + len(code)] = code
+    return harness.ines(bytes(prg), bytes(0x2000))
+
+
+def open_game(seed):
+    """A program that reads where nothing answers and with an index that crosses into another page, and that stores with
+    an index to the registers, which reads them first. Samples run all the time, so that some of their bytes come just
+    before such a read. What was read goes to $0300 and on, and into $34, which the main program stirs as well."""
+    rnd = random.Random(seed)
+    lda_sta = lambda v, reg: bytes([0xA9, v, 0x8D, reg & 0xFF, reg >> 8])
+    word = lambda a: bytes([a & 0xFF, a >> 8])
+    loads = {"LDA": (0xAD, 0xBD, 0xB9), "ADC": (0x6D, 0x7D, 0x79), "EOR": (0x4D, 0x5D, 0x59)}
+    empty = lambda: rnd.choice([rnd.randrange(0x4020, 0x6000), rnd.randrange(0x6000, 0x8000), rnd.choice([0x4000, 0x4014, 0x4018, 0x401F, 0x40F0])])
+    def look(n):
+        """One read, and its byte put away."""
+        kind, a, by = rnd.choice(sorted(loads)), empty(), rnd.randrange(256)
+        base, form = a - by, rnd.randrange(5)
+        if base < 0x4018 and a >> 8 != base >> 8: base, by = a, 0
+        load = [bytes([loads[kind][0]]) + word(a), bytes([0xA2, by, loads[kind][1]]) + word(base), bytes([0xA0, by, loads[kind][2]]) + word(base),
+                bytes([0xA9, base & 0xFF, 0x85, 0x10, 0xA9, base >> 8, 0x85, 0x11, 0xA0, by, 0xB1, 0x10]),
+                rnd.choice([h("A2 01 BD 15 40"), h("AD 16 40"), h("A0 01 B9 16 40"), h("A2 16 BD 00 40")])][form]
+        return load + bytes([0x8D, n, 0x03]) + h("65 34 85 34")
+    def twice():
+        """One store to a register that the processor reads just before."""
+        return rnd.choice([
+            h("A2 02 A5 34 9D 00 20"), h("A0 15 A9 1F 99 00 40"), h("A2 16 A9 00 9D 00 40"), h("A2 01 A9 00 9D 16 40"), h("A2 05 A9 00 9D 10 40"),
+            h("A9 00 85 10 A9 40 85 11 A0 15 A9 1F 91 10")] + [h("A2 07 A5 34 9D 00 20")] * (rnd.random() < 0.5))
+    reset = asm(0xC000, [
+        h("78 D8 A2 FF 9A A9 00 8D 00 20 8D 01 20 AA"), ("ram",), h("95 00 CA"), (0xD0, "ram"), lda_sta(0x40, 0x4017),
+        ("w1",), h("2C 02 20"), (0x10, "w1"), ("w2",), h("2C 02 20"), (0x10, "w2"),
+        lda_sta(rnd.choice([0x4F, 0x4E, 0x4D]), 0x4010), lda_sta(rnd.randrange(256), 0x4012), lda_sta(rnd.randrange(256), 0x4013), lda_sta(0x1F, 0x4015),
+        lda_sta(0x1E, 0x2001), lda_sta(0x80, 0x2000), ("idle",)] + [look(64 + n) for n in range(6)] + [h("A5 1A 65 34 85 34"), (0x4C, "idle")])
+    # in the blank: an address in the nametables, then stores and reads
+    nmi = asm(0xD000, [
+        h("48 8A 48 98 48 E6 1A"), lda_sta(0x20 | rnd.randrange(8), 0x2006), h("A5 34 8D 06 20"), twice(), twice(),
+        lda_sta(rnd.choice([0x20, 0x27]), 0x2006), h("A5 04 8D 06 20 AD 07 20 AD 07 20 65 34 85 34"), lda_sta(0, 0x2006), lda_sta(0, 0x2006), lda_sta(0, 0x2005), lda_sta(0, 0x2005),
+        lda_sta(2, 0x4014), h("A2 01 8E 16 40 CA 8E 16 40 A0 08"),
+        ("pad",), h("AD 16 40 4A 26 04 AD 17 40 4A 26 05 88"), (0xD0, "pad")] + [look(n) for n in range(24)] + [twice().replace(h("07 A5 34"), h("06 A9 00")), lda_sta(0x1F, 0x4015),
+        h("AD 02 20 A9 00 8D 05 20 8D 05 20 68 A8 68 AA 68 40")])
+    prg = bytearray(rnd.randrange(256) for _ in range(0x4000))
+    for at, code in ((0xC000, reset), (0xD000, nmi), (0xFFFA, h("00 D0 00 C0 00 C0"))):
+        prg[at - 0xC000:at - 0xC000 + len(code)] = code
+    return harness.ines(bytes(prg), bytes(0x2000))
+
+
+def counted_game(seed):
+    """An MMC3 game. Its NMI handler sets the board's counter, and the interrupt handler sets it again for a second one
+    further down, or writes to the picture chip in the middle of the picture: another table for the tiles or the sprites,
+    rendering off or on, another address. Tables, sprites of 16 rows from both tables, latches, the time at which
+    everything happens and the banks depend on the seed, on the pads and on $34, which a loop stirs until the next
+    interrupt. $61 counts interrupts."""
+    rnd = random.Random(seed)
+    lda_sta = lambda v, reg: bytes([0xA9, v, 0x8D, reg & 0xFF, reg >> 8])
+    on = lambda bit, name, code: [bytes([0xA5, 0x04, 0x29, bit]), (0xF0, name)] + code + [(name,)]
+    ctrl = 0x80 | rnd.choice([0x08, 0x08, 0x10, 0x20, 0x30, 0x18, 0x00])
+    reset = asm(0xE000, [
+        h("78 D8 A2 FF 9A A9 00 8D 00 20 8D 01 20 AA"), ("ram",), h("95 00 CA"), (0xD0, "ram"),
+        lda_sta(0x40, 0x4017), lda_sta(0, 0xE000), lda_sta(0x80, 0xA001), lda_sta(rnd.randrange(2), 0xA000),
+        ("w1",), h("2C 02 20"), (0x10, "w1"), ("w2",), h("2C 02 20"), (0x10, "w2"),
+        h("A2 00"), ("banks",), h("8E 00 80 BD 00 FF 8D 01 80 E8 E0 08"), (0xD0, "banks"),
+        # sprites: a table of bytes; many of the tiles of one table only
+        h("A2 00"), ("oam",), h("BD 00 FE 9D 00 02 E8"), (0xD0, "oam"),
+        lda_sta(0, 0x2003), lda_sta(2, 0x4014), lda_sta(0x1E, 0x2001), lda_sta(ctrl, 0x2000), h("58")] + rnd.choice([
+        [("idle",), h("A5 1A 65 34 85 34"), (0x4C, "idle")],
+        [("idle",), h("A5 1A"), ("same",), h("C5 1A"), (0xF0, "same"), h("E6 35"), (0x4C, "idle")]]))
+    palette = [lda_sta(0x3F, 0x2006), lda_sta(0, 0x2006), h("A5 34 8D 07 20 8D 07 20"), lda_sta(rnd.choice([0, 0x10, 0x3F]), 0x2006), lda_sta(0, 0x2006), h("AD 02 20 A5 34"),
+               rnd.choice([h("29 0F"), h("29 00"), h("EA EA")]), h("8D 05 20"), h("A5 1A") + rnd.choice([h("29 07"), h("29 00"), h("EA EA")]) + h("8D 05 20")]
+    latch = [bytes([0xA9, rnd.choice([0, 1, 20, 60, 100, 180, 239, 240])]) if rnd.random() < 0.6 else h("A5 34"), h("8D 00 C0 8D 01 C0"), h("8D 00 E0") if rnd.random() < 0.5 else h("EA"), h("8D 01 E0")]
+    first, second = (palette, latch) if rnd.random() < 0.5 else (latch, palette)
+    nmi = asm(0xE200, [
+        h("48 8A 48 98 48 E6 1A"), lda_sta(0, 0x2003), h("A5 04 29 03 A8"), lda_sta(2, 0x4014)] + first
+        + [h("A2 01 8E 16 40 CA 8E 16 40 A0 08"), ("pad",), h("AD 16 40 4A 26 04 AD 17 40 4A 26 05 88"), (0xD0, "pad")] + second
+        + [bytes([0xA6, rnd.choice([0x34, 0x04, 0x1A])]), ("busy",), h("CA"), (0xD0, "busy")]
+        # A turns the sprites' tables, B switches the picture off and Up on, Left moves a sprite; Right: a bank by $34
+        + on(0x80, "a", [h("A6 34 BD 01 02 49 01 9D 01 02")])
+        + on(0x40, "b", [lda_sta(0, 0x2001)])
+        + on(0x08, "u", [lda_sta(0x1E, 0x2001)])
+        + on(0x02, "l", [h("A5 34 29 FC AA FE 00 02")])
+        + on(0x01, "r", [lda_sta(6, 0x8000), h("A5 34 29 03 8D 01 80 20 00 80"), lda_sta(0x46, 0x8000), h("A5 34 29 03 8D 01 80 20 00 C0"), lda_sta(6, 0x8000)])
+        # Start: what is left of the handler lets interrupts in
+        + on(0x10, "t", [h("58 E6 36 A2 40"), ("more",), h("CA"), (0xD0, "more")])
+        + [h("68 A8 68 AA 68 40")])
+    middle = rnd.choice([
+        lda_sta(ctrl ^ rnd.choice([0x08, 0x10, 0x18, 0x20]), 0x2000), lda_sta(0, 0x2001), lda_sta(0x1E, 0x2001), lda_sta(0x10, 0x2006) + lda_sta(0x40, 0x2006),
+        h("A5 34 8D 05 20 8D 05 20"), h("AD 02 20 85 62")])
+    after = rnd.choice([lda_sta(ctrl, 0x2000), lda_sta(0x1E, 0x2001), h("EA")])
+    irq = asm(0xE400, [
+        h("48 8D 00 E0 E6 61 A5 61 4A"), (0x90, "even"),
+        rnd.choice([lda_sta(rnd.randrange(60), 0xC000), h("A5 34 29 1F 8D 00 C0"), h("EA")]), rnd.choice([h("8D 01 C0"), h("EA EA EA")]), h("8D 01 E0"), middle, (0x4C, "end"),
+        ("even",), h("A5 34 69 07 85 34"), after, ("end",), h("68 40")])
+    banks = b"".join((bytes([0xA5, 0x34, 0x69, 17 * n + 1, 0x9D, 0x00, 0x03, 0xE6, 0x60 + (n & 3), 0x60])).ljust(0x2000, bytes([n])) for n in range(7))
+    last = bytearray(rnd.randrange(256) for _ in range(0x2000))
+    tiles = rnd.choice([lambda: rnd.randrange(256), lambda: rnd.randrange(256) | 1, lambda: rnd.randrange(256) & 0xFE, lambda: 1 if rnd.random() < 0.9 else 0])
+    sprites = b"".join(bytes([rnd.choice([rnd.randrange(256), rnd.randrange(60, 90), 0xF8]), tiles(), rnd.randrange(4), rnd.randrange(256)]) for _ in range(64))
+    for at, code in ((0xE000, reset), (0xE200, nmi), (0xE400, irq), (0xFE00, sprites), (0xFF00, bytes([0, 2, 4, 5, 6, 7, 0, 1])), (0xFFFA, h("00 E2 00 E0 00 E4"))):
+        last[at - 0xE000:at - 0xE000 + len(code)] = code
+    return harness.ines(banks + bytes(last), bytes(rnd.choice([0, 0, 0x18, 0xFF]) for _ in range(0x2000)), mapper=4)
+
+
+START = 12
+PIT, SLOPE, END, AIR, FAST = 8, 10, 12, 12, 0x3C
+LATE = 68   # from this frame of the program on, the slope is an ordinary place: only good runs see it, and hardly any random one
+
+
+def walker():
+    lda_sta = lambda v, reg: bytes([0xA9, v, 0x8D, reg & 0xFF, reg >> 8])
+    reset = asm(0xC000, [
+        h("78 D8 A2 FF 9A A9 00 8D 00 20 8D 01 20 AA"), ("ram",), h("95 00 CA"), (0xD0, "ram"),
+        ("w1",), h("2C 02 20"), (0x10, "w1"), ("w2",), h("2C 02 20"), (0x10, "w2"),
+        lda_sta(0x40, 0x4017), lda_sta(0x90, 0x2000), ("idle",), (0x4C, "idle")])
+    # $04 the pad, A in bit 7 and Right in bit 0; $10/$11 the place, $12 the speed, $13 frames left in the air, $20 dead
+    nmi = asm(0xD000, [
+        h("48 8A 48 98 48 AD 02 20 E6 1A"), lda_sta(0, 0x2003), lda_sta(2, 0x4014),
+        h("A2 01 8E 16 40 CA 8E 16 40 A0 08"), ("pad",), h("AD 16 40 4A 26 04 88"), (0xD0, "pad"),
+        (0x20, "move"), (0x20, "slope"), (0x20, "sound"), h("68 A8 68 AA 68 40"),
+        ("move",), h("A5 20"), (0xD0, "done"),
+        h("A5 04 29 01"), (0xF0, "slow"), h("A5 12 C9 40"), (0xB0, "step"), h("18 69 03 85 12"), (0x4C, "step"),
+        ("slow",), h("A5 12"), (0xF0, "step"), h("C6 12"),
+        ("step",), h("18 A5 10 65 12 85 10 A5 11 69 00 85 11"),
+        h("A5 13"), (0xF0, "ground"), h("C6 13"), (0x4C, "air"),
+        ("ground",), h("A5 04"), (0x10, "air"), h("A9") + bytes([AIR]) + h("85 13 46 12"),
+        ("air",), h("A5 11 C9") + bytes([PIT]), (0xD0, "done"), h("A5 13"), (0xD0, "done"), h("E6 20"),
+        ("done",), h("60"),
+        ("slope",), h("A5 11 C9") + bytes([SLOPE]), (0x90, "flat"), h("A5 12 C9") + bytes([FAST]), (0x90, "flat"),
+        h("A5 1A C9") + bytes([LATE]), (0xB0, "flat"),
+        h("18 A5 10 69 40 85 10 A5 11 69 00 85 11"), ("flat",), h("60"),
+        ("sound",), h("A2 0F"), ("s",), h("B5 70 65 1A 95 70 CA"), (0x10, "s"), h("60")])
+    prg = bytearray(b"\xEA" * 0x4000)
+    for at, code in ((0xC000, reset), (0xD000, nmi), (0xFFFA, h("00 D0 00 C0 00 C0"))):
+        prg[at - 0xC000:at - 0xC000 + len(code)] = code
+    return harness.ines(bytes(prg), bytes(0x2000))
+
+
+def frame(state, right, jump):
+    x, v, air = state
+    if right:
+        v += 3 if v < 0x40 else 0
+    elif v:
+        v -= 1
+    x += v
+    if air:
+        air -= 1
+    elif jump:
+        air, v = AIR, v >> 1
+    if x >> 8 == PIT and not air:
+        return None
+    return (x + 0x40 if x >> 8 >= SLOPE and v >= FAST else x, v, air)
+
+
+def fewest():
+    """The fewest frames to the end, by trying everything. That is before LATE."""
+    layer, n = {(0, 0, 0)}, 0
+    while not any(s[0] >> 8 >= END for s in layer):
+        layer = {t for s in layer for r in (0, 1) for j in (0, 1) for t in [frame(s, r, j)] if t}
+        n += 1
+    return n
+
+
+QUESTION = """
+rom    = walker.nes
+start  = start.pads
+inputs = R - R+A A             # two buttons matter
+let x  = word(0x10, 0x11)
+score  = x + ram[0x12] * 4
+goal   = ram[0x11] >= 12
+dead   = ram[0x20] == 1
+"""
+
+OWN = """/* one frame of the game in tests/test_route.py: its routines for the player and the slope, and the rest by hand */
+FN u32 lift_step(Ctx *c) {
+    u32 v = 0;
+    for (u32 i = 0; i < 8u; i++) v = v << 1 | (c->pad[0] >> i & 1u);
+    c->s->ram[4] = (u8)v;
+    c->s->ram[0x1A]++;
+    const u32 e = rt_call(c, 0x%04Xu);
+    return e ? e : rt_call(c, 0x%04Xu);
+}
+"""
+
+
+class RouteTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        harness.need_c()
+        cls.dir = tempfile.TemporaryDirectory()
+        cls.best = fewest()
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.dir.cleanup()
+
+    def path(self, name):
+        return os.path.join(self.dir.name, name)
+
+    def theirs(self, rom, pads, phase=(0, 0)):
+        """RAM at the start of every vertical blank, from `ratnes`."""
+        cmds = "".join("step_n 1 %02x %02x\npeek 0000 2048\n" % p for p in pads) + "quit\n"
+        res = subprocess.run([harness.RATNES, "pipe", rom, "--power-on-dot-offset", str(phase[0]), "--power-on-get-first", str(phase[1])], input=cmds.encode(), capture_output=True, timeout=300)
+        lines = [l for l in res.stdout.decode().splitlines() if l.startswith("ok peek")]
+        self.assertEqual(len(lines), len(pads), res.stdout[-300:])
+        return b"".join(bytes.fromhex(l.split()[3]) for l in lines)
+
+    # -- the machine
+
+    def machine(self, image, seed, phase=(0, 0)):
+        """replay.c for one image, once with the interpreter and once with translated code, against `ratnes`."""
+        d = self.path("m%d" % len(os.listdir(self.dir.name)))
+        os.mkdir(d)
+        at = lambda n: os.path.join(d, n)
+        with open(at("g.nes"), "wb") as f:
+            f.write(image)
+        given = inputs(seed)
+        with open(at("g.pads"), "w") as f:
+            f.write("".join("%02X %02X\n" % p for p in given))
+        with open(at("g.ram"), "wb") as f:
+            f.write(self.theirs(at("g.nes"), given, phase))
+        g = lift.Game(at("g.nes"), ram_code=True, phase=phase, wram=True)
+        with open(at("spec.h"), "w") as f:
+            f.write(g.spec())
+        with open(at("rom.bin"), "wb") as f:
+            f.write(g.image())
+        build = lambda name, *flags: subprocess.run(["cc", "-O2", "-w", "-I" + d, "-I" + ROUTE, *flags, "-o", at(name), os.path.join(ROUTE, "replay.c")], check=True)
+        build("plain", "-DCOVER")
+        out = subprocess.run([at("plain"), at("rom.bin"), at("g.pads"), "--compare", at("g.ram"), "--cover", at("cover")], capture_output=True, text=True, timeout=300)
+        self.assertIn("%d frames equal" % FRAMES, out.stdout, "seed %d" % seed)
+        t = translate.Translator(g, translate.seen_in(at("cover"), len(g.prg)))
+        t.run()
+        t.write(at("blocks.inc"))
+        with open(at("lifted.bin"), "wb") as f:
+            f.write(g.image() + t.index())
+        build("fast", "-DRT_LIFTED")
+        out = subprocess.run([at("fast"), at("lifted.bin"), at("g.pads"), "--compare", at("g.ram"), "--forks", "3"], capture_output=True, text=True, timeout=300)
+        self.assertIn("%d frames equal" % FRAMES, out.stdout, "seed %d, translated" % seed)
+        self.assertGreater(float(re.search(r"([\d.]+) % of them", out.stdout).group(1)), 5.0)
+
+    def test_the_clock_is_that_of_ratnes(self):
+        for seed in range(4):
+            self.machine(game(seed), seed, (seed % 3, seed // 2 % 2))
+
+    def test_the_picture_is_that_of_ratnes(self):
+        for seed in range(4):
+            self.machine(split_game(seed), seed, (seed % 3, seed // 2 % 2))
+
+    def test_the_sound_chip_s_counters_are_those_of_ratnes(self):
+        # in 33 and 48 a sample comes in the last cycle of a branch just as the vertical blank begins
+        for seed in (0, 1, 2, 3, 4, 5, 6, 7, 33, 48):
+            self.machine(heard_game(seed), seed, (seed % 3, seed // 2 % 2))
+
+    def test_reads_where_nothing_answers_are_those_of_ratnes(self):
+        # in 7 a sample's byte comes in the very cycle in which the channel needs it
+        for seed in range(10):
+            self.machine(open_game(seed), seed, (seed % 3, seed // 2 % 2))
+
+    def test_the_board_s_interrupts_are_those_of_ratnes(self):
+        for seed in range(16):
+            self.machine(counted_game(seed), seed, (seed % 3, seed // 2 % 2))
+
+    def test_the_sound_chip_s_counters_are_those_of_the_chip(self):
+        """The programs whose results a simulation of the 2A03's netlist has recorded: tests/test_apu_edges.py."""
+        d, r = self.path("edges"), None
+        os.mkdir(d)
+        at = lambda n: os.path.join(d, n)
+        with open(at("pads"), "w") as f:
+            f.write("00 00\n" * 4)
+        n = 0
+        for group, number, _, program, handler, want in test_apu_edges.rows():
+            if group == "early":  # an older chip than this machine's
+                continue
+            with open(at("g.nes"), "wb") as f:
+                f.write(test_apu_edges.image(program, handler))
+            g = lift.Game(at("g.nes"), sound=True)
+            if not n:
+                with open(at("spec.h"), "w") as f:
+                    f.write(g.spec())
+                subprocess.run(["cc", "-O2", "-w", "-I" + d, "-I" + ROUTE, "-o", at("replay"), os.path.join(ROUTE, "replay.c"), "-lpthread"], check=True)
+            with open(at("rom.bin"), "wb") as f:
+                f.write(g.image())
+            r = subprocess.run([at("replay"), at("rom.bin"), at("pads"), "--trace", at("ram")], capture_output=True, text=True, timeout=60)
+            self.assertEqual(r.returncode, 0, r.stdout)
+            with open(at("ram"), "rb") as f:
+                ram = f.read()[2 * 2048:3 * 2048]
+            # the results in the order of their addresses; what the handler wrote went to one address, last to first
+            told = [e.split(":")[1] for e in want if ":" in e]
+            inside = [e for e in want if e.endswith("!")]
+            if not inside:
+                self.assertEqual(["%02X" % v for v in ram[0x300:0x300 + len(told)]], told, "%s %d" % (group, number))
+            n += 1
+        self.assertGreater(n, 300)
+
+    # -- searches
+
+    def write(self, more):
+        with open(self.path("walker.nes"), "wb") as f:
+            f.write(walker())
+        with open(self.path("start.pads"), "w") as f:
+            f.write("00 00\n" * START)
+        with open(self.path("q.txt"), "w") as f:
+            f.write(QUESTION + more)
+        if os.path.exists(self.path("q.fm2")):
+            os.remove(self.path("q.fm2"))
+
+    def search(self, more, *args):
+        self.write(more)
+        out = self.path("q.fm2")
+        r = subprocess.run([sys.executable, "-B", os.path.join(ROUTE, "route.py"), "search", self.path("q.txt"), "--every", "10", *args],
+                           env=dict(os.environ, ROUTE_CACHE=self.path("cache")), capture_output=True, text=True, timeout=600)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("goal after %d inputs" % self.best, r.stdout)
+        # the run on `ratnes`: it gets there in its last frame and not before
+        pads = route.read_pads(out)
+        self.assertEqual(len(pads), START + self.best)
+        ram = self.theirs(self.path("walker.nes"), pads)
+        there = [f for f in range(len(pads)) if ram[f * 2048 + 0x11] >= END]
+        self.assertEqual(there, [len(pads) - 1])
+        return r.stdout + r.stderr
+
+    def layers(self, text):
+        """What a search says of its layers, but for its speed."""
+        return [re.sub(r", [\d]+ frames/s", "", l) for l in text.splitlines() if re.match(r" *\d+: \d+ states", l)]
+
+    def test_nothing_left_out(self):
+        text = self.search("width = 200000\nignore = 0x04 0x1A 0x70-0x7F 0x100-0x1FF\n")
+        self.assertIn("no way with these inputs is shorter", text)
+
+    def test_narrow_and_the_same_on_any_number_of_threads(self):
+        more = "width = 300\nignore = 0x04 0x1A 0x70-0x7F 0x100-0x1FF\nniche = ram[0x13] + 16 * (ram[0x12] // 32)\nquota = 40\n"
+        one, five = self.layers(self.search(more, "--threads", "1")), self.layers(self.search(more, "--threads", "5"))
+        self.assertGreater(len(one), 3)
+        self.assertEqual(one, five)
+        self.assertEqual(one, self.layers(self.search(more, "--interpret")))
+        self.assertEqual(one, self.layers(self.search(more + "lift = plain\n")))
+
+    def test_memory_that_carries_nothing(self):
+        text = self.search("width = 200000\nlift = plain\nignore = auto 0x1A 0x70-0x7F\n")
+        # the place, the speed, the air, the mark of death; the pad, whose old bits are shifted out; the counter; the sound's 16
+        self.assertRegex(text, r"auto: 23 bytes")
+        self.assertIn("no way with these inputs is shorter", text)
+
+    def test_calls_left_out(self):
+        text = self.search("width = 300\nlift = plain\nreduce = safe\nignore = 0x04 0x1A 0x70-0x7F 0x100-0x1FF\n")
+        self.assertIn("reduced: 1 of 3 calls can be left out", text)
+        text = self.search("width = 300\nreduce = bold\nignore = 0x04 0x1A 0x70-0x7F 0x100-0x1FF\n")
+        self.assertRegex(text, r"reduced: 1 of 3 calls can be left out.* in [2-9] rounds")
+
+    def test_a_reduction_that_was_wrong(self):
+        """Without the narrow search before it, a reduction doesn't know of the slope. The search itself notices."""
+        was, seen = route.scout, []
+        route.scout = lambda b, q, a: seen.append(q)
+        try:
+            self.write("width = 300\nreduce = bold\nignore = 0x04 0x1A 0x70-0x7F 0x100-0x1FF\n")
+            err = io.StringIO()
+            with contextlib.redirect_stderr(err), unittest.mock.patch.dict(os.environ, ROUTE_CACHE=self.path("cache")), \
+                    unittest.mock.patch.object(sys, "argv", ["route.py", "search", self.path("q.txt"), "--every", "10"]):
+                self.assertEqual(route.main(), 0)
+        finally:
+            route.scout = was
+        self.assertEqual(len(seen), 1)
+        self.assertIn("reduced: 2 of 3 calls can be left out", err.getvalue())
+        self.assertIn("round 2", err.getvalue())
+        self.assertEqual(len(route.read_pads(self.path("q.fm2"))), START + self.best)
+
+    def test_states_of_one_kind(self):
+        """A niche of several things, and at most two states in each: a narrow search keeps its variety."""
+        text = self.search("width = 60\nniche = x // 64, ram[0x12] // 8, ram[0x13]\nquota = 2\nignore = 0x04 0x1A 0x70-0x7F 0x100-0x1FF\n")
+        self.assertIn("checked on the whole game", text)
+
+    def test_the_movie_plays_on_ratnes(self):
+        """The file that a search writes, from a start in another phase of the console, as `ratnes run --movie` plays it."""
+        self.write("")
+        head = {"power-on.dot-offset": "2", "power-on.get-first": "1"}
+        for form in (".rnm", ".fm2"):
+            start, out = self.path("start" + form), self.path("found" + form)
+            kit.write(start, kit.Movie([(0, 0)] * START, head=head))
+            with open(self.path("p.txt"), "w") as f:
+                f.write(QUESTION.replace("start.pads", "start" + form) + "width = 300\nignore = 0x04 0x1A 0x70-0x7F 0x100-0x1FF\n")
+            r = subprocess.run([sys.executable, "-B", os.path.join(ROUTE, "route.py"), "search", self.path("p.txt"), "-o", out],
+                               env=dict(os.environ, ROUTE_CACHE=self.path("cache")), capture_output=True, text=True, timeout=600)
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            pads = route.read_pads(out)
+            self.assertEqual(len(pads), START + self.best)
+            last = self.theirs(self.path("walker.nes"), pads, (2, 1))[-2048:]
+            self.assertGreaterEqual(last[0x11], END)
+            at = (0x04, 0x10, 0x11, 0x12, 0x13, 0x1A)
+            r = subprocess.run([harness.RATNES, "run", self.path("walker.nes"), "--movie", out, "--peek", ",".join("%04X" % a for a in at)],
+                               capture_output=True, text=True, timeout=300)
+            self.assertEqual([l for l in r.stdout.splitlines() if l.startswith("peek")], ["peek %04X=%02X" % (a, last[a]) for a in at], r.stdout[-500:] + r.stderr[-500:])
+
+    def test_a_start_that_cannot_be_kept(self):
+        self.write("")
+        for head, flags in (({"power-on.ram": "fill:FF"}, {}), ({"region": "pal"}, {}), ({}, {3: "r"})):
+            kit.write(self.path("odd.rnm"), kit.Movie([(0, 0)] * START, flags, head))
+            with open(self.path("p.txt"), "w") as f:
+                f.write(QUESTION.replace("start.pads", "odd.rnm"))
+            with self.assertRaises(route.Mistake):
+                route.Question(self.path("p.txt"))
+
+    def test_a_step_of_ones_own(self):
+        image = walker()
+        call = image.index(h("20"), 16 + 0x1000 + 40)
+        with open(self.path("own.h"), "w") as f:
+            f.write(OWN % tuple(image[at + 1] | image[at + 2] << 8 for at in (call, call + 3)))
+        text = self.search("width = 200000\nlift = own.h\nignore = 0x04 0x1A 0x70-0x7F 0x100-0x1FF\n")
+        self.assertIn("lift: 3840 of 3840 frames", text)
+        self.assertIn("no way with these inputs is shorter", text)
+
+    def test_a_wrong_lift_is_noticed(self):
+        with open(self.path("own.h"), "w") as f:
+            f.write("FN u32 lift_step(Ctx *c) { c->s->ram[0x11]++; return RT_OK; }\n")
+        with self.assertRaises(AssertionError) as e:
+            self.search("width = 300\nlift = own.h\nignore = 0x04 0x1A 0x70-0x7F 0x100-0x1FF\n")
+        self.assertIn("do not reach the goal in the whole game", str(e.exception))
+        self.assertFalse(os.path.exists(self.path("q.fm2")))
+
+
+if __name__ == "__main__":
+    unittest.main()
