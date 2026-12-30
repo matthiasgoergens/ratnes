@@ -16,8 +16,9 @@ from Rattle.cart.specs.ApartChips use
     mmc1_cools, mmc1_same_pages, mmc1_write_keeps, mmc3_same_pages, mmc3_write_apart, mmc3_write_keeps
 from Rattle.cart.specs.Boards use
     axrom_cpu_write_board, bnrom_cpu_write_board, camerica_cpu_write_board, colordreams_cpu_write_board,
-    gxrom_cpu_write_board, mmc1_cpu_write_board, mmc1_prg_ram_offset, mmc24_cpu_write_board,
-    mmc3_cpu_write_board, mmc3_is_mmc6, mmc6_write_ram, nina001_cpu_write_board, uxrom_cpu_write_board
+    gxrom_cpu_write_board, irem78_cpu_write_board, mmc1_cpu_write_board, mmc1_prg_ram_offset,
+    mmc24_cpu_write_board, mmc3_cpu_write_board, mmc3_is_mmc6, mmc6_write_ram, nina001_cpu_write_board,
+    unrom180_cpu_write_board, uxrom_cpu_write_board
 from Rattle.cart.specs.Cart use cart_cpu_write
 from Rattle.cart.specs.Iterate use either
 from Rattle.cart.specs.Places use
@@ -27,8 +28,9 @@ from Rattle.cart.specs.Sides use cooldown
 from Rattle.cart.types use
     Board, Cart, board-axrom-Axrom as Axrom, board-bnrom-Bnrom as Bnrom,
     board-camerica-Camerica as Camerica, board-colordreams-ColorDreams as ColorDreams,
-    board-gxrom-Gxrom as Gxrom, board-mmc1-Mmc1 as Mmc1, board-mmc24-Mmc24 as Mmc24,
-    board-mmc3-Mmc3 as Mmc3, board-nina001-Nina001 as Nina001, board-uxrom-Uxrom as Uxrom
+    board-gxrom-Gxrom as Gxrom, board-irem78-Irem78 as Irem78, board-mmc1-Mmc1 as Mmc1,
+    board-mmc24-Mmc24 as Mmc24, board-mmc3-Mmc3 as Mmc3, board-nina001-Nina001 as Nina001,
+    board-unrom180-Unrom180 as Unrom180, board-uxrom-Uxrom as Uxrom
 from RattleGenerated.Prelude use
     Bool, List, bit_and, cond, eqb, false, leb, length, ltb, not, refl, true, ◌&&◌, ◌≡◌, ◌||◌
 from native.List use length-set, set
@@ -52,6 +54,8 @@ board_write_keeps board addr byte =
         | Board.ColorDreams _ ↦ ltb addr 32768
         | Board.Camerica _ ↦ ltb addr 32768
         | Board.Mmc24 _ ↦ ltb addr 32768
+        | Board.Irem78 _ ↦ ltb addr 32768
+        | Board.Unrom180 _ ↦ ltb addr 32768
         | _ ↦ false
     ]
 
@@ -111,6 +115,14 @@ mmc24_pages : (b : Mmc24) (addr byte : ℕ) → ltb addr 32768 ≡ true → mmc2
 mmc24_pages b addr byte h =
     let far : leb 40960 addr ≡ false = grind (h) in
     rw (far) refl
+
+irem78_pages : (b : Irem78) (prg ram : List ℕ) (addr byte : ℕ) → ltb addr 32768 ≡ true
+    → irem78_cpu_write_board b prg ram addr byte ≡ b
+irem78_pages b prg ram addr byte h = rw (under addr h) refl
+
+unrom180_pages : (b : Unrom180) (prg ram : List ℕ) (addr byte : ℕ) → ltb addr 32768 ≡ true
+    → unrom180_cpu_write_board b prg ram addr byte ≡ b
+unrom180_pages b prg ram addr byte h = rw (under addr h) refl
 
 -- NINA-001 has its three registers at the end of cartridge RAM.
 nina001_pages : (b : Nina001) (addr byte : ℕ) → (ltb addr 32765 || leb 32768 addr) ≡ true
@@ -194,6 +206,12 @@ board_pages c addr byte t h =
         | Board.Mmc24 b ↦ λ _ g.
             pages_same (Board.Mmc24 b) (Board.Mmc24 (mmc24_cpu_write_board b addr byte))
                 (ap Board.Mmc24 (mmc24_pages b addr byte g))
+        | Board.Irem78 b ↦ λ _ g.
+            pages_same (Board.Irem78 b) (Board.Irem78 (irem78_cpu_write_board b c.rom.prg c.prg_ram addr byte))
+                (ap Board.Irem78 (irem78_pages b c.rom.prg c.prg_ram addr byte g))
+        | Board.Unrom180 b ↦ λ _ g.
+            pages_same (Board.Unrom180 b) (Board.Unrom180 (unrom180_cpu_write_board b c.rom.prg c.prg_ram addr byte))
+                (ap Board.Unrom180 (unrom180_pages b c.rom.prg c.prg_ram addr byte g))
         | _ ↦ λ _ bad. absurd (cc only (bad))
     ] t h
 

@@ -79,6 +79,8 @@ calm-board c (Board.Gxrom b) _ _ = still (record c { board = Board.Gxrom b }) re
 calm-board c (Board.ColorDreams b) _ _ = still (record c { board = Board.ColorDreams b }) refl refl
 calm-board c (Board.Cprom b) _ _ = still (record c { board = Board.Cprom b }) refl refl
 calm-board c (Board.Camerica b) _ _ = still (record c { board = Board.Camerica b }) refl refl
+calm-board c (Board.Irem78 b) _ _ = still (record c { board = Board.Irem78 b }) refl refl
+calm-board c (Board.Unrom180 b) _ _ = still (record c { board = Board.Unrom180 b }) refl refl
 calm-board c (Board.Mmc1 b) _ _ =
   let k : Cart = record c { board = Board.Mmc1 b } in
   ( Mmc1Here k b

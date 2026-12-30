@@ -45,6 +45,8 @@ tabled b = elim b [
     | Board.ColorDreams _ ↦ true
     | Board.Cprom _ ↦ true
     | Board.Camerica _ ↦ true
+    | Board.Irem78 _ ↦ true
+    | Board.Unrom180 _ ↦ true
     | _ ↦ false
 ]
 
@@ -85,6 +87,7 @@ chr_bank b addr = elim b [
     | Board.ColorDreams u ↦ u.chr_bank
     | Board.Cprom u ↦ cond (ltb addr 4096) 0 u.chr_bank
     | Board.Mmc3 u ↦ mmc3_chr_bank u addr
+    | Board.Irem78 u ↦ u.chr_bank
     | _ ↦ 0
 ]
 
@@ -154,6 +157,8 @@ pattern_read c a ciram hb ha some =
         | Board.ColorDreams b ↦ λ _. rw (here, low) (read-place chr ram 8192 b.chr_bank a some)
         | Board.Cprom b ↦ λ _. rw (here, low) (read-place chr ram 4096 (cond (ltb a 4096) 0 b.chr_bank) a some)
         | Board.Camerica _ ↦ λ _. rw (here, low) (read-place chr ram 8192 0 a some)
+        | Board.Irem78 b ↦ λ _. rw (here, low) (read-place chr ram 8192 b.chr_bank a some)
+        | Board.Unrom180 _ ↦ λ _. rw (here, low) (read-place chr ram 8192 0 a some)
         | _ ↦ λ bad. absurd (cc only (bad))
     ] hb
 
@@ -326,6 +331,8 @@ names_read c a ciram hb four ha hl =
         | Board.ColorDreams _ ↦ λ _. rw (here, high, none) refl
         | Board.Cprom _ ↦ λ _. rw (here, high, none) refl
         | Board.Camerica _ ↦ λ _. rw (here, high, none) refl
+        | Board.Irem78 _ ↦ λ _. rw (here, high, none) refl
+        | Board.Unrom180 _ ↦ λ _. rw (here, high, none) refl
         | _ ↦ λ bad. absurd (cc only (bad))
     ] hb
 

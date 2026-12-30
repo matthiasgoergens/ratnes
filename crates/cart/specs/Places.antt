@@ -15,6 +15,8 @@
 -- - https://www.nesdev.org/wiki/MMC2#Banks
 -- - https://www.nesdev.org/wiki/MMC3#Banks
 -- - https://www.nesdev.org/wiki/MMC4#Banks
+-- - https://www.nesdev.org/wiki/INES_Mapper_078
+-- - https://www.nesdev.org/wiki/INES_Mapper_180
 -- - https://www.nesdev.org/wiki/Category:Discrete_logic_mappers
 
 from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≤◌
@@ -52,6 +54,8 @@ rom_paged b = elim b [
     | Board.Cprom _ ↦ true
     | Board.Camerica _ ↦ true
     | Board.Mmc24 _ ↦ true
+    | Board.Irem78 _ ↦ true
+    | Board.Unrom180 _ ↦ true
     | _ ↦ false
 ]
 
@@ -62,6 +66,11 @@ rom_paged b = elim b [
 -- A 16 KiB bank to choose at $8000, and the last one at $C000.
 abbrev pub upper_fixed : (len bank addr : ℕ) → ℕ
 upper_fixed len bank addr = bank_offset len 16384 (cond (ltb addr 49152) bank (last_bank len 16384)) addr
+
+-- The first one at $8000, and a 16 KiB bank to choose at $C000.
+-- https://www.nesdev.org/wiki/INES_Mapper_180
+abbrev pub lower_fixed : (len bank addr : ℕ) → ℕ
+lower_fixed len bank addr = bank_offset len 16384 (cond (ltb addr 49152) 0 bank) addr
 
 -- The MMC1A is told apart by its mapper number.
 -- https://www.nesdev.org/wiki/INES_Mapper_155
@@ -117,6 +126,8 @@ rom_place mmc1a b len addr = elim b [
     | Board.Gxrom u ↦ bank_offset len 32768 u.prg_bank addr
     | Board.ColorDreams u ↦ bank_offset len 32768 u.prg_bank addr
     | Board.Mmc24 u ↦ mmc24_place u len addr
+    | Board.Irem78 u ↦ upper_fixed len u.prg_bank addr
+    | Board.Unrom180 u ↦ lower_fixed len u.prg_bank addr
     | _ ↦ (addr - 32768) % len
 ]
 
@@ -175,6 +186,8 @@ rom_read c a hb ha hl =
         | Board.Cprom _ ↦ λ _. rw (h0, h1) refl
         | Board.Camerica _ ↦ λ _. rw (h0, h1) refl
         | Board.Mmc24 b ↦ λ _. mmc24_reads c b a h0 h1
+        | Board.Irem78 _ ↦ λ _. rw (h0, h1) refl
+        | Board.Unrom180 _ ↦ λ _. rw (h0, h1) refl
         | _ ↦ λ bad. absurd (cc only (bad))
     ] hb
 
@@ -201,6 +214,8 @@ low_read c b a hb hl =
         | Board.Cprom _ ↦ λ _. rw (h0, h1) refl
         | Board.Camerica _ ↦ λ _. rw (h0, h1) refl
         | Board.Mmc24 _ ↦ λ _. rw (h0, h1) refl
+        | Board.Irem78 _ ↦ λ _. rw (h0, h1) refl
+        | Board.Unrom180 _ ↦ λ _. rw (h0, h1) refl
         | _ ↦ λ bad. absurd (cc only (bad))
     ] hb
 
@@ -307,6 +322,8 @@ ram_read c a hb ho ha hl some =
         | Board.Cprom _ ↦ λ _ _. rw (h0, h1, h2) refl
         | Board.Camerica _ ↦ λ _ _. rw (h0, h1, h2) refl
         | Board.Mmc24 _ ↦ λ _ _. rw (h0, h1, h2) refl
+        | Board.Irem78 _ ↦ λ _ _. rw (h0, h1, h2) refl
+        | Board.Unrom180 _ ↦ λ _ _. rw (h0, h1, h2) refl
         | _ ↦ λ bad _. absurd (cc only (bad))
     ] hb ho
 
@@ -364,6 +381,8 @@ ram_write c a v hb ho hw ha hl some =
         | Board.Cprom _ ↦ λ _ _ _. rw (h0, h1, h2, h4) refl
         | Board.Camerica _ ↦ λ _ _ _. rw (h3, h0, h1, h2, h4) refl
         | Board.Mmc24 _ ↦ λ _ _ _. rw (h5, h1, h2, h4) refl
+        | Board.Irem78 _ ↦ λ _ _ _. rw (h0, h1, h2, h4) refl
+        | Board.Unrom180 _ ↦ λ _ _ _. rw (h0, h1, h2, h4) refl
         | Board.Nina001 _ ↦ λ _ _ bad. absurd (cc only (bad))
         | _ ↦ λ bad _ _. absurd (cc only (bad))
     ] hb ho hw
@@ -508,6 +527,13 @@ place_fixed len bank a hl hlen =
     ∙ ap (λ (s : Bool). bank_offset len 16384 (cond s bank (last_bank len 16384)) (page_of a) + a % 4096)
         (below 49152 a refl)
 
+place_first :
+    (len bank a : ℕ) → 0 < len → len % 4096 ≡ 0
+    → lower_fixed len bank a ≡ lower_fixed len bank (page_of a) + a % 4096
+place_first len bank a hl hlen =
+    place_16k len (cond (ltb a 49152) 0 bank) a hl hlen
+    ∙ ap (λ (s : Bool). bank_offset len 16384 (cond s 0 bank) (page_of a) + a % 4096) (below 49152 a refl)
+
 chosen_page : {x y z x1 y1 z1 : ℕ} (p q : Bool) (j : ℕ) → x ≡ x1 + j → y ≡ y1 + j → z ≡ z1 + j
     → cond p x (cond q y z) ≡ cond p x1 (cond q y1 z1) + j
 chosen_page true _ j hx _ _ = hx
@@ -607,6 +633,8 @@ rom_place_page mmc1a b len a ha hl hlen =
         | Board.Gxrom u ↦ place_32k len u.prg_bank a hl hlen
         | Board.ColorDreams u ↦ place_32k len u.prg_bank a hl hlen
         | Board.Mmc24 u ↦ mmc24_page u len a hl hlen
+        | Board.Irem78 u ↦ place_fixed len u.prg_bank a hl hlen
+        | Board.Unrom180 u ↦ place_first len u.prg_bank a hl hlen
         | _ ↦ flat
     ]
 

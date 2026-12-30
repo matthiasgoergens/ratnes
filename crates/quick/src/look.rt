@@ -31,7 +31,8 @@ fn tabled(board: &Board) -> bool
     match board {
         Board::Nrom | Board::Mmc1(_) | Board::Uxrom(_) | Board::Cnrom(_) | Board::Axrom(_)
         | Board::Bnrom(_) | Board::Nina001(_) | Board::Gxrom(_) | Board::ColorDreams(_)
-        | Board::Cprom(_) | Board::Camerica(_) | Board::Mmc3(_) => true,
+        | Board::Cprom(_) | Board::Camerica(_) | Board::Mmc3(_) | Board::Irem78(_)
+        | Board::Unrom180(_) => true,
         _ => false,
     }
 }
@@ -105,6 +106,7 @@ fn bank(board: &Board, addr: u16) -> usize
         Board::ColorDreams(b) => b.chr_bank as usize,
         Board::Cprom(b) => if addr < 0x1000 { 0 } else { b.chr_bank as usize },
         Board::Mmc3(b) => b.chr_bank(addr),
+        Board::Irem78(b) => b.chr_bank as usize,
         _ => 0,
     }
 }

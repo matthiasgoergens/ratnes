@@ -47,7 +47,7 @@ pub from Rattle.cart.specs.Cart use cart_irq, cart_ppu_read_val
 pub from Rattle.cart.specs.Hush use cart_hush, hush_fits, mmc3_quiet
 pub from Rattle.cart.specs.ManyParts use cart_mixes
 pub from Rattle.cart.specs.Places use
-    cart_rom_place, mmc1_first, mmc1_last, mmc1_outer, mmc1_place, mmc1_ram_open, mmc24_place,
+    cart_rom_place, lower_fixed, mmc1_first, mmc1_last, mmc1_outer, mmc1_place, mmc1_ram_open, mmc24_place,
     ram_open, ram_writes, rom_paged, snrom_seen, upper_fixed
 pub from Rattle.cart.specs.Sides use chr_seen, cooldown, cooling, two_sided
 pub from Rattle.cart.specs.Tables use
