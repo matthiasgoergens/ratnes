@@ -2,19 +2,18 @@
 -- between: the same address may bring another byte in the next column, as with an MMC5's byte of attributes
 -- for each tile. The bytes of the line's 32 columns are a function of the column's number (`Brought`), and
 -- the registers hold its tiles like those of a plain cartridge (`given_holds`), so the picture, the hit of
--- sprite 0 and what is left in the chip have the same closed forms (`shown-image`, `given-turned`). What
--- the board must answer is said stage by stage (`Answers`): `here n` is the state of the cartridge after
--- `n` of the 32 columns, the eight sprites and the two columns of the next line. `line_varied` is the line
--- from dot 0 to dot 340.
+-- sprite 0 and what is left in the chip have the same closed forms (`shown-image`, `given-turned`).
+-- `columns_cart` and `sprites_cart` are the cartridge after so many columns or sprites, when it gets nothing
+-- but the addresses of their fetches in the chip's order. `line_read` is the line from dot 0 to dot 340.
 -- References:
 -- - https://www.nesdev.org/wiki/PPU_rendering#Line-by-line_timing
 -- - https://www.nesdev.org/wiki/MMC5#Extended_RAM_mode_.28.245104.29
 
 from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≤◌
-from Rattle.cart.specs.Cart use cart_ppu_addr
+from Rattle.cart.specs.Cart use cart_ppu_addr, cart_ppu_read_state, cart_ppu_read_val
 from Rattle.cart.types use Cart
-from Rattle.ppu.specs.Background use nt_addr, pt_addr
-from Rattle.ppu.specs.Choice use cond_off, cond_on, elim_bool, leb_yes
+from Rattle.ppu.specs.Background use at_addr, nt_addr, pt_addr
+from Rattle.ppu.specs.Choice use cond_off, cond_on, elim_bool, eqb_no, leb_yes
 from Rattle.ppu.specs.Columns use
     Column, column_of, fetched, line_window, paint_dots_same, take_column, take_columns, tile_window
 from Rattle.ppu.specs.Commute use iter_dot, iter_dot_add
@@ -23,40 +22,41 @@ from Rattle.ppu.specs.Crowded use line_of_sprites
 from Rattle.ppu.specs.Dark use show_dots
 from Rattle.ppu.specs.Ends use asked_at, first_dot, rest_of_line, take_names
 from Rattle.ppu.specs.Evaluation use evaluated
-from Rattle.ppu.specs.Forget use crossed, sprites_of, sprites_only
+from Rattle.ppu.specs.Forget use crossed, sprites_of
 from Rattle.ppu.specs.Front use Sized
 from Rattle.ppu.specs.Given use
-    Loading, Passing, Patterns, all-loaded, done-at, fetched-line, first-sprite, front_crossed, later-sprites,
-    left-over, loaded-only, next-small, one-sprite, pair-is, picture-is, picture_crossed, seen_as_set, v-after,
-    v-reloaded
+    Loading, Passing, done-at, fetched-line, front_crossed, left-over, loaded-only, next-small, pair-is,
+    picture-is, picture_crossed, seen_as_set, sprites-v, v-reloaded
 from Rattle.ppu.specs.Line use
-    at_start, fetched_by, fetches_done, late_dot, load_sprites, next_start, picture_done, show_first,
-    start_is_fresh, start_is_ready
+    at_start, fetched_by, fetches_done, late_dot, load_sprite, load_sprites, next_start, picture_done,
+    show_first, start_is_fresh, start_is_ready
 from Rattle.ppu.specs.Loads use
-    SpriteBytes, color_in, last_pixels, last_pixels_closed, leaving, sprite_of, take_sprite, take_sprites
+    SpriteBytes, color_in, entry_byte, last_pixels, last_pixels_closed, leaving, sprite_bits, sprite_of,
+    sprite_row, take_sprite, take_sprites
 from Rattle.ppu.specs.Many use settled
 from Rattle.ppu.specs.Palette use grey, pack_pixel, read_color
 from Rattle.ppu.specs.Pipeline use
-    chosen_at, color_at, front_after, kept_at, painted, paint_dots_closed, pair, pair_first, pair_length,
+    chosen_at, color_at, front_after, kept_at, paint_dots_closed, painted, pair, pair_first, pair_length,
     pair_second, pixel_of, queued_at, show_dots_same, struck_after, with_kept
 from Rattle.ppu.specs.Pixel use is_border_pixel, pixel_background
-from Rattle.ppu.specs.Plain use plain_sprites, sprite_read
+from Rattle.ppu.specs.Plain use first_read
 from Rattle.ppu.specs.Scroll use down_small
-from Rattle.ppu.specs.Sprites use spr_apply_counting_reset, spr_show_secondary
+from Rattle.ppu.specs.Sprites use spr_apply_counting_reset, spr_show_secondary, sprite_pattern_addr
 from Rattle.ppu.specs.Tiles use
     Holds, Inside, RealTile, Tile, Wide, after-column, as-tile, below-four, columns-of, columns_wide, fewer,
     filled-small, held_left, held_right, holds_held, last_window, lower-small, mix, next_holds, not-last,
-    right_next, right_of, right_small, right_zero, show_dots_add, shows-left, shows-right, sprites_on, tile_of,
-    tile_pixel, upper-small, with_columns
+    right_next, right_of, right_small, right_zero, show_dots_add, shows-left, shows-right, sprites_on,
+    tile_of, tile_pixel, upper-small, with_columns
 from Rattle.ppu.specs.Timing use increment_x_v, increment_y_v
-from Rattle.ppu.specs.Units use Window, chip, chip_settled, mixed, raise, reloaded_v, settled_is_chip, shots_of
+from Rattle.ppu.specs.Units use
+    Window, chip, chip_settled, mixed, not_reloaded, raise, reloaded_v, settled_is_chip, shots_of
 from Rattle.ppu.specs.Whole use Ready, line_done
 from Rattle.ppu.types use Ppu, Video
 from RattleGenerated.Prelude use
-    Bool, List, bit_and, cond, eqb, false, leb, ltb, refl, true, ◌&&◌, ◌||◌
+    Bool, List, bit_and, bit_or, cond, eqb, false, leb, ltb, not, refl, true, ◌&&◌, ◌||◌
 from native.Bits use bit_and-le_right
 from native.Bool use ltb-eq-false_iff, ltb-eq-true_iff
-from native.List use length, set
+from native.List use get_or, length, set
 from std.List use [], ◌∷◌
 from std.Logic use inl, inr
 from std.Path use ap, subst, sym, ◌∙◌, ◌≡◌
@@ -409,59 +409,363 @@ given-turned p ks vid hit hs on two h fresh struck =
   ∙ (λ i. made (sym struck i) (t1 i) (t2 i) (c0 i) ((outs ∙ (λ j. c1 j ∷ c2 j ∷ [])) i))
   ∙ sym (picture-is hit a b d p hs on fresh)
 
+-- ---- The reads of a line ----
+
+-- One column's fetches: a line's cartridge sees no more of the chip than `v`, `$2000` and its memory.
+-- https://www.nesdev.org/wiki/PPU_rendering#Cycles_1-256
+abbrev pub column_from : (v ctrl : ℕ) → List ℕ → Cart → (Column × Cart)
+column_from v ctrl ciram c =
+  let low : ℕ → ℕ = λ name.
+    bit_or (bit_or (cond (not (eqb (bit_and ctrl 16) 0)) 4096 0) ((name * 16) % 65536)) (bit_and (v / 4096) 7) in
+  let name = fetched (nt_addr v) ciram c in
+  let attr = fetched (at_addr v) ciram name.1 in
+  let lo = fetched (bit_and (low name.0) 16383) ciram attr.1 in
+  let hi = fetched (bit_and ((low name.0 + 8) % 65536) 16383) ciram lo.1 in
+  ((name.0, attr.0, lo.0, hi.0), hi.1)
+
+-- The cartridge after `n` columns from `v` on.
+unfoldable pub columns_cart : (v ctrl : ℕ) → List ℕ → ℕ → Cart → Cart
+columns_cart _ _ _ zero c = c
+columns_cart v ctrl ciram (suc n) c =
+  (column_from (right_of v n) ctrl ciram (columns_cart v ctrl ciram n c)).1
+
+pub columns_cart_none : (v ctrl : ℕ) (ciram : List ℕ) (c : Cart) → columns_cart v ctrl ciram 0 c ≡ c
+unfolding columns_cart
+columns_cart_none _ _ _ _ = refl
+
+pub columns_cart_next :
+  (v ctrl : ℕ) (ciram : List ℕ) (n : ℕ) (c : Cart) →
+  columns_cart v ctrl ciram (suc n) c ≡ (column_from (right_of v n) ctrl ciram (columns_cart v ctrl ciram n c)).1
+unfolding columns_cart
+columns_cart_next _ _ _ _ _ = refl
+
+-- What the fetches of the sprites see of the chip but for `v`: `$2000`, the line, the memory and the second
+-- sprite memory.
+abbrev pub Sight : Type 0
+Sight = ℕ × ℕ × List ℕ × List ℕ
+
+abbrev pub sight : Ppu → Sight
+sight q = (q.ctrl_out, q.scanline, q.ciram, q.spr.secondary_oam)
+
+-- What the fetches of the eight sprites bring, by the sprite's number.
+abbrev pub SpritesBrought : Type 0
+SpritesBrought = ℕ → SpriteBytes
+
+-- The four fetches of sprite `i`, where `v` is `u` for the first address and `v` from the first read on.
+-- https://www.nesdev.org/wiki/PPU_rendering#Cycles_257-320
+abbrev pub sprite_from : (v u : ℕ) → Sight → ℕ → Cart → (SpriteBytes × Cart)
+sprite_from v u s i c =
+  let at = first_read u v in
+  let row = sprite_row s.1 (get_or s.3 (4 * i + 0) 0) in
+  let a = sprite_pattern_addr s.0 row (get_or s.3 (4 * i + 1) 0) (bit_and (get_or s.3 (4 * i + 2) 0) 227) in
+  let c1 = cart_ppu_addr c (nt_addr u) in
+  let unused = fetched (nt_addr v) s.2 (cart_ppu_read_state c1 at) in
+  let lo = fetched (bit_and a 16383) s.2 unused.1 in
+  let hi = fetched (bit_and (a + 8) 16383) s.2 lo.1 in
+  ((cart_ppu_read_val c1 at s.2, lo.0, hi.0), hi.1)
+
+-- The same where `v` was `u` at dot 257: that dot takes the column of `v` from `t`, but not before the first
+-- sprite has shown an address.
+-- https://www.nesdev.org/wiki/PPU_scrolling#At_dot_257_of_each_scanline
+abbrev pub sprite_fetch : (v u : ℕ) → Sight → ℕ → Cart → (SpriteBytes × Cart)
+sprite_fetch v u s i c = sprite_from v (cond (eqb i 0) u v) s i c
+
+unfoldable pub sprites_cart : (v u : ℕ) → Sight → ℕ → Cart → Cart
+sprites_cart _ _ _ zero c = c
+sprites_cart v u s (suc i) c = (sprite_fetch v u s i (sprites_cart v u s i c)).1
+
+pub sprites_cart_none : (v u : ℕ) (s : Sight) (c : Cart) → sprites_cart v u s 0 c ≡ c
+unfolding sprites_cart
+sprites_cart_none _ _ _ _ = refl
+
+pub sprites_cart_next :
+  (v u : ℕ) (s : Sight) (i : ℕ) (c : Cart) →
+  sprites_cart v u s (suc i) c ≡ (sprite_fetch v u s i (sprites_cart v u s i c)).1
+unfolding sprites_cart
+sprites_cart_next _ _ _ _ _ = refl
+
+-- That the 32 columns of the line that `p` starts bring the bytes `ks`, one after the other.
+abbrev pub BringsPicture : Ppu → Cart → Brought → Type 0
+BringsPicture p c ks =
+  (i : ℕ) → i < 32 →
+  (column_from (right_of p.v i) p.ctrl_out p.ciram (columns_cart p.v p.ctrl_out p.ciram i c)).0 ≡ ks i
+
+-- The same for what comes from dot 257 on, where the chip is `q`: the patterns of the eight sprites, two
+-- columns of the next line and two names. `over` is the cartridge at the line's end.
+-- https://www.nesdev.org/wiki/PPU_rendering#Cycles_257-320
+abbrev pub BringsLoads : Ppu → Cart → List ℕ → List ℕ → Brought → (first second : ℕ) → (over : Cart) → Type 0
+BringsLoads q c lo hi ms first second over =
+  let v = next_start false q.t q.v in
+  let c1 = sprites_cart v q.v (sight q) 8 c in
+  let a = nt_addr (right_of v 2) in
+  let r1 = fetched a q.ciram (columns_cart v q.ctrl_out q.ciram 2 c1) in
+  let r2 = fetched a q.ciram r1.1 in
+  ((i : ℕ) → i < 8 →
+    let r = sprite_fetch v q.v (sight q) i (sprites_cart v q.v (sight q) i c) in
+    (r.0.1 ≡ get_or lo i 0) × (r.0.2 ≡ get_or hi i 0))
+  × ((i : ℕ) → i < 2 →
+      (column_from (right_of v i) q.ctrl_out q.ciram (columns_cart v q.ctrl_out q.ciram i c1)).0 ≡ ms i)
+  × (r1.0 ≡ first) × (r2.0 ≡ second) × (r2.1 ≡ over)
+
+-- ---- Columns that are fetched ----
+
+column-is : (q : Ppu) (c : Cart) → column_of q c ≡ column_from q.v q.ctrl_out q.ciram c
+column-is _ _ = refl
+
+abbrev taken-one : Bool → (Ppu × Cart) → (Ppu × Cart)
+taken-one last r = let x = column_of r.0 r.1 in (take_column r.0 x.0 last, x.1)
+
+take-more :
+  (n k : ℕ) (p : Ppu) (c : Cart) → take_columns (suc n) k p c ≡ taken-one (eqb (k + n) 31) (take_columns n k p c)
+unfolding take_columns
+take-more zero k p c =
+  let at : k ≡ k + zero = omega in
+  ap (λ j. taken-one (eqb j 31) (p, c)) at
+take-more (suc n) k p c =
+  let r = column_of p c in
+  let p1 = take_column p r.0 (eqb k 31) in
+  let at : k + 1 + n ≡ k + suc n = omega in
+  take-more n (k + 1) p1 r.1 ∙ ap (λ j. taken-one (eqb j 31) (take_columns n (k + 1) p1 r.1)) at
+
+-- The dots of a run of columns leave the chip with the bytes that the cartridge brings.
+taken :
+  (n k : ℕ) (p : Ppu) (ks : Brought) (c : Cart) → GivenRow p ks → ((i : ℕ) → i < n → Inside k i) →
+  ((i : ℕ) → i < n →
+    (column_from (right_of p.v i) p.ctrl_out p.ciram (columns_cart p.v p.ctrl_out p.ciram i c)).0 ≡ ks i) →
+  take_columns n k p c ≡ (given_columns n k p ks, columns_cart p.v p.ctrl_out p.ciram n c)
+unfolding take_columns given_columns columns_cart
+taken zero _ _ _ _ _ _ _ = refl
+taken (suc n) k p ks c h inside brings =
+  let q = given_columns n k p ks in
+  let c1 = columns_cart p.v p.ctrl_out p.ciram n c in
+  let one = column_from (right_of p.v n) p.ctrl_out p.ciram c1 in
+  let last = eqb (k + n) 31 in
+  let less : n < suc n = omega in
+  let before : take_columns n k p c ≡ (q, c1) =
+    taken n k p ks c h (λ i hi. inside i (omega (hi))) (λ i hi. brings i (omega (hi))) in
+  let along = (given_holds n k p ks h (inside n less)).1 in
+  let same : column_of q c1 ≡ one =
+    column-is q c1 ∙ (λ i. column_from (along.0 i) (along.1 i) (along.2 i) c1) in
+  let bytes : (column_of q c1).0 ≡ ks n = ap (λ (x : Column × Cart). x.0) same ∙ brings n less in
+  let left : (column_of q c1).1 ≡ one.1 = ap (λ (x : Column × Cart). x.1) same in
+  take-more n k p c
+  ∙ ap (taken-one last) before
+  ∙ (λ i. (take_column q (bytes i) last, left i))
+  ∙ (λ i. (sym (one-more n k p ks) i, one.1))
+
+-- ---- Sprites that are fetched ----
+
+-- `n` sprites with these bytes, from sprite `i` on.
+unfoldable pub given_sprites : ℕ → ℕ → Ppu → SpritesBrought → Ppu
+given_sprites zero _ p _ = p
+given_sprites (suc n) i p bs =
+  let v1 = reloaded_v false p.dot p.t p.v in
+  given_sprites n (i + 1) (take_sprite v1 (reloaded_v false (p.dot + 7) p.t v1) p i (bs i)) bs
+
+abbrev one-given : ℕ → Ppu → SpritesBrought → Ppu
+one-given i y bs =
+  let v1 = reloaded_v false y.dot y.t y.v in
+  take_sprite v1 (reloaded_v false (y.dot + 7) y.t v1) y i (bs i)
+
+given-first :
+  (n i : ℕ) (y : Ppu) (bs : SpritesBrought) →
+  given_sprites (suc n) i y bs ≡ given_sprites n (i + 1) (one-given i y bs) bs
+unfolding given_sprites
+given-first _ _ _ _ = refl
+
+sprite-is : (v i : ℕ) (y : Ppu) (c : Cart) → sprite_of v y i c ≡ sprite_from v y.v (sight y) i c
+sprite-is _ _ _ _ = refl
+
+-- That the sprites bring the bytes `bs`.
+abbrev BringsSprites : (v u : ℕ) → Sight → Cart → SpritesBrought → Type 0
+BringsSprites v u s c bs = (j : ℕ) → j < 8 → (sprite_fetch v u s j (sprites_cart v u s j c)).0 ≡ bs j
+
+-- The sprites after the first: `v` stays.
+later-taken :
+  (n i v u : ℕ) (s : Sight) (y : Ppu) (bs : SpritesBrought) (c : Cart) → 1 ≤ i → i + n ≤ 8 →
+  y.dot ≡ 8 * i + 257 → y.v ≡ v → sight y ≡ s → BringsSprites v u s c bs →
+  take_sprites false n i y (sprites_cart v u s i c) ≡ (given_sprites n i y bs, sprites_cart v u s (i + n) c)
+unfolding take_sprites given_sprites sprites_cart
+later-taken zero i v u s y _ c _ _ _ _ _ _ =
+  let same : i ≡ i + zero = omega in
+  λ k. (y, sprites_cart v u s (same k) c)
+later-taken (suc n) i v u s y bs c h1 h2 hd hv h brings =
+  let v1 = reloaded_v false y.dot y.t y.v in
+  let not_first : eqb y.dot 257 ≡ false = eqb_no y.dot 257 (λ e. omega (e, hd, h1)) in
+  let not_last : eqb (y.dot + 7) 257 ≡ false = eqb_no (y.dot + 7) 257 (λ e. omega (e, hd)) in
+  let stays : v1 ≡ v = not_reloaded false y.dot y.t y.v not_first refl ∙ hv in
+  let later : reloaded_v false (y.dot + 7) y.t v1 ≡ v =
+    not_reloaded false (y.dot + 7) y.t v1 not_last refl ∙ stays in
+  let c1 = sprites_cart v u s i c in
+  let r = sprite_of v1 y i c1 in
+  let from : y.v ≡ cond (eqb i 0) u v =
+    hv ∙ sym (cond_off (eqb i 0) u v (eqb_no i 0 (λ e. omega (e, h1)))) in
+  let same : r ≡ sprite_fetch v u s i c1 =
+    sprite-is v1 i y c1 ∙ (λ k. sprite_from (stays k) (from k) (h k) i c1) in
+  let less : i < 8 = omega (h2) in
+  let bytes : r.0 ≡ bs i = ap (λ (x : SpriteBytes × Cart). x.0) same ∙ brings i less in
+  let left : r.1 ≡ sprites_cart v u s (suc i) c = ap (λ (x : SpriteBytes × Cart). x.1) same in
+  let next : SpriteBytes → Ppu = λ b. take_sprite v1 (reloaded_v false (y.dot + 7) y.t v1) y i b in
+  let up : suc i ≡ i + 1 = omega in
+  let at : i + 1 + n ≡ i + suc n = omega in
+  (λ k. take_sprites false n (i + 1) (next (bytes k)) (left k))
+  ∙ (λ k. take_sprites false n (i + 1) (next (bs i)) (sprites_cart v u s (up k) c))
+  ∙ later-taken n (i + 1) v u s (next (bs i)) bs c omega (omega (h2)) (omega (hd)) later h brings
+  ∙ (λ k. (given_sprites n (i + 1) (next (bs i)) bs, sprites_cart v u s (at k) c))
+
+take-first-sprite :
+  (n i : ℕ) (y : Ppu) (c : Cart) →
+  let v1 = reloaded_v false y.dot y.t y.v in
+  let r = sprite_of v1 y i c in
+  take_sprites false (suc n) i y c
+    ≡ take_sprites false n (i + 1) (take_sprite v1 (reloaded_v false (y.dot + 7) y.t v1) y i r.0) r.1
+unfolding take_sprites
+take-first-sprite _ _ _ _ = refl
+
+-- All eight, from dot 257 on.
+all-taken :
+  (q : Ppu) (bs : SpritesBrought) (c : Cart) → q.dot ≡ 257 →
+  let v = next_start false q.t q.v in
+  BringsSprites v q.v (sight q) c bs →
+  take_sprites false 8 0 q c ≡ (given_sprites 8 0 q bs, sprites_cart v q.v (sight q) 8 c)
+all-taken q bs c hd brings =
+  let v = next_start false q.t q.v in
+  let v1 = reloaded_v false q.dot q.t q.v in
+  let turns : v1 ≡ v = ap (λ d. reloaded_v false d q.t q.v) hd in
+  let later : reloaded_v false (q.dot + 7) q.t v1 ≡ v =
+    ap (λ d. reloaded_v false (d + 7) q.t v1) hd ∙ turns in
+  let s = sight q in
+  let r = sprite_of v1 q 0 c in
+  let same : r ≡ sprite_fetch v q.v s 0 (sprites_cart v q.v s 0 c) =
+    sprite-is v1 0 q c
+    ∙ ap (λ u. sprite_from u q.v s 0 c) turns
+    ∙ ap (sprite_fetch v q.v s 0) (sym (sprites_cart_none v q.v s c)) in
+  let first : 0 < 8 = omega in
+  let bytes : r.0 ≡ bs 0 = ap (λ (x : SpriteBytes × Cart). x.0) same ∙ brings 0 first in
+  let left : r.1 ≡ sprites_cart v q.v s 1 c =
+    ap (λ (x : SpriteBytes × Cart). x.1) same ∙ sym (sprites_cart_next v q.v s 0 c) in
+  let next : SpriteBytes → Ppu = λ b. take_sprite v1 (reloaded_v false (q.dot + 7) q.t v1) q 0 b in
+  let place : q.dot + 8 ≡ 8 * 1 + 257 = omega (hd) in
+  take-first-sprite 7 0 q c
+  ∙ (λ k. take_sprites false 7 1 (next (bytes k)) (left k))
+  ∙ later-taken 7 1 v q.v s (next (bs 0)) bs c omega omega place later refl brings
+  ∙ (λ k. (sym (given-first 7 0 q bs) k, sprites_cart v q.v s 8 c))
+
+-- That `lo` and `hi` have the bytes of the sprites' patterns.
+abbrev Lists : List ℕ → List ℕ → SpritesBrought → Type 0
+Lists lo hi bs = (i : ℕ) → i < 8 → ((bs i).1 ≡ get_or lo i 0) × ((bs i).2 ≡ get_or hi i 0)
+
+one-loads :
+  (i : ℕ) (y z : Ppu) (bs : SpritesBrought) (lo hi : List ℕ) → i < 8 → Lists lo hi bs → Loading y z →
+  Loading (one-given i y bs) (load_sprite i (get_or lo i 0) (get_or hi i 0) z)
+one-loads i y z bs lo hi hi8 bytes h =
+  let row = sprite_row y.scanline (entry_byte y i 0) in
+  let attr = bit_and (entry_byte y i 2) 227 in
+  let at : (j : ℕ) → entry_byte y i j ≡ entry_byte z i j = λ j. ap (λ l. get_or l (4 * i + j) 0) h.0 in
+  let at0 = at 0 in
+  let at3 = at 3 in
+  let attrs : attr ≡ bit_and (entry_byte z i 2) 227 = ap (λ b. bit_and b 227) (at 2) in
+  let bits : (b b1 : ℕ) → b ≡ b1 →
+      sprite_bits y.ctrl_out row attr b
+        ≡ sprite_bits z.ctrl_out (sprite_row z.scanline (entry_byte z i 0)) (bit_and (entry_byte z i 2) 227) b1 =
+    λ b b1 e k. sprite_bits (h.2 k) (sprite_row (h.1 k) (at0 k)) (attrs k) (e k) in
+  let p1 = bits (bs i).1 (get_or lo i 0) (bytes i hi8).0 in
+  let p2 = bits (bs i).2 (get_or hi i 0) (bytes i hi8).1 in
+  (h.0, h.1, h.2, attrs, (λ k. set (h.4 k) i (attrs k)), (λ k. set (h.5 k) i (at3 k)),
+   (λ k. set (h.6 k) i (p1 k)), (λ k. set (h.7 k) i (p2 k)))
+
+all-loads :
+  (n i : ℕ) (y z : Ppu) (bs : SpritesBrought) (lo hi : List ℕ) → i + n ≤ 8 → Lists lo hi bs → Loading y z →
+  Loading (given_sprites n i y bs) (load_sprites n i lo hi z)
+unfolding given_sprites load_sprites
+all-loads zero _ _ _ _ _ _ _ _ h = h
+all-loads (suc n) i y z bs lo hi hn bytes h =
+  all-loads n (i + 1) (one-given i y bs) (load_sprite i (get_or lo i 0) (get_or hi i 0) z) bs lo hi (omega (hn))
+    bytes (one-loads i y z bs lo hi (omega (hn)) bytes h)
+
+later-given :
+  (n i : ℕ) (y : Ppu) (bs : SpritesBrought) → 1 ≤ i → Passing y i y → Passing y (i + n) (given_sprites n i y bs)
+unfolding given_sprites
+later-given zero i y _ _ h =
+  let same : i ≡ i + zero = omega in
+  subst (λ j. Passing y j y) same h
+later-given (suc n) i y bs hi h =
+  let q = one-given i y bs in
+  let place : 4 * i + 4 ≡ 4 * (i + 1) = omega in
+  let first : Passing q (i + 1) q = (refl, refl, refl, ap (λ a. bit_and a 31) place, refl) in
+  let after : 1 ≤ i + 1 = omega in
+  let k = later-given n (i + 1) q bs after first in
+  let over : q.sprite_overflow ≡ y.sprite_overflow = ap (λ b. cond b true y.sprite_overflow) h.1 in
+  let flags : q.spr.is_zero ≡ y.spr.is_zero =
+    cond_off (eqb i 0) (set y.spr.is_zero 0 y.spr.sprite0_in_next) y.spr.is_zero
+      (eqb_no i 0 (λ e. omega (e, hi))) in
+  let last : 4 * (i + 1 + n) ≡ 4 * (i + suc n) = omega in
+  (k.0, k.1, k.2 ∙ over, k.3 ∙ ap (λ a. bit_and a 31) last, k.4 ∙ flags)
+
+given-v :
+  (n i : ℕ) (y : Ppu) (bs : SpritesBrought) → (given_sprites n i y bs).v ≡ sprites-v false n y.dot y.t y.v
+unfolding given_sprites sprites-v
+given-v zero _ _ _ = refl
+given-v (suc n) i y bs = given-v n (i + 1) (one-given i y bs) bs
+
+given-parts :
+  (n i : ℕ) (y : Ppu) (bs : SpritesBrought) → given_sprites n i y bs ≡ sprites_of y (given_sprites n i y bs)
+unfolding given_sprites
+given-parts zero _ _ _ = refl
+given-parts (suc n) i y bs = given-parts n (i + 1) (one-given i y bs) bs
+
 -- ---- Dots 257 to 340 ----
 
--- What the chip has after the eight sprites with the patterns that `g` answers with, and after two columns
--- and two names that are given.
-abbrev after-loads : Bool → ℕ → ℕ → Ppu → Cart → Brought → ℕ → Ppu
-after-loads pre line dot y g ms name =
-  let s = plain_sprites pre 8 0 y g in
-  done-at line dot (s, given_columns 2 40 s ms, name, name)
-
 -- The state that the two columns start from.
-abbrev Starting : Bool → Ppu → Ppu → Type 0
-Starting pre y s =
-  Wide s × (s.v ≡ next_start pre y.t y.v) × (s.out_wait ≡ 0) × (s.ctrl_out ≡ y.ctrl_out) × (s.ciram ≡ y.ciram)
+abbrev Starting : Ppu → Ppu → Type 0
+Starting y s =
+  Wide s × (s.v ≡ next_start false y.t y.v) × (s.out_wait ≡ 0) × (s.ctrl_out ≡ y.ctrl_out) × (s.ciram ≡ y.ciram)
 
 starting :
-  (pre : Bool) (x e0 f0 s0 : Ppu) (g : Cart) →
+  (x e0 f0 s0 : Ppu) (bs : SpritesBrought) →
   let y = chip x 257 e0 f0 s0 in
-  Wide y → Starting pre y (plain_sprites pre 8 0 y g)
-starting pre x e0 f0 s0 g wide =
+  Wide y → Starting y (given_sprites 8 0 y bs)
+starting x e0 f0 s0 bs wide =
   let y = chip x 257 e0 f0 s0 in
-  let s = plain_sprites pre 8 0 y g in
-  let only : s ≡ sprites_of y s = sprites_only pre 8 0 y g in
-  let ev : s.v ≡ next_start pre y.t y.v = v-after pre 8 0 y g ∙ v-reloaded pre y.t y.v in
+  let s = given_sprites 8 0 y bs in
+  let only : s ≡ sprites_of y s = given-parts 8 0 y bs in
+  let ev : s.v ≡ next_start false y.t y.v = given-v 8 0 y bs ∙ v-reloaded false y.t y.v in
   let rest : Wide s × (s.out_wait ≡ 0) × (s.ctrl_out ≡ y.ctrl_out) × (s.ciram ≡ y.ciram) =
     subst (λ (q : Ppu). Wide q × (q.out_wait ≡ 0) × (q.ctrl_out ≡ y.ctrl_out) × (q.ciram ≡ y.ciram)) (sym only)
       (wide, refl, refl, refl) in
   (rest.0, ev, rest.1, rest.2, rest.3)
 
 starting-row :
-  (pre : Bool) (y s : Ppu) (ms : Brought) → y.v < 32768 → Starting pre y s → Real ms → GivenRow s ms
-starting-row pre y s ms hv h real =
-  (real, h.0, subst (λ u. u < 32768) (sym h.1) (next-small pre y.t y.v hv), h.2)
+  (y s : Ppu) (ms : Brought) → y.v < 32768 → Starting y s → Real ms → GivenRow s ms
+starting-row y s ms hv h real =
+  (real, h.0, subst (λ u. u < 32768) (sym h.1) (next-small false y.t y.v hv), h.2)
+
+-- What the chip has after the eight sprites, two columns and two names that are given.
+abbrev after-loads : ℕ → ℕ → Ppu → SpritesBrought → Brought → ℕ → ℕ → Ppu
+after-loads line dot y bs ms first second =
+  let s = given_sprites 8 0 y bs in
+  done-at line dot (s, given_columns 2 40 s ms, first, second)
 
 loads-given :
-  (pre : Bool) (x e0 f0 s0 : Ppu) (g : Cart) (lo hi : List ℕ) (ms : Brought) (name line dot : ℕ) →
+  (x e0 f0 s0 : Ppu) (bs : SpritesBrought) (lo hi : List ℕ) (ms : Brought) (name line dot : ℕ) →
   let y = chip x 257 (record e0 { spr = record e0.spr { eval_copy_step = 0 } }) f0 s0 in
-  Wide y → y.v < 32768 → Real ms → Patterns lo hi y g →
-  after-loads pre line dot y g ms name
-    ≡ record (fetched_by pre lo hi (ms 0) (ms 1) name y) { scanline = line; dot = dot }
-loads-given pre x e0 f0 s0 g lo hi ms name line dot wide hy real bytes =
+  Wide y → y.v < 32768 → Real ms → Lists lo hi bs →
+  after-loads line dot y bs ms name name
+    ≡ record (fetched_by false lo hi (ms 0) (ms 1) name y) { scanline = line; dot = dot }
+loads-given x e0 f0 s0 bs lo hi ms name line dot wide hy real bytes =
   let e = record e0 { spr = record e0.spr { eval_copy_step = 0 } } in
   let y = chip x 257 e f0 s0 in
   let a = ms 0 in
   let b = ms 1 in
-  let v = next_start pre y.t y.v in
-  let s = plain_sprites pre 8 0 y g in
-  let only : s ≡ sprites_of y s = sprites_only pre 8 0 y g in
+  let v = next_start false y.t y.v in
+  let s = given_sprites 8 0 y bs in
+  let only : s ≡ sprites_of y s = given-parts 8 0 y bs in
   -- The sprites.
-  let y1 = one-sprite pre 0 y g in
-  let one : s ≡ plain_sprites pre 7 1 y1 g = first-sprite pre 7 0 y g in
+  let y1 = one-given 0 y bs in
+  let one : s ≡ given_sprites 7 1 y1 bs = given-first 7 0 y bs in
   let after : 1 ≤ 1 = omega in
-  let k : Passing y1 (1 + 7) (plain_sprites pre 7 1 y1 g) =
-    later-sprites pre 7 1 y1 g after (refl, refl, refl, refl, refl) in
+  let k : Passing y1 (1 + 7) (given_sprites 7 1 y1 bs) =
+    later-given 7 1 y1 bs after (refl, refl, refl, refl, refl) in
   let k0 : s.oam_addr ≡ 0 = ap (λ (q : Ppu). q.oam_addr) one ∙ k.0 in
   let k1 : s.sprite_overflow_pending ≡ false = ap (λ (q : Ppu). q.sprite_overflow_pending) one ∙ k.1 in
   let k2 : s.sprite_overflow ≡ y1.sprite_overflow = ap (λ (q : Ppu). q.sprite_overflow) one ∙ k.2 in
@@ -473,14 +777,14 @@ loads-given pre x e0 f0 s0 g lo hi ms name line dot wide hy real bytes =
   } in
   let all : 0 + 8 ≤ 8 = omega in
   let eight : Loading s (load_sprites 8 0 lo hi z0) =
-    all-loaded pre 8 0 y z0 g lo hi all bytes (refl, refl, refl, refl, refl, refl, refl, refl) in
+    all-loads 8 0 y z0 bs lo hi all bytes (refl, refl, refl, refl, refl, refl, refl, refl) in
   -- The two columns.
-  let from : Starting pre y s = starting pre x e f0 s0 g wide in
+  let from : Starting y s = starting x e f0 s0 bs wide in
   let ev : s.v ≡ v = from.1 in
-  let hv : v < 32768 = next-small pre y.t y.v hy in
+  let hv : v < 32768 = next-small false y.t y.v hy in
   let hs : s.v < 32768 = subst (λ u. u < 32768) (sym ev) hv in
   let inside : Inside 40 1 = inr omega in
-  let columns = run-given 1 40 s ms (starting-row pre y s ms hy from real) inside in
+  let columns = run-given 1 40 s ms (starting-row y s ms hy from real) inside in
   let first : given_tile s ms 2 ≡ tile_of a v =
     tile_given s ms 0 ∙ (λ i. tile_of a (right_of (ev i) 0)) ∙ ap (tile_of a) (right_zero v hv) in
   let on : increment_x_v (right_of s.v 1) ≡ right_of v 2 = right_next s.v 1 hs ∙ ap (λ u. right_of u 2) ev in
@@ -488,7 +792,7 @@ loads-given pre x e0 f0 s0 g lo hi ms name line dot wide hy real bytes =
     done-at line dot (q, with_columns q v1 v2 left b, name, name) in
   -- The end, from the state after the short way.
   let ends : Ppu → Ppu = λ q.
-    let u = next_start pre q.t q.v in
+    let u = next_start false q.t q.v in
     let r = with_columns q (right_of u 1) (right_of u 2) (tile_of a u) b in
     record (spr_apply_counting_reset (show_first (take_names r (name, name)))) { scanline = line; dot = dot } in
   ap (λ (q : Ppu). done-at line dot (s, q, name, name)) columns
@@ -513,157 +817,79 @@ loads-given pre x e0 f0 s0 g lo hi ms name line dot wide hy real bytes =
       (right_of v 1) (right_of v 2) (tile_of a v))
   ∙ ap ends (sym (loaded-only 8 0 lo hi z0))
 
--- ---- What the cartridge does ----
+-- ---- The end of a line ----
 
--- The dots of a run of columns bring the bytes `ks`, if the cartridge answers with them in each of the
--- states that the ones before have left it in.
-taken :
-  (n k : ℕ) (p : Ppu) (ks : Brought) (here : ℕ → Cart → Type 0) (c : Cart) → here 0 c →
-  ((i : ℕ) (d : Cart) → i < n → here i d →
-    let r = column_of (given_columns i k p ks) d in (r.0 ≡ ks i) × here (suc i) r.1) →
-  let r = take_columns n k p c in
-  (r.0 ≡ given_columns n k p ks) × here n r.1
-unfolding take_columns given_columns
-taken zero _ _ _ _ _ hc _ = (refl, hc)
-taken (suc n) k p ks here c hc h =
-  let first : 0 < suc n = omega in
-  let one = h 0 c first hc in
-  let r = column_of p c in
-  let later : Brought = λ i. ks (suc i) in
-  let next : Column → Ppu = λ x. take_column p x (eqb k 31) in
-  let rest = taken n (k + 1) (next (ks 0)) later (λ i. here (suc i)) r.1 one.1
-    (λ i d hi hd. h (suc i) d (omega (hi)) hd) in
-  subst
-    (λ x.
-      let s = take_columns n (k + 1) (next x) r.1 in
-      (s.0 ≡ given_columns n (k + 1) (next (ks 0)) later) × here (suc n) s.1)
-    (sym one.0) rest
-
--- The same for the sprites, whose patterns are those that `g` answers with.
-loaded :
-  (pre : Bool) (n i : ℕ) (p : Ppu) (g c : Cart) (here : ℕ → Cart → Type 0) → here i c →
-  ((j v : ℕ) (q : Ppu) (d : Cart) → j < i + n → here j d →
-    let r = sprite_of v q j d in (r.0 ≡ sprite_read v q j g) × here (j + 1) r.1) →
-  let r = take_sprites pre n i p c in
-  (r.0 ≡ plain_sprites pre n i p g) × here (i + n) r.1
-unfolding take_sprites plain_sprites
-loaded _ zero i _ _ c here hc _ =
-  let same : i ≡ i + zero = omega in
-  (refl, subst (λ j. here j c) same hc)
-loaded pre (suc n) i p g c here hc h =
-  let v1 = reloaded_v pre p.dot p.t p.v in
-  let r = sprite_of v1 p i c in
-  let less : i < i + suc n = omega in
-  let one = h i v1 p c less hc in
-  let next : SpriteBytes → Ppu = λ b. take_sprite v1 (reloaded_v pre (p.dot + 7) p.t v1) p i b in
-  let q = next (sprite_read v1 p i g) in
-  let rest = loaded pre n (i + 1) q g r.1 here one.1 (λ j v q1 d hj hd. h j v q1 d (omega (hj)) hd) in
-  let at : i + 1 + n ≡ i + suc n = omega in
-  subst
-    (λ b.
-      let s = take_sprites pre n (i + 1) (next b) r.1 in
-      (s.0 ≡ plain_sprites pre n (i + 1) q g) × here (i + suc n) s.1)
-    (sym one.0) (rest.0, subst (λ j. here j (take_sprites pre n (i + 1) q r.1).1) at rest.1)
-
--- What the cartridge answers with from dot 257 on, where `here n` is its state after `n` of 32 columns,
--- eight sprites and two columns, and `over` the state at the line's end. `v` is the address that the two
--- columns start from.
--- https://www.nesdev.org/wiki/PPU_rendering#Cycles_257-320
-abbrev pub AnswersLoads :
-  (ℕ → Cart → Type 0) → (Cart → Type 0) → (v ctrl : ℕ) → List ℕ → Cart → Brought → ℕ → Type 0
-AnswersLoads here over v ctrl ciram g ms name =
-  ((j u : ℕ) (q : Ppu) (d : Cart) → j < 8 → here (32 + j) d →
-    let r = sprite_of u q j d in (r.0 ≡ sprite_read u q j g) × here (32 + (j + 1)) r.1)
-  × ((i : ℕ) (q : Ppu) (d : Cart) → i < 2 → q.v ≡ right_of v i → q.ctrl_out ≡ ctrl → q.ciram ≡ ciram →
-    here (40 + i) d → let r = column_of q d in (r.0 ≡ ms i) × here (40 + suc i) r.1)
-  × ((d : Cart) → here 42 d →
-    let a = nt_addr (right_of v 2) in
-    let r1 = fetched a ciram d in
-    let r2 = fetched a ciram r1.1 in
-    (r1.0 ≡ name) × (r2.0 ≡ name) × over r2.1)
-
--- And over the whole line that `p` starts at dot 1.
-abbrev pub Answers :
-  (ℕ → Cart → Type 0) → (Cart → Type 0) → Ppu → Brought → Cart → Brought → ℕ → Type 0
-Answers here over p ks g ms name =
-  ((i : ℕ) (q : Ppu) (d : Cart) → i < 32 → Along p i q → here i d →
-    let r = column_of q d in (r.0 ≡ ks i) × here (suc i) r.1)
-  × AnswersLoads here over (next_start false p.t (increment_y_v (right_of p.v 32))) p.ctrl_out p.ciram g ms name
-
--- The end of a line from the chip `u` on.
-abbrev Ending : (Cart → Type 0) → ℕ → Ppu → Ppu → Cart → Type 0
-Ending over line made u c =
+abbrev loads-end : ℕ → Ppu → Cart → (Ppu × Cart)
+loads-end line u c =
   let s = take_sprites false 8 0 u c in
   let a = take_columns 2 40 s.0 s.1 in
   let r1 = fetched (nt_addr a.0.v) s.0.ciram a.1 in
   let r2 = fetched (nt_addr a.0.v) s.0.ciram r1.1 in
-  (line_done line (s.0, a.0, r1.0, r2.0) ≡ made) × over r2.1
+  (line_done line (s.0, a.0, r1.0, r2.0), r2.1)
 
 ending-is :
-  (here : ℕ → Cart → Type 0) (over : Cart → Type 0) (x e0 f0 s0 : Ppu) (g c : Cart) (lo hi : List ℕ) (ms : Brought)
-  (name line : ℕ) →
+  (x e0 f0 s0 : Ppu) (c over : Cart) (lo hi : List ℕ) (ms : Brought) (first second line : ℕ) →
   let y = chip x 257 (record e0 { spr = record e0.spr { eval_copy_step = 0 } }) f0 s0 in
-  Wide y → y.v < 32768 → Real ms → Patterns lo hi y g → here 32 c →
-  AnswersLoads here over (next_start false y.t y.v) y.ctrl_out y.ciram g ms name →
-  Ending over line (record (fetched_by false lo hi (ms 0) (ms 1) name y) { scanline = line + 1; dot = 0 }) y c
-ending-is here over x e0 f0 s0 g c lo hi ms name line wide hy real bytes hc answers =
+  Wide y → y.v < 32768 → Real ms → BringsLoads y c lo hi ms first second over →
+  loads-end line y c
+    ≡ ( record (fetched_by false lo hi (ms 0) (ms 1) first y) { scanline = line + 1; dot = 0; bus_data = second }
+      , over)
+ending-is x e0 f0 s0 c over lo hi ms first second line wide hy real brings =
   let e = record e0 { spr = record e0.spr { eval_copy_step = 0 } } in
   let y = chip x 257 e f0 s0 in
   let v = next_start false y.t y.v in
-  let s = take_sprites false 8 0 y c in
-  let sprites = loaded false 8 0 y g c (λ j. here (32 + j)) hc (λ j u q d hj hd. answers.0 j u q d (omega (hj)) hd) in
-  let from : Starting false y s.0 = subst (Starting false y) (sym sprites.0) (starting false x e f0 s0 g wide) in
-  let row : GivenRow s.0 ms = starting-row false y s.0 ms hy from real in
-  let along : (i : ℕ) → let q = given_columns i 40 s.0 ms in
-      (q.v ≡ right_of v i) × (q.ctrl_out ≡ y.ctrl_out) × (q.ciram ≡ y.ciram) =
-    λ i.
-      let inside : Inside 40 i = inr omega in
-      let k = (given_holds i 40 s.0 ms row inside).1 in
-      (k.0 ∙ ap (λ u. right_of u i) from.1, k.1 ∙ from.3, k.2 ∙ from.4) in
-  let columns = taken 2 40 s.0 ms (λ i. here (40 + i)) s.1 sprites.1
-    (λ i d hi hd.
-      let k = along i in
-      answers.1 i (given_columns i 40 s.0 ms) d hi k.0 k.1 k.2 hd) in
-  let a = take_columns 2 40 s.0 s.1 in
-  let there : a.0.v ≡ right_of v 2 = ap (λ (q : Ppu). q.v) columns.0 ∙ (along 2).0 in
-  let Names : ℕ → List ℕ → Type 0 = λ at ciram.
-    let r1 = fetched at ciram a.1 in
-    let r2 = fetched at ciram r1.1 in
-    (r1.0 ≡ name) × (r2.0 ≡ name) × over r2.1 in
-  let names : Names (nt_addr a.0.v) s.0.ciram =
-    subst (λ (l : List ℕ). Names (nt_addr a.0.v) l) (sym from.4)
-      (subst (λ u. Names (nt_addr u) y.ciram) (sym there) (answers.2 a.1 columns.1)) in
-  ( (λ i. line_done line (s.0, columns.0 i, names.0 i, names.1 i))
-    ∙ (λ i. let q = sprites.0 i in line_done line (q, given_columns 2 40 q ms, name, name))
-    ∙ loads-given false x e0 f0 s0 g lo hi ms name (line + 1) 0 wide hy real bytes
-  , names.2)
-
--- ---- A line ----
+  let bs : SpritesBrought = λ i. (sprite_fetch v y.v (sight y) i (sprites_cart v y.v (sight y) i c)).0 in
+  let s = given_sprites 8 0 y bs in
+  let c1 = sprites_cart v y.v (sight y) 8 c in
+  let c2 = columns_cart v y.ctrl_out y.ciram 2 c1 in
+  let sprites : take_sprites false 8 0 y c ≡ (s, c1) = all-taken y bs c refl (λ _ _. refl) in
+  let from : Starting y s = starting x e f0 s0 bs wide in
+  let row : GivenRow s ms = starting-row y s ms hy from real in
+  let same : (i : ℕ) → columns_cart s.v s.ctrl_out s.ciram i c1 ≡ columns_cart v y.ctrl_out y.ciram i c1 = λ i k.
+    columns_cart (from.1 k) (from.3 k) (from.4 k) i c1 in
+  let two = given_columns 2 40 s ms in
+  let columns : take_columns 2 40 s c1 ≡ (two, c2) =
+    taken 2 40 s ms c1 row (λ _ _. inr omega)
+      (λ i hi.
+        (λ k. (column_from (right_of (from.1 k) i) (from.3 k) (from.4 k) (same i k)).0) ∙ brings.1 i hi)
+    ∙ (λ k. (two, same 2 k)) in
+  let inside : Inside 40 2 = inr omega in
+  let there : two.v ≡ right_of v 2 = (given_holds 2 40 s ms row inside).1.0 ∙ ap (λ u. right_of u 2) from.1 in
+  let made : Ppu → Ppu → ℕ → List ℕ → Cart → (Ppu × Cart) = λ p1 p2 u ciram d.
+    let r1 = fetched (nt_addr u) ciram d in
+    let r2 = fetched (nt_addr u) ciram r1.1 in
+    (line_done line (p1, p2, r1.0, r2.0), r2.1) in
+  (λ k. let r = sprites k in let a = take_columns 2 40 r.0 r.1 in made r.0 a.0 a.0.v r.0.ciram a.1)
+  ∙ (λ k. let a = columns k in made s a.0 a.0.v s.ciram a.1)
+  ∙ (λ k. made s two (there k) (from.4 k) c2)
+  ∙ (λ k. (line_done line (s, two, brings.2 k, brings.3 k), brings.4 k))
+  ∙ (λ k.
+      (record (loads-given x e0 f0 s0 bs lo hi ms first (line + 1) 0 wide hy real brings.0 k) { bus_data = second }
+      , over))
 
 -- What follows dot 256.
 rest-varied :
-  (here : ℕ → Cart → Type 0) (over : Cart → Type 0) (x e0 f0 s0 : Ppu) (g c : Cart) (vid : Video) (lo hi : List ℕ)
-  (ms : Brought) (name : ℕ) →
+  (x e0 f0 s0 : Ppu) (c over : Cart) (vid : Video) (lo hi : List ℕ) (ms : Brought) (first second : ℕ) →
   let y = chip x 257 (record e0 { spr = record e0.spr { eval_copy_step = 0 } }) f0 s0 in
-  Wide y → y.v < 32768 → length y.pixel.out ≡ 2 → Real ms → Patterns lo hi y g → here 32 c →
-  AnswersLoads here over (next_start false y.t y.v) y.ctrl_out y.ciram g ms name →
-  let r = rest_of_line y c vid in
-  (r.0 ≡ fetches_done false lo hi (ms 0) (ms 1) name y) × over r.1 × (r.2 ≡ (last_pixels y vid).1)
+  Wide y → y.v < 32768 → length y.pixel.out ≡ 2 → Real ms → BringsLoads y c lo hi ms first second over →
+  rest_of_line y c vid
+    ≡ (record (fetches_done false lo hi (ms 0) (ms 1) first y) { bus_data = second }, over, (last_pixels y vid).1)
 unfolding rest_of_line
-rest-varied here over x e0 f0 s0 g c vid lo hi ms name wide hy two real bytes hc answers =
+rest-varied x e0 f0 s0 c over vid lo hi ms first second wide hy two real brings =
   let y = chip x 257 (record e0 { spr = record e0.spr { eval_copy_step = 0 } }) f0 s0 in
   let line = y.scanline in
   let blank : List ℕ → Ppu = λ out. record y { pixel = record y.pixel { color = color_in y 0; out = out } } in
   let s1 = record s0 { pixel = record s0.pixel { color = color_in y 0; out = 0 ∷ 0 ∷ [] } } in
   let ends : (last_pixels y vid).0 ≡ blank (0 ∷ 0 ∷ []) =
     ap (λ (r : Ppu × Video). r.0) (last_pixels_closed y vid two) ∙ ap blank (pair-is y.pixel.out 0 0 two) in
-  let z = fetched_by false lo hi (ms 0) (ms 1) name (blank (0 ∷ 0 ∷ [])) in
-  let same : line ≡ z.scanline = sym (fetched-line false lo hi (ms 0) (ms 1) name (blank (0 ∷ 0 ∷ []))) in
-  let done : Ending over line (record z { scanline = line + 1; dot = 0 }) (blank (0 ∷ 0 ∷ [])) c =
-    ending-is here over x e0 f0 s1 g c lo hi ms name line wide hy real bytes hc answers in
-  let all : Ending over line (record z { scanline = line + 1; dot = 0 }) (last_pixels y vid).0 c =
-    subst (λ (u : Ppu). Ending over line (record z { scanline = line + 1; dot = 0 }) u c) (sym ends) done in
-  (all.0 ∙ (λ i. record z { scanline = same i + 1; dot = 0 }), all.1, refl)
+  let z = fetched_by false lo hi (ms 0) (ms 1) first (blank (0 ∷ 0 ∷ [])) in
+  let same : line ≡ z.scanline = sym (fetched-line false lo hi (ms 0) (ms 1) first (blank (0 ∷ 0 ∷ []))) in
+  let done = ending-is x e0 f0 s1 c over lo hi ms first second line wide hy real brings in
+  (λ i. let r = loads-end line (ends i) c in (r.0, r.1, (last_pixels y vid).1))
+  ∙ (λ i. let r = done i in (r.0, r.1, (last_pixels y vid).1))
+  ∙ (λ i. (record z { scanline = same i + 1; dot = 0; bus_data = second }, over, (last_pixels y vid).1))
+
+-- ---- A line ----
 
 -- What the short way asks of the chip and of the bytes.
 abbrev pub TakesGiven : Ppu → Brought → Type 0
@@ -672,39 +898,37 @@ TakesGiven p ks =
   × (length p.spr.secondary_oam ≡ 32) × (length p.pixel.out ≡ 2) × Sized (shots_of p)
 
 by-dots :
-  (here : ℕ → Cart → Type 0) (over : Cart → Type 0) (p : Ppu) (ks : Brought) (g : Cart) (ms : Brought) (name : ℕ)
-  (c : Cart) (vid : Video) →
-  here 0 c → Answers here over p ks g ms name → Real ms →
-  Ready p → GivenRow p ks → Fresh p → p.scanline < 240 → p.dot ≡ 1 →
-  (hit : Bool) → (p.sprite0_hit || hit) ≡ strikes_by p (dot_by p (given_tile p ks)) 255 →
-  (lo hi : List ℕ) →
+  (p : Ppu) (ks ms : Brought) (c over : Cart) (vid : Video) (hit : Bool) (lo hi : List ℕ) (first second : ℕ) →
   let q = picture_done hit (ks 29) (ks 30) (ks 31) p in
-  Patterns lo hi q g →
-  let r = iter_dot 340 p c vid in
-  (r.0 ≡ fetches_done false lo hi (ms 0) (ms 1) name q) × over r.1
-    × (r.2 ≡ show_dots 260 1 p.scanline (value_by p (dot_by p (given_tile p ks))) vid)
-by-dots here over p ks g ms name c vid hc answers real ready row fresh hl hd hit struck lo hi bytes =
-  let step : (i : ℕ) (d : Cart) → i < 32 → here i d →
-      let r = column_of (given_columns i 0 p ks) d in (r.0 ≡ ks i) × here (suc i) r.1 =
-    λ i d hi h.
-      let inside : Inside 0 i = inl (omega (hi)) in
-      answers.0 i (given_columns i 0 p ks) d hi (given_holds i 0 p ks row inside).1 h in
-  let columns = taken 32 0 p ks here c hc step in
+  BringsPicture p c ks → BringsLoads q (columns_cart p.v p.ctrl_out p.ciram 32 c) lo hi ms first second over →
+  Real ms → Ready p → GivenRow p ks → Fresh p → p.scanline < 240 → p.dot ≡ 1 →
+  (p.sprite0_hit || hit) ≡ strikes_by p (dot_by p (given_tile p ks)) 255 →
+  iter_dot 340 p c vid
+    ≡ ( record (fetches_done false lo hi (ms 0) (ms 1) first q) { bus_data = second }, over
+      , show_dots 260 1 p.scanline (value_by p (dot_by p (given_tile p ks))) vid)
+by-dots p ks ms c over vid hit lo hi first second brings loads real ready row fresh hl hd struck =
+  let c1 = columns_cart p.v p.ctrl_out p.ciram 32 c in
+  let within : (i : ℕ) → i < 32 → Inside 0 i = λ i hi. inl (omega (hi)) in
+  let f = given_columns 32 0 p ks in
+  let columns : take_columns 32 0 p c ≡ (f, c1) = taken 32 0 p ks c row within brings in
   let windows = given_window p ks in
   let shows : (x : ℕ) → x < 256 → line_window p c x ≡ windows x = λ x hx.
-    let some = taken (x / 8) 0 p ks here c hc (λ i d hi h. step i d (omega (hi, hx)) h) in
-    ap (λ (q : Ppu). tile_window q (x % 8)) some.0 in
-  let r = take_columns 32 0 p c in
+    let some =
+      taken (x / 8) 0 p ks c row (λ i hi. within i (omega (hi, hx))) (λ i hi. brings i (omega (hi, hx))) in
+    ap (λ (r : Ppu × Cart). tile_window r.0 (x % 8)) some in
   let w = painted windows 256 1 p vid in
   let paints =
     paint_dots_same 256 1 (line_window p c) windows p vid shows ∙ paint_dots_closed 256 1 windows p vid ready.7 in
-  let f = given_columns 32 0 p ks in
   let y = chip p 257 (evaluated p) f w.0 in
   let q = picture_done hit (ks 29) (ks 30) (ks 31) p in
   let turned : y ≡ q = given-turned p ks vid hit ready.0 ready.1 ready.7 row fresh struck in
-  let first = line_of_sprites p c vid ready.0 ready.1 hl hd ready.2 ready.3 ready.4 ready.5 ready.6 in
-  let whole : iter_dot 340 p c vid ≡ rest_of_line y r.1 w.1 =
-    first ∙ (λ i. let x = paints i in rest_of_line (chip p 257 (evaluated p) (columns.0 i) x.0) r.1 x.1) in
+  let line = line_of_sprites p c vid ready.0 ready.1 hl hd ready.2 ready.3 ready.4 ready.5 ready.6 in
+  let whole : iter_dot 340 p c vid ≡ rest_of_line y c1 w.1 =
+    line
+    ∙ (λ i.
+        let x = paints i in
+        let r = columns i in
+        rest_of_line (chip p 257 (evaluated p) r.0 x.0) r.1 x.1) in
   -- The background's registers at dot 257.
   let inside : Inside 0 31 = inl omega in
   let v1 = increment_y_v (right_of p.v 32) in
@@ -719,16 +943,14 @@ by-dots here over p ks g ms name c vid hc answers real ready row fresh hl hd hit
     subst Wide (sym closed)
       (columns_wide p (right_of p.v 31) v1 left (ks 31) (real-tile p ks row 32) (row.0 31).0 (row.0 31).1) in
   let two : length y.pixel.out ≡ 2 = pair_length p.pixel.out _ _ ∙ ready.7 in
-  let loads : AnswersLoads here over (next_start false p.t f.v) p.ctrl_out p.ciram g ms name =
-    subst (λ u. AnswersLoads here over (next_start false p.t u) p.ctrl_out p.ciram g ms name) (sym there) answers.1 in
-  let patterns : Patterns lo hi y g = subst (λ (x : Ppu). Patterns lo hi x g) (sym turned) bytes in
-  let rest = rest-varied here over p (evaluated p) f w.0 g r.1 w.1 lo hi ms name wide small two real patterns
-    columns.1 loads in
+  let loads1 : BringsLoads y c1 lo hi ms first second over =
+    subst (λ (x : Ppu). BringsLoads x c1 lo hi ms first second over) (sym turned) loads in
+  let rest = rest-varied p (evaluated p) f w.0 c1 over w.1 lo hi ms first second wide small two real loads1 in
   let image = shown-image windows p f (dot_by p (given_tile p ks)) vid ready.0 ready.1 ready.7
     (given-shown p ks row fresh) in
-  ( (λ i. (whole i).0) ∙ rest.0 ∙ ap (fetches_done false lo hi (ms 0) (ms 1) name) turned
-  , subst over (λ i. (sym whole i).1) rest.1
-  , (λ i. (whole i).2) ∙ rest.2 ∙ image)
+  whole
+  ∙ rest
+  ∙ (λ i. (record (fetches_done false lo hi (ms 0) (ms 1) first (turned i)) { bus_data = second }, over, image i))
 
 -- ---- The same from dot 0 ----
 
@@ -773,27 +995,26 @@ value-crossed p ks x h =
     cond (is_border_pixel p.region p.scanline x) 15 (pack_pixel (grey (read_color p.palette at 0) mask) p.mask_out) in
   λ i. shade (one i).1 (h.1 i)
 
--- Dots 0 to 340 of a line of the picture, but for the decay of the I/O latch. Dot 0 shows the cartridge
--- one more address.
+-- Dots 0 to 340 of a line of the picture, but for the decay of the I/O latch, from the bytes that the
+-- cartridge answers with when it gets the line's addresses in their order. Dot 0 shows it one more.
 -- https://www.nesdev.org/wiki/PPU_rendering#Cycle_0
-pub line_varied :
-  (here : ℕ → Cart → Type 0) (over : Cart → Type 0) (p : Ppu) (ks : Brought) (g : Cart) (ms : Brought) (name : ℕ)
-  (c : Cart) (vid : Video) →
-  here 0 (cart_ppu_addr c (bit_and (pt_addr p) 16383)) → Answers here over p ks g ms name → Real ms →
-  TakesGiven p ks → p.scanline < 240 → p.dot ≡ 0 →
-  (hit : Bool) → (p.sprite0_hit || hit) ≡ strikes_by p (dot_by p (given_tile p ks)) 255 →
-  (lo hi : List ℕ) →
+pub line_read :
+  (p : Ppu) (ks ms : Brought) (c over : Cart) (vid : Video) (hit : Bool) (lo hi : List ℕ) (first second : ℕ) →
+  let c0 = cart_ppu_addr c (bit_and (pt_addr p) 16383) in
   let q = picture_done hit (ks 29) (ks 30) (ks 31) p in
-  Patterns lo hi q g →
-  let r = iter_dot 341 p c vid in
-  (r.0 ≡ fetches_done false lo hi (ms 0) (ms 1) name q) × over r.1
-    × (r.2 ≡ show_dots 260 1 p.scanline (value_by p (dot_by p (given_tile p ks))) vid)
-line_varied here over p ks g ms name c vid hc answers real h hl dot hit struck lo hi bytes =
+  BringsPicture p c0 ks → BringsLoads q (columns_cart p.v p.ctrl_out p.ciram 32 c0) lo hi ms first second over →
+  Real ms → TakesGiven p ks → p.scanline < 240 → p.dot ≡ 0 →
+  (p.sprite0_hit || hit) ≡ strikes_by p (dot_by p (given_tile p ks)) 255 →
+  iter_dot 341 p c vid
+    ≡ ( record (fetches_done false lo hi (ms 0) (ms 1) first q) { bus_data = second }, over
+      , show_dots 260 1 p.scanline (value_by p (dot_by p (given_tile p ks))) vid)
+line_read p ks ms c over vid hit lo hi first second brings loads real h hl dot struck =
   let ready = start_is_ready p h.2 h.0 h.1 h.4 h.5 in
   let fresh = start_is_fresh p h.2 h.6 in
   let shows : Shows p = seen_as_set p h.0 in
   let a = bit_and (pt_addr p) 16383 in
-  let c1 = cart_ppu_addr c a in
+  let c0 = cart_ppu_addr c a in
+  let c1 = columns_cart p.v p.ctrl_out p.ciram 32 c0 in
   let p1 = crossed p in
   let still : settled p1 ≡ true = chip_settled p 1 (spr_show_secondary (raise p)) (asked_at a p) p in
   let ready1 : Ready p1 = (still, refl, ready.2, ready.3, ready.4, ready.5, ready.6, ready.7) in
@@ -801,16 +1022,16 @@ line_varied here over p ks g ms name c vid hc answers real h hl dot hit struck l
   let q = picture_done hit (ks 29) (ks 30) (ks 31) p in
   let q1 = picture_done hit (ks 29) (ks 30) (ks 31) p1 in
   let same : q1 ≡ q = picture_crossed hit (ks 29) (ks 30) (ks 31) p h.0 h.1 fresh in
-  let first : iter_dot 1 p c vid ≡ (p1, c1, vid) = first_dot p c vid h.0 h.1 hl dot ready.2 in
-  let all : iter_dot 341 p c vid ≡ iter_dot 340 p1 c1 vid =
-    iter_dot_add 1 340 p c vid ∙ (λ i. let x = first i in iter_dot 340 x.0 x.1 x.2) in
+  let one : iter_dot 1 p c vid ≡ (p1, c0, vid) = first_dot p c vid h.0 h.1 hl dot ready.2 in
+  let all : iter_dot 341 p c vid ≡ iter_dot 340 p1 c0 vid =
+    iter_dot_add 1 340 p c vid ∙ (λ i. let x = one i in iter_dot 340 x.0 x.1 x.2) in
   let k =
-    by-dots here over p1 ks g ms name c1 vid hc answers real ready1 row1 fresh hl refl hit
-      (struck ∙ sym (strikes-crossed p ks 255 shows)) lo hi
-      (subst (λ (x : Ppu). Patterns lo hi x g) (sym same) bytes) in
+    by-dots p1 ks ms c0 over vid hit lo hi first second brings
+      (subst (λ (x : Ppu). BringsLoads x c1 lo hi ms first second over) (sym same) loads)
+      real ready1 row1 fresh hl refl (struck ∙ sym (strikes-crossed p ks 255 shows)) in
   let image =
     show_dots_same 260 1 p.scanline (value_by p1 (dot_by p1 (given_tile p1 ks)))
       (value_by p (dot_by p (given_tile p ks))) vid (λ x _ _. value-crossed p ks x shows) in
-  ( (λ i. (all i).0) ∙ k.0 ∙ ap (fetches_done false lo hi (ms 0) (ms 1) name) same
-  , subst over (λ i. (sym all i).1) k.1
-  , (λ i. (all i).2) ∙ k.2 ∙ image)
+  all
+  ∙ k
+  ∙ (λ i. (record (fetches_done false lo hi (ms 0) (ms 1) first (same i)) { bus_data = second }, over, image i))

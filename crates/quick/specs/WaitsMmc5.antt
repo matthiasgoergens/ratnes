@@ -1,0 +1,340 @@
+-- A line of the picture beside an MMC5, with the processor's cycles between its dots (`src/reads.rt`).
+--
+-- The MMC5 listens to every read of the picture chip, so the short way makes them all, in their order. The
+-- cycles between them only count up to the third without a read, and no line has three between two of its
+-- reads (`Slow`). So the cartridge that has had them (`e`) differs from the one that has not (`c`) in that
+-- count alone (`Together`), and after the line's last read in nothing (`apart`). That holds as long as the
+-- MMC5 stays in its frame: three reads of one nametable address in a row can only come at a line's start,
+-- since after that each eight dots read a pattern, so at most three lines begin (`frame_step`).
+-- `mmc5_line` is the whole line.
+--
+-- References:
+-- - https://www.nesdev.org/wiki/MMC5#Scanline_Detection_and_Scanline_IRQ
+-- - https://www.nesdev.org/wiki/PPU_rendering#Line-by-line_timing
+
+from Prim.Native.Nat use suc, ℕ, ◌%◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≤◌
+from Rattle.cart.specs.Cart use cart_ppu_addr, cart_ppu_read_state, cart_ppu_read_val
+from Rattle.cart.specs.LineMmc5 use
+    Framed, address_waits, beside_waits, names_small, state_waits, step_rests, step_starts, value_waits, waited,
+    waiting
+from Rattle.cart.specs.ManyParts use cart_beside
+from Rattle.cart.specs.Mmc5 use mmc5_ppu_read_step_board, mmc5_ppu_read_step_vram
+from Rattle.cart.specs.Range use ByteList
+from Rattle.cart.types use Board, Cart, board-mmc5-Mmc5 as Mmc5
+from Rattle.ppu.specs.Alike use Follows, Placed, Small, patterned, shows, walk_from_start
+from Rattle.ppu.specs.Background use pt_addr
+from Rattle.ppu.specs.Choice use cond_off, cond_on, elim_bool, eqb_no
+from Rattle.ppu.specs.Columns use fits_bus
+from Rattle.ppu.specs.Commute use iter_dot
+from Rattle.ppu.specs.Dark use show_dots
+from Rattle.ppu.specs.Evaluation use found_on
+from Rattle.ppu.specs.Line use fetches_done, picture_done
+from Rattle.ppu.specs.Varied use
+    BringsLoads, BringsPicture, Brought, Real, TakesGiven, columns_cart, dot_by, given_tile, line_read, strikes_by,
+    value_by
+from Rattle.ppu.specs.Woven use clocked, woven_dot
+from Rattle.ppu.types use Ppu, Video
+from RattleGenerated.Prelude use Bool, List, bit_and, cond, eqb, false, ltb, refl, true, ◌||◌
+from native.Bits use bit_and-two-pow-sub-one
+from native.Bool use
+    eqb-eq-false_iff, eqb-eq-true_iff, leb-eq-true_iff, ltb-eq-false_iff, ltb-eq-true_iff
+from std.Bool use true≢false
+from std.Path use ap, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- Equal reads in a row ----
+
+-- How many of the last reads can have had one nametable address when `r` of the line's reads are done. Of
+-- each four reads two get a pattern: the third and the fourth.
+abbrev pub most : ℕ → ℕ
+most r = cond (ltb r 3) 3 (cond (eqb (r % 4) 3) 0 (r % 4))
+
+most-first : (r : ℕ) → r < 3 → most r ≡ 3
+most-first r h = cond_on (ltb r 3) 3 (cond (eqb (r % 4) 3) 0 (r % 4)) ((ltb-eq-true_iff r 3).1 h)
+
+most-later : (r : ℕ) → 3 ≤ r → most r ≡ cond (eqb (r % 4) 3) 0 (r % 4)
+most-later r h = cond_off (ltb r 3) 3 (cond (eqb (r % 4) 3) 0 (r % 4)) ((ltb-eq-false_iff r 3).1 h)
+
+most-third : (r : ℕ) → 3 ≤ r → r % 4 ≡ 3 → most r ≡ 0
+most-third r h e = most-later r h ∙ (λ i. cond (eqb (e i) 3) 0 (e i))
+
+most-other : (r : ℕ) → 3 ≤ r → r % 4 < 3 → most r ≡ r % 4
+most-other r h less =
+  most-later r h ∙ cond_off (eqb (r % 4) 3) 0 (r % 4) (eqb_no (r % 4) 3 (λ e. omega (e, less)))
+
+-- One more read.
+frame_step :
+  (r : ℕ) (b : Mmc5) (addr : ℕ) (v : List ℕ) → Framed (most r) (3 - r) b v →
+  (2 ≤ r % 4 → addr < 8192) →
+  let b1 = mmc5_ppu_read_step_board b addr v in
+  let v1 = mmc5_ppu_read_step_vram b addr v in
+  (b1.m2_idle ≡ 0) × Framed (most (suc r)) (3 - suc r) b1 v1
+frame_step r b addr v h pattern =
+  let b1 = mmc5_ppu_read_step_board b addr v in
+  let v1 = mmc5_ppu_read_step_vram b addr v in
+  let Now : ℕ → ℕ → Type 0 = λ same lines. Framed same lines b1 v1 in
+  elim_bool (ltb r 3)
+    (λ e.
+      let few : r < 3 = (ltb-eq-true_iff r 3).0 e in
+      let lines : 3 - r ≡ 2 - r + 1 = omega (few) in
+      let next : 2 - r ≡ 3 - suc r = omega (few) in
+      let k =
+        step_starts b addr v (2 - r)
+          (subst (λ (x : ℕ). Framed x (2 - r + 1) b v) (most-first r few)
+            (subst (λ (x : ℕ). Framed (most r) x b v) lines h)) in
+      elim_bool (ltb (suc r) 3)
+        (λ e1.
+          let still : 3 ≡ most (suc r) = sym (most-first (suc r) ((ltb-eq-true_iff (suc r) 3).0 e1)) in
+          (k.0, subst (λ (x : ℕ). Now x (3 - suc r)) still (subst (λ (x : ℕ). Now 3 x) next k.1)))
+        (λ e1.
+          let last : r ≡ 2 = omega (few, (ltb-eq-false_iff (suc r) 3).0 e1) in
+          let third : 2 ≤ r % 4 = omega (last) in
+          let none : 0 ≡ most (suc r) = ap (λ (x : ℕ). most (suc x)) (sym last) in
+          (k.0,
+           subst (λ (x : ℕ). Now x (3 - suc r)) none (subst (λ (x : ℕ). Now 0 x) next (k.2 (pattern third))))))
+    (λ e.
+      let many : 3 ≤ r = (ltb-eq-false_iff r 3).0 e in
+      let after : 3 ≤ suc r = omega (many) in
+      let next : 3 - r ≡ 3 - suc r = omega (many) in
+      elim_bool (eqb (r % 4) 3)
+        (λ e1.
+          let fourth : r % 4 ≡ 3 = (eqb-eq-true_iff (r % 4) 3).0 e1 in
+          let none_now : 0 ≤ 2 = omega in
+          let same : most r ≤ 2 = subst (λ (x : ℕ). x ≤ 2) (sym (most-third r many fourth)) none_now in
+          let k = step_rests b addr v (most r) (3 - r) same h in
+          let over : suc r % 4 ≡ 0 = omega (fourth) in
+          let none : 0 ≡ most (suc r) = sym (most-other (suc r) after (omega (over)) ∙ over) in
+          (k.0,
+           subst (λ (x : ℕ). Now x (3 - suc r)) none
+             (subst (λ (x : ℕ). Now 0 x) next (k.2 (pattern (omega (fourth)))))))
+        (λ e1.
+          let ne = (eqb-eq-false_iff (r % 4) 3).0 e1 in
+          let less : r % 4 < 3 = omega (ne) in
+          let count = most-other r many less in
+          let some_now : r % 4 ≤ 2 = omega (less) in
+          let same : most r ≤ 2 = subst (λ (x : ℕ). x ≤ 2) (sym count) some_now in
+          let k = step_rests b addr v (most r) (3 - r) same h in
+          elim_bool (eqb (r % 4) 2)
+            (λ e2.
+              let third : r % 4 ≡ 2 = (eqb-eq-true_iff (r % 4) 2).0 e2 in
+              let none : 0 ≡ most (suc r) = sym (most-third (suc r) after (omega (third))) in
+              (k.0,
+               subst (λ (x : ℕ). Now x (3 - suc r)) none
+                 (subst (λ (x : ℕ). Now 0 x) next (k.2 (pattern (omega (third)))))))
+            (λ e2.
+              let ne2 = (eqb-eq-false_iff (r % 4) 2).0 e2 in
+              let name : suc r % 4 < 3 = omega (less, ne2) in
+              let place : r % 4 + 1 ≡ suc r % 4 = omega (less, ne2) in
+              let one_more : most r + 1 ≡ most (suc r) =
+                ap (λ (x : ℕ). x + 1) count ∙ place ∙ sym (most-other (suc r) after name) in
+              (k.0, subst (λ (x : ℕ). Now x (3 - suc r)) one_more (subst (λ (x : ℕ). Now (most r + 1) x) next k.1)))))
+
+-- ---- With the cycles in between ----
+
+-- `m d` cycles are over before dot `d`. At most two of them end in two dots, after the line's first.
+abbrev pub Slow : (ℕ → ℕ) → Type 0
+Slow m = ((d : ℕ) → m d ≤ m (suc d)) × ((d : ℕ) → 1 ≤ d → m (d + 2) ≤ m d + 2)
+
+-- How many reads are done before dot `d`, and the dot after the next one.
+abbrev reads_done : ℕ → ℕ
+reads_done d = (d - 1) / 2
+
+abbrev next_read : ℕ → ℕ
+next_read d = cond (shows d) (d + 2) (d + 1)
+
+-- Before dot `d`: the cartridge `e` has counted `count` cycles since the last read, and is `c` but for that.
+abbrev pub Together : (ℕ → ℕ) → ℕ → Cart → Cart → Type 0
+Together m d c e =
+  (b : Mmc5) × (count : ℕ) × (c.board ≡ Board.Mmc5 b) × (e ≡ waiting c b count)
+  × Framed (most (reads_done d)) (3 - reads_done d) b c.vram
+  × (count + m (next_read d) ≤ m d + 2)
+  × (shows d ≡ true → 3 ≤ d → (count ≡ 0) × (b.m2_idle ≡ 0))
+
+-- Both kinds of dots take turns.
+parity : (d : ℕ) → bit_and d 1 ≡ d % 2
+parity d = bit_and-two-pow-sub-one 1 d
+
+odd-is : (d : ℕ) → shows d ≡ true → d % 2 ≡ 1
+odd-is d h = omega (parity d, (eqb-eq-true_iff (bit_and d 1) 1).0 h)
+
+even-is : (d : ℕ) → shows d ≡ false → d % 2 ≡ 0
+even-is d h =
+  let ne = (eqb-eq-false_iff (bit_and d 1) 1).0 h in
+  omega (parity d, ne)
+
+even-after : (d : ℕ) → shows d ≡ true → shows (suc d) ≡ false
+even-after d h =
+  let odd = odd-is d h in
+  eqb_no (bit_and (suc d) 1) 1 (λ e. omega (e, parity (suc d), odd))
+
+odd-after : (d : ℕ) → shows d ≡ false → shows (suc d) ≡ true
+odd-after d h =
+  let even = even-is d h in
+  let one : 1 ≡ bit_and (suc d) 1 = omega (parity (suc d), even) in
+  ap (λ (x : ℕ). eqb x 1) (sym one)
+
+-- The cycles before dot `d`.
+one-step :
+  (m : ℕ → ℕ) → Slow m → (d : ℕ) (c e : Cart) (h : Together m d c e) →
+  clocked m d e ≡ waiting c h.0 (h.1 + (m (suc d) - m d))
+one-step m slow d c e h =
+  let count = h.1 in
+  let n = m (suc d) - m d in
+  let up = slow.0 (suc d) in
+  let reach : m (suc d) ≤ m (next_read d) =
+    elim_bool (shows d)
+      (λ on.
+        let there : d + 2 ≡ next_read d = sym (cond_on (shows d) (d + 2) (d + 1) on) in
+        let same : suc (suc d) ≡ d + 2 = omega in
+        omega (up, ap m same, ap m there))
+      (λ off.
+        let there : d + 1 ≡ next_read d = sym (cond_off (shows d) (d + 2) (d + 1) off) in
+        let same : suc d ≡ d + 1 = omega in
+        omega (ap m same, ap m there)) in
+  let few : count + n ≤ 2 = omega (h.5, reach, slow.0 d) in
+  ap (cart_beside n) h.3 ∙ beside_waits n count c h.0 few h.4.0
+
+-- A dot that shows an address.
+shows-on :
+  (m : ℕ → ℕ) → Slow m → (d : ℕ) (c e : Cart) (a : ℕ) → 1 ≤ d → Together m d c e → shows d ≡ true →
+  Together m (suc d) (cart_ppu_addr c a) (cart_ppu_addr (clocked m d e) a)
+shows-on m slow d c e a h1 h on =
+  let b = h.0 in
+  let now = h.1 + (m (suc d) - m d) in
+  let is : c ≡ record c { board = Board.Mmc5 b } = λ i. record c { board = h.2 i } in
+  let still : cart_ppu_addr c a ≡ c =
+    ap (λ (x : Cart). cart_ppu_addr x a) is ∙ address_waits c b a ∙ sym is in
+  let with_steps : cart_ppu_addr (clocked m d e) a ≡ waiting c b now =
+    ap (λ (x : Cart). cart_ppu_addr x a) (one-step m slow d c e h) ∙ address_waits c (waited b now) a in
+  let odd = odd-is d on in
+  let off = even-after d on in
+  let same : reads_done d ≡ reads_done (suc d) = omega (odd, h1) in
+  let first : d + 2 ≡ next_read d = sym (cond_on (shows d) (d + 2) (d + 1) on) in
+  let second : suc d + 1 ≡ next_read (suc d) = sym (cond_off (shows (suc d)) (suc d + 2) (suc d + 1) off) in
+  let there : d + 2 ≡ suc d + 1 = omega in
+  let bound : now + m (next_read (suc d)) ≤ m (suc d) + 2 =
+    omega (h.5, slow.0 d, ap m first, ap m second, ap m there) in
+  let both : Together m (suc d) c (waiting c b now) =
+    ( b, now, h.2, refl
+    , subst (λ (r : ℕ). Framed (most r) (3 - r) b c.vram) same h.4
+    , bound
+    , λ on1 _. absurd (true≢false (sym on1 ∙ off))
+    ) in
+  subst (λ (x : Cart). Together m (suc d) x (cart_ppu_addr (clocked m d e) a)) (sym still)
+    (subst (λ (x : Cart). Together m (suc d) c x) (sym with_steps) both)
+
+-- A dot that reads.
+reads-on :
+  (m : ℕ → ℕ) → Slow m → (ciram : List ℕ) → ByteList ciram →
+  (d : ℕ) (c e : Cart) (a : ℕ) → 1 ≤ d → Together m d c e → a < 16384 → shows d ≡ false → Placed d a →
+  (cart_ppu_read_val c a ciram ≡ cart_ppu_read_val (clocked m d e) a ciram)
+  × (patterned d ≡ false → cart_ppu_read_val c a ciram < 256)
+  × Together m (suc d) (cart_ppu_read_state c a) (cart_ppu_read_state (clocked m d e) a)
+reads-on m slow ciram bytes d c e a h1 h ha off place =
+  let b = h.0 in
+  let r = reads_done d in
+  let now = h.1 + (m (suc d) - m d) in
+  let c0 = record c { board = Board.Mmc5 b } in
+  let is : c ≡ c0 = λ i. record c { board = h.2 i } in
+  let with_steps : clocked m d e ≡ waiting c b now = one-step m slow d c e h in
+  let value : cart_ppu_read_val c a ciram ≡ cart_ppu_read_val (clocked m d e) a ciram =
+    ap (λ (x : Cart). cart_ppu_read_val x a ciram) is
+    ∙ sym (value_waits c b now a ciram)
+    ∙ ap (λ (x : Cart). cart_ppu_read_val x a ciram) (sym with_steps) in
+  let name : patterned d ≡ false → cart_ppu_read_val c a ciram < 256 = λ e1.
+    let above : 8192 ≤ a = place.1 e1 in
+    let high : 8192 ≤ bit_and a 16383 = omega (fits_bus a ha, above) in
+    subst (λ (x : Cart). cart_ppu_read_val x a ciram < 256) (sym is) (names_small c b a ciram high h.4.3 bytes) in
+  -- The read.
+  let b1 = mmc5_ppu_read_step_board b a c.vram in
+  let c1 = cart_ppu_read_state c0 a in
+  let left : cart_ppu_read_state c a ≡ c1 = ap (λ (x : Cart). cart_ppu_read_state x a) is in
+  let left_too : cart_ppu_read_state (clocked m d e) a ≡ c1 =
+    ap (λ (x : Cart). cart_ppu_read_state x a) with_steps ∙ state_waits c b now a in
+  let even = even-is d off in
+  let pattern : 2 ≤ r % 4 → a < 8192 = λ e1.
+    let half : 4 ≤ (d - 1) % 8 = omega (e1, even, h1) in
+    place.0 ((leb-eq-true_iff 4 ((d - 1) % 8)).1 half) in
+  let k = frame_step r b a c.vram h.4 pattern in
+  let next : suc r ≡ reads_done (suc d) = omega (even, h1) in
+  let on = odd-after d off in
+  let there : suc d + 2 ≡ next_read (suc d) = sym (cond_on (shows (suc d)) (suc d + 2) (suc d + 1) on) in
+  let first : 1 ≤ suc d = omega in
+  let bound : 0 + m (next_read (suc d)) ≤ m (suc d) + 2 = omega (slow.1 (suc d) first, ap m there) in
+  let none : b1.m2_idle ≡ 0 = k.0 in
+  let both : Together m (suc d) c1 c1 =
+    ( b1, 0, refl
+    , (λ i. record c1 { board = Board.Mmc5 (waited b1 (none i)) })
+    , subst (λ (x : ℕ). Framed (most x) (3 - x) b1 c1.vram) next k.1
+    , bound
+    , λ _ _. (refl, none)
+    ) in
+  ( value
+  , name
+  , subst (λ (x : Cart). Together m (suc d) x (cart_ppu_read_state (clocked m d e) a)) (sym left)
+      (subst (λ (x : Cart). Together m (suc d) c1 x) (sym left_too) both)
+  )
+
+pub follows :
+  (m : ℕ → ℕ) → Slow m → (ciram : List ℕ) → ByteList ciram → Follows (Together m) (clocked m) ciram
+follows m slow ciram bytes d c e a h1 _ h ha =
+  ( (λ on. shows-on m slow d c e a h1 h on)
+  , (λ off place. reads-on m slow ciram bytes d c e a h1 h ha off place))
+
+-- Right after a read nothing is left of the cycles.
+apart : (m : ℕ → ℕ) (c e : Cart) → Together m 341 c e → e ≡ c
+apart m c e h =
+  let b = h.0 in
+  let late : 3 ≤ 341 = omega in
+  let k = h.6 refl late in
+  let same : h.1 ≡ b.m2_idle = k.0 ∙ sym k.1 in
+  h.3
+  ∙ (λ i. record c { board = Board.Mmc5 (waited b (same i)) })
+  ∙ (λ i. record c { board = sym h.2 i })
+
+-- ---- A line ----
+
+-- What the MMC5 has to have when a line starts: it is in its frame, no more than two cycles are over before
+-- the first read, and the frame has room for the lines that can begin.
+abbrev pub Ready5 : (ℕ → ℕ) → Mmc5 → Cart → Type 0
+Ready5 m b c = (c.board ≡ Board.Mmc5 b) × Framed 3 3 b c.vram × (b.m2_idle + m 3 ≤ m 0 + 2)
+
+starts-alike :
+  (m : ℕ → ℕ) → Slow m → (c : Cart) (b : Mmc5) (a : ℕ) → Ready5 m b c →
+  Together m 1 (cart_ppu_addr c a) (cart_ppu_addr (clocked m 0 c) a)
+starts-alike m slow c b a h =
+  let n = m 1 - m 0 in
+  let now = b.m2_idle + n in
+  let is : c ≡ record c { board = Board.Mmc5 b } = λ i. record c { board = h.0 i } in
+  let still : cart_ppu_addr c a ≡ c =
+    ap (λ (x : Cart). cart_ppu_addr x a) is ∙ address_waits c b a ∙ sym is in
+  let few : b.m2_idle + n ≤ 2 = omega (h.2, slow.0 0, slow.0 1, slow.0 2) in
+  let counts : clocked m 0 c ≡ waiting c b now =
+    ap (cart_beside n) is ∙ beside_waits n b.m2_idle c b few h.1.0 in
+  let with_steps : cart_ppu_addr (clocked m 0 c) a ≡ waiting c b now =
+    ap (λ (x : Cart). cart_ppu_addr x a) counts ∙ address_waits c (waited b now) a in
+  let bound : now + m 3 ≤ m 1 + 2 = omega (h.2, slow.0 0) in
+  let both : Together m 1 c (waiting c b now) =
+    (b, now, h.0, refl, h.1, bound, (λ _ late. absurd (omega (late)))) in
+  subst (λ (x : Cart). Together m 1 x (cart_ppu_addr (clocked m 0 c) a)) (sym still)
+    (subst (λ (x : Cart). Together m 1 c x) (sym with_steps) both)
+
+-- Dots 0 to 340 of a line of the picture with the cycles between them, but for the decay of the I/O latch.
+pub mmc5_line :
+  (m : ℕ → ℕ) → Slow m → (b : Mmc5) (p : Ppu) (ks ms : Brought) (c over : Cart) (vid : Video) (hit : Bool)
+  (lo hi : List ℕ) (first second : ℕ) →
+  let c0 = cart_ppu_addr c (bit_and (pt_addr p) 16383) in
+  let q = picture_done hit (ks 29) (ks 30) (ks 31) p in
+  Ready5 m b c → ByteList p.ciram → Small (found_on p).1 →
+  BringsPicture p c0 ks → BringsLoads q (columns_cart p.v p.ctrl_out p.ciram 32 c0) lo hi ms first second over →
+  Real ms → TakesGiven p ks → p.scanline < 240 → p.dot ≡ 0 →
+  (p.sprite0_hit || hit) ≡ strikes_by p (dot_by p (given_tile p ks)) 255 →
+  woven_dot (clocked m) 341 p c vid
+    ≡ ( record (fetches_done false lo hi (ms 0) (ms 1) first q) { bus_data = second }, over
+      , show_dots 260 1 p.scanline (value_by p (dot_by p (given_tile p ks))) vid)
+mmc5_line m slow b p ks ms c over vid hit lo hi first second mine names sprites brings loads real takes hl dot struck =
+  let k =
+    walk_from_start (Together m) (clocked m) p ks (follows m slow p.ciram names) c c vid
+      (starts-alike m slow c b (bit_and (pt_addr p) 16383) mine) takes hl dot sprites in
+  let r = line_read p ks ms c over vid hit lo hi first second brings loads real takes hl dot struck in
+  let s = woven_dot (clocked m) 341 p c vid in
+  (λ i. (k.0 i, apart m (iter_dot 341 p c vid).1 s.1 k.2 i, k.1 i)) ∙ r

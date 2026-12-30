@@ -303,12 +303,12 @@ Patterns lo hi p c =
   (get_or lo i 0 ≡ cart_ppu_read_val c (bit_and a 16383) p.ciram)
   × (get_or hi i 0 ≡ cart_ppu_read_val c (bit_and (a + 8) 16383) p.ciram)
 
-abbrev pub one-sprite : Bool → ℕ → Ppu → Cart → Ppu
+abbrev one-sprite : Bool → ℕ → Ppu → Cart → Ppu
 one-sprite pre i y c =
   let v1 = reloaded_v pre y.dot y.t y.v in
   take_sprite v1 (reloaded_v pre (y.dot + 7) y.t v1) y i (sprite_read v1 y i c)
 
-pub first-sprite :
+first-sprite :
   (pre : Bool) (n i : ℕ) (y : Ppu) (c : Cart) →
   plain_sprites pre (suc n) i y c ≡ plain_sprites pre n (i + 1) (one-sprite pre i y c) c
 unfolding plain_sprites
@@ -362,7 +362,7 @@ one-loaded pre i y z c lo hi hi8 bytes h =
   (h.0, h.1, h.2, attrs, (λ k. set (h.4 k) i (attrs k)), (λ k. set (h.5 k) i (at3 k)),
    (λ k. set (h.6 k) i (p1 k)), (λ k. set (h.7 k) i (p2 k)))
 
-pub all-loaded :
+all-loaded :
   (pre : Bool) (n i : ℕ) (y z : Ppu) (c : Cart) (lo hi : List ℕ) → i + n ≤ 8 → Patterns lo hi y c →
   Loading y z → Loading (plain_sprites pre n i y c) (load_sprites n i lo hi z)
 unfolding plain_sprites load_sprites
@@ -394,7 +394,7 @@ Passing y i q =
   (q.oam_addr ≡ 0) × (q.sprite_overflow_pending ≡ false) × (q.sprite_overflow ≡ y.sprite_overflow)
   × (q.spr.oam2_addr ≡ bit_and (4 * i) 31) × (q.spr.is_zero ≡ y.spr.is_zero)
 
-pub later-sprites :
+later-sprites :
   (pre : Bool) (n i : ℕ) (y : Ppu) (c : Cart) → 1 ≤ i → Passing y i y →
   Passing y (i + n) (plain_sprites pre n i y c)
 unfolding plain_sprites
@@ -419,7 +419,7 @@ unfoldable pub sprites-v : Bool → ℕ → ℕ → ℕ → ℕ → ℕ
 sprites-v _ zero _ _ v = v
 sprites-v pre (suc n) d t v = sprites-v pre n (d + 8) t (reloaded_v pre (d + 7) t (reloaded_v pre d t v))
 
-pub v-after :
+v-after :
   (pre : Bool) (n i : ℕ) (y : Ppu) (c : Cart) → (plain_sprites pre n i y c).v ≡ sprites-v pre n y.dot y.t y.v
 unfolding plain_sprites sprites-v
 v-after _ zero _ _ _ = refl

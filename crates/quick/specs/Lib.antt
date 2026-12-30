@@ -19,6 +19,7 @@ pub mod Blank
 pub mod Copy
 pub mod CopyGoes
 pub mod Turns
+pub mod WaitsMmc5
 
 pub from Apart use Again, AloneGoes, Passed, Undisturbed, on_board
 pub from Behind use Ahead, Blocked, Moved, Reached, Went, real, settled, to_blank, to_go, told
