@@ -58,10 +58,12 @@ typedef uint64_t u64;
 #ifndef RT_SOUND
 #define RT_SOUND 0 /* 1: the program hears of the sound chip's counters, by $4015 or by their interrupts */
 #endif
-#define RT_IRQ (RT_SOUND && !RT_PLAIN) /* 1: something can pull the interrupt line */
+#define RT_MMC3 (RT_MAPPER == 4 && !RT_PLAIN) /* 1: with the board's counter, mmc3.h */
+#define RT_IRQ ((RT_SOUND && !RT_PLAIN) || RT_MMC3) /* 1: something can pull the interrupt line */
+#define RT_BOARD (RT_MAPPER == 4 ? 16 : 8) /* bytes of the board's registers */
 
 #define RT_NEVER 0xFFFFFFFFu
-#define RT_HAND (2048u + RT_WRAM + 21u) /* bytes that rt_hand_out writes */
+#define RT_HAND (2048u + RT_WRAM + 13u + RT_BOARD) /* bytes that rt_hand_out writes */
 #define RT_CHR_RAM (RT_CHR == 0)
 
 typedef struct {
@@ -88,10 +90,25 @@ typedef struct {
     u8 a, x, y, s, p;
     u8 ctrl, mask, flag, turn, oam, high, quiet, nmi; /* turn: what $2002 says next of sprite 0; high: its height */
     u8 strobe, shift[2];
-    u8 b[8];
-    u8 pad_[2];
+    u8 b[RT_BOARD];
+    u8 pad_[RT_BOARD == 16 ? 10 : 2];
 } RtState;
 #else
+#if RT_MMC3
+/* The board's interrupt: see mmc3.h. */
+typedef struct {
+    i32 watched;  /* the position in this picture up to which it was followed */
+    i32 fell;     /* the dot in which address line 12 went low */
+    i32 since;    /* the position at which rendering was switched on in this frame */
+    u32 irq;      /* the first cycle in which the processor sees the interrupt, also ahead of time, or RT_NEVER */
+    u8 high, row; /* address line 12; bit 12 of the chip's address, which is part of the scroll */
+    u8 counter, latch, on, reload, held, pending; /* Mmc3 in ratnes: irq_counter and so on */
+    u8 slots;     /* the tables of the sprites that line -1 fetches */
+    u8 skipped;   /* this frame has left out a dot */
+    u8 stale;     /* `irq` has to be looked for again */
+    u8 pad_[5];
+} Counter;
+#endif
 /* Plain bytes. Times are cycles or dots from the start of the frame that is about to be stepped, so
  * equal machines have equal bytes. The size is a multiple of 16. */
 typedef struct {
@@ -121,8 +138,8 @@ typedef struct {
     u8 strobe, shift[2];
     u8 fine, second, buffer, known, hit, past, oam_at, bus, sprite[4];
     u8 quiet;    /* bit 6 of the last write to $4017: no frame interrupt */
-    u8 b[8];     /* the board's registers, see the boards below */
-    u8 pad_[15];
+    u8 b[RT_BOARD]; /* the board's registers, see the boards below */
+    u8 pad_[RT_BOARD == 16 ? 7 : 15];
 #if RT_SOUND
     i32 beat;      /* frame counter: the cycle at whose end its sequence began */
     u32 heard;     /* ... its clocks at the ends of all cycles before this one are done */
@@ -130,8 +147,15 @@ typedef struct {
     u32 dmc_irq;   /* ... and the sample channel's */
     u8 len[4], on, halt, five, last; /* length counters; bit for bit: switched on, halted; $4017's bit 7; Dmc::last_byte */
 #endif
+#if RT_MMC3
+    Counter count;
+    u8 sprites[256];
+#endif
 #if RT_IRQ
     u32 ack_from, ack_to; /* the line was low from here to before there, and then let go */
+#if !RT_SOUND
+    u32 pad_irq[2];
+#endif
 #endif
 } RtState;
 #endif
@@ -190,6 +214,9 @@ typedef struct {
     u32 vf;      /* V while translated code runs */
 #if RT_SOUND
     u8 held;     /* a sample's byte that came just before the read of this cycle: $4015 shows its bit 5 */
+#endif
+#if RT_MMC3
+    u8 rows[240], rows_known, mixed; /* the tables of the sprites that each line fetches, if sprites have 16 rows; are there both? */
 #endif
     Regs r;      /* the other registers when it stops */
 #ifdef RT_LATE
@@ -250,6 +277,12 @@ FN void rt_banks(Ctx *c) {
     else { low = bank * 0x4000u; high = size - 0x4000u; }
     low = half + low % size; high = half + high % size;
     c->map[0] = low; c->map[1] = low + 0x2000u; c->map[2] = high; c->map[3] = high + 0x2000u;
+#elif RT_MAPPER == 4
+    /* https://www.nesdev.org/wiki/MMC3: b[0] the byte at 8000, b[1] 1 for horizontal mirroring, b[2] the byte at A001,
+     * b[8] to b[15] the bank registers R0 to R7. */
+    const u32 swap = s->b[0] >> 5 & 2u;
+    c->map[swap] = s->b[14] * 0x2000u % RT_PRG; c->map[1] = s->b[15] * 0x2000u % RT_PRG;
+    c->map[swap ^ 2u] = RT_PRG - 0x4000u; c->map[3] = RT_PRG - 0x2000u;
 #else
 #error "this board is not supported"
 #endif
@@ -264,6 +297,8 @@ FN u32 rt_mirror(const RtState *s) {
     return s->b[1];
 #elif RT_MAPPER == 1
     return s->b[2] & 3u;
+#elif RT_MAPPER == 4
+    return 2u + s->b[1];
 #else
     (void)s;
     return RT_MIRROR ? 2u : 3u;
@@ -280,6 +315,9 @@ FN u32 rt_chr_at(const RtState *s, u32 a) {
     return (s->b[3] >> 1) * 0x2000u + a;
 #elif RT_MAPPER == 3 || RT_MAPPER == 11 || RT_MAPPER == 66
     return s->b[2] * 0x2000u + a;
+#elif RT_MAPPER == 4
+    const u32 k = (a >> 10 & 7u) ^ (s->b[0] >> 5 & 4u);
+    return (k < 4u ? (s->b[8u + (k >> 1)] & 0xFEu) | (k & 1u) : s->b[6u + k]) * 0x400u + (a & 0x3FFu);
 #else
     (void)s;
     return a;
@@ -302,6 +340,10 @@ FN void dots_to(RtState *s, u32 m) {
     if (!(s->seen & 1u) && m >= done_at(base + FLAG_END)) { s->flag = 0; s->seen |= 1u; s->hit = 0; }
     if (!(s->seen & 2u) && m >= done_at(base + SKIP_AT)) {
         /* blank f belongs to picture f - 1, and the first picture is even */
+#if RT_MMC3
+        s->count.skipped = !(s->frame & 1u) && (s->mask & 0x18u);
+        s->count.stale = 1;
+#endif
         if (!(s->frame & 1u) && (s->mask & 0x18u)) s->vbl--;
         s->seen |= 2u;
     }
@@ -420,6 +462,17 @@ FN void draw(Ctx *c, u32 m) {
     draw_to(c, dot_of(c->s, m));
 }
 
+#if RT_IRQ
+/* The flag that had been seen since cycle *flag is cleared, and the line is still seen low before cycle `to`. */
+FN void let_go(RtState *s, u32 *flag, u32 to) {
+    if (*flag < to) { s->ack_from = *flag; s->ack_to = to; }
+    *flag = RT_NEVER;
+}
+#endif
+#if RT_MMC3
+#include "mmc3.h"
+#endif
+
 FN u8 video_read(const Ctx *c, u32 a) {
     const RtState *s = c->s;
     a &= 0x3FFFu;
@@ -456,6 +509,9 @@ FN u32 read_data(Ctx *c, u32 cyc) {
     if (a < 0x3F00u) s->buffer = video_read(c, a);
     else { out = video_read(c, a); s->buffer = s->nt[rt_nt(s, a)]; }
     step_v(s);
+#if RT_MMC3
+    count_address(c, 3 * (i32)cyc + 5);
+#endif
     s->bus = (u8)out;
     return out;
 }
@@ -463,6 +519,9 @@ FN u32 read_data(Ctx *c, u32 cyc) {
 FN void write_picture(Ctx *c, u32 reg, u32 v, u32 cyc) {
     RtState *s = c->s;
     draw(c, 12u * cyc + 7u);
+#if RT_MMC3
+    if (reg == 5u || reg == 6u) count_through(c, 3 * (i32)cyc); /* line -1 takes the row from t */
+#endif
     if (reg == 3u) s->oam_at = (u8)v;
     else if (reg == 4u) rt_fail(c, RT_UNMODELLED, 0x2004u);
     else if (reg == 5u) {
@@ -471,11 +530,19 @@ FN void write_picture(Ctx *c, u32 reg, u32 v, u32 cyc) {
         s->second ^= 1u;
     } else if (reg == 6u) {
         if (!s->second) s->t = (u16)((s->t & 0xFFu) | (v & 0x3Fu) << 8);
-        else { s->t = (u16)((s->t & 0x7F00u) | v); s->v = s->t; s->known = 1; }
+        else {
+            s->t = (u16)((s->t & 0x7F00u) | v); s->v = s->t; s->known = 1;
+#if RT_MMC3
+            count_address(c, 3 * (i32)cyc + 2);
+#endif
+        }
         s->second ^= 1u;
     } else if (reg == 7u && may_use(c)) {
         video_write(c, s->v, v);
         step_v(s);
+#if RT_MMC3
+        count_address(c, 3 * (i32)cyc + 5);
+#endif
     }
 }
 
@@ -496,14 +563,6 @@ FN u32 nmi_seen(const Ctx *c) { return c->nmi_at != RT_NEVER ? c->nmi_at : c->on
 /* ---- the sample channel */
 
 TABLE u16 RT_RATE[16] = {428, 380, 340, 320, 286, 254, 226, 214, 190, 160, 142, 128, 106, 84, 72, 54};
-
-#if RT_IRQ
-/* The flag that had been seen since cycle *flag is cleared, and the line is still seen low before cycle `to`. */
-FN void let_go(RtState *s, u32 *flag, u32 to) {
-    if (*flag < to) { s->ack_from = *flag; s->ack_to = to; }
-    *flag = RT_NEVER;
-}
-#endif
 
 #if RT_SOUND
 /* ---- the frame counter and the length counters, as far as a program can see them
@@ -575,12 +634,23 @@ FN u32 read_4015(RtState *s, u32 cyc) {
 
 #if RT_IRQ
 /* The first cycle in which the processor sees the interrupt line low, if nobody writes. */
-FN u32 irq_from(const RtState *s) {
-    u32 at = s->dmc_irq < s->frame_irq ? s->dmc_irq : s->frame_irq;
+FN u32 irq_from(Ctx *c) {
+    u32 at = RT_NEVER;
+    (void)c;
+#if RT_MMC3
+    if (c->s->count.stale) count_ahead(c);
+    at = c->s->count.irq;
+#endif
+#if RT_SOUND
+    const RtState *s = c->s;
+    if (s->dmc_irq < at) at = s->dmc_irq;
+    if (s->frame_irq < at) at = s->frame_irq;
     if (!s->five && !s->quiet && s->beat + FLAG_AT >= 0 && (u32)(s->beat + FLAG_AT) < at) at = (u32)(s->beat + FLAG_AT);
+#endif
     return at;
 }
-FN u32 irq_seen(const RtState *s, u32 cyc) { return cyc >= irq_from(s) || (cyc >= s->ack_from && cyc < s->ack_to); }
+/* Is it low in cycle `cyc`, or was it before it was let go? `low`: what irq_from says. */
+FN u32 irq_seen(const RtState *s, u32 low, u32 cyc) { return cyc >= low || (cyc >= s->ack_from && cyc < s->ack_to); }
 #endif
 
 /* The timer's ticks in the cycles up to `upto`. */
@@ -794,6 +864,9 @@ FN void write_ctrl(Ctx *c, u32 v, u32 cyc) {
     dots_to(s, 12u * cyc + 3u);
     if (s->frame == 0u || (s->frame == 1u && !(s->seen & 1u))) return; /* the chip still warms up */
     draw(c, 12u * cyc + 7u);
+#if RT_MMC3
+    if ((was ^ v) & 0x38u) count_through(c, 3 * (i32)cyc + 1);
+#endif
     s->t = (u16)((s->t & 0x73FFu) | (v & 3u) << 10);
     s->ctrl = (u8)v;
     if ((was ^ v) & 0x80u) {
@@ -847,6 +920,26 @@ FN void write_board(Ctx *c, u32 a, u32 v, u32 cyc, u32 again) {
         s->b[2u + (a >> 13 & 3u)] = s->b[0];
         s->b[0] = s->b[1] = 0;
     }
+#elif RT_MAPPER == 4
+    if (a >= 0xC000u) {
+#if RT_MMC3
+        write_counter(c, a, v, cyc);
+#endif
+        return;
+    }
+    if (a >= 0xA000u) {
+        if (a & 1u) s->b[2] = v & 0xC0u;
+        else if (s->b[1] != (v & 1u)) { draw(c, 12u * cyc + 7u); s->b[1] = v & 1u; }
+        return;
+    }
+    if (a & 1u) {
+        const u32 k = s->b[0] & 7u;
+        if (k < 6u && s->b[8u + k] != v) draw(c, 12u * cyc + 7u);
+        s->b[8u + k] = (u8)(k < 2u ? v & 0xFEu : k < 6u ? v : v & 0x3Fu);
+    } else {
+        if ((s->b[0] ^ v) & 0x80u) draw(c, 12u * cyc + 7u);
+        s->b[0] = (u8)v;
+    }
 #endif
     rt_banks(c);
 }
@@ -857,11 +950,16 @@ FN u32 rt_wram_on(Ctx *c) {
 #if RT_WRAM && RT_MAPPER == 1
     if (RT_CHR_RAM && (c->s->b[3] & 16u) && RT_PRG <= 0x40000) rt_fail(c, RT_UNMODELLED, 0x6000u);
     return !(c->s->b[5] & 16u);
+#elif RT_WRAM && RT_MAPPER == 4
+    return c->s->b[2] >> 7;
 #else
     (void)c;
     return RT_WRAM != 0;
 #endif
 }
+
+/* ... and may it be written? */
+FN u32 rt_wram_open(Ctx *c) { return rt_wram_on(c) && !(RT_MAPPER == 4 && (c->s->b[2] & 0x40u)); }
 
 #if !RT_PLAIN
 SLOW void write_io(Ctx *c, u32 a, u32 v, u32 cyc) {
@@ -872,7 +970,17 @@ SLOW void write_io(Ctx *c, u32 a, u32 v, u32 cyc) {
         if ((a & 7u) == 0u) write_ctrl(c, v, cyc);
         else if ((a & 7u) == 1u) {
             draw(c, 12u * cyc + 7u);
-            if (s->frame > 1u || (s->seen & 1u)) s->mask = (u8)v;
+            if (s->frame > 1u || (s->seen & 1u)) {
+#if RT_MMC3
+                const u32 was = s->mask & 0x18u;
+                if (!was != !(v & 0x18u)) {
+                    count_through(c, 3 * (i32)cyc + 1);
+                    if (was) set_line(&s->count, s->count.row, 3 * (i32)cyc + 1);
+                    else s->count.since = place_of(s, &s->count, 3 * (i32)cyc + 2);
+                }
+#endif
+                s->mask = (u8)v;
+            }
         } else if (s->frame > 1u || (s->seen & 1u)) write_picture(c, a & 7u, v, cyc);
         return;
     }
@@ -882,6 +990,11 @@ SLOW void write_io(Ctx *c, u32 a, u32 v, u32 cyc) {
         draw(c, 12u * cyc + 7u);
         if (v >= 0x20u || s->oam_at) rt_fail(c, RT_UNMODELLED, a);
         else {
+#if RT_MMC3
+            count_through(c, 3 * (i32)cyc);
+            for (u32 i = 0; i < 256u; i++) s->sprites[i] = s->ram[(v & 7u) * 256u + i];
+            c->rows_known = 0;
+#endif
             for (u32 i = 0; i < 4u; i++) s->sprite[i] = s->ram[(v & 7u) * 256u + i];
             s->bus = s->ram[(v & 7u) * 256u + 255u]; /* the copy goes through $2004 */
         }
@@ -915,7 +1028,7 @@ SLOW void write_io(Ctx *c, u32 a, u32 v, u32 cyc) {
         write_4015(s, cyc, v);
     }
 #if RT_WRAM
-    else if (a >= 0x6000u && rt_wram_on(c)) RT_WRAM_AT(s, a) = (u8)v;
+    else if (a >= 0x6000u && rt_wram_open(c)) RT_WRAM_AT(s, a) = (u8)v;
 #endif
 }
 #endif
@@ -1027,7 +1140,7 @@ SLOW void read_again(Ctx *c, u32 ad, u32 from, u32 n, u32 sample) {
     if ((ad & 0xE007u) == 0x2002u || ad == 0x4015u) for (u32 i = 0; i < (n == 1u ? 1u : n - 1u); i++) (void)rt_read(c, ad, from + i);
 #if RT_SOUND
     if (n > 1u && (ad & 0xFFE0u) == 0x4000u && (sample & 31u) == 0x15u) (void)read_4015(c->s, from + n - 1u);
-    if (n > 1u) c->held = c->rom->prg[rt_place(c, sample)] & 0x20u;
+    if (n > 1u && ad == 0x4015u) c->held = c->rom->prg[rt_place(c, sample)] & 0x20u; /* for the read that waited, no later one */
 #endif
     (void)sample;
 }
@@ -1066,7 +1179,7 @@ FN u32 rt_run(Ctx *c) {
     r.a = s->a; r.x = s->x; r.y = s->y; r.sp = s->s; r.pc = s->pc; r.cyc = s->cyc;
     set_flags(&r, s->p);
 #if RT_IRQ
-    u32 low = irq_from(s);
+    u32 low = irq_from(c);
 /* Nothing else can happen before this cycle, which is 0 while a line that was just let go may still be seen. */
 #define UNTIL ((r.id & FI) ? (stop < ask ? stop : ask) : s->ack_to + 4u > r.cyc && s->ack_to ? 0u : (low < stop ? low : stop) < ask ? (low < stop ? low : stop) : ask)
 #else
@@ -1079,7 +1192,7 @@ FN u32 rt_run(Ctx *c) {
             if (c->err) { c->err_at |= r.pc << 16; break; }
             ask = dmc_next(s); stop = quiet_until(c);
 #if RT_IRQ
-            low = irq_from(s);
+            low = irq_from(c);
 #endif
             if (r.cyc > stop) {
                 const u32 n = due(c, r.cyc, 0);
@@ -1299,7 +1412,7 @@ FN u32 rt_run(Ctx *c) {
             w.wrote = 1;
             if (ad < 0x2000u) { NOTE(ad & 0x7FFu, r.cyc - 1u); s->ram[ad & 0x7FFu] = (u8)m; }
 #if RT_WRAM
-            else if (ad - 0x6000u < 0x2000u && rt_wram_on(c)) { SET(ad); RT_WRAM_AT(s, ad) = (u8)m; }
+            else if (ad - 0x6000u < 0x2000u && rt_wram_open(c)) { SET(ad); RT_WRAM_AT(s, ad) = (u8)m; }
 #endif
             else {
                 /* A board without a clock ends with the second write, and the MMC1 takes only the first. */
@@ -1330,9 +1443,12 @@ FN u32 rt_run(Ctx *c) {
 #if RT_IRQ
         /* Is the line low in the cycle before the last? CLI, SEI and PLP change the flag too late for that. A branch to
          * another page looks twice. https://www.nesdev.org/wiki/CPU_interrupts */
-        low = irq_from(s);
+#if RT_MMC3
+        if (r.cyc > stop && s->frame && !(s->seen & 2u)) { dots_to(s, 12u * (r.cyc - 1u) + 7u); plan(c); } /* a dot less moves the interrupt */
+#endif
+        low = irq_from(c);
         const u32 deaf = (what == O_CLI || what == O_SEI || what == O_PLP ? id : r.id) & FI;
-        const u32 called = !deaf && what != O_BRK && (irq_seen(s, r.cyc - 2u - early) || (what == O_BRANCH && r.cyc - start == 4u && irq_seen(s, r.cyc - 4u)));
+        const u32 called = !deaf && what != O_BRK && (irq_seen(s, low, r.cyc - 2u - early) || (what == O_BRANCH && r.cyc - start == 4u && irq_seen(s, low, r.cyc - 4u)));
         if (r.cyc <= stop && !called) continue;
 #else
         if (r.cyc <= stop) continue;
@@ -1349,7 +1465,7 @@ FN u32 rt_run(Ctx *c) {
         if (called) {
             take_irq(c, &r);
             if (c->err) break;
-            w.at = RT_NEVER; ask = dmc_next(s); low = irq_from(s);
+            w.at = RT_NEVER; ask = dmc_next(s); low = irq_from(c);
             if (!c->on && c->nmi_at == RT_NEVER && c->see <= r.cyc - 1u) break;
             stop = quiet_until(c);
             continue;
@@ -1357,6 +1473,9 @@ FN u32 rt_run(Ctx *c) {
 #endif
         if (end == 2u) break;
         stop = quiet_until(c);
+#if RT_IRQ
+        low = irq_from(c);
+#endif
     }
 #undef UNTIL
     s->a = (u8)r.a; s->x = (u8)r.x; s->y = (u8)r.y; s->s = (u8)r.sp; s->pc = (u16)r.pc; s->cyc = r.cyc;
@@ -1399,6 +1518,9 @@ FN void rebase(RtState *s) {
     if (s->frame_irq != RT_NEVER) s->frame_irq = s->frame_irq > by ? s->frame_irq - by : 0u;
     if (s->dmc_irq != RT_NEVER) s->dmc_irq = s->dmc_irq > by ? s->dmc_irq - by : 0u;
 #endif
+#if RT_MMC3
+    count_rebase(&s->count, by);
+#endif
 #if RT_IRQ
     s->ack_to = s->ack_to > by ? s->ack_to - by : 0u;
     s->ack_from = s->ack_to && s->ack_from > by ? s->ack_from - by : 0u;
@@ -1435,6 +1557,9 @@ FN u32 rt_go(Ctx *c) {
     /* An interrupt of the frame counter takes a frame from the write that allows it. */
     if (!RT_SOUND && !(s->p & FI) && !s->quiet) { rt_fail(c, RT_UNMODELLED, 0x4017u); return c->err; }
     draw_to(c, 241 * (i32)LINE);
+#if RT_MMC3
+    count_to(c, &s->count, 241 * (i32)LINE, 0);
+#endif
     s->drawn = TOP;
     s->fetched = -2;
     s->past = 0;
@@ -1450,6 +1575,9 @@ FN u32 rt_go(Ctx *c) {
 FN void rt_context(Ctx *c, ROMQ RtRom *rom, RtState *s, u32 pad1, u32 pad2) {
     c->rom = rom; c->s = s; c->pad[0] = (u8)pad1; c->pad[1] = (u8)pad2;
     c->err = 0; c->err_at = 0; c->fork = 0;
+#if RT_MMC3
+    c->rows_known = 0;
+#endif
 #if RT_SOUND
     c->held = 0;
 #endif
@@ -1492,7 +1620,7 @@ FN void rt_hand_out(const RtState *s, u8 *to) {
 #endif
     const u8 v[13] = {(u8)s->pc, (u8)(s->pc >> 8), s->a, s->x, s->y, s->s, s->p, s->ctrl, s->mask, s->strobe, s->shift[0], s->shift[1], s->quiet};
     memcpy(r, v, 13);
-    memcpy(r + 13, s->b, 8);
+    memcpy(r + 13, s->b, RT_BOARD);
 }
 
 /* Power-on with RAM all 0, or as given, up to the first vertical blank. The two numbers say which of
@@ -1516,6 +1644,12 @@ FN u32 rt_init(Ctx *c, ROMQ RtRom *rom, RtState *s, const u8 *ram, u32 dot_offse
     s->frame_irq = s->dmc_irq = RT_NEVER;
 #endif
     if (RT_MAPPER == 1) s->b[2] = 12;
+    if (RT_MAPPER == 4) s->b[2] = 0x80;
+#if RT_MMC3
+    s->count.irq = RT_NEVER;
+    s->count.slots = 0xFF;
+    s->count.watched = TOP;
+#endif
     rt_context(c, rom, s, 0, 0);
     s->pc = (u16)(rt_read(c, 0xFFFCu, 0) | rt_read(c, 0xFFFDu, 0) << 8);
     rt_begin(c);

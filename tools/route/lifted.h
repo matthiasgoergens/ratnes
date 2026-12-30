@@ -18,7 +18,7 @@ FN u32 rt_limit(const Ctx *c) {
     const u32 stop = quiet_until(c), ask = dmc_next(c->s), till = stop < ask ? stop : ask;
     if (c->err || c->s->oam || c->fork == 2u) return 0;
 #if RT_IRQ
-    if (!(c->r.id & FI)) { const u32 low = irq_from(c->s); return c->s->ack_to ? 0u : low < till ? low : till; }
+    if (!(c->r.id & FI)) { const u32 low = irq_from(c); return c->s->ack_to ? 0u : low < till ? low : till; }
 #endif
     return till;
 }
@@ -26,7 +26,7 @@ FN u32 rt_limit(const Ctx *c) {
 SLOW u32 lifted_read(Ctx *c, u32 ad, u32 cyc) { return rt_read(c, ad, cyc); }
 SLOW void lifted_write(Ctx *c, u32 ad, u32 m, u32 cyc) {
 #if RT_WRAM
-    if (ad >= 0x6000u && rt_wram_on(c)) { RT_WRAM_AT(c->s, ad) = (u8)m; return; }
+    if (ad >= 0x6000u && rt_wram_open(c)) { RT_WRAM_AT(c->s, ad) = (u8)m; return; }
 #endif
     write_io(c, ad, m, cyc);
 }

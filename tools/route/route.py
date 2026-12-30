@@ -172,7 +172,8 @@ class Question:
         self.needed = set() # the calls that a reduction could not leave out
         self.tests = [] # inputs on which a reduction is tried when it is ready
         self.ways = [] # (n, inputs after the start): what a reduction has to keep right, from frame n on
-        for n, line in enumerate(open(path, encoding='utf-8'), 1):
+        with open(path, encoding="utf-8") as f: lines = f.readlines()
+        for n, line in enumerate(lines, 1):
             line = line.split('#')[0].strip()
             if not line: continue
             m = re.match(r'(?:(let)\s+)?([A-Za-z_]\w*)\s*=\s*(.+)$', line)

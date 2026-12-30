@@ -10,7 +10,7 @@ from m6502 import CYC, LEN, LOADS, MODES, OPS, RMW, STORES
 from tools.kit import image
 
 # mapper: (bus conflicts by submapper, as ratnes has them; bytes that the program can switch at once)
-BOARDS = {0: (lambda s: False, 0x8000), 1: (lambda s: False, 0x4000), 2: (lambda s: s != 1, 0x4000), 3: (lambda s: s != 1, 0x8000), 7: (lambda s: s == 2, 0x8000),
+BOARDS = {0: (lambda s: False, 0x8000), 1: (lambda s: False, 0x4000), 2: (lambda s: s != 1, 0x4000), 3: (lambda s: s != 1, 0x8000), 4: (lambda s: False, 0x2000), 7: (lambda s: s == 2, 0x8000),
           11: (lambda s: s == 2, 0x8000), 34: (lambda s: True, 0x8000), 66: (lambda s: True, 0x8000)}
 LOOK, POLL, STIR = 1, 2, 255   # the marks at waiting loops, as in machine.h
 
@@ -45,6 +45,9 @@ class Game:
         conflicts, self.window = BOARDS[self.mapper]
         self.conflicts = int(conflicts(self.sub))
         self.wram = 0
+        if self.mapper == 4:
+            self.wram = i.prg_ram + i.prg_nvram
+            if self.sub or self.wram not in (0, 8192): raise Refused('of the MMC3 boards only those with the usual chip and at most 8 KiB of RAM are supported')
         if self.mapper == 1:
             self.wram = i.prg_ram + i.prg_nvram
             if self.wram not in (0, 8192) or len(self.prg) > 0x80000: raise Refused('MMC1 boards with more than 8 KiB of RAM or 512 KiB of program are not supported')
@@ -57,6 +60,7 @@ class Game:
         if self.mapper in (0, 3): return [0x8000 + a for a in range(p, 0x8000, size)]
         if self.window == 0x8000: return [0x8000 + p % 0x8000]
         if self.mapper == 2: return [0x8000 + p % 0x4000] + ([0xC000 + p % 0x4000] if p >= size - 0x4000 else [])
+        if self.mapper == 4: return [0x8000 + p % 0x2000, 0xA000 + p % 0x2000, 0xC000 + p % 0x2000] + ([0xE000 + p % 0x2000] if p >= size - 0x2000 else [])
         return [0x8000 + p % 0x4000, 0xC000 + p % 0x4000]
 
     def decode(self, p):

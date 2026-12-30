@@ -79,6 +79,9 @@ FN void key_of(const RtState *s, u32 key[2]) {
 #endif
     sum[0] ^= s->b[0] | (u32)s->b[1] << 8 | (u32)s->b[2] << 16 | (u32)s->b[3] << 24;
     sum[1] ^= s->b[4] | (u32)s->b[5] << 8 | (u32)s->ctrl << 16 | (u32)s->mask << 24;
+#if RT_BOARD > 8
+    for (u32 i = 8; i < RT_BOARD; i++) sum[i & 1u] = (sum[i & 1u] ^ s->b[i]) * 0x01000193u;
+#endif
     sum[2] ^= s->pc | (u32)s->s << 16 | (u32)s->nmi << 24;
     for (i = 0; i < 8u; i++) { h ^= sum[i]; h ^= h >> 33; h *= 0xC2B2AE3D27D4EB4Ful; h ^= h >> 29; }
     h *= 0x165667B19E3779F9ul;

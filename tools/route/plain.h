@@ -51,7 +51,7 @@ FN u32 hit_near(const RtState *s) { return (22u + s->high) * 341u / 3u; }
 FN u32 read_data(Ctx *c, u32 cyc) { (void)cyc; rt_fail(c, RT_UNMODELLED, 0x2007u); return 0; }
 
 FN void write_board(Ctx *c, u32 a, u32 v, u32 cyc, u32 again);
-FN u32 rt_wram_on(Ctx *c);
+FN u32 rt_wram_open(Ctx *c);
 SLOW void write_io(Ctx *c, u32 a, u32 v, u32 cyc) {
     RtState *s = c->s;
     if (a >= 0x8000u) write_board(c, a, v, cyc, 0);
@@ -67,7 +67,7 @@ SLOW void write_io(Ctx *c, u32 a, u32 v, u32 cyc) {
         s->strobe = v & 1u;
     } else if (a == 0x4017u) s->quiet = v >> 6 & 1u;
 #if RT_WRAM
-    else if (a >= 0x6000u && rt_wram_on(c)) RT_WRAM_AT(s, a) = (u8)v;
+    else if (a >= 0x6000u && rt_wram_open(c)) RT_WRAM_AT(s, a) = (u8)v;
 #endif
 }
 
@@ -128,7 +128,7 @@ FN int rt_hand_in(RtState *s, const u8 *from, size_t n) {
     s->pc = (u16)(r[0] | r[1] << 8);
     s->a = r[2]; s->x = r[3]; s->y = r[4]; s->s = r[5]; s->p = r[6]; s->ctrl = r[7]; s->mask = r[8];
     s->strobe = r[9]; s->shift[0] = r[10]; s->shift[1] = r[11]; s->quiet = r[12];
-    memcpy(s->b, r + 13, 8);
+    memcpy(s->b, r + 13, RT_BOARD);
     s->nmi = s->ctrl >> 7;
     return 1;
 }

@@ -49,7 +49,8 @@ class Translator:
         if g.mapper in (0, 3): return (addr - 0x8000) % size
         if g.window == 0x8000: return p - p % 0x8000 + addr - 0x8000
         if g.mapper == 2 and addr >= 0xC000: return size - 0x4000 + addr - 0xC000
-        if (addr ^ pc) & 0xC000 == 0: return p - p % 0x4000 + addr % 0x4000
+        if g.mapper == 4 and addr >= 0xE000: return size - 0x2000 + addr - 0xE000
+        if (addr ^ pc) & (0x10000 - g.window) == 0: return p - p % g.window + addr % g.window
         return None
 
     def go(self, addr, p, pc):
@@ -83,7 +84,7 @@ class Translator:
                 op, mode, arg = self.g.decode(p) or (0xEA, 'IMP', 0)
                 to = [arg] if OPS[op] in ('JMP', 'JSR') else [(pc + 2 + (arg ^ 0x80) - 0x80) & 0xFFFF] if OPS[op] == 'BRANCH' else []
                 if OPS[op] == 'JSR': to.append(pc + 3)
-                for t in to: self.heads.add((self.place(t, p, pc) if t != pc + 3 or p % 0x4000 != 0x3FFD else None, t))
+                for t in to: self.heads.add((self.place(t, p, pc) if t != pc + 3 or (p + 3) % self.g.window else None, t))
         for at in sorted(self.count):
             if at not in after and self.g.decode(at[0]) and self.useful(*at): self.need(*at)
         while self.todo:
@@ -129,7 +130,7 @@ class Translator:
             what, n, cost = OPS[op], LEN[mode], CYC[op]
             vis.add((p, pc)); left -= 1
             nxt, after = (pc + n) & 0xFFFF, p + n
-            if g.mapper not in (0, 3) and after % 0x4000 == 0: after = None
+            if g.mapper not in (0, 3) and after % g.window == 0: after = None
             if what == 'BRANCH':
                 to = (nxt + (arg ^ 0x80) - 0x80) & 0xFFFF
                 extra = 2 if (to ^ nxt) & 0xFF00 else 1
