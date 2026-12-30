@@ -39,7 +39,7 @@ pub fn cycles(nes: &Nes) -> u32
     match &nes.cart.board {
         Board::Mmc3(_) => mmc3_cycles(nes),
         Board::Mmc5(b) => mmc5_cycles(nes, b),
-        Board::Paged(b) => if rests(b) { 0 } else { falls_cycles(nes, b) },
+        Board::Paged(b) => falls_cycles(nes, b),
         _ => 0,
     }
 }
@@ -151,9 +151,12 @@ pub fn counts_falls(cart: &Cart) -> bool {
 /// https://www.nesdev.org/wiki/INES_Mapper_048
 /// https://www.nesdev.org/wiki/PPU_rendering#Line-by-line_timing
 fn falls_cycles(nes: &Nes, b: &Paged) -> u32
-    requires board { specs.Has48 b.now nes.now }
+    requires board { specs.HasFile b.now nes.now }
     ensures hushed { 0 < result → specs.Hushed result result (specs.cart_irq nes.now.cart) nes.now }
 {
+    if rests(b) {
+        return 0;
+    }
     let wait = nes.clock.ppu_wait;
     if wait == 0 || wait > clock::timing(nes.region).cpu_div {
         return 0;
@@ -175,7 +178,7 @@ fn falls_picture(nes: &Nes, b: &Paged) -> u32
     if !line::starts(p) || p.dot != 0 || p.sprite_overflow_pending || !one_half(p) {
         return 0;
     }
-    let begun: u32 = if b.a12_last && p.ctrl_out & 0x10 == 0 { 1 } else { 0 };
+    let begun = first_falls(b, p);
     let count = b.irq_count as u32 + begun;
     if count > 255 {
         return 0;
@@ -185,6 +188,13 @@ fn falls_picture(nes: &Nes, b: &Paged) -> u32
     let lines = if whole < left { whole } else { left };
     let dots = 341 * lines + 256;
     over_before(nes, dots)
+}
+
+/// The falls that the first tile of a line brings.
+fn first_falls(b: &Paged, p: &Ppu) -> u32
+    ensures sem { result ≡ specs.drop b.now.a12_last (specs.tiles_high p.now) }
+{
+    if b.a12_last && p.ctrl_out & 0x10 == 0 { 1 } else { 0 }
 }
 
 /// After the picture the chip reads nothing.

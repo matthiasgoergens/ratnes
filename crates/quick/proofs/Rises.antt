@@ -10,20 +10,25 @@ from Rattle.cart.specs.Hush use Hush, cart_hush, hush_fits, hush_holds
 from Rattle.cart.specs.LineMmc5 use Framed
 from Rattle.cart.specs.Sides use two_sided
 from Rattle.cart.specs.Tables use pattern_memory
-from Rattle.cart.types use Cart, board-mmc5-Mmc5 as Mmc5
+from Rattle.cart.types use Cart, board-mmc5-Mmc5 as Mmc5, board-paged-Paged as Paged
 from Rattle.nes.specs.Clock use ppu_div, timing_spec
 from Rattle.nes.specs.Hushed use Hushed, hush_hushed
 from Rattle.nes.specs.Woven use due
 from Rattle.nes.types use Nes
 from Rattle.ppu.specs.Choice use cond_holds
+from Rattle.ppu.specs.Jump use Starting
 from Rattle.ppu.specs.Line use start_is_ready
 from Rattle.ppu.specs.Rises use halved_short, halved_tall, tall
 from Rattle.ppu.specs.Stretches use blank_count
+from Rattle.ppu.specs.Tiles use settled_shows
 from Rattle.ppu.specs.Timing use region_timing
 from Rattle.ppu.types use Ppu, timing-RegionTiming as RegionTiming
 from Rattle.quick.crate.needs use
     quiet-line_cycles-returns-clause-still-goal, quiet-line_cycles-returns-then-few-eq100000-clause-still-goal,
-    rises-cycles-returns-clause-hushed-goal, rises-last_line-add-3-allowed-goal,
+    rises-cycles-returns-clause-hushed-goal, rises-falls_blank-returns-clause-hushed-goal,
+    rises-falls_cycles-falls_blank-requires-clause-fits-goal,
+    rises-falls_cycles-falls_picture-requires-clause-fits-goal, rises-falls_picture-returns-clause-hushed-goal,
+    rises-last_line-add-3-allowed-goal,
     rises-last_line-add-next-allowed-goal, rises-last_line-mul-2-allowed-goal,
     rises-mmc3_cycles-returns-clause-hushed-goal, rises-mmc5_blank-returns-clause-hushed-goal,
     rises-mmc5_cycles-mmc5_blank-requires-clause-fits-goal,
@@ -32,6 +37,7 @@ from Rattle.quick.crate.needs use
     rises-one_half-returns-then-ctrl_out-eq0-clause-halved-goal, rises-over_before-add-allowed-goal,
     rises-over_before-returns-clause-count-goal, rises-over_before-sub-allowed-goal
 from Rattle.quick.crate.proofs.Look use bytes_in, element
+from Rattle.quick.specs.QuietFalls use Fits48, bytes48, falls_blank_hushed, falls_lines_hushed
 from Rattle.quick.specs.QuietMmc5 use Fits5, idle-of, mmc5_blank_hushed, mmc5_lines_hushed
 from Rattle.quick.specs.Turns use rises_hushed
 from RattleGenerated.Prelude use Bool, List, bit_and, eqb, false, length, ltb, not, refl, true, ◌≡◌, ◌≢◌, ◌⊎◌
@@ -296,6 +302,105 @@ rises-mmc5_blank-returns-clause-hushed known = λ _.
     , fits.3, fits.4)
     few
 
+-- ---- The lines of a TC0690 ----
+
+pub rises-falls_cycles-falls_picture-requires-clause-fits {𝓁} :
+  rises-falls_cycles-falls_picture-requires-clause-fits-goal {𝓁}
+rises-falls_cycles-falls_picture-requires-clause-fits known =
+  let length_is : known.timing.result.cpu_div ≡ (timing_spec known.args.nes.now.region).cpu_div =
+    λ i. (known.timing.ensures.sem i).cpu_div in
+  ( (known.requires.board, sym known.rests.ensures.sem ∙ known.if-rests.is)
+  , omega (known.if-wait-eq0.is)
+  , omega (known.if-wait-cpu_div.is, length_is)
+  )
+
+pub rises-falls_cycles-falls_blank-requires-clause-fits {𝓁} :
+  rises-falls_cycles-falls_blank-requires-clause-fits-goal {𝓁}
+rises-falls_cycles-falls_blank-requires-clause-fits known =
+  let length_is : known.timing.result.cpu_div ≡ (timing_spec known.args.nes.now.region).cpu_div =
+    λ i. (known.timing.ensures.sem i).cpu_div in
+  ( (known.requires.board, sym known.rests.ensures.sem ∙ known.if-rests.is)
+  , omega (known.if-wait-eq0.is)
+  , omega (known.if-wait-cpu_div.is, length_is)
+  )
+
+-- The counter stands at `count`, and `begun` falls come with the first tile.
+falls-room :
+  (count begun sum whole left lines line : ℕ) → sum ≡ count + begun → sum ≤ 255 → whole ≡ 255 - sum →
+  left ≡ 239 - line → line < 240 →
+  ((lines ≡ whole) × (whole < left)) ⊎ ((lines ≡ left) × (left ≤ whole)) →
+  (count + (lines + begun) ≤ 255) × (line + lines < 240)
+falls-room count begun sum whole left lines line sum_is few whole_is left_is low way =
+  elim way [
+    inl x ↦ (omega (sum_is, few, whole_is, x), omega (left_is, low, x))
+    | inr x ↦ (omega (sum_is, few, whole_is, x), omega (left_is, low, x))
+  ]
+
+pub rises-falls_picture-returns-clause-hushed {𝓁} : rises-falls_picture-returns-clause-hushed-goal {𝓁}
+rises-falls_picture-returns-clause-hushed known = λ _.
+  let nes : Nes = known.args.nes.now in
+  let b : Paged = known.args.b.now in
+  let p : Ppu = nes.ppu in
+  let c : Cart = nes.cart in
+  let r = known.ranges in
+  let fits : Fits48 b nes = known.requires.fits in
+  let starts = known.starts.ensures.sem known.if-not-starts.is in
+  let half = known.one_half.ensures.halved known.if-not-one_half.is in
+  let lines : ℕ = known.if-whole-left.lines in
+  let way : ((lines ≡ known.whole.result) × (known.whole.result < known.left.result))
+      ⊎ ((lines ≡ known.left.result) × (known.left.result ≤ known.whole.result)) =
+    elim known.if-whole-left.branch [
+      inl w ↦ inl (omega (w.lines-is), omega (w.if-whole-left.is))
+      | inr w ↦ inr (omega (w.lines-is), omega (w.if-whole-left.is))
+    ] in
+  let room = falls-room b.irq_count known.first_falls-begun.result known.count.result known.whole.result
+    known.left.result lines p.scanline known.count.is (omega (known.if-count-gt255.is)) known.whole.is known.left.is
+    starts.1 way in
+  let start : Starting p c =
+    ( start_is_ready p starts.5 starts.4 starts.2 r.nes-ppu-spr-secondary_oam-length r.nes-ppu-pixel-out-length
+    , ( bytes48 p c b fits.0.0 (bytes_in c.rom.chr r.nes-cart-rom-chr-facts.1)
+          (bytes_in c.chr_ram r.nes-cart-chr_ram-facts.1) (bytes_in c.vram r.nes-cart-vram-facts.1)
+          (bytes_in p.ciram r.nes-ppu-ciram-items)
+      , (r.nes-ppu-bg-shift_pat_lo, r.nes-ppu-bg-shift_pat_hi, r.nes-ppu-bg-shift_at_lo, r.nes-ppu-bg-shift_at_hi)
+      , starts.3
+      , settled_shows p starts.4
+      )
+    , ( r.nes-ppu-spr-attr-length, r.nes-ppu-spr-x-length, r.nes-ppu-spr-active-length
+      , r.nes-ppu-spr-pat_lo-length, r.nes-ppu-spr-pat_hi-length)
+    , omega (known.if-dot-ne0.is)
+    , known.if-sprite_overflow_pending.is
+    ) in
+  let few : known.over_before.result ≤ due nes.region nes.clock.ppu_wait (341 * lines + 256) =
+    subst (λ (n : ℕ). known.over_before.result ≤ due nes.region nes.clock.ppu_wait n) known.dots.is
+      known.over_before.ensures.count in
+  falls_lines_hushed lines known.over_before.result b half.0 nes fits start half.1
+    (bytes_in p.oam r.nes-ppu-oam-items) room.1
+    (subst (λ (n : ℕ). b.irq_count + (lines + n) ≤ 255) known.first_falls-begun.ensures.sem room.0)
+    ((r.nes-ppu-frame, r.nes-ppu-vblanks), (r.nes-counters-frames, r.nes-counters-vblanks))
+    few
+
+pub rises-falls_blank-returns-clause-hushed {𝓁} : rises-falls_blank-returns-clause-hushed-goal {𝓁}
+rises-falls_blank-returns-clause-hushed known = λ _.
+  let nes : Nes = known.args.nes.now in
+  let p : Ppu = nes.ppu in
+  let r = known.ranges in
+  let t = known.region_timing-t in
+  let timing : t.result ≡ region_timing p.region = t.ensures.sem in
+  let last : t.result.pre_render_line ≡ (region_timing p.region).pre_render_line = λ i. (timing i).pre_render_line in
+  let count_by : RegionTiming → ℕ = λ y. blank_count y p.rendering_active p.scanline p.dot 100000 in
+  let count = known.blank_room.ensures.sem ∙ ap count_by timing in
+  let few =
+    subst (λ (n : ℕ). known.over_before.result ≤ due nes.region nes.clock.ppu_wait n) count
+      known.over_before.ensures.count in
+  falls_blank_hushed 100000 known.over_before.result known.args.b.now nes known.requires.fits
+    (sym known.settled.ensures.sem ∙ known.if-not-settled.is)
+    known.if-sprite_overflow_pending.is
+    (omega (known.if-scanline-lt240.is))
+    (omega (known.if-scanline-pre_render_line.is, last))
+    (omega (known.if-dot-ge341.is))
+    ((r.nes-ppu-frame, r.nes-ppu-vblanks), (r.nes-counters-frames, r.nes-counters-vblanks))
+    few
+
 -- ---- Any board, and the last line that begins ----
 
 pub rises-cycles-returns-clause-hushed {𝓁} : rises-cycles-returns-clause-hushed-goal {𝓁}
@@ -305,7 +410,8 @@ rises-cycles-returns-clause-hushed known =
   elim known.match-board.branch [
     inl way ↦ subst Still (sym way.value-is) way.mmc3_cycles.ensures.hushed
     | inr (inl way) ↦ subst Still (sym way.value-is) way.mmc5_cycles.ensures.hushed
-    | inr (inr way) ↦ λ some. absurd (omega (some, way.value-is))
+    | inr (inr (inl way)) ↦ subst Still (sym way.value-is) way.falls_cycles.ensures.hushed
+    | inr (inr (inr way)) ↦ λ some. absurd (omega (some, way.value-is))
   ]
 
 way-near :

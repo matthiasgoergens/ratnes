@@ -66,6 +66,7 @@ SLOW = {
     "test_kit": 26,
     "test_clocked": 26,
     "test_host.OnscreenMatrix": 26,
+    "test_frames_falls": 25,
     "test_lift_gate": 22,
     "test_sentar": 21,
     "test_board_rambo": 21,

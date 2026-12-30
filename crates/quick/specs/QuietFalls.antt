@@ -48,9 +48,13 @@ from std.Path use ap, subst, sym, ◌∙◌
 
 -- ---- What the code asks ----
 
--- The board of the console is the TC0690 `b`, and its line can still go up.
+-- The board of the console has the register file `b`.
+abbrev pub HasFile : Paged → Nes → Type 0
+HasFile b nes = nes.cart.board ≡ Board.Paged b
+
+-- And it is a TC0690 whose line can still go up.
 abbrev pub Has48 : Paged → Nes → Type 0
-Has48 b nes = (nes.cart.board ≡ Board.Paged b) × (paged_rests b ≡ false)
+Has48 b nes = HasFile b nes × (paged_rests b ≡ false)
 
 -- And the next dot is in the next cycle.
 abbrev pub Fits48 : Paged → Nes → Type 0
@@ -117,13 +121,13 @@ bytes48 p c b board chr ram four names a _ =
   let k : Cart = record c { board = Board.Paged b } in
   let at : ℕ = bit_and a 16383 in
   let page : ℕ = paged_chr_page_of b (eqb (length c.rom.chr) 0) at in
-  let open : ℕ = bit_and at 255 in
+  let bus : ℕ = bit_and at 255 in
   let in_ram : ℕ = get_or c.chr_ram (bank_offset (length c.chr_ram) 1024 page at) 0 in
   let in_rom : ℕ = get_or c.rom.chr (bank_offset (length c.rom.chr) 1024 page at) 0 in
-  let written : ℕ = cond (eqb (length c.chr_ram) 0) open in_ram in
+  let written : ℕ = cond (eqb (length c.chr_ram) 0) bus in_ram in
   let pattern : Byte (cond (eqb (length c.rom.chr) 0) written in_rom) =
     cond_holds Byte (eqb (length c.rom.chr) 0) written in_rom
-      (cond_holds Byte (eqb (length c.chr_ram) 0) open in_ram
+      (cond_holds Byte (eqb (length c.chr_ram) 0) bus in_ram
         (omega (bit_and-le_right at 255)) (ram (bank_offset (length c.chr_ram) 1024 page at)))
       (chr (bank_offset (length c.rom.chr) 1024 page at)) in
   let wide : Bool =
