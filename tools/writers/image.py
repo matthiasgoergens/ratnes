@@ -1,100 +1,56 @@
-"""The image: PRG ROM, the MMC1's mapping, copies of code in cartridge RAM, and the opcode table.
+"""The image as the store analysis sees it: the board, and copies of code in cartridge RAM.
 
 A place is an offset: into PRG ROM, or WRAM + offset for code that runs from cartridge RAM. It is
-written BB:AAAA, with $C000-$FFFF for the last 16 KiB bank and $8000-$BFFF for the others, or
-wram:AAAA; tools/banked writes places the same way.
+written BB:AAAA, as tools/kit/boards.py names it, or wram:AAAA; tools/banked writes places the same way.
 
 https://www.nesdev.org/wiki/MMC1
-https://www.nesdev.org/wiki/INES
 """
+from tools.kit import boards, cpu, image
+from tools.kit.cpu import FORMAT, MODIFY, STORES  # noqa: F401  (engine.py and others take them from here)
 
 WRAM = 512 * 1024
 BANK = 0x4000
 
 # opcode -> (name, mode, length), the 151 official ones.
-OPS = {}
-
-
-def _table():
-    modes = {"imp": 1, "acc": 1, "imm": 2, "zp": 2, "zpx": 2, "zpy": 2, "izx": 2, "izy": 2,
-             "rel": 2, "abs": 3, "abx": 3, "aby": 3, "ind": 3}
-    alu = {1: "izx", 5: "zp", 9: "imm", 0xD: "abs", 0x11: "izy", 0x15: "zpx", 0x19: "aby", 0x1D: "abx"}
-    rmw = {6: "zp", 0xE: "abs", 0x16: "zpx", 0x1E: "abx"}
-
-    def put(op, name, mode):
-        OPS[op] = (name, mode, modes[mode])
-
-    for i, name in enumerate("ORA AND EOR ADC STA LDA CMP SBC".split()):
-        for low, mode in alu.items():
-            if (name, mode) != ("STA", "imm"):
-                put(i << 5 | low, name, mode)
-    for i, name in enumerate("ASL ROL LSR ROR . . DEC INC".split()):
-        if name != ".":
-            for low, mode in rmw.items():
-                put(i << 5 | low, name, mode)
-    for op, name in ((0x0A, "ASL"), (0x2A, "ROL"), (0x4A, "LSR"), (0x6A, "ROR")):
-        put(op, name, "acc")
-    for i, name in enumerate("BPL BMI BVC BVS BCC BCS BNE BEQ".split()):
-        put(i << 5 | 0x10, name, "rel")
-    single = {0x00: "BRK", 0x08: "PHP", 0x18: "CLC", 0x28: "PLP", 0x38: "SEC", 0x40: "RTI", 0x48: "PHA",
-              0x58: "CLI", 0x60: "RTS", 0x68: "PLA", 0x78: "SEI", 0x88: "DEY", 0x8A: "TXA", 0x98: "TYA",
-              0x9A: "TXS", 0xA8: "TAY", 0xAA: "TAX", 0xB8: "CLV", 0xBA: "TSX", 0xC8: "INY", 0xCA: "DEX",
-              0xD8: "CLD", 0xE8: "INX", 0xEA: "NOP", 0xF8: "SED"}
-    for op, name in single.items():
-        put(op, name, "imp")
-    for op, name, mode in (
-            (0x20, "JSR", "abs"), (0x4C, "JMP", "abs"), (0x6C, "JMP", "ind"), (0x24, "BIT", "zp"), (0x2C, "BIT", "abs"),
-            (0x84, "STY", "zp"), (0x94, "STY", "zpx"), (0x8C, "STY", "abs"),
-            (0x86, "STX", "zp"), (0x96, "STX", "zpy"), (0x8E, "STX", "abs"),
-            (0xA0, "LDY", "imm"), (0xA4, "LDY", "zp"), (0xB4, "LDY", "zpx"), (0xAC, "LDY", "abs"), (0xBC, "LDY", "abx"),
-            (0xA2, "LDX", "imm"), (0xA6, "LDX", "zp"), (0xB6, "LDX", "zpy"), (0xAE, "LDX", "abs"), (0xBE, "LDX", "aby"),
-            (0xC0, "CPY", "imm"), (0xC4, "CPY", "zp"), (0xCC, "CPY", "abs"),
-            (0xE0, "CPX", "imm"), (0xE4, "CPX", "zp"), (0xEC, "CPX", "abs")):
-        put(op, name, mode)
-
-
-_table()
-assert len(OPS) == 151
-
-STORES = {"STA", "STX", "STY"}
-MODIFY = {"ASL", "LSR", "ROL", "ROR", "INC", "DEC"}
-FORMAT = {"imm": "#$%02X", "zp": "$%02X", "zpx": "$%02X,X", "zpy": "$%02X,Y", "izx": "($%02X,X)", "izy": "($%02X),Y",
-          "abs": "$%04X", "abx": "$%04X,X", "aby": "$%04X,Y", "ind": "($%04X)", "rel": "$%04X", "acc": "A", "imp": ""}
+OPS = {o.code: (o.name, o.mode, o.length) for o in cpu.OPS if o.official}
 
 
 class Image:
+    """A mapping, which is part of every key of the analysis, is (mode, bank, ram) for an MMC1: the PRG mode
+    0, 2 or 3, the PRG register's bank, and whether the cartridge RAM answers. For every other board it is
+    (registers, None, ram) with the registers of tools/kit/boards.py. None means that it isn't known."""
+
     def __init__(self, data, copies=()):
-        if data[:4] != b"NES\x1a":
-            raise ValueError("not an iNES image")
-        self.mapper = data[6] >> 4 | data[7] & 0xF0
-        if data[7] & 0x0C == 0x08:
-            self.mapper |= (data[8] & 0x0F) << 8
-        size = data[4] * BANK
-        start = 16 + (512 if data[6] & 4 else 0)
-        self.prg = data[start:start + size]
-        limit = {0: 0x8000, 1: 0x40000}.get(self.mapper)
-        if limit is None or not size or size > limit or size & size - 1 or len(self.prg) != size:
-            raise ValueError("mapper %d with %d bytes of PRG ROM is not supported" % (self.mapper, size))
-        self.banks = size // BANK
+        rom = image.parse(data)
+        self.board = boards.board(rom)
+        self.mapper, self.prg = rom.mapper, rom.prg
+        if len(self.prg) & len(self.prg) - 1:
+            raise ValueError("%d bytes of PRG ROM: not a power of two" % len(self.prg))
+        self.banks = max(1, len(self.prg) // BANK)
+        self.serial = self.mapper == 1
+        self.switches = not self.serial and self.board.start != ()
         self.copies = []
         for bank, frm, to, length in copies:
-            base = bank * BANK + (frm & 0x3FFF)
-            if not (0 <= bank < self.banks and base + length <= size and 0x6000 <= to and to + length <= 0x8000):
+            base = bank * self.board.unit + (frm & self.board.unit - 1)
+            if not (base + length <= len(self.prg) and 0x6000 <= to and to + length <= 0x8000):
                 raise ValueError("a copy lies outside PRG ROM or cartridge RAM")
             self.copies.append((to, to + length, base))
 
-    # A mapping is (mode, bank, ram): the PRG mode 0, 2 or 3, the PRG register's bank, and whether the
-    # cartridge RAM answers. None in a field means that it isn't known.
-    def maps(self):
-        """Every mapping that an MMC1 can have at power-on; NROM has one."""
-        if self.mapper == 0:
-            return [(3, 0, False)]
-        return [(mode, bank, None) for mode in (3, 2, 0) for bank in range(self.banks)]
+    def maps(self, fixed=False):
+        """Every mapping that the board can have at power-on; `fixed`: only what `ratnes` starts with."""
+        if self.serial:
+            return [(mode, bank, None) for mode in ((3,) if fixed else (3, 2, 0)) for bank in range(self.banks)]
+        if fixed or not self.switches:
+            return [(self.board.start, None, False)]
+        unknown = (tuple(None for _ in self.board.start), None, False)
+        if self.board.byte(unknown[0], 0xFFFC) is not None:
+            return [unknown]
+        return [((n,), None, False) for n in range(len(self.prg) // self.board.unit)]
 
     def rom(self, m, addr):
         """The PRG offset that a CPU address from $8000 on names, or None."""
-        if self.mapper == 0:
-            return (addr - 0x8000) % len(self.prg)
+        if not self.serial:
+            return self.board.offset(m[0], addr)
         mode, bank, _ = m
         high = addr >= 0xC000
         if mode == 3:
@@ -128,16 +84,11 @@ class Image:
         return WRAM + addr - 0x6000 if addr >= 0x6000 and self.copy(addr) is not None else None
 
     def name(self, p):
-        if p >= WRAM:
-            return "wram:%04X" % (p - WRAM + 0x6000)
-        b = p // BANK
-        return "%02X:%04X" % (b, (0xC000 if b == self.banks - 1 else 0x8000) + p % BANK)
+        return "wram:%04X" % (p - WRAM + 0x6000) if p >= WRAM else self.board.name(p)
 
     def parse(self, text):
         """The place that BB:AAAA or wram:AAAA names."""
-        b, a = text.split(":")
-        a = int(a, 16)
-        return WRAM + a - 0x6000 if b == "wram" else int(b, 16) * BANK + (a & 0x3FFF)
+        return WRAM + int(text[5:], 16) - 0x6000 if text.startswith("wram:") else self.board.parse(text)
 
     def decode(self, m, addr):
         """(name, mode, operand, length, op) at a CPU address, or None. A branch's operand is its target."""
@@ -156,5 +107,4 @@ class Image:
 
 def text(ins):
     """An instruction as an assembler writes it."""
-    name, mode, x = ins[:3]
-    return (name + " " + (FORMAT[mode] % x if "%" in FORMAT[mode] else FORMAT[mode])).strip()
+    return cpu.text(*ins[:3])

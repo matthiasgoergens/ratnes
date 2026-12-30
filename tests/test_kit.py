@@ -1,0 +1,236 @@
+"""tools/kit against the emulator: the opcode table, the image reader, the boards and the movies."""
+import json
+import os
+import random
+import re
+import subprocess
+import sys
+import tempfile
+import unittest
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+ROOT = os.path.dirname(HERE)
+sys.path[:0] = [p for p in (ROOT, HERE) if p not in sys.path]
+from cart_helpers import BoardCase, info_cmd, nes2, parse_info  # noqa: E402
+from harness import ines, need, ratnes  # noqa: E402
+from tools.kit import boards, cpu, game, image, pads  # noqa: E402
+
+
+def decode_table(name):
+    """A table of crates/cpu/src/decode.rt, as the names in it."""
+    with open(os.path.join(ROOT, "crates/cpu/src/decode.rt")) as f:
+        body = re.search(r"pub const %s: \[u8; 256\] = \[(.*?)\];" % name, f.read(), re.S).group(1)
+    return re.findall(r"\w+", re.sub("//.*", "", body))
+
+
+MODES = {"IMM": "imm", "REL": "rel", "JMA": "abs", "JMI": "ind", "JSR": "abs"}
+AREAS = {"ZP": "zp", "ZX": "zpx", "ZY": "zpy", "AB": "abs", "AX": "abx", "AY": "aby", "IX": "izx", "IY": "izy"}
+
+
+class Cpu(unittest.TestCase):
+    def test_grid_is_the_emulators(self):
+        modes, official, ops = (decode_table(n) for n in ("ADDR_MODE", "OFFICIAL_MODE", "OPCODE_OP"))
+        self.assertEqual([len(t) for t in (modes, official, ops)], [256] * 3)
+        for op, mode, known, name in zip(cpu.OPS, modes, official, ops):
+            with self.subTest(op=op):
+                self.assertEqual("OP_" + op.name, name)
+                if mode[:2] in AREAS and len(mode) == 3:
+                    self.assertEqual((op.mode, op.access), (AREAS[mode[:2]], mode[2].lower()))
+                else:
+                    self.assertEqual(op.mode if op.mode != "acc" else "imp", MODES.get(mode, "imp"))
+                    self.assertEqual(op.access, "")
+                self.assertEqual(op.official, known != "JAM")
+
+    def test_times_are_the_chips(self):
+        """The recorded bus traces of each opcode last as long as the table says."""
+        for op in cpu.OPS:
+            if op.name == "JAM":
+                continue
+            with open(need(self, "65x02", "nes6502", "v1", "%02x.json" % op.code)) as f:
+                rows = json.JSONDecoder().decode(f.read())[:60]
+            for row in rows:
+                was, ram = row["initial"], dict(row["initial"]["ram"])
+                pc = was["pc"]
+                rest = bytes(ram.get(pc + i & 0xFFFF, 0) for i in range(1, op.length))
+                at, more, wrote = cpu.operand(op, pc, rest), 0, 0
+                if op.mode == "rel":
+                    flag, want = cpu.BRANCHES[op.name]
+                    if was["p"] >> "czidb-vn".index(flag) & 1 == want:
+                        more = 1 + (at >> 8 != (pc + 2 & 0xFFFF) >> 8)
+                elif op.cross:
+                    if op.mode == "izy":
+                        at = ram[at] | ram[at + 1 & 0xFF] << 8
+                    more = (at & 0xFF) + was["x" if op.mode == "abx" else "y"] > 0xFF
+                while row["cycles"][-1 - wrote][2] == "write":
+                    wrote += 1
+                self.assertEqual(len(row["cycles"]), op.cycles + more, (op, row["name"]))
+                if op.name not in ("JSR", "BRK"):
+                    self.assertEqual(wrote, op.tail, (op, row["name"]))
+
+    def test_operands(self):
+        self.assertEqual(cpu.operand(cpu.OPS[0xD0], 0x8000, b"\xfd"), 0x7FFF)
+        self.assertEqual(cpu.operand(cpu.OPS[0x6C], 0x8000, b"\x34\x12"), 0x1234)
+        self.assertEqual(cpu.text("LDA", "izy", 0x12), "LDA ($12),Y")
+        self.assertEqual(cpu.text("ASL", "acc"), "ASL A")
+
+
+class Images(BoardCase):
+    def test_against_ratnes_info(self):
+        rng, seen = random.Random(1), 0
+        for _ in range(120):
+            banks, chars = rng.choice((1, 2, 4)), rng.choice((0, 1, 2))
+            mapper = rng.choice((0, 1, 2, 3, 4, 7, 66, 71))
+            if rng.random() < 0.5:
+                data = nes2(bytes(banks * 0x4000), bytes(chars * 0x2000), mapper, rng.randrange(3), rng.randrange(2),
+                            rng.random() < 0.5, bytes(512) if rng.random() < 0.3 else None, rng.randrange(9), rng.randrange(9),
+                            rng.randrange(9), 0, rng.choice((0, 1, 2, 3)))
+            else:
+                data = bytearray(ines(bytes(banks * 0x4000), bytes(chars * 0x2000), mapper, rng.randrange(4)))
+                data[8], data[9] = rng.choice((0, 0, 1, 2)), rng.choice((0, 0, 1))
+                if rng.random() < 0.2:
+                    data[12:16] = b"text"
+            path = self.rom(bytes(data))
+            done = info_cmd(path)
+            try:
+                im = image.read(path)
+            except image.ImageError:
+                self.assertNotEqual(done.returncode, 0)
+                continue
+            if done.returncode:     # a board that doesn't take this image
+                continue
+            seen += 1
+            said = dict(parse_info(done.stdout))
+            for key, value in (("mapper", im.mapper), ("submapper", im.submapper), ("prg_rom", len(im.prg)), ("chr_rom", len(im.chr)),
+                               ("prg_ram", im.prg_ram), ("prg_nvram", im.prg_nvram), ("chr_ram", im.chr_ram), ("region", im.region)):
+                self.assertEqual(said[key], str(value), (key, said))
+        self.assertGreater(seen, 60)
+
+    def test_refusals(self):
+        for data in (b"", b"NES\x1a" + bytes(12), b"XES\x1a\x01" + bytes(20000), ines(bytes(0x4000))[:-1]):
+            self.assertRaises(image.ImageError, image.parse, data)
+
+
+def cases():
+    """(mapper, submapper, PRG KiB, CHR KiB) for every board in the kit."""
+    for mapper, submapper, prg, chars in (
+            (0, 0, 16, 8), (0, 0, 32, 8), (1, 0, 128, 8), (1, 0, 256, 0), (2, 0, 128, 0), (2, 1, 256, 0), (2, 2, 128, 0),
+            (3, 0, 32, 32), (4, 0, 128, 128), (4, 0, 512, 128), (7, 0, 128, 0), (7, 1, 256, 0), (7, 2, 128, 0),
+            (11, 0, 64, 32), (13, 0, 32, 0), (34, 2, 128, 0), (66, 0, 128, 32), (71, 0, 128, 0), (180, 0, 128, 0),
+            (206, 0, 128, 64), (206, 1, 32, 64)):
+        yield mapper, submapper, prg, chars
+
+
+class Boards(BoardCase):
+    def test_every_board_is_tried(self):
+        self.assertEqual({c[0] for c in cases()}, set(boards.KINDS))
+
+    def test_random_writes_against_the_cartridge(self):
+        rng = random.Random(2)
+        for case in cases():
+            mapper, submapper, prg, chars = case
+            data = nes2(bytes(rng.randrange(256) for _ in range(prg * 1024)), bytes(chars * 1024), mapper, submapper,
+                        chr_ram_shift=0 if chars else 7)
+            b = boards.board(image.parse(data))
+            state, cmds, want = b.start, [], []
+            for step in range(400):
+                for addr in (0x8000 + rng.randrange(0x2000) + 0x2000 * w for w in range(4)):
+                    cmds.append("r %04X" % addr)
+                    want.append("%02X" % b.byte(state, addr))
+                addr = rng.choice((0x8000, 0x8001, 0xA000, 0xC000, 0xE000, rng.randrange(0x8000, 0x10000)))
+                value = rng.choice((rng.randrange(256), rng.randrange(8), rng.randrange(128)))
+                cmds += ["w %04X %02X" % (addr, value), "clk 2"]
+                state = b.write(state, addr, value)
+            with self.subTest(case=case):
+                self.assertEqual(self.run_cmds(data, cmds), want)
+
+    def test_unknown_registers_cover_the_known_ones(self):
+        """A board that knows less never names a wrong byte: it says None."""
+        rng = random.Random(3)
+        for mapper, submapper, prg, chars in cases():
+            b = boards.board(image.Image(mapper, submapper, bytes(rng.randrange(256) for _ in range(prg * 1024)), bytes(chars * 1024),
+                                         "vertical", False, "ntsc", 0, 0, 0, 0, b"", True, "", ""))
+            for _ in range(60):
+                known, vague = b.start, tuple(None if rng.random() < 0.5 else r for r in b.start)
+                for _ in range(12):
+                    addr, value = rng.randrange(0x8000, 0x10000), rng.choice((rng.randrange(256), rng.randrange(8)))
+                    known = b.write(known, addr, value)
+                    vague = b.write(vague, addr, None if rng.random() < 0.2 else value)
+                    for at in (0x8000, 0xA000, 0xC000, 0xE000):
+                        self.assertIn(b.offset(vague, at), (None, b.offset(known, at)), (mapper, known, vague))
+
+    def test_names(self):
+        for mapper, submapper, prg, chars in cases():
+            b = boards.board(image.Image(mapper, submapper, bytes(prg * 1024), bytes(chars * 1024), "vertical", False, "ntsc",
+                                         0, 0, 0, 0, b"", True, "", ""))
+            for at in range(0, prg * 1024, 0x1FFF):
+                self.assertEqual(b.parse(b.name(at)), at)
+            self.assertTrue(b.name(prg * 1024 - 1).endswith(":FFFF"))
+
+
+class Pads(unittest.TestCase):
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.dir.cleanup)
+
+    def path(self, name):
+        return os.path.join(self.dir.name, name)
+
+    def movie(self, seed, resets=False):
+        rng = random.Random(seed)
+        return pads.Movie([(rng.randrange(256), rng.randrange(256)) for _ in range(50)], {7: "r", 20: "p"} if resets else {})
+
+    def test_every_form_gives_back_what_it_took(self):
+        for form in pads.WRITE:
+            movie = self.movie(1, form in (".rnm", ".fm2"))
+            if form == ".raw1":
+                movie = movie._replace(pads=[(a, 0) for a, _ in movie.pads])
+            pads.write(self.path("a" + form), movie)
+            back = pads.read(self.path("a" + form))
+            self.assertEqual((back.pads, back.flags), (movie.pads, movie.flags), form)
+
+    def test_what_a_form_cannot_say_is_refused(self):
+        for form in (".pads", ".raw1", ".raw2"):
+            self.assertRaises(pads.PadError, pads.write, self.path("a" + form), pads.Movie([(1, 0)], {0: "r"}))
+        timed = pads.Movie([(1, 0)], {}, {}, ((100, "", 1, 0),))
+        for form in (".fm2", ".pad", ".pads", ".raw1", ".raw2"):
+            self.assertRaises(pads.PadError, pads.write, self.path("a" + form), timed)
+        self.assertRaises(pads.PadError, pads.write, self.path("a.raw1"), [(1, 2)])
+
+    def test_ratnes_converts_the_same(self):
+        movie = self.movie(2, True)
+        pads.write(self.path("a.rnm"), movie)
+        pads.write(self.path("a.fm2"), movie)
+        for have, want in (("a.rnm", "b.fm2"), ("a.fm2", "b.rnm")):
+            done = ratnes("movie", "convert", self.path(have), self.path(want))
+            self.assertEqual(done.returncode, 0, done.stderr)
+            back = pads.read(self.path(want))
+            self.assertEqual((back.pads, back.flags), (movie.pads, movie.flags))
+
+
+PROFILE = {"title": "Made up", "movie": "a.rnm", "frame": 12, "bytes": {"x": "0086+0071", "mode": "0012"},
+           "goals": {"far": ["ge:x:0B40", "eq:mode:05"]}, "avoid": ["eq:mode:0B"], "same": ["mode", "x"], "buttons": "-,R"}
+
+
+class Game(unittest.TestCase):
+    def test_conditions(self):
+        g = game.Game(PROFILE, "/there")
+        ram = bytearray(0x800)
+        ram[0x86], ram[0x71], ram[0x12] = 0x0B, 0x3F, 5
+        self.assertEqual(g.value("x", ram), 0x0B3F)
+        self.assertFalse(g.done("far", ram))
+        ram[0x71] = 0x40
+        self.assertTrue(g.done("far", ram))
+        self.assertEqual(g.key(ram), b"\x05\x0b\x40")
+        ram[0x12] = 11
+        self.assertFalse(g.done("far", ram))
+        self.assertEqual(g.search("far"), ["--start-movie", "/there/a.rnm", "--start-frames", "12", "--buttons", "-,R",
+                                           "--goal", "ge:0086+0071:0B40", "--goal", "eq:0012:05", "--avoid", "eq:0012:0B"])
+
+    def test_refusals(self):
+        for change in ({"gaols": {}}, {"goals": {"far": ["ge:y:1"]}}, {"goals": {"far": ["eq:mode:100"]}}, {"goals": {"far": []}},
+                       {"bytes": {"x": "0800"}, "goals": {}}, {"avoid": ["gt:mode:1"]}):
+            self.assertRaises(game.GameError, game.Game, {**PROFILE, **change})
+
+
+if __name__ == "__main__":
+    unittest.main()
