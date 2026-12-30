@@ -8,13 +8,14 @@
 //! https://www.nesdev.org/wiki/MMC5#Scanline_Detection_and_Scanline_IRQ
 //!
 //! An MMC2 or an MMC4 changes its pattern banks by the tiles that are fetched, and gets its lines the same
-//! way (`plain`). No cycle of the processor does anything to it.
+//! way (`plain`), as does each board that no table knows (`look::covers`). On all of these the picture chip's
+//! accesses and the processor's cycles do nothing to each other, so a line has no cycle in it.
 //! https://www.nesdev.org/wiki/MMC2#CHR_banking
 #![dialect(Rust)]
 
 use cart::board::mmc5::{vram_flag, Mmc5, VRAM_IN_FRAME, VRAM_RENDERING};
 use cart::{many, Board, Cart};
-use ppu::background::{at_addr, nt_addr};
+use ppu::background::{at_addr, nt_addr, pt_addr};
 use ppu::line::{self, Column};
 use ppu::{Ppu, Video};
 use crate::clocks::{self, Beat};
@@ -83,29 +84,18 @@ pub fn counted(ppu: &mut Ppu, cart: &mut Cart, beat: &Beat, over: u32, video: &m
     ppu::many::decay(ppu, 341);
 }
 
-/// Whether the board's banks follow what the chip reads: an MMC2 or an MMC4 changes them when certain
-/// tiles have been fetched, so no table says at a line's start where its patterns are.
-/// https://www.nesdev.org/wiki/MMC2#CHR_banking
-fn latched(board: &Board) -> bool
-    ensures sem { result ≡ specs.latched board.now }
-{
-    match board {
-        Board::Mmc24(_) => true,
-        _ => false,
-    }
-}
-
-/// One line of the picture on such a board, from its dot 0 on, if `left` dots are enough for it. No cycle
-/// of the processor changes the board. Returns how many dots that were: none where no line begins, or on
-/// another board.
+/// One line of the picture without a cycle of the processor in it, from its dot 0 on, if `left` dots are
+/// enough for it. The board hears of every address and every read in their order, so it can be any. Returns
+/// how many dots that were: none where no line begins.
 /// https://www.nesdev.org/wiki/PPU_rendering#Line-by-line_timing
 pub fn plain(ppu: &mut Ppu, cart: &mut Cart, video: &mut Video, left: u64) -> u64
     ensures within { result ≤ left }
     ensures sem { (ppu.new, cart.new, video.new) ≡ specs.iter_tick result ppu.old cart.old video.old }
 {
-    if left < 341 || ppu.dot != 0 || !latched(&cart.board) || !starts(ppu) {
+    if left < 341 || ppu.dot != 0 || !starts(ppu) {
         return 0;
     }
+    cart.ppu_addr(pt_addr(ppu));
     front(ppu, cart, video);
     after(ppu, cart, video);
     ppu::many::decay(ppu, 341);

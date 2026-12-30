@@ -3,7 +3,7 @@
 -- `WaitsMmc5.antt` has the line's theorem for an MMC5 (`mmc5_ticks`). Here it gets the screen as `draw::line`
 -- leaves it and the processor's cycles as `clocks::Beat` gives them (`reads_line`). `Known` and `Asked` say
 -- what `lag::counted` has to know of a board before a line: where its memories lie, or that it is an MMC5 in
--- its frame. `plain_line` is the same line on a board that no cycle of the processor changes.
+-- its frame. `plain_line` is a line without them, on any board.
 --
 -- References:
 -- - https://www.nesdev.org/wiki/MMC5#Scanline_Detection_and_Scanline_IRQ
@@ -13,7 +13,7 @@ from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌
 from Rattle.cart.specs.Cart use cart_ppu_addr
 from Rattle.cart.specs.ManyParts use cart_beside
 from Rattle.cart.specs.Range use ByteList
-from Rattle.cart.types use Board, Cart
+from Rattle.cart.types use Cart
 from Rattle.ppu.specs.Background use pt_addr
 from Rattle.ppu.specs.Columns use Column, column_colors
 from Rattle.ppu.specs.Commute use settled_is_idle, ticks_are_dots
@@ -40,7 +40,6 @@ from Rattle.quick.specs.Look use Sees
 from Rattle.quick.specs.WaitsMmc5 use Fetches, InFrame, Loaded, Slow, mmc5_ticks
 from Rattle.quick.types use clocks-Beat as Beat, look-Look as Look, reads-Bytes as Bytes
 from RattleGenerated.Prelude use Bool, List, None, Option, Some, bit_and, false, length, refl, true
-from std.Bool use true≢false
 from std.Path use ap, subst, sym, ◌∙◌, ◌≡◌
 
 -- ---- What the code keeps ----
@@ -155,33 +154,17 @@ reads_line b regular from p q last faded c c1 over vid new cycles frame names sp
     (λ i. woven_tick (λ k. steps b (place k i)) (count i) p c vid) ∙ ticks in
   sym (ap ends all)
 
--- ---- A board that no cycle of the processor changes ----
+-- ---- A line without a cycle of the processor ----
 
--- An MMC2 or an MMC4. Their banks follow what the chip has read.
--- https://www.nesdev.org/wiki/MMC2#CHR_banking
-abbrev pub latched : Board → Bool
-latched k = elim k [
-    Board.Mmc24 _ ↦ true
-    | _ ↦ false
-  ]
-
--- An address without a read does nothing to them.
-latched_still : (c : Cart) (a : ℕ) → latched c.board ≡ true → cart_ppu_addr c a ≡ c
-latched_still c a h =
-  elim c.board as (λ (k : Board). latched k ≡ true
-      → cart_ppu_addr (record c { board = k }) a ≡ record c { board = k }) [
-    Board.Mmc24 _ ↦ λ _. refl
-    | _ ↦ λ e. absurd (true≢false (sym e))
-  ] h
-
--- The line of `reads_line` without a cycle in it.
+-- The line of `reads_line` without a cycle in it. The board can be any, because it gets the address that dot 0
+-- shows as well.
 pub plain_line :
   (p q last faded : Ppu) (c c1 over : Cart) (vid new : Video) →
-  latched c.board ≡ true → Starts p → p.dot ≡ 0 → Sizes p →
-  Drawn p c vid q c1 new → Loaded q c1 last over →
+  Starts p → p.dot ≡ 0 → Sizes p →
+  Drawn p (cart_ppu_addr c (bit_and (pt_addr p) 16383)) vid q c1 new → Loaded q c1 last over →
   length vid.pixels ≡ 61440 → length new.pixels ≡ 61440 → faded ≡ decay_dots 341 last →
   (faded, over, new) ≡ iter_tick 341 p c vid
-plain_line p q last faded c c1 over vid new board starts dot sizes drawn g h1 h2 decayed =
+plain_line p q last faded c c1 over vid new starts dot sizes drawn g h1 h2 decayed =
   let ks = drawn.0 in
   let f = drawn.1 in
   let painted = drawn.2 in
@@ -193,11 +176,10 @@ plain_line p q last faded c c1 over vid new board starts dot sizes drawn g h1 h2
   let takes : TakesGiven p ks = (starts.4, starts.2, starts.5, row, sizes.1, sizes.2, sizes.3) in
   let a = bit_and (pt_addr p) 16383 in
   let c0 = cart_ppu_addr c a in
-  let still : c0 ≡ c = latched_still c a board in
   let columns : Cart → Cart = λ x. columns_cart p.v p.ctrl_out p.ciram 32 x in
   let q1 = picture_done f.0 (ks 29) (ks 30) (ks 31) p in
-  let brings : BringsPicture p c0 ks = subst (λ (x : Cart). BringsPicture p x ks) (sym still) f.1 in
-  let there : c1 ≡ columns c0 = f.2 ∙ ap columns (sym still) in
+  let brings : BringsPicture p c0 ks = f.1 in
+  let there : c1 ≡ columns c0 = f.2 in
   let loads : BringsLoads q1 (columns c0) g.0 g.1 g.2 g.3 g.4 over =
     subst (λ (x : Ppu × Cart). BringsLoads x.0 x.1 g.0 g.1 g.2 g.3 g.4 over) (λ i. (f.5 i, there i)) g.5 in
   let line =

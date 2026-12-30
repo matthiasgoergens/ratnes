@@ -42,7 +42,7 @@ pub from Line use Fetched, Pictured, Starts, Struck
 pub from Look use Looked, Paged, Sees, away, name_place, pattern_place, tables_in
 pub from Pages use Covered, Table, ram_length, ram_page
 pub from QuietMmc5 use Fits5, Has5
-pub from Reads use Asked, Drawn, Known, brought, latched
+pub from Reads use Asked, Drawn, Known, brought
 pub from Turns use CountsOn, NeedsClocks
 pub from Waiting use Waits
 pub from WaitsMmc5 use InFrame, Loaded, StruckBy
