@@ -47,6 +47,14 @@ fn hears(cart: &Cart) -> bool
     }
 }
 
+/// Whether the board puts its program down by whole pages, which stay where they are until the program
+/// writes to the board. Of an MMC5 that holds for the banks of its program in all four sizes, for its RAM
+/// in every window with the two locks on it, and it is as true of what the program can't see at once: the
+/// pages of the patterns and nametables, the fill tile, the multiplier and what the board's own RAM is used
+/// for. It doesn't hold for the lines that the board counts, so `quiet` gives no cycles while its interrupt
+/// is on, for its split screen, which few programs use, and for a converter that listens (`hears`). The
+/// processor reads the registers and the RAM below 0x6000 cycle by cycle.
+/// https://www.nesdev.org/wiki/MMC5
 fn rom_paged(board: &Board) -> bool
     ensures sem { result ≡ specs.rom_paged board.now }
 {
