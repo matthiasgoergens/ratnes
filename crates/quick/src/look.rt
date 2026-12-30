@@ -1,7 +1,9 @@
 //! Where the picture chip finds the cartridge's pattern tables and nametables, page by page.
 #![dialect(Rust)]
 
+use cart::board::latch::{Latch, LatchKind};
 use cart::board::mmc1::Mmc1;
+use cart::board::paged::{Paged, PagedKind};
 use cart::board::{bank_offset, ciram_index};
 use cart::{Board, Cart, Mirroring};
 
@@ -32,8 +34,40 @@ fn tabled(board: &Board) -> bool
         Board::Nrom | Board::Mmc1(_) | Board::Uxrom(_) | Board::Cnrom(_) | Board::Axrom(_)
         | Board::Bnrom(_) | Board::Nina001(_) | Board::Gxrom(_) | Board::ColorDreams(_)
         | Board::Cprom(_) | Board::Camerica(_) | Board::Mmc3(_) | Board::Irem78(_)
-        | Board::Unrom180(_) => true,
+        | Board::Unrom180(_) | Board::Vrc24(_) | Board::Fcg(_) => true,
+        // Some of these switch the pattern tables off. https://www.nesdev.org/wiki/CNROM#Security_CNROM
+        Board::Latch(b) => latch_tables(b) && !b.chr_disabled(),
+        Board::Paged(b) => paged_tabled(b),
         _ => false,
+    }
+}
+
+/// Of the boards with a latch one has a bank that the picture chip's addresses choose, and one keeps
+/// the nametables' other half in pattern RAM.
+/// https://www.nesdev.org/wiki/INES_Mapper_096
+/// https://www.nesdev.org/wiki/INES_Mapper_077
+fn latch_tables(b: &Latch) -> bool
+    ensures sem { result ≡ specs.latch_tables b.now.kind }
+{
+    match b.kind {
+        LatchKind::M96 | LatchKind::M77 => false,
+        _ => true,
+    }
+}
+
+/// Of those with a register file some listen to the picture chip, and some wire the nametables in a way
+/// that has no name.
+/// https://www.nesdev.org/wiki/INES_Mapper_095
+/// https://www.nesdev.org/wiki/INES_Mapper_150
+/// https://www.nesdev.org/wiki/Sachen_8259
+fn paged_tabled(b: &Paged) -> bool
+    ensures sem { result ≡ specs.paged_tabled b.now.kind }
+{
+    match b.kind {
+        PagedKind::M48 | PagedKind::M64 | PagedKind::M158 | PagedKind::Vs126 | PagedKind::Vs127
+        | PagedKind::M95 | PagedKind::M207 | PagedKind::M150 | PagedKind::M243 | PagedKind::M137
+        | PagedKind::M138 | PagedKind::M139 | PagedKind::M141 => false,
+        _ => true,
     }
 }
 
@@ -89,8 +123,30 @@ fn bank_size(board: &Board) -> usize
     match board {
         Board::Mmc1(b) => if b.control & 0x10 == 0 { 0x2000 } else { 0x1000 },
         Board::Nina001(_) | Board::Cprom(_) => 0x1000,
-        Board::Mmc3(_) => 0x400,
+        Board::Mmc3(_) | Board::Paged(_) | Board::Vrc24(_) => 0x400,
+        Board::Latch(b) => latch_unit(b),
+        Board::Fcg(b) => if b.plain_chr() { 0x2000 } else { 0x400 },
         _ => 0x2000,
+    }
+}
+
+/// One board with a latch has two banks of 4 KiB. https://www.nesdev.org/wiki/INES_Mapper_184
+fn latch_unit(b: &Latch) -> usize
+    ensures some { 0 < result }
+    ensures sem { result ≡ specs.latch_unit b.now.kind }
+{
+    match b.kind {
+        LatchKind::M184 => 0x1000,
+        _ => 0x2000,
+    }
+}
+
+fn latch_bank(b: &Latch, addr: u16) -> usize
+    ensures sem { result ≡ specs.latch_table_bank b.now addr }
+{
+    match b.kind {
+        LatchKind::M184 => b.chr_184(addr),
+        _ => b.chr_bank(),
     }
 }
 
@@ -107,6 +163,10 @@ fn bank(board: &Board, addr: u16) -> usize
         Board::Cprom(b) => if addr < 0x1000 { 0 } else { b.chr_bank as usize },
         Board::Mmc3(b) => b.chr_bank(addr),
         Board::Irem78(b) => b.chr_bank as usize,
+        Board::Latch(b) => latch_bank(b, addr),
+        Board::Paged(b) => b.chr_page(((addr as usize) >> 10) & 0x07),
+        Board::Vrc24(b) => b.chr_bank(addr),
+        Board::Fcg(b) => if b.plain_chr() { 0 } else { b.reg(((addr as usize) >> 10) & 0x07) },
         _ => 0,
     }
 }

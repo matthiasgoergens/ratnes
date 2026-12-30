@@ -12,8 +12,8 @@
 
 from Prim.Native.Nat use suc, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
 from Rattle.cart.specs.Boards use
-    mmc3_clock_irq, mmc3_cpu_clock, mmc3_irq_on_change, mmc3_is_mcacc, mmc3_ppu_addr,
-    mmc3_watch_pulse, mmc3_watch_rise
+    mmc3_clock_irq, mmc3_cpu_clock, mmc3_irq_on_change, mmc3_is_mcacc, mmc3_ppu_addr, mmc3_watch_pulse,
+    mmc3_watch_rise, paged_ppu_read_step
 from Rattle.cart.specs.Cart use
     cart_irq, cart_ppu_addr, cart_ppu_read_state, cart_ppu_write_cart
 from Rattle.cart.specs.Iterate use either, if_false, if_true, iterate_one
