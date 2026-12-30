@@ -111,6 +111,18 @@ past_slow b h d =
   let all : past b (d + 5) ≡ due r w (n + 3) = past_is b h (d + 5) ∙ ap (given r w) there in
   subst (λ (x : ℕ × ℕ). x.0 ≤ x.1 + 2) (λ i. (sym all i, sym (past_is b h (d + 1)) i)) (due-slow r w n small)
 
+-- Before dot 3 at most one is over.
+first-given : (r : Region) (w : ℕ) → w ≤ (timing_spec r).cpu_div → given r w 3 ≤ 1
+first-given Ntsc w h = omega (h)
+first-given Pal w h = omega (h)
+first-given Dendy w h = omega (h)
+
+pub past_first : (b : Beat) → Regular b → b.from ≡ 0 → past b 3 ≤ past b 0 + 1
+past_first b h from =
+  let small : b.wait ≤ (timing_spec h.0).cpu_div = subst (λ (x : ℕ). b.wait ≤ x) h.2 h.4 in
+  let three : 3 - b.from ≡ 3 = omega (from) in
+  omega (past_is b h 3 ∙ ap (given h.0 b.wait) three, first-given h.0 b.wait small)
+
 -- At the line's first dot none is over, and at the end of another dot those that are over before it.
 pub past_start : (b : Beat) → 0 ≡ past b b.from
 past_start b =

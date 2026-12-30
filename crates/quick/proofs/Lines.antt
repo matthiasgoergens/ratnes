@@ -97,7 +97,7 @@ line-shape-returns-clause-sem known =
   ∙ ap shape_of (sym (tile_read p c i))
   ∙ ap (λ (n : ℕ). shape_of (row_tile p c n)) here
 
-or_false : (b : Bool) → (b || false) ≡ b
+pub or_false : (b : Bool) → (b || false) ≡ b
 or_false true = refl
 or_false false = refl
 

@@ -29,7 +29,7 @@ from Rattle.quick.crate.needs use
     lag-byte_at-returns-then-addr-lt32768-clause-sem-goal,
     lag-byte_at-returns-then-addr-lt8192-clause-sem-goal, lag-dots-loop-nes-init-goal,
     lag-dots-loop-nes-preserved-goal, lag-dots-returns-clause-sem-goal,
-    lag-follow-returns-clause-sem-goal, lag-one_by_one-loop-n-init-goal,
+    lag-follow-returns-clause-sem-goal, lag-known-returns-clause-sem-goal, lag-one_by_one-loop-n-init-goal,
     lag-one_by_one-loop-n-preserved-goal, lag-one_by_one-returns-clause-sem-goal,
     lag-one_line-returns-clause-sem-goal, lag-partway-loop-nes-init-goal,
     lag-partway-loop-nes-preserved-goal, lag-partway-returns-clause-sem-goal, lag-picture-loop-left-init-goal,
@@ -42,6 +42,7 @@ from Rattle.quick.specs.Clocks use Regular, past_is, steps_between
 from Rattle.quick.specs.Lag use
     byte_or_zero, counted_is, flip, flip_next, ports_rest, ports_run, ports_run_is
 from Rattle.quick.specs.Line use Starts
+from Rattle.quick.specs.Reads use known_found
 from Rattle.quick.specs.Waiting use
     Turned, dots_fit, line_fits, next_cycle, rest_counts, rest_skips, turned_dot, turned_end
 from Rattle.quick.types use clocks-Beat as Beat
@@ -507,6 +508,12 @@ lag-one_by_one-returns-clause-sem known =
       known.requires.some fits ends.0 ends.1 ends.2 in
   ap (picture (k - turn.over)) (made ∙ ap (after_dots nes out (w + n * step - turn.over * d)) dots) ∙ sym skips
 
+-- Where the memories lie of a board that `find` knows.
+pub lag-known-returns-clause-sem {𝓁} : lag-known-returns-clause-sem-goal {𝓁}
+lag-known-returns-clause-sem known =
+  known_found known.find.result known.args.cart.now known.find.ensures.sees
+    (known.follows.ensures.sem known.if-not-follows.is)
+
 -- A whole line, if all its dots are in the cycles that the chip owes.
 pub lag-one_line-returns-clause-sem {𝓁} : lag-one_line-returns-clause-sem-goal {𝓁}
 lag-one_line-returns-clause-sem known =
@@ -555,9 +562,9 @@ lag-one_line-returns-clause-sem known =
       | inr way ↦ inr (omega (way.if-reached-truncating_cast.is, reached), way.over-is)
     ] in
   let counts = line_fits r w n k i (omega (known.from.is, starts.0)) fits which in
-  let q : Ppu = known.borrow-counted.new in
-  let c : Cart = known.borrow-counted-2.new in
-  let shown : Video = known.borrow-counted-3.new in
+  let q : Ppu = known.borrow-whole.new in
+  let c : Cart = known.borrow-whole-2.new in
+  let shown : Video = known.borrow-whole-3.new in
   let wait : known.next.result - i * t.result.cpu_div ≡ w + n * step - i * d = λ j. next j - i * hd j in
   let frames : known.wrapping_add-frames.result ≡ counted_on nes.counters.frames nes.ppu.frame q.frame =
     known.wrapping_add-frames.ensures.value
@@ -580,7 +587,7 @@ lag-one_line-returns-clause-sem known =
     let x = woven_tick own n nes.ppu nes.cart out.video in
     (x.0, cart_beside (i - over_then) x.1, x.2) in
   let dots : (q, c, shown) ≡ woven (between r w) (given r w n) =
-    known.counted.ensures.sem.0
+    known.whole.ensures.sem
     ∙ (λ j. woven (steps_between b regular j) (past_is b regular 341 j))
     ∙ (λ j. woven (between r (small j)) (given r (small j) n)) in
   let skips =
