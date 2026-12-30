@@ -13,6 +13,7 @@ ROOT = os.path.dirname(HERE)
 sys.path[:0] = [p for p in (ROOT, HERE) if p not in sys.path]
 from cart_helpers import BoardCase, info_cmd, nes2, parse_info  # noqa: E402
 from harness import ines, need, need_c, ratnes  # noqa: E402
+from test_known_games import image as known_game  # noqa: E402
 from tools.kit import boards, cpu, game, image, pads  # noqa: E402
 
 
@@ -70,6 +71,8 @@ class Cpu(unittest.TestCase):
     def test_the_header_is_current(self):
         with open(os.path.join(ROOT, "tools/kit/cpu6502.h")) as f:
             self.assertEqual(f.read(), cpu.header(), "run python3 -m tools.kit header")
+        with open(os.path.join(ROOT, "tools/kit/known.h")) as f:
+            self.assertEqual(f.read(), image.known_header(), "run python3 -m tools.kit header")
 
     def test_operands(self):
         self.assertEqual(cpu.operand(cpu.OPS[0xD0], 0x8000, b"\xfd"), 0x7FFF)
@@ -78,7 +81,47 @@ class Cpu(unittest.TestCase):
         self.assertEqual(cpu.text("ASL", "acc"), "ASL A")
 
 
+def old_headers():
+    """Images whose old header stands for another one (src/image.rt), and some that look like it: (what, image)."""
+    for crc, row in list(image.known().items())[::9]:
+        yield "checksum", known_game(crc, 1 + crc % 2, crc >> 1 & 1, row[0] >> 4 | row[1] & 0xF0, crc >> 2 & 3)
+        yield "other", known_game(crc ^ 1, 1, 1, row[0] >> 4 | row[1] & 0xF0, 0)
+    for mapper in (70, 78, 66):
+        for flags, chars, region, text in ((8, 2, 0, 0), (9, 2, 1, 0), (10, 0, 0, 0), (11, 0, 1, 0), (8, 2, 0, 1), (1, 2, 0, 0)):
+            data = bytearray(ines(bytes(0x8000), bytes(chars * 0x2000), mapper, flags))
+            data[9], data[13] = region, text
+            yield "flag", bytes(data)
+    for flags, chars in ((0, 1), (1, 0), (2, 1), (4, 1)):
+        small = bytearray(ines(bytes(0x4000), bytes(chars * 0x2000), 0, flags))
+        small[4] = 0
+        yield "small", bytes(small[:16] + small[16 + 0x2000:])
+        yield "small", bytes(small)
+
+
 class Images(BoardCase):
+    def test_old_headers_against_ratnes_info(self):
+        seen = {}
+        for what, data in old_headers():
+            path = self.rom(data)
+            done = info_cmd(path)
+            try:
+                im = image.read(path)
+            except image.ImageError:
+                self.assertNotEqual(done.returncode, 0)
+                continue
+            if done.returncode:
+                continue
+            said = dict(parse_info(done.stdout))
+            seen[what, im.named_by] = seen.get((what, im.named_by), 0) + 1
+            self.assertEqual(said.get("named_by", ""), im.named_by)
+            for key, value in (("format", "nes2" if im.nes2 else "ines"), ("mapper", im.mapper), ("submapper", im.submapper),
+                               ("prg_rom", len(im.prg)), ("chr_rom", len(im.chr)), ("prg_ram", im.prg_ram), ("prg_nvram", im.prg_nvram),
+                               ("chr_ram", im.chr_ram), ("chr_nvram", im.chr_nvram), ("region", im.region),
+                               ("mirroring", im.mirroring.replace("four", "four-screen"))):
+                self.assertEqual(said[key], str(value), (key, what, said))
+        for case in (("checksum", "checksum"), ("other", ""), ("flag", "flag"), ("flag", ""), ("small", "")):
+            self.assertGreater(seen.get(case, 0), 2, (case, seen))
+
     def test_against_ratnes_info(self):
         rng, seen = random.Random(1), 0
         for _ in range(120):
@@ -86,7 +129,7 @@ class Images(BoardCase):
             mapper = rng.choice((0, 1, 2, 3, 4, 7, 66, 71))
             if rng.random() < 0.5:
                 data = nes2(bytes(banks * 0x4000), bytes(chars * 0x2000), mapper, rng.randrange(3), rng.randrange(2),
-                            rng.random() < 0.5, bytes(512) if rng.random() < 0.3 else None, rng.randrange(9), rng.randrange(9),
+                            rng.random() < 0.5, bytes(512) if rng.random() < 0.3 else None, rng.choice((0, 7, 8, 15)), rng.randrange(9),
                             rng.randrange(9), 0, rng.choice((0, 1, 2, 3)))
             else:
                 data = bytearray(ines(bytes(banks * 0x4000), bytes(chars * 0x2000), mapper, rng.randrange(4)))
@@ -114,11 +157,12 @@ class Images(BoardCase):
         tool, main = os.path.join(self.dir.name, "headers"), os.path.join(self.dir.name, "headers.c")
         with open(main, "w") as f:
             f.write("""#include "ines.h"
-                int main(void) {
+                int main(int argc, char **argv) {
                     static uint8_t d[24]; KitImage o;
-                    while (fread(d, 1, 24, stdin) == 24) {
+                    for (int i = 1; argc > 1 ? i < argc : fread(d, 1, 24, stdin) == 24; i++) {
                         uint64_t size; memcpy(&size, d + 16, 8);
-                        const char *why = kit_header(d, size, &o);
+                        const char *why;
+                        if (argc > 1) free(kit_load(argv[i], &o, &why)); else why = kit_header(d, size, &o);
                         if (why) { puts("no"); continue; }
                         printf("%u %u %llu %llu %u %u %u %u %u %u %u %u\\n", o.mapper, o.submapper, (unsigned long long)o.prg_len,
                                (unsigned long long)o.chr_len, o.prg_ram, o.prg_nvram, o.chr_ram, o.chr_nvram, o.wires, o.battery, o.nes2, o.region);
@@ -127,24 +171,40 @@ class Images(BoardCase):
                 }""")
         subprocess.run([os.environ.get("CC", "cc"), "-Wall", "-Wextra", "-Werror", "-I", os.path.join(ROOT, "tools/kit"), "-o", tool, main], check=True)
         rng, given, want = random.Random(5), b"", []
-        for _ in range(4000):
+        for _ in range(5000):
             head = bytearray(b"NES\x1a" + bytes(rng.choice((0, 1, 2, rng.randrange(256))) for _ in range(12)))
             head[7] = head[7] & 0xF3 | rng.choice((0, 8, 8, 4))
             head[4], head[5], head[9] = rng.randrange(5), rng.randrange(5), rng.choice((0, 0, 0, 1, 15, 0xF0))
             if rng.random() < 0.5:
                 head[12:16] = bytes(4)
-            size = rng.choice((16, 40, 0x4010, 0x6010, 0xC210, 0x20000, 0x500000))
+            if rng.random() < 0.2:      # mappers 70 and 78 with bit 3, and 8 KiB of PRG ROM
+                head[6], head[7] = rng.choice((0x68, 0x6A, 0xE8, 0xE9)), 0x40
+            elif rng.random() < 0.2:
+                head[4], head[6], head[7:16] = 0, head[6] & 0xF3, bytes(9)
+            size = rng.choice((16, 40, 0x2010, 0x4010, 0x6010, 0xC210, 0x20000, 0x500000))
             given += bytes(head) + size.to_bytes(8, "little")
-            try:
-                im = image.parse(bytes(head) + bytes(size - 16))
-                want.append(" ".join(str(int(v)) for v in (
-                    im.mapper, im.submapper, len(im.prg), len(im.chr), im.prg_ram, im.prg_nvram, im.chr_ram, im.chr_nvram,
-                    ("horizontal", "vertical", "four").index(im.mirroring), im.battery, im.nes2, {"ntsc": 0, "pal": 1, "dendy": 3}[im.region])))
-            except image.ImageError:
-                want.append("no")
+            want.append(self.fields(bytes(head) + bytes(size - 16)))
         got = subprocess.run([tool], input=given, stdout=subprocess.PIPE, check=True).stdout.decode().split("\n")[:-1]
         self.assertEqual(got, want)
         self.assertGreater(sum(w != "no" for w in want), 1000)
+        paths, want = [], []
+        for i, (_, data) in enumerate(old_headers()):
+            paths.append(os.path.join(self.dir.name, "%d.nes" % i))
+            with open(paths[-1], "wb") as f:
+                f.write(data)
+            want.append(self.fields(data))
+        got = subprocess.run([tool] + paths, stdout=subprocess.PIPE, check=True).stdout.decode().split("\n")[:-1]
+        self.assertEqual(got, want)
+
+    @staticmethod
+    def fields(data):
+        try:
+            im = image.parse(data)
+        except image.ImageError:
+            return "no"
+        return " ".join(str(int(v)) for v in (
+            im.mapper, im.submapper, len(im.prg), len(im.chr), im.prg_ram, im.prg_nvram, im.chr_ram, im.chr_nvram,
+            ("horizontal", "vertical", "four").index(im.mirroring), im.battery, im.nes2, {"ntsc": 0, "pal": 1, "dendy": 3}[im.region]))
 
     def test_refusals(self):
         for data in (b"", b"NES\x1a" + bytes(12), b"XES\x1a\x01" + bytes(20000), ines(bytes(0x4000))[:-1]):
@@ -154,8 +214,8 @@ class Images(BoardCase):
 def cases():
     """(mapper, submapper, PRG KiB, CHR KiB) for every board in the kit."""
     for mapper, submapper, prg, chars in (
-            (0, 0, 16, 8), (0, 0, 32, 8), (1, 0, 128, 8), (1, 0, 256, 0), (2, 0, 128, 0), (2, 1, 256, 0), (2, 2, 128, 0),
-            (3, 0, 32, 32), (4, 0, 128, 128), (4, 0, 512, 128), (7, 0, 128, 0), (7, 1, 256, 0), (7, 2, 128, 0),
+            (0, 0, 8, 8), (0, 0, 16, 8), (0, 0, 32, 8), (1, 0, 128, 8), (1, 0, 256, 0), (1, 5, 32, 8), (1, 8, 128, 8), (2, 0, 128, 0), (2, 1, 256, 0), (2, 2, 128, 0),
+            (3, 0, 32, 32), (4, 0, 128, 128), (4, 0, 512, 128), (4, 1, 128, 128), (4, 3, 128, 128), (7, 0, 128, 0), (7, 1, 256, 0), (7, 2, 128, 0),
             (11, 0, 64, 32), (13, 0, 32, 0), (34, 2, 128, 0), (66, 0, 128, 32), (71, 0, 128, 0), (180, 0, 128, 0),
             (206, 0, 128, 64), (206, 1, 32, 64)):
         yield mapper, submapper, prg, chars
@@ -170,7 +230,7 @@ class Boards(BoardCase):
         for case in cases():
             mapper, submapper, prg, chars = case
             data = nes2(bytes(rng.randrange(256) for _ in range(prg * 1024)), bytes(chars * 1024), mapper, submapper,
-                        chr_ram_shift=0 if chars else 7)
+                        chr_ram_shift=0 if chars else 7, prg_exp=(13, 0) if prg == 8 else None)
             b = boards.board(image.parse(data))
             state, cmds, want = b.start, [], []
             for step in range(400):

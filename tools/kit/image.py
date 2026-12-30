@@ -1,13 +1,17 @@
 """Reads a cartridge image: iNES and NES 2.0, from a file, a zip with one image in it, or ZIP:MEMBER.
 
-The rules are those of crates/cart/src/ines.rt, field by field; tests/test_kit.py compares the two.
+The rules are those of crates/cart/src/ines.rt, field by field, and for old headers that can't name their board those of
+src/image.rt; tests/test_kit.py compares them.
 
 https://www.nesdev.org/wiki/INES
 https://www.nesdev.org/wiki/NES_2.0
 """
 import hashlib
 import os
+import re
 import zipfile
+import zlib
+from functools import lru_cache
 from typing import NamedTuple
 
 PRG_UNIT, CHR_UNIT, TRAINER = 0x4000, 0x2000, 512
@@ -33,6 +37,7 @@ class Image(NamedTuple):
     nes2: bool
     sha256: str         # of the whole file, header included, as in an .rnm movie
     name: str
+    named_by: str = ""  # "checksum" or "flag" if the board isn't what the header says, but what it stands for
 
 
 def _rom_size(low, high, unit):
@@ -42,8 +47,6 @@ def _rom_size(low, high, unit):
 
 
 def _ram_size(nibble):
-    if nibble == 15:
-        raise ImageError("a RAM size that NES 2.0 keeps reserved")
     return 64 << nibble if nibble else 0
 
 
@@ -69,12 +72,56 @@ def _ines(d):
     ), d[4] * PRG_UNIT, d[5] * CHR_UNIT
 
 
+@lru_cache(None)
+def known():
+    """{CRC-32 of the ROMs: bytes 6 to 12 of the header} for the games of src/known.rt."""
+    with open(os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), "src", "known.rt"), encoding="utf-8") as f:
+        rows = re.findall(r"^    0x(\w{8}), 0x(\w{6})(\w\w), 0x(\w{4}),", f.read(), re.M)
+    return {int(crc, 16): bytes.fromhex(a + "00" + b + c) for crc, a, b, c in rows}
+
+
+def _by_checksum(data):
+    """The header of a game whose old one can't name its board, or None."""
+    if data[7] & 0x0C == 8 or data[6] & 4 or not data[4] or len(data) != 16 + data[4] * PRG_UNIT + data[5] * CHR_UNIT:
+        return None
+    row = known().get(zlib.crc32(data[16:]))
+    return row and data[:6] + row + bytes(3)
+
+
+def _by_flag(d):
+    """The header that bit 3 of byte 6 stands for on mappers 70 and 78, where it never meant four screens, or None.
+    https://www.nesdev.org/wiki/INES_Mapper_070, https://www.nesdev.org/wiki/INES_Mapper_078"""
+    if d[7] & 0x0C or not d[6] & 8 or any(d[12:16]) or d[6] >> 4 | d[7] & 0xF0 not in (70, 78):
+        return None
+    six = d[6] & 0xF7
+    if d[6] >> 4 == 70 & 15:
+        return d[:6] + bytes((six & 15 | 0x80, d[7] & 15 | 0x90)) + d[8:]
+    return d[:6] + bytes((six, d[7] | 8, 0x30, 0, 0x70 if d[6] & 2 else 7, 0 if d[5] else 7, d[9] & 1, 0, 0, 0))
+
+
+def _widened(d, size):
+    """The header that says 8 KiB of PRG ROM, for an old one that can't and has 0 there, or None.
+    https://www.nesdev.org/wiki/NROM"""
+    if d[4] or d[6] & 4 or d[7] & 15 or any(d[8:16]) or size != 16 + 0x2000 + d[5] * CHR_UNIT:
+        return None
+    return d[:4] + bytes((13 << 2, d[5], d[6], d[7] | 8, 0, 15, 0x70 if d[6] & 2 else 7, 0 if d[5] else 7)) + bytes(4)
+
+
 def parse(data, name=""):
     """The image in a file's bytes."""
     if len(data) < 16:
         raise ImageError("shorter than a header")
     if data[:4] != b"NES\x1a":
         raise ImageError("not an iNES image")
+    sha256 = hashlib.sha256(data).hexdigest()
+    for how, head in (("checksum", _by_checksum(data)), ("flag", _by_flag(data[:16]))):
+        if head:
+            return _parse(head + data[16:], name, sha256, how)
+    small = _widened(data[:16], len(data))
+    return _parse(small + data[16:], name, sha256)._replace(nes2=False) if small else _parse(data, name, sha256)
+
+
+def _parse(data, name, sha256, named_by=""):
     start = 16 + (TRAINER if data[6] & 4 else 0)
     if data[7] & 0x0C == 8:
         fields, prg, chars = _nes2(data)
@@ -89,7 +136,25 @@ def parse(data, name=""):
     mirroring = "four" if data[6] & 8 or fields["mapper"] in (99, 186) else "vertical" if data[6] & 1 else "horizontal"
     return Image(prg=bytes(data[start:start + prg]), chr=bytes(data[start + prg:start + prg + chars]),
                  mirroring=mirroring, battery=bool(data[6] & 2), trainer=bytes(data[16:start]),
-                 sha256=hashlib.sha256(data).hexdigest(), name=name, **fields)
+                 sha256=sha256, name=name, named_by=named_by, **fields)
+
+
+def known_header():
+    """The games of src/known.rt as a C header."""
+    rows = ["    {0x%08X, {%s}}," % (crc, ", ".join("0x%02X" % b for b in row)) for crc, row in known().items()]
+    return """/* Written by `python3 -m tools.kit header` from src/known.rt, which says what this is: don't edit.
+ * The CRC-32 of a game's ROMs, and bytes 6 to 12 of the header that names its board. */
+#ifndef KIT_KNOWN_H
+#define KIT_KNOWN_H
+
+#include <stdint.h>
+
+static const struct { uint32_t crc; uint8_t head[7]; } KIT_KNOWN[%d] = {
+%s
+};
+
+#endif
+""" % (len(rows), "\n".join(rows))
 
 
 def load(spec):

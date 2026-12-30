@@ -122,7 +122,7 @@ the others back. It is built when it is first needed. `KIT_NATIVE=0` turns it of
 | File | What it holds |
 |---|---|
 | `cpu.py`, `cpu6502.h` | All 256 opcodes: mode, length, cycles, what they read and write. The header is for C and is written by `python3 -m tools.kit header`. |
-| `image.py`, `ines.h` | iNES and NES 2.0 images, also from a zip, by the rules of `ratnes` |
+| `image.py`, `ines.h`, `known.h` | iNES and NES 2.0 images, also from a zip, by the rules of `ratnes`. That includes the games whose old header can't name their board: `known.h` is written from `src/known.rt` by `python3 -m tools.kit header`. |
 | `boards.py` | Where each bank stands after each write, also when a register isn't known |
 | `pads.py` | Movies: `.rnm`, `.fm2`, `.bk2` and four plain forms. What a form can't say is an error. |
 | `game.py` | The profile of a game |

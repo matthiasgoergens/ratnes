@@ -1013,7 +1013,7 @@ int ck_load(const char *path, CkRom *rom, char *err, size_t errlen) {
 #ifdef CK_PICTURE
     ok = (ok && im.wires != KIT_FOUR) || (im.mapper == 7 && im.prg_len >= 0x8000u);
 #endif
-    ok = ok && im.prg_len <= CK_MAX_PRG && !(im.prg_len & (im.prg_len - 1u)) && im.chr_len <= CK_MAX_CHR && im.chr_len % 0x2000u == 0;
+    ok = ok && im.prg_len >= 0x4000u && im.prg_len <= CK_MAX_PRG && !(im.prg_len & (im.prg_len - 1u)) && im.chr_len <= CK_MAX_CHR && im.chr_len % 0x2000u == 0;
     if (ok) {
         rom->mapper = (uint8_t)im.mapper;
         rom->prg_len = (uint32_t)im.prg_len;

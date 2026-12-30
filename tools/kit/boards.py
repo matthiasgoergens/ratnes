@@ -98,7 +98,11 @@ class Board:
 
 
 class Nrom(Board):
-    """Nothing to switch. CNROM and mapper 13 switch only CHR, so to the processor they are the same."""
+    """Nothing to switch. CNROM and mapper 13 switch only CHR, so to the processor they are the same, and so is an
+    MMC1 whose PRG lines aren't connected (submapper 5): https://www.nesdev.org/wiki/NES_2.0_submappers"""
+    def __init__(self, image):
+        super().__init__(image)
+        self.unit = min(self.unit, self.size)
 
 
 class LatchBoard(Board):
@@ -144,8 +148,8 @@ class Mmc1(Board):
 
     def __init__(self, image):
         super().__init__(image)
-        if self.size > 0x40000:
-            raise Unsupported("an MMC1 with more than 256 KiB of PRG ROM")
+        if self.size > 0x40000 or self.submapper == 7:
+            raise Unsupported("an MMC1 with more than 256 KiB of PRG ROM, or wired as submapper 7")
 
     def powers(self):
         # In mode 3 the last bank has the vectors, in the others any bank can have them.
@@ -184,6 +188,11 @@ class Mmc1(Board):
 
 class Mmc3(Board):
     """https://www.nesdev.org/wiki/MMC3: registers (bank select, R6, R7). Its interrupt isn't here."""
+    def __init__(self, image):
+        super().__init__(image)
+        if self.mapper == 4 and self.submapper == 5:
+            raise Unsupported("mapper 4 as T9552")
+
     irq = True
     unit = 0x2000
     fixed = 2
@@ -240,4 +249,7 @@ def board(image):
     kind = KINDS.get(image.mapper)
     if kind is None:
         raise Unsupported("mapper %d isn't in tools/kit/boards.py" % image.mapper)
-    return kind(image)
+    b = (Nrom if (image.mapper, image.submapper) == (1, 5) else kind)(image)
+    if not b.size or b.size % b.unit:
+        raise Unsupported("mapper %d with %d bytes of PRG ROM" % (image.mapper, b.size))
+    return b

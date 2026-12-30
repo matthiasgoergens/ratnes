@@ -6,7 +6,7 @@
   python3 -m tools.kit pads IN [OUT]               what a movie holds, or the movie in another form (by the suffix)
   python3 -m tools.kit game PROFILE [IMAGE]        checks a profile and prints what it says
   python3 -m tools.kit when PROFILE TRACE          the first frame in which each goal holds in a trace of the RAM
-  python3 -m tools.kit header                      writes tools/kit/cpu6502.h anew
+  python3 -m tools.kit header                      writes tools/kit/cpu6502.h and known.h anew
 
 list and refs take --profile FILE for names, --from BB:AAAA for code that nothing leads to, --cover FILE for places
 that a run has shown to be code (one BB:AAAA to a line, as tools/banked writes them), --table BB:AAAA=N for a jump table
@@ -31,7 +31,7 @@ def info(args):
     ram = ", ".join("%d KiB %s" % (n // 1024, what) if n >= 1024 else "%d bytes %s" % (n, what)
                     for n, what in ((im.prg_ram, "PRG RAM"), (im.prg_nvram, "PRG RAM with a battery"), (im.chr_ram, "CHR RAM"), (im.chr_nvram, "CHR RAM with a battery")) if n)
     print("name       %s\nsha256     %s" % (im.name, im.sha256))
-    print("mapper     %d, submapper %d%s, %s, %s nametables" % (im.mapper, im.submapper, " (NES 2.0)" if im.nes2 else "", im.region, im.mirroring))
+    print("mapper     %d, submapper %d%s, %s, %s nametables" % (im.mapper, im.submapper, " (by the %s)" % im.named_by if im.named_by else " (NES 2.0)" if im.nes2 else "", im.region, im.mirroring))
     print("sizes      %d KiB PRG ROM, %d KiB CHR ROM%s" % (len(im.prg) // 1024, len(im.chr) // 1024, ", " + ram if ram else ""))
     try:
         b = boards.board(im)
@@ -167,8 +167,9 @@ def show_when(args):
 
 
 def write_header(args):
-    with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "cpu6502.h"), "w") as f:
-        f.write(cpu.header())
+    for name, text in (("cpu6502.h", cpu.header()), ("known.h", image.known_header())):
+        with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), name), "w") as f:
+            f.write(text)
     return 0
 
 

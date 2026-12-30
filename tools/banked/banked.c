@@ -461,14 +461,15 @@ int bk_load(const char *path, BkRom *rom, char *err, size_t errlen) {
     const char *why;
     uint8_t *d = kit_load(path, &im, &why);
     if (!d) { snprintf(err, errlen, "%s", why); return -1; }
-    int ok = (im.mapper == 0 || im.mapper == 1) && im.prg_len <= BK_MAX_PRG && !(im.prg_len & (im.prg_len - 1u)) && im.chr_len <= UINT32_MAX;
+    /* Submappers 5 and 7 of the MMC1 have other PRG lines. */
+    int ok = (im.mapper == 0 || (im.mapper == 1 && im.submapper != 5 && im.submapper != 7)) && im.prg_len >= 0x4000u && im.prg_len <= BK_MAX_PRG && !(im.prg_len & (im.prg_len - 1u)) && im.chr_len <= UINT32_MAX;
     if (ok) {
         rom->mapper = (uint8_t)im.mapper;
         rom->prg_len = (uint32_t)im.prg_len;
         rom->chr_len = (uint32_t)im.chr_len;
         memcpy(rom->prg, d + im.prg_at, im.prg_len);
         memcpy(rom->chr, d + im.chr_at, im.chr_len < BK_CHR ? im.chr_len : BK_CHR);
-    } else snprintf(err, errlen, "mapper %u with %llu bytes of PRG is not supported", im.mapper, (unsigned long long)im.prg_len);
+    } else snprintf(err, errlen, "mapper %u.%u with %llu bytes of PRG is not supported", im.mapper, im.submapper, (unsigned long long)im.prg_len);
     free(d);
     return ok ? 0 : -1;
 }
