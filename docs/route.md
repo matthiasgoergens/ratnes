@@ -214,13 +214,13 @@ where it agrees with the whole machine:
 
 | Game | Machine | Frames per second |
 |---|---|---:|
-| *Super Mario Bros.* | plain | 55.7 million (74.7 million at a width of 1,000,000) |
-| *Batman* | plain | 35.5 million (52.1 million at a width of 1,000,000) |
-| *Ninja Gaiden* | plain | 29.3 million |
-| *Super Mario Bros. 3* | plain | 18.0 million |
-| *Mega Man 2* | whole | 10.5 million |
-| *Castlevania* | whole | 9.7 million |
-| *Contra* | whole | 7.0 million |
+| *Super Mario Bros.* | plain | 78.9 million (114 million at a width of 1,000,000) |
+| *Batman* | plain | 43.5 million (64.0 million at a width of 1,000,000) |
+| *Ninja Gaiden* | plain | 36.1 million |
+| *Super Mario Bros. 3* | plain | 20.6 million (25.7 million at a width of 500,000) |
+| *Mega Man 2* | whole | 18.1 million |
+| *Castlevania* | whole | 15.5 million |
+| *Contra* | whole | 6.9 million |
 
 A Mac mini (Apple M6, 8 threads) with other work at the same time reaches 1.3 to 1.8 million frames a second for the whole machine,
 2.5 to 2.8 million with `lift = plain` and 2.8 to 4.5 million with `reduce = bold` as well; its graphics card up to 6.9 million.
@@ -288,6 +288,13 @@ read `$2007` in the middle of the picture only to move the chip's address, and d
   once, chooses up to 32 of them, spread over the frame, and no lane goes past one before all have come there or are through. In
   real layers of four games this leaves 1.05 to 1.45 times the work of the longest lane, and an RTX 5090 plays 1.2 to 2.2 times
   as many frames a second.
+- **Straight on to the next block.** On a card all blocks are cases of one `switch`, and the driver makes a tree of comparisons of
+  it, eight deep for a thousand blocks. So a block jumps to the next one at once where the translator knows it. Only jumps that
+  close a loop, jumps to a computed address and the places to wait at go through the `switch`, where the lanes meet: 1.2 to 1.4
+  times as many frames a second in six of seven games, and *Contra* 0.9 times.
+- **Fewer registers for a lane.** With at most 64 registers more lanes of an NVIDIA card run at the same time. That makes whole
+  machines 1.1 to 1.4 times as fast, and is left out for `lift = plain`, where it can cost more than it brings. `ROUTE_REGISTERS`
+  sets another limit, 0 none.
 - **Waiting loops** are skipped after a check at run time that a turn changes nothing, or nothing but the register in which a
   program counts how long it has waited.
 

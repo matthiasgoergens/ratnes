@@ -285,12 +285,31 @@ class Translator:
         first = self.meetings(once, stay)
         number = {at: i + 1 for i, at in enumerate(first + sorted(stay - set(first)))}
         self.meets = len(first)
-        def jump(m):
-            at = name[int(m.group(1))]
-            return 'TO(%d);' % number[at] if at in number else 'LEAVE(0x%04Xu);' % at[1]
-        self.text = {at: ([re.sub(r'\bTO\((\d+)\);', jump, l) for l in self.text[at][0]], self.text[at][1]) for at in stay}
+        ahead = self.ahead(stay, name)
+        def jump(at, m):
+            to = name[int(m.group(1))]
+            how = 'TO' if (at, to) in ahead and number[to] > self.meets else 'VIA'
+            return '%s(%d);' % (how, number[to]) if to in number else 'LEAVE(0x%04Xu);' % to[1]
+        self.text = {at: ([re.sub(r'\bTO\((\d+)\);', lambda m: jump(at, m), l) for l in self.text[at][0]], self.text[at][1]) for at in stay}
         self.ids = number
         return sofar / max(total, 1), size
+
+    def ahead(self, blocks, name):
+        """The jumps from block to block that a card can take at once. The others close a loop: they go through the one place where
+        its lanes meet, so that none runs far ahead of the rest."""
+        to = {at: [t for l in self.text[at][0] for t in (name[int(n)] for n in re.findall(r'\bTO\((\d+)\);', l)) if t in blocks] for at in blocks}
+        ahead, state = set(), {}
+        for first in sorted(blocks):
+            if first in state: continue
+            state[first], path = 1, [(first, iter(to[first]))]
+            while path:
+                at, rest = path[-1]
+                t = next(rest, None)
+                if t is None: state[at] = 2; path.pop(); continue
+                if state.get(t) == 1: continue
+                ahead.add((at, t))
+                if t not in state: state[t] = 1; path.append((t, iter(to[t])))
+        return ahead
 
     def meetings(self, once, blocks):
         """Blocks that at least half of the frames pass once and next to none more often, in their order, spread over the frame."""
