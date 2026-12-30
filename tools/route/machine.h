@@ -145,7 +145,7 @@ typedef struct {
     i32 lit;     /* the dot in which it switched the picture on, in this one */
     i32 looked;  /* the dot up to which the lines were looked at for one with too many sprites */
     u16 pc, left, length, period, begin, next, v, t;
-    u16 v0, v1;  /* the address at the start of this line, and behind the tile `half`, if the program has moved it in this line */
+    u16 v0, v1;  /* the address at the start of this line, and behind the tile `seam`, if the program has moved it in this line */
     u8 a, x, y, s, p;
     u8 ctrl, mask, flag, seen, nmi, oam;
     u8 bits, full, kind, rate;
@@ -154,7 +154,7 @@ typedef struct {
     u8 quiet;    /* bit 6 of the last write to $4017: no frame interrupt. Bit 1: its flag is up all the same, for $4015 only */
     u8 b[RT_BOARD]; /* the board's registers, see the boards below */
     u8 over;     /* the sprite overflow flag */
-    u8 half, done; /* that tile, or 255, and how many of its eight dots were over */
+    u8 seam, done; /* that tile, or 255, and how many of its eight dots were over */
     u8 pad_[RT_BOARD == 16 ? 2 : 10];
 #if RT_SOUND
     i32 beat;      /* frame counter: the cycle at whose end its sequence began */
@@ -298,13 +298,13 @@ FN void rt_banks(Ctx *c) {
 #elif RT_MAPPER == 1
     /* https://www.nesdev.org/wiki/MMC1: b[0] shift, b[1] count, b[2] control, b[3] and b[4] CHR, b[5] PRG,
      * b[6] the cycles for which a further write is a neighbour of the last one. */
-    const u32 half = RT_PRG > 0x40000 ? (s->b[3] & 16u) * 0x4000u : 0u, size = RT_PRG > 0x40000 ? 0x40000u : (u32)RT_PRG;
+    const u32 outer = RT_PRG > 0x40000 ? (s->b[3] & 16u) * 0x4000u : 0u, size = RT_PRG > 0x40000 ? 0x40000u : (u32)RT_PRG;
     const u32 bank = s->b[5] & 15u, mode = s->b[2] >> 2 & 3u;
     u32 low, high;
     if (mode < 2u) { low = (bank & 14u) * 0x4000u; high = low + 0x4000u; }
     else if (mode == 2u) { low = 0; high = bank * 0x4000u; }
     else { low = bank * 0x4000u; high = size - 0x4000u; }
-    low = half + low % size; high = half + high % size;
+    low = outer + low % size; high = outer + high % size;
     c->map[0] = low; c->map[1] = low + 0x2000u; c->map[2] = high; c->map[3] = high + 0x2000u;
 #elif RT_MAPPER == 4
     /* https://www.nesdev.org/wiki/MMC3: b[0] the byte at 8000, b[1] 1 for horizontal mirroring, b[2] the byte at A001,
@@ -426,7 +426,7 @@ FN u32 background(const Ctx *c, u32 x) {
     const u32 p = x + s->fine, n = p >> 3;
     const u32 old = column_of(s->v0, n), new = column_of(s->v1, n), table = (s->ctrl >> 4 & 1u) * 0x1000u;
     /* Of the half fetched tile, each byte's address has its lower part from one dot and its upper part from the next. */
-    const u32 k = n < s->half ? 8u : n > s->half ? 0u : s->done;
+    const u32 k = n < s->seam ? 8u : n > s->seam ? 0u : s->done;
     const u32 tile = s->nt[rt_nt(s, (k > 1u ? old : k ? (new & 0xF00u) | (old & 0xFFu) : new) & 0xFFFu)];
     const u32 at = table + tile * 16u;
     return ((rt_chr(c, at + ((k > 4u ? old : new) >> 12)) | rt_chr(c, at + 8u + ((k > 6u ? old : new) >> 12))) >> (7u - (p & 7u))) & 1u;
@@ -517,7 +517,7 @@ SLOW void draw_to(Ctx *c, i32 to) {
         }
         if (from == 0) {
             s->v0 = s->v;
-            s->half = 255;
+            s->seam = 255;
             if (end == (i32)LINE && line >= 0) { /* a whole line at once: 32 columns come back to the same one */
                 if (line > s->sprite[0]) sprite_line(c, line, from, end);
                 next_row(s);
@@ -772,8 +772,8 @@ SLOW void move_to_t(Ctx *c, i32 at) {
     s->turned = at;
     if (s->past || line <= (i32)s->sprite[0] || d > 256) return;
     /* Sprite 0 can still be hit in this line. */
-    if (s->half != 255u) rt_fail(c, RT_UNMODELLED, 0x2006u); /* a second time in one line */
-    s->half = (u8)(d / 8 + 2);
+    if (s->seam != 255u) rt_fail(c, RT_UNMODELLED, 0x2006u); /* a second time in one line */
+    s->seam = (u8)(d / 8 + 2);
     s->done = d & 7;
     s->v1 = (u16)column_of(s->v, 2u - (u32)(d / 8));
 }
@@ -1400,13 +1400,13 @@ FN u32 status_changes(Ctx *c) {
     if (s->hit || s->past || (s->mask & 0x18u) != 0x18u) return at;
     const i32 drawn = s->drawn, reached = s->reached, fetched = s->fetched;
     const u16 v = s->v, v0 = s->v0;
-    const u8 known = s->known, half = s->half;
+    const u8 known = s->known, seam = s->seam;
     draw_to(c, 241 * (i32)LINE);
     if (s->hit) {
         const u32 dot = (u32)(c->hit_dot - 1 - 241 * (i32)LINE + (i32)s->vbl), then = (4u * dot + 13u) / 12u;
         if (then < at) at = then;
     }
-    s->drawn = drawn; s->reached = reached; s->fetched = fetched; s->v = v; s->v0 = v0; s->known = known; s->half = half; s->hit = s->past = 0;
+    s->drawn = drawn; s->reached = reached; s->fetched = fetched; s->v = v; s->v0 = v0; s->known = known; s->seam = seam; s->hit = s->past = 0;
     return at;
 }
 #endif
@@ -2019,7 +2019,7 @@ FN u32 rt_init(Ctx *c, ROMQ RtRom *rom, RtState *s, const u8 *ram, u32 dot_offse
     s->begin = s->next = 0xC000u;
     s->bits = 8;
     s->known = 1;
-    s->half = 255;
+    s->seam = 255;
     s->request = RT_NEVER;
 #if RT_SOUND
     s->beat = -1;

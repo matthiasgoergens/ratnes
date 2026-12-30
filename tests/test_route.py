@@ -414,6 +414,20 @@ FN u32 lift_step(Ctx *c) {
 """
 
 
+class RouteSourceTests(unittest.TestCase):
+    def test_no_names_that_the_card_s_language_keeps(self):
+        """The card compiles the same headers as OpenCL C, which keeps more words than C. The suite has no card to find out.
+        https://registry.khronos.org/OpenCL/specs/3.0-unified/html/OpenCL_C.html#keywords"""
+        kept = "half quad complex imaginary generic pipe uniform read_only write_only read_write event_t sampler_t".split()
+        kept += [t + n for t in "bool char uchar short ushort int uint long ulong half float double quad".split() for n in ("2", "3", "4", "8", "16")]
+        spaces = "kernel global local constant private".split()
+        for name in ("machine.h", "plain.h", "mmc3.h", "layer.h", "lifted.h"):
+            with open(os.path.join(ROUTE, name)) as f:
+                code = re.sub(r'/\*.*?\*/|"[^"\n]*"', " ", f.read(), flags=re.S)
+            code = "\n".join(line for line in code.split("\n") if not line.startswith("#"))
+            self.assertEqual(sorted(set(re.findall(r"\w+", code)) & set(kept + spaces)), [], name)
+
+
 class RouteTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
