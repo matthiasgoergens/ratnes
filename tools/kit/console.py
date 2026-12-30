@@ -117,7 +117,9 @@ class Console(Machine):
     # --- blanks
 
     def wait_for_blank(self, behind=5):
-        """Stands at a loop that reads $2002 until bit 7 is set, with NMI off; goes on `behind` bytes later."""
+        """Stands at a loop that reads $2002 until bit 7 is set, with NMI off; goes on `behind` bytes later. For a loop
+        that isn't the usual LDA or BIT $2002, BPL, the caller gives its length, and has to know that it is one."""
+        require(behind != 5 or self.pc >= 0x8000 and wait_at(self.program, self.map, self.pc) == "flag", "no wait for the flag at $%04X" % self.pc)
         require(not self.nmi and not self.busy, "a wait for the flag with NMI on")
         require(self.fresh or self.frames == 0, "the flag may be left from an earlier blank")
         self.settle()
@@ -164,22 +166,24 @@ class Console(Machine):
         self.clear_stack()
 
 
+def wait_at(program, state, at):
+    """What the loop at an address waits for: "flag" for $2002, "byte" for a byte of RAM, "idle" for a jump to itself,
+    None if it isn't one of these."""
+    code = [program.board.byte(state, at + i) for i in range(5)]
+    if None in code:
+        return None
+    if code[0] in (0xAD, 0x2C) and code[1:] == [0x02, 0x20, 0x10, 0xFB]:
+        return "flag"
+    if code[0] in (0xA5, 0xA6, 0xA4) and code[2] in (0xF0, 0xD0, 0x10, 0x30) and code[3] == 0xFC:
+        return "byte"
+    if code[0] in (0xAD, 0xAE, 0xAC) and code[2] < 8 and code[3] in (0xF0, 0xD0, 0x10, 0x30) and code[4] == 0xFB:
+        return "byte"
+    return "idle" if code[0] == 0x4C and code[1] | code[2] << 8 == at else None
+
+
 def loops(program, state=None):
-    """Places that look like waits: {address: kind}. "flag" is a loop on $2002, "byte" one on a byte of RAM, "idle" a
-    jump to itself. What a game really waits for has to be checked; `state` is the board's, by default at power-on."""
-    b = program.board
-    state = b.start if state is None else state
-    out = {}
-    for at in range(0x8000, 0xFFFA):
-        code = [b.byte(state, at + i) for i in range(5)]
-        if None in code:
-            continue
-        if code[0] in (0xAD, 0x2C) and code[1:] == [0x02, 0x20, 0x10, 0xFB]:
-            out[at] = "flag"
-        elif code[0] in (0xA5, 0xA6, 0xA4) and code[2] in (0xF0, 0xD0, 0x10, 0x30) and code[3] == 0xFC:
-            out[at] = "byte"
-        elif code[0] in (0xAD, 0xAE, 0xAC) and code[2] < 8 and code[3] in (0xF0, 0xD0, 0x10, 0x30) and code[4] == 0xFB:
-            out[at] = "byte"
-        elif code[0] == 0x4C and code[1] | code[2] << 8 == at:
-            out[at] = "idle"
-    return out
+    """Places that look like waits: {address: kind}, see `wait_at`. What a game really waits for has to be checked;
+    `state` is the board's, by default at power-on."""
+    state = program.board.start if state is None else state
+    found = ((at, wait_at(program, state, at)) for at in range(0x8000, 0xFFFA))
+    return {at: kind for at, kind in found if kind}

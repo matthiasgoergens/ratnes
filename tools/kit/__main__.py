@@ -6,6 +6,8 @@
   python3 -m tools.kit pads IN [OUT]               what a movie holds, or the movie in another form (by the suffix)
   python3 -m tools.kit game PROFILE [IMAGE]        checks a profile and prints what it says
   python3 -m tools.kit when PROFILE TRACE          the first frame in which each goal holds in a trace of the RAM
+  python3 -m tools.kit check FOLDER [IMAGE] [NAME..]  runs the checks of a game, such as games/example; without an
+                                                   IMAGE it lists them. --all runs the slow ones too
   python3 -m tools.kit header                      writes tools/kit/cpu6502.h and known.h anew
 
 list and refs take --profile FILE for names, --from BB:AAAA for code that nothing leads to, --cover FILE for places
@@ -23,7 +25,7 @@ import json
 import os
 import sys
 
-from tools.kit import boards, console, cpu, game, image, lift, listing, pads
+from tools.kit import boards, checks, console, cpu, game, image, lift, listing, pads
 
 
 def info(args):
@@ -166,6 +168,19 @@ def show_when(args):
     return 0
 
 
+def show_check(args):
+    folder = checks.load(args.folder)
+    if not args.image:
+        for c in folder.checks.values():
+            print("%-10s %s%s\n%10s expects %s" % (c.name, c.says, " (slow)" if c.slow else "", "", checks.show(c.expect)))
+        return 0
+    states = []
+    for name, state, text in checks.run(folder, folder.game.image(args.image), args.name, args.all):
+        print("%-8s %-10s %s" % (state, name, text), flush=True)
+        states.append(state)
+    return 1 if "failed" in states else 0 if "passed" in states else 2
+
+
 def write_header(args):
     for name, text in (("cpu6502.h", cpu.header()), ("known.h", image.known_header())):
         with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), name), "w") as f:
@@ -211,6 +226,12 @@ def main(argv=None):
     p.add_argument("trace")
     p.add_argument("--show")
     p.set_defaults(run=show_when)
+    p = sub.add_parser("check")
+    p.add_argument("folder")
+    p.add_argument("image", nargs="?")
+    p.add_argument("name", nargs="*")
+    p.add_argument("--all", action="store_true", help="the slow ones too")
+    p.set_defaults(run=show_check)
     p = sub.add_parser("header")
     p.set_defaults(run=write_header)
     args = ap.parse_args(argv)
