@@ -34,6 +34,7 @@ use crate::carry::abs_step_instr;
 use crate::state::{power_on, prg_read};
 
 ghost { from native.List use get_elem?, get_or };
+ghost { from std.List use [], ◌++◌, ◌∷◌ };
 ghost { from std.Option use some };
 
 pub const CERT_VERSION_V3: u16 = 3;
@@ -1403,6 +1404,18 @@ fn step_options_v3(
     true
 }
 
+// A state that nothing covers yet has to be followed too.
+fn admit(wl: &mut Vec<ExecNodeV3>, idx: &mut PcIndex, node: &ExecNodeV3, most: u32) -> Result<(), CertError>
+    ensures added {
+        result ≡ Ok tt → (length wl.new ≤ most) × (wl.new ≡ wl.old ++ (node.now ∷ []))
+    }
+{
+    if wl.len() >= (most as usize) { return Err(CertError::OutOfFuel); }
+    index_v3(idx, node);
+    wl.push(*node);
+    Ok(())
+}
+
 fn check_succ_v3(
     cert: &Certificate,
     pots: &[PotRecV3],
@@ -1461,14 +1474,13 @@ fn check_succ_v3(
     if find_subsuming_v3(wl, &so.node, idx) {
         return Ok(());
     }
-    let mut to_push = so.node;
     if so.node.exec.st.min_until_tick > 0 {
         let partners = count_loop_partners_v3(wl, &so.node, idx);
         let is_back = !cur.exec.st.regs.pc_known
             || !so.node.exec.st.regs.pc_known
             || cur.exec.st.regs.pc >= so.node.exec.st.regs.pc;
         if (is_back && partners >= 1) || partners >= 8 {
-            to_push = ExecNodeV3 {
+            let wide = ExecNodeV3 {
                 exec: so.node.exec.widen_tick(),
                 wt0: so.node.wt0,
                 wt1: so.node.wt1,
@@ -1477,17 +1489,13 @@ fn check_succ_v3(
                 wt_f: so.node.wt_f,
                 gt: so.node.gt,
             };
-            if find_subsuming_v3(wl, &to_push, idx) {
+            if find_subsuming_v3(wl, &wide, idx) {
                 return Ok(());
             }
+            return admit(wl, idx, &wide, cert.max_nodes);
         }
     }
-    if wl.len() >= (cert.max_nodes as usize) {
-        return Err(CertError::OutOfFuel);
-    }
-    index_v3(idx, &to_push);
-    wl.push(to_push);
-    Ok(())
+    admit(wl, idx, &so.node, cert.max_nodes)
 }
 
 fn check_step_outs_v3(

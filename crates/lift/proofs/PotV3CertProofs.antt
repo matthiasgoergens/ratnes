@@ -19,7 +19,9 @@ from Rattle.lift.crate.needs {𝓁} use
     cert_v3-check_step_outs_v3-returns-clause-sem-goal,
     cert_v3-check_succ_v3-find_subsuming_v3-requires-clause-same_meta-goal,
     cert_v3-check_succ_v3-find_subsuming_v3-then-partners-ge8-requires-clause-same_meta-goal,
+    cert_v3-admit-returns-clause-added-goal,
     cert_v3-check_succ_v3-returns-clause-sem-goal,
+    cert_v3-check_succ_v3-returns-then-partners-ge8-clause-sem-goal,
     cert_v3-check_succ_v3-returns-then-find_subsuming_v3-2-clause-sem-goal,
     cert_v3-check_succ_v3-returns-then-find_subsuming_v3-clause-sem-goal,
     cert_v3-check_target_slice_v3_cost-loop-cur-init-goal,
@@ -55,20 +57,21 @@ from Rattle.lift.specs.Pot use WordTrackMatches, WtValid, word_val
 from Rattle.lift.specs.PotV3 use
     BinTrack24Matches, Bt24BoundToSlot, Bt24Valid, CertAcceptedV3, GtBoundToPot,
     GtValid, GridTrackMatches, MemberMatchesV3, MemberOkV3, NodeV3Matches,
-    NodeV3Satisfies, NodeV3TrackOk, PotValidV3, SlotValidV3, WtBoundToFreeze,
+    CheckSuccV3Sound, NodeV3Satisfies, NodeV3TrackOk, PotValidV3, SlotValidV3, WtBoundToFreeze,
     WtBoundToSlot, eval_slot_v3, has_freeze, has_grid, is_slot_24,
     member_pot_v3_spec, pot_eval_v3_spec, pot_ram_in_range_v3,
     slot_ram_in_range_v3, word24_val
 from Rattle.lift.types use
     abs_step-InputLeaf as RtInputLeaf,
     abs_step-StepOut as RtStepOut,
+    cert-CertError as RtCertError,
     cert-Certificate as RtCert,
     cert-MemberRec as RtMemberRec,
     pot-ExecNodeV3 as RtExecNodeV3,
     pot-PotRecV3 as RtPotRecV3,
     pot-SlotSpecV3 as RtSlotSpecV3,
     pot-StepOutV3 as RtStepOutV3
-from RattleGenerated.Prelude use ◌≢◌, ◌⊎◌
+from RattleGenerated.Prelude use Result, ⊤, ◌≢◌, ◌⊎◌
 from native.Bits use bit_and-two-pow, test_bit
 from native.Bool use eqb
 from native.List use get_elem?, get_or, get_or-replicate, length, lengths
@@ -1029,80 +1032,78 @@ cert_v3-check_succ_v3-returns-then-find_subsuming_v3-2-clause-sem known _ =
     ]
   )
 
-pub cert_v3-check_succ_v3-returns-clause-sem :
-  cert_v3-check_succ_v3-returns-clause-sem-goal
-cert_v3-check_succ_v3-returns-clause-sem known _ =
-  let tp = known.if-min_until_tick-gt0.to_push in
-  let (htp_w0, htp_w1, htp_b0, htp_b1, htp_wf, htp_gt, htp_lat, htp_sub) :
-      (tp.wt0 ≡ known.args.so.now.node.wt0)
-      × (tp.wt1 ≡ known.args.so.now.node.wt1)
-      × (tp.bt0 ≡ known.args.so.now.node.bt0)
-      × (tp.bt1 ≡ known.args.so.now.node.bt1)
-      × (tp.wt_f ≡ known.args.so.now.node.wt_f)
-      × (tp.gt ≡ known.args.so.now.node.gt)
-      × ((tp.exec.latched ≡ known.args.so.now.node.exec.latched) × (tp.exec.leaf_idx ≡ known.args.so.now.node.exec.leaf_idx))
-      × NodeSubsumes tp.exec known.args.so.now.node.exec =
-    elim known.if-min_until_tick-gt0.branch [
-      | inr w0 ↦
-          ( ap (λ x. x.wt0) w0.to_push-is, ap (λ x. x.wt1) w0.to_push-is, ap (λ x. x.bt0) w0.to_push-is, ap (λ x. x.bt1) w0.to_push-is, ap (λ x. x.wt_f) w0.to_push-is, ap (λ x. x.gt) w0.to_push-is
-          , (ap (λ x. x.exec.latched) w0.to_push-is, ap (λ x. x.exec.leaf_idx) w0.to_push-is)
-          , subst (λ x. NodeSubsumes x.exec known.args.so.now.node.exec) (sym w0.to_push-is) (λ _ _ _ hm. hm) )
-      | inl w0 ↦ elim w0.after-if-is_back.branch [
-          | inl wb ↦
-              let heq : tp ≡ record { exec = wb.widen_tick.result; wt0 = known.args.so.now.node.wt0; wt1 = known.args.so.now.node.wt1; bt0 = known.args.so.now.node.bt0; bt1 = known.args.so.now.node.bt1; wt_f = known.args.so.now.node.wt_f; gt = known.args.so.now.node.gt; } =
-                w0.to_push-is ∙ wb.to_push-is in
-              ( ap (λ x. x.wt0) heq, ap (λ x. x.wt1) heq, ap (λ x. x.bt0) heq, ap (λ x. x.bt1) heq, ap (λ x. x.wt_f) heq, ap (λ x. x.gt) heq
-              , (ap (λ x. x.exec.latched) heq ∙ wb.widen_tick.ensures.sem.1, ap (λ x. x.exec.leaf_idx) heq ∙ wb.widen_tick.ensures.sem.2)
-              , subst (λ x. NodeSubsumes x.exec known.args.so.now.node.exec) (sym heq) wb.widen_tick.ensures.sem.0 )
-          | inr wb ↦
-              let heq : tp ≡ known.args.so.now.node = w0.to_push-is ∙ wb.to_push-is in
-              ( ap (λ x. x.wt0) heq, ap (λ x. x.wt1) heq, ap (λ x. x.bt0) heq, ap (λ x. x.bt1) heq, ap (λ x. x.wt_f) heq, ap (λ x. x.gt) heq
-              , (ap (λ x. x.exec.latched) heq, ap (λ x. x.exec.leaf_idx) heq)
-              , subst (λ x. NodeSubsumes x.exec known.args.so.now.node.exec) (sym heq) (λ _ _ _ hm. hm) )
-        ]
-    ] in
-  let htp_trk : NodeV3TrackOk known.args.p_src tp =
-    ( subst WtValid (sym htp_w0) known.requires.valid.3.0
-    , subst WtValid (sym htp_w1) known.requires.valid.3.1
-    , subst Bt24Valid (sym htp_b0) known.requires.valid.3.2
-    , subst Bt24Valid (sym htp_b1) known.requires.valid.3.3
-    , subst WtValid (sym htp_wf) known.requires.valid.3.4
-    , subst GtValid (sym htp_gt) known.requires.valid.3.5
-    , subst (WtBoundToSlot known.args.p_src.slot0) (sym htp_w0) known.requires.valid.3.6
-    , subst (WtBoundToSlot known.args.p_src.slot1) (sym htp_w1) known.requires.valid.3.7
-    , subst (Bt24BoundToSlot known.args.p_src.slot0) (sym htp_b0) known.requires.valid.3.8
-    , subst (Bt24BoundToSlot known.args.p_src.slot1) (sym htp_b1) known.requires.valid.3.9
-    , subst (WtBoundToFreeze known.args.p_src) (sym htp_wf) known.requires.valid.3.10
-    , subst (GtBoundToPot known.args.p_src) (sym htp_gt) known.requires.valid.3.11 ) in
+pub cert_v3-admit-returns-clause-added : cert_v3-admit-returns-clause-added-goal
+cert_v3-admit-returns-clause-added known _ =
   ( grind only (known.push.ensures.value, lengths, known.len.ensures.value, known.if-len-truncating_cast.is)
-  , subst (ListPrefix known.args.wl.old) (sym known.push.ensures.value) (list_prefix_push known.args.wl.old tp)
+  , known.push.ensures.value )
+
+-- A successor is covered once a node that takes all of its states is in the list.
+admitted :
+  (cert : RtCert) (pots : List RtPotRecV3) (m : RtMemberRec) (p_src : RtPotRecV3) (cur : RtExecNodeV3)
+  (so : RtStepOutV3) (old new : List RtExecNodeV3) (tp : RtExecNodeV3) (res : Result ⊤ RtCertError)
+  → (length new ≤ cert.max_nodes) → new ≡ old ++ (tp ∷ [])
+  → NodeV3TrackOk p_src tp
+  → (tp.exec.latched ≡ true → tp.exec.leaf_idx < length cert.input_nodes)
+  → ((w0 w1 g0 f0 : ℕ) (started : Bool) (st : LState) (cost : ℕ)
+     → NodeV3Matches p_src so.node w0 w1 g0 f0 started st cost
+     → NodeV3Matches p_src tp w0 w1 g0 f0 started st cost)
+  → (cert.require_dmc_silent ≡ true → so.node.exec.st.dmc_active ≡ 0)
+  → CheckSuccV3Sound cert pots m p_src cur so old new res
+admitted _ _ _ p_src _ _ old new tp _ room put track leaf wider silent _ =
+  ( room
+  , subst (ListPrefix old) (sym put) (list_prefix_push old tp)
   , λ j u hju hnone.
-      elim (get_elem_push_cases known.args.wl.old tp j u (subst (λ xs. get_elem? xs j ≡ some u) known.push.ensures.value hju)) [
+      elim (get_elem_push_cases old tp j u (subst (λ xs. get_elem? xs j ≡ some u) put hju)) [
         | inl hold ↦ absurd (grind_qf only (hold.1, hnone))
         | inr hlast ↦
             let hu : u ≡ tp = hlast.1 in
-            ( subst (NodeV3TrackOk known.args.p_src) (sym hu) htp_trk
-            , λ hl.
-                let hl0 : known.args.so.now.node.exec.latched ≡ true = grind_qf only (hu, htp_lat.0, hl) in
-                grind_qf only (hu, htp_lat.1, known.requires.m_valid.1 hl0) )
+            ( subst (NodeV3TrackOk p_src) (sym hu) track
+            , λ hl. grind_qf only (hu, leaf (grind_qf only (hu, hl))) )
       ]
-  , λ w0 w1 g0 f0 started st cost (hex, hwt0, hwt1, hbt0, hbt1, hwtf, hgt, hb0, hb1, hbb0, hbb1, hbf, hbg).
-      let hget_end : get_elem? known.args.wl.new (length known.args.wl.old) ≡ some tp =
-        subst (λ xs. get_elem? xs (length known.args.wl.old) ≡ some tp) (sym known.push.ensures.value) (at_end known.args.wl.old tp) in
-      inr (inl ( length known.args.wl.old, tp, hget_end
-               , ( htp_sub started st cost hex
-                 , subst (λ w. WordTrackMatches w w0 st) (sym htp_w0) hwt0
-                 , subst (λ w. WordTrackMatches w w1 st) (sym htp_w1) hwt1
-                 , subst (λ b. BinTrack24Matches b w0 st) (sym htp_b0) hbt0
-                 , subst (λ b. BinTrack24Matches b w1 st) (sym htp_b1) hbt1
-                 , subst (λ w. WordTrackMatches w f0 st) (sym htp_wf) hwtf
-                 , subst (λ g. GridTrackMatches g g0 st) (sym htp_gt) hgt
-                 , htp_trk.6, htp_trk.7, htp_trk.8, htp_trk.9, htp_trk.10, htp_trk.11 ) ))
-  , λ hreq. elim known.not-then-require_dmc_silent.branch [
+  , λ w0 w1 g0 f0 started st cost hm.
+      inr (inl ( length old, tp
+               , subst (λ xs. get_elem? xs (length old) ≡ some tp) (sym put) (at_end old tp)
+               , wider w0 w1 g0 f0 started st cost hm ))
+  , silent
+  )
+
+pub cert_v3-check_succ_v3-returns-then-partners-ge8-clause-sem :
+  cert_v3-check_succ_v3-returns-then-partners-ge8-clause-sem-goal
+cert_v3-check_succ_v3-returns-then-partners-ge8-clause-sem known ok =
+  let so = known.args.so.now in
+  let wide : RtExecNodeV3 = record {
+    exec = known.widen_tick.result;
+    wt0 = so.node.wt0;
+    wt1 = so.node.wt1;
+    bt0 = so.node.bt0;
+    bt1 = so.node.bt1;
+    wt_f = so.node.wt_f;
+    gt = so.node.gt;
+  } in
+  let (room, put) = known.admit-then-partners-ge8.ensures.added ok in
+  admitted _ _ _ _ _ _ _ _ wide _ room put known.requires.valid.3
+    (λ hl. grind_qf only (known.widen_tick.ensures.sem.2, known.requires.m_valid.1
+        (grind_qf only (known.widen_tick.ensures.sem.1, hl))))
+    (λ w0 w1 g0 f0 started st cost hm.
+        (known.widen_tick.ensures.sem.0 started st cost hm.0, hm.1))
+    (λ hreq. elim known.not-then-require_dmc_silent.branch [
       | inl wf ↦ absurd (grind_qf only (hreq, wf.if-require_dmc_silent.is))
       | inr wt ↦ wt.if-dmc_active-ne0.is
-    ]
-  )
+    ])
+    ok
+
+pub cert_v3-check_succ_v3-returns-clause-sem :
+  cert_v3-check_succ_v3-returns-clause-sem-goal
+cert_v3-check_succ_v3-returns-clause-sem known ok =
+  let (room, put) = known.admit.ensures.added ok in
+  admitted _ _ _ _ _ _ _ _ known.args.so.now.node _ room put known.requires.valid.3
+    known.requires.m_valid.1
+    (λ _ _ _ _ _ _ _ hm. hm)
+    (λ hreq. elim known.not-then-require_dmc_silent.branch [
+      | inl wf ↦ absurd (grind_qf only (hreq, wf.if-require_dmc_silent.is))
+      | inr wt ↦ wt.if-dmc_active-ne0.is
+    ])
+    ok
 
 -- ============================================================================
 -- `check_step_outs_v3`
