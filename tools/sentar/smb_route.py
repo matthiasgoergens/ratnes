@@ -17,7 +17,7 @@ from .smb_search import signed
 from .smb_warp import lower, upper
 
 OPTIONAL = {
-    "track": "pipe_delays",
+    "track": "pipe_delays paired menu_delays",
     "beam": "offset mode pool windows expect goals coin_after coins points_after points_stop points "
             "turn dest destination facing register",
     "pole": "reach timer contact",
@@ -28,6 +28,7 @@ OPTIONAL = {
     "upper": "",
     "clip": "screen_x backwards",
     "retime": "reach settle motion poses",
+    "polish": "",
     "pipe": "timer",
     "short": "",
 }
@@ -42,6 +43,7 @@ NEEDED = {
     "upper": "reverse hidden world observations",
     "clip": "take reverse end scroll coins min_x",
     "retime": "observations",
+    "polish": "observations outlines effects projectiles width timing",
     "pipe": "end scroll destination",
     "short": "take",
 }
@@ -147,6 +149,38 @@ def check_retime(job, rows):
         known.remove(picture)
 
 
+def check_polish(job, rows):
+    """Accept observations and time votes, never proposed controller sequences."""
+    if "through" in job or not integer(job["width"], 1, 1024):
+        raise ValueError("invalid position refinement prefix or width")
+    value = job["timing"]
+    if not isinstance(value, str) or len(value) != 64 or any(x not in "0123456789abcdef" for x in value):
+        raise ValueError("invalid position refinement clock")
+    if any(not isinstance(job[k], list) for k in ("outlines", "effects", "projectiles")):
+        raise ValueError("expected measurement lists for position refinement")
+    if (not job["outlines"] or any(p[1] < 1 for p in rows)
+            or any(a[0] >= b[0] or a[1] > b[1] for a, b in zip(rows, rows[1:]))):
+        raise ValueError("expected ordered positive position observations")
+    available = {p[0] for p in rows if p[8] >= 925 and 7 < p[2] < 235 and 31 <= p[3] < 200}
+    for outline in job["outlines"]:
+        if (not numbers(outline, 3) or not integer(outline[0], 0, 10**9)
+                or outline[0] not in available or not 0 <= outline[1] < 256 or not 0 <= outline[2] < 240):
+            raise ValueError("invalid, duplicate or unsupported outline")
+        available.remove(outline[0])
+    ticks = {p[1] for p in rows}
+    for t in job["projectiles"]:
+        if not integer(t, 1) or t not in ticks:
+            raise ValueError("invalid projectile tick")
+        ticks.remove(t)
+    seen = set()
+    for t, name, shift in job["effects"]:
+        family = t, name == "coin"
+        if (not integer(t, 1) or name not in ("jump", "stroke", "coin") or family in seen
+                or type(shift) is not int or shift not in (-1, 1)):
+            raise ValueError("invalid or duplicate audio timing vote")
+        seen.add(family)
+
+
 def check_job(job, observations):
     method = job["method"]
     if method not in NEEDED:
@@ -181,6 +215,8 @@ def check_job(job, observations):
         raise ValueError("invalid staircase window")
     if method == "landing" and not integer(job.get("reach", 0), 0, 6):
         raise ValueError("invalid landing window")
+    if method == "polish":
+        check_polish(job, observations[job["observations"]])
     if method == "retime":
         check_retime(job, observations[job["observations"]])
     if method == "phase":
@@ -205,8 +241,13 @@ def check(plan):
             if not values or not all(numbers(o, 10) and integer(o[0], 0, 10**9)
                                      and integer(o[1], -512) for o in values):
                 raise ValueError("expected ten numbers per measured picture")
-        for job in plan["stages"]:
+        paired = plan["stages"][0].get("paired", False)
+        for index, job in enumerate(plan["stages"]):
             check_job(job, plan["observations"])
+            if paired and job["method"] in ("phase", "start"):
+                raise ValueError("paired tracking already determines the generated title sequence")
+            if job["method"] == "polish" and (not index or index != len(plan["stages"])-1):
+                raise ValueError("position refinement must finish an existing route")
     except (AttributeError, KeyError, IndexError, TypeError) as exc:
         raise ValueError("malformed SMB observation plan") from exc
 
@@ -227,6 +268,9 @@ def stage(lift, initial, seed, prefix, job, targets, signals=()):
         return flag(lift, initial, prefix, job, targets)
     if method == "landing":
         return refine(lift, seed, prefix, job, targets)
+    if method == "polish":
+        from .smb_polish import polish
+        return polish(lift, initial, prefix, job, targets, signals)
     if method == "retime":
         return retime(lift, initial, prefix, job, targets, signals)
     if method == "pipe":
@@ -303,7 +347,7 @@ class Route:
             result.history = prefix
         else:
             seed = self.current if through == len(self.history) else advance(lift, self.initial, prefix)
-            memoize = method != "beam" and not job.get("motion")
+            memoize = method not in ("beam", "polish") and not job.get("motion")
             cache = Memo(lift) if memoize else lift
             signals = self.track[0].get("signals", ()) if self.track else ()
             result.history, stats = stage(cache, self.initial, seed, prefix, job, targets, signals)
@@ -311,7 +355,7 @@ class Route:
                 stats["cached_steps"] = cache.step.cache_info().hits
                 cache.step.cache_clear()
         validate(result.history)
-        if self.track and method in ("retime", "start"):
+        if self.track and method in ("retime", "start", "polish"):
             from .smb_follow import recheck
             if method == "retime" and job.get("motion"):
                 result.history = refine_motion(lift, result.initial, result.history, self.track,

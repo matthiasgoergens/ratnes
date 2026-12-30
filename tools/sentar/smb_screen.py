@@ -173,6 +173,27 @@ def observe(opts, guide, bank, temp, samples=None):
     return sink, rows
 
 
+def extras(opts, folder, scenes, rows, meta):
+    from .smb_sparse import eligible
+    paired = getattr(opts, "paired", False)
+    if paired:
+        for scene in scenes:
+            scene["paired"] = True
+    if eligible(scenes) and meta["first_picture_time"] is not None and not opts.raw:
+        from .smb_cues import measure as sound_cues
+        meta["sound_cues"] = sound_cues(scenes, opts.video, meta["first_picture_time"])
+    if paired:
+        from .smb_foreground import measure as motion
+        from .smb_trajectory import track
+        positions = motion(opts, folder, meta["capture_sha256"], scenes)
+        meta["paired"] = track(scenes, rows, positions)
+    if meta.get("sound_cues", {}).get("peaks"):
+        from .smb_pipe_sound import measure as pipe_sounds
+        from .smb_strokes import measure as strokes
+        meta["swim_sound"] = strokes(scenes, opts.video, meta["first_picture_time"])
+        meta["pipe_sound"] = pipe_sounds(scenes, opts.video, meta["first_picture_time"])
+
+
 def measure(opts, folder, ratnes):
     automatic = getattr(opts, "auto", False)
     guide = (json.loads(opts.guide.read_bytes()) if opts.guide
@@ -221,22 +242,16 @@ def measure(opts, folder, ratnes):
             output.write(json.dumps(row, separators=(",", ":")) + "\n")
     if automatic:
         from .smb_scenes import survey
-        from .smb_sparse import eligible
         opts.frames = len(rows)
         scenes = survey(rows)
         meta.update(mode="automatic", rooms=[g["level"] for g in scenes])
         if selection:
             meta["selection"] = selection
-        if eligible(scenes) and sink.origin is not None and not opts.raw:
-            from .smb_cues import measure as sound_cues
-            meta["sound_cues"] = sound_cues(scenes, opts.video, sink.origin)
-            if meta["sound_cues"].get("peaks"):
-                from .smb_pipe_sound import measure as pipe_sounds
-                from .smb_strokes import measure as strokes
-                meta["swim_sound"] = strokes(scenes, opts.video, sink.origin)
-                meta["pipe_sound"] = pipe_sounds(scenes, opts.video, sink.origin)
+        extras(opts, folder, scenes, rows, meta)
         if samples is not None:
             meta["_digits"] = bank["glyphs"][:10]
+            if getattr(opts, "refine_positions", False):
+                meta["_poses"] = bank["poses"]
         dump(folder / "scenes.json", scenes)
         return scenes, meta
     dump(folder / "guide.json", guide)

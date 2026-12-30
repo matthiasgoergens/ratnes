@@ -53,6 +53,17 @@ class Lift:
             raise ValueError(f"SMB lift stopped with error {rc}")
         return self.state.raw
 
+    def advance(self, previous, pads):
+        """Keep intermediate states in the lift during long phase probes."""
+        self.state.raw = previous
+        step = self.lib.lift_step_fast
+        rom, state = self.rom, self.state
+        for pad in pads:
+            rc = step(rom, state, pad & 255, pad >> 8)
+            if rc:
+                raise ValueError(f"SMB lift stopped with error {rc}")
+        return state.raw
+
 
 def calibrate(lift, pads, ram):
     """Infer lag rows by exact equality with all 2 KiB after each completed step.

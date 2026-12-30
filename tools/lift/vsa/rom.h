@@ -7,6 +7,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "cpu6502.h"
+#include "../../kit/ines.h"
 
 /*
  * Generic NROM (iNES mapper 0) image loader and pattern recognizer.
@@ -23,53 +24,16 @@ typedef struct {
 } NromRom;
 
 static inline bool nrom_load(const char *path, NromRom *rom, char *errbuf, size_t errlen) {
-    FILE *f = fopen(path, "rb");
-    if (!f) {
-        if (errbuf) snprintf(errbuf, errlen, "cannot open %s", path);
+    KitImage im;
+    const char *why;
+    uint8_t *d = kit_load(path, &im, &why);
+    if (d) why = kit_nrom(d, im.chr_at + im.chr_len, &im, rom->prg, NULL);
+    free(d);
+    if (why) {
+        if (errbuf) snprintf(errbuf, errlen, "%s: %s", path, why);
         return false;
     }
-    uint8_t hdr[16];
-    if (fread(hdr, 1, 16, f) != 16) {
-        fclose(f);
-        if (errbuf) snprintf(errbuf, errlen, "short iNES header");
-        return false;
-    }
-    if (hdr[0] != 'N' || hdr[1] != 'E' || hdr[2] != 'S' || hdr[3] != 0x1A) {
-        fclose(f);
-        if (errbuf) snprintf(errbuf, errlen, "bad iNES magic");
-        return false;
-    }
-    uint8_t prg_banks = hdr[4];
-    uint8_t mapper = (uint8_t)((hdr[6] >> 4) | (hdr[7] & 0xF0));
-    if (mapper != 0) {
-        fclose(f);
-        if (errbuf) snprintf(errbuf, errlen, "unsupported mapper %u (expected NROM=0)", mapper);
-        return false;
-    }
-    if (prg_banks != 1 && prg_banks != 2) {
-        fclose(f);
-        if (errbuf) snprintf(errbuf, errlen, "unsupported PRG banks %u (expected 1 or 2)", prg_banks);
-        return false;
-    }
-    if (hdr[6] & 0x04) {
-        /* 512-byte trainer */
-        if (fseek(f, 512, SEEK_CUR) != 0) {
-            fclose(f);
-            if (errbuf) snprintf(errbuf, errlen, "cannot skip trainer");
-            return false;
-        }
-    }
-    size_t prg_bytes = (size_t)prg_banks * 16384u;
-    if (fread(rom->prg, 1, prg_bytes, f) != prg_bytes) {
-        fclose(f);
-        if (errbuf) snprintf(errbuf, errlen, "short PRG ROM");
-        return false;
-    }
-    fclose(f);
-    if (prg_banks == 1) {
-        memcpy(rom->prg + 16384, rom->prg, 16384);
-    }
-    rom->prg_size = (uint16_t)prg_bytes;
+    rom->prg_size = (uint16_t)im.prg_len;
     rom->nmi_vec   = (uint16_t)(rom->prg[0x7FFA] | ((uint16_t)rom->prg[0x7FFB] << 8));
     rom->reset_vec = (uint16_t)(rom->prg[0x7FFC] | ((uint16_t)rom->prg[0x7FFD] << 8));
     rom->irq_vec   = (uint16_t)(rom->prg[0x7FFE] | ((uint16_t)rom->prg[0x7FFF] << 8));

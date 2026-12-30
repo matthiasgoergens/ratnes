@@ -10,10 +10,10 @@ table at the end says so. Tracked in issue #25.
 > Start is held to the first frame on which the game is in its victory mode in world 8 is at
 > least **T**; and a movie exists that takes exactly T.
 
-The current interval for any finish is **434 ≤ T ≤ 3,389 frames**.
-The [lower bound](#the-434-frame-check) covers every allowed input.
+The current interval for any finish is **435 ≤ T ≤ 3,389 frames**.
+The [lower bound](#the-435-frame-check) covers every allowed input.
 [Elián’s replay](#the-3389-frame-replay) supplies the upper bound.
-That leaves **2,955 frames** between them. Finding the minimum remains open.
+That leaves **2,954 frames** between them. Finding the minimum remains open.
 
 We also time finishes at the axe in 8-4 separately. The best such movie
 checked here takes 17,826 frames, counting the first Start press at frame 40
@@ -31,7 +31,7 @@ not a fact about the game.
 | Clock start | The first frame in which Start is held on either controller, on any CPU cycle of it, whether or not the program reads the port | Waiting at the title screen is free, so the state of the game when Start is pressed (its random numbers, its timers) is chosen by the player. Frames are the movie's own: frame 0 runs from power-on to the first vertical blank. |
 | Clock end | The first frame at whose end `$0770 == 2` and `$075F == 7`, with the whole closing text after it; both ends count (`end − start + 1`). For a finish at the axe of 8-4 also `$075C == 3` | The mode the game enters when the axe in 8-4 is touched, in the eighth world. The level test (`$075C`) tells a finish at the axe from one reached anywhere else. It also excludes a moment after 7-4 when the first two hold but no finish follows (section 2). The frame can end in the middle of an instruction; the test is on RAM as it is then. |
 | Region | NTSC | PAL and Dendy tables are mostly `UNPINNED`; Dendy's `vblank_start_line` (`291`, [#27](https://github.com/mikolalysenko/ratnes/issues/27)) is fixed in `crates/ppu/src/timing.rt:86` and pinned by `tests/test_ppu_regions.py`. |
-| Other power-on parameters | Every `Choice` and `Picture` in `R1Choices.span` | The bound must hold on every console. `R1.Picture` also spans the PPU's whole-dot lead at power-on (R264): every lead below nine dots since 2026-12-22, when the console's own lead became 6 to 8 (`clock::RELEASE_LEAD`), and 0 to 2 before. The certificates below that were accepted before this change came through executables proved against the older statement, so they speak for leads of 0 to 2 until an executable of the newer one has accepted them again. The composed `182` has been accepted again (run `51187032166`), and `184` was accepted by such an executable from the start: both hold for every lead of 0 to 8. For the controllers' shift registers at power-on, `R1Seeded.lower` (R276) extends an accepted V1 certificate to all 65,536 initial shift pairs when both of the certificate's root masks are zero. The published `166` certificate has masks `00 ff 00 ff`, so it fixes both shift registers at zero, so it covers empty shift registers only; the `168` certificate below has zero root masks and covers every pair ([#33](https://github.com/mikolalysenko/ratnes/issues/33)). With no assumption about them, enumeration alone gives `168` (the composed `432` in the table below holds for every pair too): the proof-checked `liftcheck` of hosted run `50776528171` (tested tree `593b71c`, landed on `main` as `a3e7451`, SHA-256 `7c565ded0d38f26e1c3204476becd142cc5e3811eb55051384937d5dae430676`) accepted a `168`-frame certificate with `--expect-shifts any` and printed `initial_shifts=any` (`R314`; same goal, flags and image; `15,718,281` members, root masks zero; `17,484.2 s`, `2,869,572 KiB`; controls with a corrupted `AllStates` member and with a non-zero shift mask rejected). Before that it was `159`: the proof-checked `liftcheck` of hosted run `50772671796` (`main` commit `8b86b86`, SHA-256 `c47751a4c9c3eb55e48f2d57da269499c28b7e99af6462e456ab05a326133ce2`) accepted a `159`-frame certificate with `--expect-shifts any` and printed `initial_shifts=any` (same goal, flags and image; `216,127` members, root masks zero; `52.2 s`, `681,028 KiB`; a control with one corrupted `AllStates` member and one with a nonzero shift mask were both refused; run by the R1 owner as `R292`; held privately, meta SHA-256 `4ea9e97cdabbab9a073fd1919a9ebba6c4a38e7863dba12db2457ea1a70d6673`, pages SHA-256 `91356247a5b5be5620cbd09cfda2852f1aa064c3e7a93ff8f7e9577506f0a02e`). The executable console does not yet take the dot lead as a power-on parameter ([#14](https://github.com/mikolalysenko/ratnes/issues/14)). |
+| Other power-on parameters | Every `Choice` and `Picture` in `R1Choices.span` | The bound must hold on every console. `R1.Picture` also spans the PPU's whole-dot lead at power-on (R264): every lead below nine dots since 2026-12-22, when the console's own lead became 6 to 8 (`clock::RELEASE_LEAD`), and 0 to 2 before. The certificates below that were accepted before this change came through executables proved against the older statement, so they speak for leads of 0 to 2 until an executable of the newer one has accepted them again. The composed `182` has been accepted again (run `51187032166`), and `184` was accepted by such an executable from the start: both hold for every lead of 0 to 8. For the controllers' shift registers at power-on, `R1Seeded.lower` (R276) extends an accepted V1 certificate to all 65,536 initial shift pairs when both of the certificate's root masks are zero. That theorem speaks of a finish at the axe; `R1Shifted.single` and `R1Shifted.lower` say it of any goal a certificate lists. The published `166` certificate has masks `00 ff 00 ff`, so it fixes both shift registers at zero, so it covers empty shift registers only; the `168` certificate below has zero root masks and covers every pair ([#33](https://github.com/mikolalysenko/ratnes/issues/33)). With no assumption about them, enumeration alone gives `168` (the composed `432` in the table below holds for every pair too): the proof-checked `liftcheck` of hosted run `50776528171` (tested tree `593b71c`, landed on `main` as `a3e7451`, SHA-256 `7c565ded0d38f26e1c3204476becd142cc5e3811eb55051384937d5dae430676`) accepted a `168`-frame certificate with `--expect-shifts any` and printed `initial_shifts=any` (`R314`; same goal, flags and image; `15,718,281` members, root masks zero; `17,484.2 s`, `2,869,572 KiB`; controls with a corrupted `AllStates` member and with a non-zero shift mask rejected). Before that it was `159`: the proof-checked `liftcheck` of hosted run `50772671796` (`main` commit `8b86b86`, SHA-256 `c47751a4c9c3eb55e48f2d57da269499c28b7e99af6462e456ab05a326133ce2`) accepted a `159`-frame certificate with `--expect-shifts any` and printed `initial_shifts=any` (same goal, flags and image; `216,127` members, root masks zero; `52.2 s`, `681,028 KiB`; a control with one corrupted `AllStates` member and one with a nonzero shift mask were both refused; run by the R1 owner as `R292`; held privately, meta SHA-256 `4ea9e97cdabbab9a073fd1919a9ebba6c4a38e7863dba12db2457ea1a70d6673`, pages SHA-256 `91356247a5b5be5620cbd09cfda2852f1aa064c3e7a93ff8f7e9577506f0a02e`). The executable console does not yet take the dot lead as a power-on parameter ([#14](https://github.com/mikolalysenko/ratnes/issues/14)). |
 
 **`PowerOn` in `crates/nes/src/lib.rt` holds `ram`, `alignment`, `ane_magic`, `lxa_magic`,
 `unexpected_dmc_reload`, the GET/PUT parity `get_first` (which starts the whole APU one CPU cycle
@@ -818,6 +818,23 @@ source, exit, old target and new target. The forward pass keeps an
 existing transfer whenever it can pay and uses the largest demand at
 a shared row. It does not minimize the number of changes.
 
+Use `--trim-members` to find which proposed increases at terminal
+members can be dropped together. The planner tries setting each
+member's credit to zero in the order given by `--bounds`. Put costly
+proposals first. A trial follows changed ceilings backward through
+incoming transfers. If a requested row falls short, the planner
+discards the trial. Otherwise it keeps the lower ceilings for subsequent
+trials. Bounds on gate rows stay fixed.
+
+For a feasible request, `members` lists the retained labels and their
+available credits. The other output fields describe that reduced plan.
+Each retained member is necessary given the others. Removing more
+credits can only lower the ceilings, so a failed withdrawal never needs
+a second try. Changing the order may yield a smaller set. For example,
+if two exits can each use a separate member or both use a third, trying
+the separate members first can leave just the shared one. An infeasible
+request still reports the original shortfall.
+
 The result describes only the supplied graph and margins. A proposed
 price change still needs representable row prices, checked entrances,
 all proof bodies and a complete replay.
@@ -1563,9 +1580,40 @@ establish a bound.
 | Potential | **None at present.** The last one, worth 16,398 steps at the first Start press (16,167 without one optional assumption), fell by at most one per step on 1.008×10⁹ transitions of L, but inputs saved since then break it in real play by up to 1,496 in one step, mostly after a death ([lift-gap.md](lift-gap.md#what-has-broken-s5-since)). It is withdrawn, like the 16,945 before it, and is being rebuilt level by level |
 | Exact search on the console | From the state after the first 195 frames of the published run, with eight moves on controller 1 each held for one frame, controller 2 released, no Reset, and the avoid rule of [search.md](search.md) holding at the start and at every frame end including the goal, moving one pixel right needs **6 frames** (`15,902` states, `28,186` edges). With `crates/cpu/src/monitor.rt` and `nes::watch::frame`, `Direct.Answer` in `crates/exact` now drops the CPU premise completely ([semantics-search.md](semantics-search.md)); reproduced on CI proof-checked binaries (`run 50644058349`, `365 s`; earlier `3027b846` and `f5f946a`). A local result about one host-supplied root (#29) |
 | Attack on the lifted machine | `3.99 × 10⁹` steps (`3,993,115,992`) with both controllers free across R1–R3 (`3.48 × 10⁹` R1-safety checked): **0** faster runs, **0** R1 safety or control-flow violations, and **6** real console-confirmed SMB anomalies (springboard scroll leak, W4-4 loopback underflow & 5-slot object-scan overflow, display-buffer overflows up to 79 B, W4-2 vine L+R jump, W1-2 wrong warps). Observations, not proofs ([lift-attack.md](lift-attack.md)) |
-| Current proved bound | **[434 frames from Start](#the-434-frame-check)** for all 65,536 initial controller shift-register pairs. The gap to [Elián’s 3,389-frame replay](#the-3389-frame-replay) is **2,955 frames**. The gap to `17,826` at the axe is `17,392`. |
+| Current proved bound | **[435 frames from Start](#the-435-frame-check)** for all 65,536 initial controller shift-register pairs. The gap to [Elián’s 3,389-frame replay](#the-3389-frame-replay) is **2,954 frames**. The gap to `17,826` at the axe is `17,391`. |
 
 The [World 1-1 work in progress](../wip/smb-1-1/) describes the remaining level and its proposed bounds. The opening check below leaves the full level and the fastest possible finish open. See [issue #25](https://github.com/mikolalysenko/ratnes/issues/25).
+
+### The 435-frame check
+
+On 29 December 2026 the [proof-checked `liftcheck` binary](https://github.com/mikolalysenko/ratnes/actions/runs/51712393736)
+accepted **152 + 283 = 435 frames from Start**. The check covers arbitrary
+inputs on both controllers and all 65,536 initial shift-register pairs
+under the [same assumptions as the 434-frame check](#the-434-frame-check).
+The ending requires `$075F=07` and `$0770=02` simultaneously.
+
+| Check on this certificate | Result | Elapsed |
+|---|---|---:|
+| `--via-delay 152 --segment … --remaining 283` | Accepted, four tables and five exits | 4,928.48 s |
+| Raise the claim to 436 with the same prices | Insufficient price at gate 0, row 0 | 1.79 s |
+| Alter the starting fact | Membership mismatch at gate 0, row 0 | 1.77 s |
+
+The checker read 206 ordered contract books. The 222 inputs, including
+controls, total 11,281,068,220 bytes. This is 550,572,467 bytes smaller
+than the 434-frame packet even though the bound grew by a frame.
+The claim took about 82 minutes of active time. The same process finished
+after the host resumed from sleep.
+
+The [inventory](../wip/smb-1-1/checkpoints/435.json) records input hashes,
+command order and results. Anyone can check its internal consistency.
+Replaying the proof requires the private inputs and game image.
+The price test only rules out claiming an extra frame with these prices.
+Whether a stronger certificate can establish 436 remains open.
+
+| Item | SHA-256 |
+|---|---|
+| Input manifest | `670746115fddb1fe8e9283a1c1ee273f72657ef2b1ca0a92ee67100ab0607450` |
+| Run and control log manifest | `f95fc5e24c9b1e0917ad20719048fde3a5061eb0dacd87d42248f7f187742aa6` |
 
 ### The 434-frame check
 
@@ -1587,7 +1635,7 @@ full replay. Only the complete check established the bound from Start.
 | Raise the claim to 435 with the same prices | Insufficient price at gate 0, row 0 | 1.83 s |
 | Alter the starting fact | Membership mismatch at gate 0, row 0 | 1.77 s |
 
-The price test leaves 435 open. Of the 197 inputs, 134 came unchanged
+That price test left 435 open at the time. Of the 197 inputs, 134 came unchanged
 from the 433-frame proof. They account for 8,860,877,470 of 11,831,640,687
 bytes. The checker read the entire certificate. The claim took about
 81 minutes of active time, up from 74 minutes for 433. The same process

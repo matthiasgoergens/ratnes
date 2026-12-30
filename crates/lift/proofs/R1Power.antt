@@ -4,7 +4,7 @@
 -- the executable constructor to this family.
 -- https://www.nesdev.org/wiki/CPU_power_up_state
 -- https://www.nesdev.org/wiki/PPU_power_up_state
--- https://www.nesdev.org/wiki/APU#Power-up_state
+-- https://www.nesdev.org/wiki/CPU_power_up_state#APU
 -- https://www.nesdev.org/wiki/NROM
 from Prim.Native.Nat use ℕ, ◌<◌, ◌≤◌
 from Rattle.apu.specs use apu_power_on_phase

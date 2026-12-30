@@ -1040,8 +1040,21 @@ starts with a read. The registers at power-on are a parameter, so
 `BankLaunch.mmc1-lower` holds for a chip that starts in any mode, while
 `mmc1-from-file` starts where `Nes::power_on` does, in mode 3.
 
+`mmc1_ram` is the same chip with 8 KB of cartridge RAM as one more
+register, so every run carries the RAM along.
+[`Mmc1Ram.answers`](../crates/lift/proofs/Mmc1Ram.antt) says that a read
+at `$6000` to `$7FFF` gives the byte that the model holds.
+[On an SNROM a CHR register can turn the RAM
+off](https://www.nesdev.org/wiki/MMC1#SNROM), and which of the two counts
+depends on the PPU's address lines, which the machine doesn't have. So a
+store there counts only where the registers leave the RAM on whatever
+those lines say. After any other store there the model says that it no
+longer knows the RAM. `BankLaunch.mmc1-ram-from-file` starts from what the
+loader puts in it.
+
 This is still no bound for a game. The Legend of Zelda, for one, runs code
-in cartridge RAM, which is outside the machine.
+in cartridge RAM. The machine now holds those bytes, but its instructions
+don't read them yet.
 
 ### Gauges: runs that no console can do
 
@@ -1117,7 +1130,8 @@ game. It asks the same of the console and the cartridge as `prompted`.
 To add a chip, give a `Chip` and prove `Laws` for it. If its registers do
 more than hold a bank number, `Holds true` describes them right after a
 store and `Holds false` between two instructions. Cartridge RAM is not in
-view yet: the machine leaves reads from `$4020` to `$7FFF` open.
+view yet: the machine leaves reads from `$4020` to `$7FFF` open, also
+where the chip's registers hold it.
 
 ## Using a movie with one input per frame
 
@@ -2763,6 +2777,16 @@ state. It still needs a goal implied by the victory predicate. The
 unchanged startup model and the upper witness remain separate.
 This is a bound for a larger family of modeled initial conditions,
 without a claim about how a specific controller powers up.
+
+"Implied by the victory predicate" is a real limit: `R1.victory` has
+three tests, the third of them for World 8-4, so `R1Seeded.Bound` and
+`R1Segment.lower` say nothing about a movie that finishes elsewhere.
+`R1Shifted` has the wider statement. `R1Shifted.lower` takes the
+`Chain` that `liftcheck` proves with `initial_shifts=any` and gives,
+for every pair of shift bytes, a bound on every legal run at whose
+frame end the listed goals hold, whichever goals those are;
+`R1Shifted.single` does so for one certificate. The goals must lie
+outside the stack page, as `liftcheck` demands anyway.
 
 ### Combining independent checkpoint bounds
 

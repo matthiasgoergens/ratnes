@@ -1,5 +1,5 @@
 /*
- * clocked.h: a step machine that counts every cycle, for NROM, UNROM and AxROM games.
+ * clocked.h: a step machine that counts every cycle, for NROM, UNROM, CNROM and AxROM games.
  *
  * tools/banked steps a game from handler to handler, which is enough when nothing happens in between.
  * Some games keep stirring a random number in the loop that waits for the next vertical blank, or
@@ -17,7 +17,8 @@
  * with `ratnes`, all 2,048 bytes of RAM after every frame.
  *
  * Built with -DCK_PICTURE it also keeps video memory and knows when sprite 0 is hit, which a game with
- * character RAM and a split screen needs: AxROM is refused without it. A state is then 10 KiB larger.
+ * a split screen needs: AxROM is refused without it, and without it sprite 0 is never hit. A state is then
+ * 10 KiB larger.
  * Only as much of the picture is followed as that takes: the address in the chip up to the last line of
  * sprite 0, and the background under it. After that the address counts as unknown until the program
  * sets it again, and using it before then is an error, not a guess.
@@ -26,7 +27,9 @@
  * what such a read left on the bus, has to be checked on `ratnes`.
  *
  * https://www.nesdev.org/wiki/UxROM
+ * https://www.nesdev.org/wiki/CNROM
  * https://www.nesdev.org/wiki/AxROM
+ * https://www.nesdev.org/wiki/Mirroring
  * https://www.nesdev.org/wiki/PPU_scrolling
  * https://www.nesdev.org/wiki/PPU_OAM#Sprite_0_hits
  * https://www.nesdev.org/wiki/PPU_sprite_evaluation
@@ -43,11 +46,17 @@
 
 #define CK_RAM 2048
 #define CK_MAX_PRG (256 * 1024)
+#define CK_MAX_CHR (128 * 1024)
 
 typedef struct {
     uint8_t prg[CK_MAX_PRG];
     uint32_t prg_len;
-    uint8_t mapper; /* 0, 2 or 7 */
+    uint8_t mapper; /* 0, 2, 3 or 7 */
+    uint8_t conflicts; /* a write to the board meets the byte that the ROM puts on the bus */
+    uint8_t open;   /* there is nothing at 4020 to 7FFF */
+    uint8_t wires;  /* the nametables: KIT_HORIZONTAL or KIT_VERTICAL (tools/kit/ines.h); AxROM shows one at a time */
+    uint32_t chr_len; /* 0: character RAM */
+    uint8_t chr[CK_MAX_CHR];
     /* The JMP at this offset closes a waiting loop, which is run in one go:
      * 1: LDA zp; ADC zp2; STA zp2; JMP back, 2: JMP to itself. */
     uint8_t stirs[CK_MAX_PRG];
@@ -86,7 +95,9 @@ typedef struct {
     uint16_t v0;       /* `v` at the start of the line */
     uint8_t fine, second, buffer, known; /* fine x, the write toggle, the read buffer, whether `v` is known */
     uint8_t hit, past; /* sprite 0 was hit; its last line is over, or it was hit */
-    uint8_t upper;     /* the nametable that the board shows */
+    uint8_t upper;     /* the nametable that the board shows, if it shows one at a time */
+    uint8_t wires;     /* 0 that, else 1 + CkRom's */
+    uint8_t fixed;     /* the patterns are ROM: `chr` holds the bank that is switched in */
     uint8_t oam_at;
     uint8_t bus;       /* the byte that last went over the chip's data pins; it doesn't fade here */
     uint8_t sprite[4]; /* the first sprite */

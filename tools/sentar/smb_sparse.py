@@ -6,13 +6,13 @@ There is no per-room schedule of button presses or rewind points.
 """
 from __future__ import annotations
 
-from .smb_cadence import Clock, cadence
+from .smb_cadence import Clock, detect
 from .smb_launchers import weak_tracks
 from .smb_tempo import anchor, convert
 
 
 def eligible(scenes):
-    return bool(scenes and cadence([s["points"] for s in scenes]))
+    return bool(scenes and detect(scenes))
 
 
 def sound(clock, seconds, first, last):
@@ -87,8 +87,21 @@ def prepare(planner, scenes):
         rooms.append(room)
     delays = pipe_delays(clock, groups, rooms, first, last)
     extra = {"pipe_delays": delays} if delays else {}
+    if clock.stride == 2:
+        extra["paired"] = True
     planner.add("track", "Sparse motion", targets, width=64, rooms=rooms,
                 marks=marks, signals=signals, **extra)
+    # Save all delays that passed the two-flight screen, including the
+    # losers. Replay regenerates the menu choices from reset, validates the
+    # screen and scores every mark. No controller sequence enters the plan.
+    if clock.stride == 2 and marks:
+        report = planner.cursor.reports[-1]
+        early = report.get("phase", {}).get("early", {})
+        # A second entrance has a different provisional path. Don't apply
+        # the winner's shortlist to earlier failed prefixes on replay.
+        if "delay_limit" in early and single_probe(rooms, report):
+            candidates = sorted(t["boot"]["delay"] for t in early["trials"])
+            planner.plan["stages"][-1]["menu_delays"] = candidates
     # Preserve absolute positions for subsequent alignment/retiming. The
     # solver always re-bases each slice against the actual room entrance.
     offset = 0
@@ -96,6 +109,10 @@ def prepare(planner, scenes):
         for p in targets[offset:offset+room["size"]]:
             p[4] += stats["base"]
         offset += room["size"]
+
+
+def single_probe(rooms, report):
+    return sum(v for r, v in zip(rooms, report["visits"]) if r["level"] == 82) == 1
 
 
 def pipe_delays(clock, groups, rooms, first, last):
@@ -146,6 +163,14 @@ def check_room(room):
 def check_track(job, rows):
     from .smb_route import integer, numbers
     rooms = job["rooms"]
+    if "menu_delays" in job:
+        from .smb_menu import WAIT
+        waits = job["menu_delays"]
+        if (not job.get("paired") or not job["marks"] or not isinstance(waits, list) or not waits
+                or not all(integer(x, 26, WAIT) for x in waits) or sorted(set(waits)) != waits):
+            raise ValueError("invalid paired menu proposals")
+    if "paired" in job and job["paired"] is not True:
+        raise ValueError("invalid two-row tracking request")
     if ("through" in job or not integer(job["width"], 1, 256) or not isinstance(rooms, list)
             or not 1 <= len(rooms) <= 32):
         raise ValueError("invalid sparse search parameters")

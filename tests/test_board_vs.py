@@ -184,6 +184,19 @@ class ProtectionConsoleTests(unittest.TestCase):
         text = done.stdout if isinstance(done.stdout, str) else done.stdout.decode()
         self.assertEqual(re.findall(r"peek 001\d=(\w\w)", text), "FF FD F5 F4 B4 B4".split())
 
+    def test_two_cpus_are_refused(self):
+        """A DualSystem's game would only wait for the other CPU. `info` still says what it is."""
+        with tempfile.TemporaryDirectory() as folder:
+            path = os.path.join(folder, "two.nes")
+            for hardware in range(7):
+                with self.subTest(hardware=hardware):
+                    with open(path, "wb") as out:
+                        out.write(namco(hardware))
+                    self.assertEqual(ratnes("info", path).returncode, 0)
+                    done = ratnes("run", path, "--frames", "1")
+                    self.assertEqual(done.returncode != 0, hardware >= 5, done.stderr)
+                    self.assertEqual(b"not supported" in done.stderr, hardware >= 5)
+
 
 if __name__ == "__main__":
     unittest.main()

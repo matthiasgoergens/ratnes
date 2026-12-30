@@ -16,12 +16,10 @@ stores that may break one.
 """
 import heapq
 
-from domain import (ANY, ASL, DEC, EITHER, HIGH, INC, LSR, ODD, SAME, UNKNOWN, apply, binary, bits, const, count, fixed, flag,
+from tools.kit.sets import (ANY, ASL, DEC, EITHER, HIGH, INC, LSR, ODD, SAME, UNKNOWN, apply, binary, bits, const, count, fixed, flag,
                     image, join, join_flag, low, of, one, preimage)
-from image import MODIFY, STORES
+from tools.kit.cpu import BRANCHES as BRANCH, MODIFY, STORES
 
-BRANCH = {"BPL": ("n", 0), "BMI": ("n", 1), "BVC": ("v", 0), "BVS": ("v", 1),
-          "BCC": ("c", 0), "BCS": ("c", 1), "BNE": ("z", 0), "BEQ": ("z", 1)}
 LOAD = {"LDA": "a", "LDX": "x", "LDY": "y"}
 HELD = {"STA": "a", "STX": "x", "STY": "y"}
 MOVE = {"TAX": ("a", "x"), "TAY": ("a", "y"), "TXA": ("x", "a"), "TYA": ("y", "a")}

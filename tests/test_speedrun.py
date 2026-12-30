@@ -408,7 +408,7 @@ class SpeedrunCannotJudge(Speedrun):
         cases = [
             (dict(extra_headers=["savestate abc"]), frames, "savestate start"),
             (dict(extra_headers=["fourscore 1"]), fraw, "fourscore"),
-            (dict(port0="zapper"), fraw, "port0"),
+            (dict(port0="zapper"), fraw, "zapper"),
             (dict(port2="other:3"), frames, "expansion device"),
             (dict(extra_headers=["extra RAMInitSeed 5"]), frames, "RAMInitSeed"),
         ]

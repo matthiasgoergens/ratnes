@@ -646,8 +646,12 @@ is set, including the hardware bug that makes the evaluation step through OAM di
 eight sprites on a line. ratnes passes all five of blargg's `sprite_overflow_tests`
 (`tests/test_host.py`, verdicts in `tests/expected/onscreen.txt`) and so does Mesen
 (`tests/expected/compare-mesen2.txt`), so the frame exercises something those tests do not. The
-traces do not hold the frame's OAM, and which emulator follows the page here was not worked out:
-**unresolved**, believed in neither direction.
+traces do not hold the frame's OAM, and which emulator follows the page here was not worked out then.
+*Since then* ratnes
+has changed in what such a frame depends on: the game turns rendering off in the middle of a line and starts an OAM DMA
+without a write to `$2003`, and ratnes now leaves OAMADDR where the 2C02's netlist does
+([semantics-ppu.md](semantics-ppu.md), `tests/test_ppu_eval_stop.py`). In Section 0.8 the run no longer parts from
+Mesen for more than three frames in a row. Frame 694 itself has not been traced again.
 
 **M1. The MMC5 "in frame" flag at the top of the picture.** *Royal Blood* (boot, frame 17),
 *Gemfire* (boot, frame 19) and *Nobunaga's Ambition II* (boot, after its N1 split) read `$5204`
@@ -956,9 +960,12 @@ Summary: **2,182 / 2,182** exited cleanly after 600 frames (`0` refused, `0` cra
   no static or stuck entries booted `100%` active, including all `25 / 25` mapper-5 (MMC5) ROMs.
   The `8` static-in-both ROMs (2 on mapper 19, 1 on mapper 139, 3 on mapper 185, 2 on mapper 206)
   match Mesen 2.1.1 bit-for-bit on frames 2 and 599.
-- **1 open boot lead (mapper 206):** `1` of `37` mapper-206 ROMs has static RAM after frame 2 in
-  `ratnes` while Mesen 2.1.1 shows active RAM at both its default start and `--mesen-start ratnes`
-  (investigated as a follow-up lead; not fixed in this pass).
+- **1 boot lead (mapper 206), explained since:** `1` of `37` mapper-206 ROMs has static RAM after frame 2 in
+  `ratnes` while Mesen 2.1.1 shows active RAM at both its default start and `--mesen-start ratnes`. The board is not
+  at fault. The game, made for the Famicom, writes `$2006` before the end of the first picture, and an NES-001's PPU
+  ignores that ([`PPU_power_up_state`](https://www.nesdev.org/wiki/PPU_power_up_state)), so it waits for a value that
+  never got there. A Famicom's PPU starts before its CPU and takes the write: with `--console famicom` the game's
+  picture comes and moves. The sweep ran with the default console, and its counts stay as they were.
 
 ### 0.7 Boot sweep: the mappers left out before, and the earlier boot leads
 

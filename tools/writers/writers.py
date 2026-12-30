@@ -38,16 +38,24 @@ The config is JSON; every key is optional. Places are BB:AAAA (bank, address) or
 """
 import argparse
 import json
+import os
 import sys
 
-from domain import ANY, show
-from engine import settle, span
-from image import Image, text
+if __name__ == "__main__":      # started as a file: the repository's root, for tools.kit
+    sys.path[0] = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+from tools.kit.image import load as load_file
+from tools.kit.sets import ANY, show
+from tools.writers.engine import settle, span
+from tools.writers.image import Image, text
+
+
+KEYS = {"start", "copies", "tables", "jumps", "nmi", "same_bank", "claims"}
 
 
 def load(path, config):
-    with open(path, "rb") as f:
-        data = f.read()
+    if set(config) - KEYS:
+        raise ValueError("unknown keys in the config: " + ", ".join(sorted(set(config) - KEYS)[:5]))
+    data, _ = load_file(path)
     copies = [(int(c["from"].split(":")[0], 16), int(c["from"].split(":")[1], 16), int(c["to"], 16), int(c["length"], 16))
               for c in config.get("copies", ())]
     im = Image(data, copies)
@@ -55,7 +63,7 @@ def load(path, config):
            "jumps": {im.parse(k): [int(a, 16) for a in v] for k, v in config.get("jumps", {}).items()},
            "nmi": config.get("nmi"), "same_bank": {im.parse(k) for k in config.get("same_bank", ())}, "claims": {}}
     if config.get("start") == "fixed":
-        cfg["start"] = [m for m in im.maps() if m[0] == 3][:1 if im.mapper == 0 else None]
+        cfg["start"] = im.maps(fixed=True)
     for k, v in config.get("claims", {}).items():
         s = 0
         for part in v.split():

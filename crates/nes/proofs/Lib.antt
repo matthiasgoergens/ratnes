@@ -56,6 +56,7 @@ from Rattle.nes.crate.needs use
     impl-Nes-cycle_lines-returns-clause-progress-goal,
     impl-Nes-cycle_lines-returns-clause-ram_frame-goal,
     impl-Nes-cycle_lines-returns-clause-wait_step-goal,
+    impl-Nes-drive_lines-returns-clause-sem-goal,
     impl-Nes-perform_bus_access-returns-clause-cpu_data-goal,
     impl-Nes-perform_bus_access-returns-clause-pins_exact-goal,
     impl-Nes-perform_bus_access-returns-clause-sem-goal,
@@ -82,12 +83,12 @@ from Rattle.nes.specs.MemoryMap use
 from Rattle.nes.specs use
     clock_power_on, core_of, cpu_div, dma_step, dots_to_vblank, drive_lines_idle, frame_dots, is_pal,
     access_at, is_ppu_status_read_for_spec, is_ppu_status_read_spec, lines_moment, nes_cycle_lines_body,
-    nes_cycle_lines_post, nes_cycle_lines_post_zero, nrom_prg_byte, panel_clock, panel_lines, perform_bus_access_lines_spec, ppu_div, pulled, read_cpu_spec, read_dma_bus_spec, read_external_spec,
+    nes_cycle_lines_post, nes_cycle_lines_post_zero, nrom_prg_byte, panel_clock, panel_lines, perform_bus_access_lines_spec, port_line, ppu_div, pulled, read_cpu_spec, read_dma_bus_spec, read_external_spec,
     refresh_status, reset_edge, run_ppu_loop_spec, run_ppu_spec, sample_ppu, settle_read_lines, take_pins,
     takes_again, timing_spec,
-    update_dmc_after_apu_spec, vs_identifier, wired_register, write_spec
+    update_dmc_after_apu_spec, vs_identifier, wired_register, with_line, write_spec
 from RattleGenerated.Prelude use Bool, List, None, Option, Some, [], cond, eqb, false, leb, ltb, not, refl, true, ⊤, ◌&&◌, ◌++◌, ◌∷◌, ◌⊎◌, ◌||◌
-from native.List use get_elem?-eq-get_or, get_or, length, set
+from native.List use get_elem?, get_elem?-eq-get_or, get_or, length, set
 from native.Nat use add-mod-mod, add-mod_right, mod-add-mod, mod-lt
 from std.Logic use inl, inr
 from std.Path use ap, subst, sym, ◌∙◌, ◌≡◌
@@ -104,6 +105,34 @@ bool_split false = inr refl
 
 zero_fuel_absurd : (u w s : ℕ) → w ≤ u → u < w + 0 * s → ⊥
 zero_fuel_absurd _ _ _ hle hlt = absurd (omega (hle, hlt))
+
+-- What `Nes::drive_lines` picks for a port is `port_line`, and `with_line` says the rest.
+elem_get_or : (xs : List ℕ) (i v : ℕ) → get_elem? xs i ≡ Some v → get_or xs i 0 ≡ v
+elem_get_or [] _ _ h = absurd (grind only (h))
+elem_get_or (_ ∷ _) zero _ h = grind only (h)
+elem_get_or (_ ∷ xs) (suc i) v h = elem_get_or xs i v h
+
+pub impl-Nes-drive_lines-returns-clause-sem {𝓁} : impl-Nes-drive_lines-returns-clause-sem-goal {𝓁}
+impl-Nes-drive_lines-returns-clause-sem known =
+  let nes = known.args.self.old in
+  let line = port_line known.args.lines known.args.oe in
+  let picked : known.if-oe-eq0.line ≡ line =
+    elim known.if-oe-eq0.branch [
+      inl w ↦ grind only (w.line-is, w.if-oe-eq0.is)
+    | inr w ↦ elim w.if-oe-eq1.branch [
+        inl v ↦
+          let first = elem_get_or known.args.lines.ports 0 v.element-lines-ports.value v.element-lines-ports.is in
+          grind only (w.line-is, v.line-is, w.if-oe-eq0.is, v.if-oe-eq1.is, first)
+      | inr v ↦
+          let second = elem_get_or known.args.lines.ports 1 v.element-lines-ports.value v.element-lines-ports.is in
+          grind only (w.line-is, v.line-is, w.if-oe-eq0.is, v.if-oe-eq1.is, second)
+      ]
+    ] in
+  let bus = known.with_line-bus.ensures.sem ∙ ap (λ l. with_line l nes.bus) picked in
+  let read = known.with_line.ensures.sem ∙ ap (λ l. with_line l known.args.value) picked in
+  ap (λ n. (n, known.with_line.result)) known.end-self
+    ∙ ap (λ b. (record nes { bus = b }, known.with_line.result)) bus
+    ∙ ap (λ v. (record nes { bus = with_line line nes.bus }, v)) read
 
 -- The byte that a read settles on changes neither the CPU nor the count of frames.
 settled : (l : ℕ) (n : Nes) (o : BusOwner) (d : ℕ) (see again : Bool)

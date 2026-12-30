@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Run the tests of tests/ in several processes, the slow ones first.
 
-    python3 -B tools/test_parallel.py [-j N] [-p PATTERN] [OPTION ..]
+    python3 -B tools/test_parallel.py [-j N] [-p PATTERN] [--shard K/N] [OPTION ..]
 
 It runs what `python3 -m unittest discover -s tests` runs, and hands it every
 other OPTION (`-v`, `-k NAME`, `-f`, `-b`, ..). `make test` passes TESTFLAGS here.
@@ -11,6 +11,9 @@ that SLOW names: each of those has a process of its own. This process loads all
 the files too, and then checks that each test it found has run in one of the
 others, so none can get lost: a run fails if a test fails, if a process crashes,
 if a file has no test, or if a test was neither run nor skipped.
+
+With --shard K/N it runs one of N parts, for N machines. All the parts together
+have every test once: each machine divides the same list in the same way.
 """
 import argparse
 import collections
@@ -30,20 +33,23 @@ RESULT = "RATNES_TEST_RESULT"
 # prints at its end. Only the order in which the tests start and how they are
 # divided depend on it, so it needn't be exact, and a new test needn't be here.
 SLOW = {
-    "test_host.HolyMapperelMatrix": 280,
-    "test_suites": 196,
-    "test_host.OnscreenMatrix": 189,
-    "test_lift_threads": 161,
-    "test_clock_positions": 146,
-    "test_blargg": 141,
+    "test_host.HolyMapperelMatrix": 74,
+    "test_suites": 151,
+    "test_host.OnscreenMatrix": 39,
+    "test_lift_threads.DamagedTests": 122,
+    "test_lift_threads": 41,
+    "test_sentar_sync": 55,
+    "test_banked": 29,
+    "test_clock_positions": 26,
+    "test_blargg": 32,
     "test_suites_dma": 141,
-    "test_clock_edges": 114,
-    "test_suites_audio": 111,
-    "test_lift_gate_threads": 85,
+    "test_clock_edges": 79,
+    "test_suites_audio": 67,
+    "test_lift_gate_threads": 52,
     "test_lift_compact": 60,
-    "test_speedrun": 59,
-    "test_host": 42,
-    "test_lift_vsa": 39,
+    "test_speedrun": 64,
+    "test_host": 22,
+    "test_lift_vsa": 44,
     "test_board_menu": 33,
     "test_lift_gate": 26,
     "test_board_mmc3multi": 26,
@@ -162,6 +168,25 @@ def divide(files, options):
     return units, problems
 
 
+def share(units, part, parts):
+    """The units of one of the parts, which take about equally long. A unit whose time isn't known counts as short."""
+    loads, mine = [0] * parts, []
+    for unit in sorted(units, key=lambda unit: (-unit.order, unit.name)):
+        least = loads.index(min(loads))
+        loads[least] += max(unit.order, 5)
+        if least == part - 1:
+            mine.append(unit)
+    return mine
+
+
+def shard(text):
+    """K/N as two numbers."""
+    part, _, parts = text.partition("/")
+    if not (part.isdecimal() and parts.isdecimal() and 1 <= int(part) <= int(parts)):
+        raise argparse.ArgumentTypeError("%r is not K/N with K from 1 to N" % text)
+    return int(part), int(parts)
+
+
 def miscounted(unit, report):
     """The tests that did not run as often as the file has them, though nothing says why."""
     ran = collections.Counter(report["ran"])
@@ -262,6 +287,7 @@ def main():
     parser.add_argument("-j", "--jobs", type=int, default=min(4, os.cpu_count() or 1),
                         help="processes at a time (default: one per processor, at most 4)")
     parser.add_argument("-p", "--pattern", default="test_*.py", help="the files (default: test_*.py)")
+    parser.add_argument("--shard", type=shard, default=(1, 1), metavar="K/N", help="run only part K of N")
     known, options = parser.parse_known_args()
     if known.jobs < 1:
         parser.error("-j needs at least one process")
@@ -269,9 +295,14 @@ def main():
     since = time.monotonic()
     files = sorted(os.path.basename(path)[:-3] for path in glob.glob(os.path.join("tests", known.pattern)))
     units, problems = divide(files, options)
+    whole = sum(sum(unit.tests.values()) for unit in units)
+    units = share(units, *known.shard)
     found = sum(sum(unit.tests.values()) for unit in units)
     if not found:
         problems.append(("ERROR: there is no test to run", ""))
+    if known.shard[1] > 1:
+        print("part %d of %d: %d of %d tests" % (*known.shard, found, whole), flush=True)
+        files = sorted({unit.file for unit in units})
     print("%d tests in %d files, %d processes at a time" % (found, len(files), known.jobs), flush=True)
 
     reports, seconds = run_all(units, known.jobs, options, problems)

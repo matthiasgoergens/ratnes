@@ -108,6 +108,132 @@ ends at its last searched action, which may precede a fade or time bonus.
   controls and local alternatives, and play back the alternate movies
   to see whole sequences producing identical emulator pictures and sound.
 
+### Recordings with two display frames per picture
+
+Use `--paired` when a regular capture at about 30 fps shows a game
+advancing two display frames between source pictures. It is opt-in. Start
+with a measurement pass, especially if the ordinary planner loses a
+stationary basement exit or cannot explain 8-2.
+
+```sh
+python3 tools/sentar route game.nes --auto --paired --find-attempt \
+  --video upload.mkv --measure-only -o survey
+python3 tools/sentar route game.nes --auto --paired --find-attempt \
+  --video upload.mkv --refine-positions --pictures -o attempt
+```
+
+This mode needs NumPy 1.20 or later on the video host. It checks for close
+to two nominal NTSC updates between consecutive pictures and sustained
+five-pixel background strides. It uses one clock across fades. Check
+`source.json` in a survey or `report.json` → `source.paired` after a search
+for the foreground counts, floor corrections and recovered swim positions.
+A dropped picture or a speed change can invalidate the clock partway
+through the recording. Inspect the full alignment before trusting it.
+
+* A second streaming pass looks for warm foreground that moves against
+  the registered background. A trajectory can bridge missed detections.
+  In water, the direction and curvature of that trajectory help distinguish
+  the swimmer from a moving obstacle. A suspect eight-pixel floor jump
+  needs support from both image strips before it is removed.
+* A stationary basement gets several nearby measurement phases. The real
+  update sequence remains continuous across the exit. The search also
+  considers climbing the vine into the upper 4-2 warp.
+* In 8-2, two flight observations screen starts through a bounded search
+  of up to 8,192 title updates. Each proposal uses ordinary Start and
+  Select presses from reset. The lift tests the remaining sightings and
+  rechecks all earlier room gates. Another plausible start can survive.
+  The generated startup reaches compatible game conditions. The actual
+  inputs before the recorded attempt remain unknown.
+* A generated `boot` object reports the delay before the final Start and
+  an optional earlier Start to leave the demo. The saved measurement
+  plan can retain candidate delay numbers under `menu_delays`. A rerun
+  regenerates the corresponding title sequences and scores the flights
+  again. No RAM, starting movie or controller stream goes in the plan.
+  The first search can take much longer than the later passes.
+
+In a test on a 30 fps transfer, the initial search screened 7,326 generated
+menu starts and scored 12 survivors on all 19 projectile observations. Two
+starts tied on these sightings. Replaying the earlier rooms and looking
+ahead into 8-3 helped separate them. Searching again from the saved plan
+reproduced the initial 18,380 post-entry inputs through the axe. A local
+Mesen replay agreed with the lift on all 2,048 bytes of CPU RAM at 22,963
+completed states including reset. This checks replay consistency. It
+cannot identify the player's original startup or every button press.
+
+### Refine controls on a fixed picture grid
+
+For an attempt the automatic solver can already finish, add one more pass.
+
+```sh
+python3 tools/sentar route game.nes --auto --find-attempt --video upload.mkv \
+  --refine-positions --pictures -o improved
+```
+
+This option needs NumPy 1.20 or later on the video host. The builder and
+`--plan` replay need no NumPy. Allow time for another video decode, a third
+search from reset, and two independent console passes over the final RNM.
+The normal two searches and their measurements remain available without
+the option. Use a seekable file because Sentar checks every picture and
+timestamp against the first decode.
+
+1. Freeze the earlier audit's **fixed** display rows. At display row *j*,
+   use the sprite prepared on row *j − 1*. Only score a strong, on-screen
+   detection in active play at a completed update. Preserve the camera at
+   observed updates, including ones without a clear pose. Partial updates
+   cannot introduce an extra movement or a second opportunity to score.
+2. Take a 40 × 40 source patch around each original detection. Estimate its
+   background from nearby pictures in the same room, offset by measured
+   scroll. Locate a blurred cartridge silhouette and align the two source
+   estimates by their median displacement. Blend two thirds of the change
+   in X and two fifths in Y. The replay supplies no target coordinates.
+3. Where recorded audio has a usable clock, compare repeated jumps, swim
+   strokes and coins in that recording. The first and last source pictures
+   with fixed replay rows anchor the sound clock. A picture beyond the axe
+   stays unpaired. Trial events must lie between the anchors.
+   Multiple windows must agree in both directions. At least three other
+   events and a strict majority must support a one-update timing proposal.
+   Silence, undecodable audio, raw RGB and an override of the source frame
+   rate leave only the visual search.
+4. Reconsider left, right, neutral and run near disagreements, including
+   a longer release and reversal over a ledge. The beam explores up to
+   24 windows, keeping up to 832 candidates plus the original prefix.
+   Audio can also propose a new A edge and hold duration.
+   A second beam can try walking instead of a short jump. This needs at
+   least five observations over eight or more updates. Both trackers must
+   stay near the original ground height while the replay is at least eight
+   pixels above it. An audible takeoff rules out the trial, and another
+   nearby jump must agree with the sound clock. Sentar tries at most four
+   such windows at width 128 or less. See `grounded_trials` for the
+   proposals and `edits` for the ones that passed. All searches are bounded
+   and can miss a better path.
+5. Require fewer misses and lower squared error on **both** estimates.
+   Keep every previously passing position within two pixels on each axis.
+   Preserve the room, mode, observed camera and projectile constraints.
+   A matching coin vote permits a one-update shift of its HUD transition.
+   Continue with the unchanged suffix for up to 3,000 updates. Combine
+   only disjoint changes that recover every byte of the old lifted state.
+   Replaying the RNM must preserve the completed-update map including lag.
+
+Inspect `positions.csv` for each source picture, display row, completed
+tick, both position estimates, both replay positions and four maximum-axis
+errors in pixels. `report.json` → `source.positions` gives the before/after
+counts under `original` and `blended`, the remaining source picture IDs and
+audio support. The final stage lists accepted intervals, exact rejoin
+ticks, skipped windows and the number of changed update masks.
+`before-refinement.csv` and `alignment.csv` retain the full picture audits.
+The plan stores the estimates, votes and a digest of the clock. It carries
+no starting movie, cartridge data or saved state.
+
+**Read the two comparisons separately.** In a local test on a 30 fps
+recording, scoring the same first candidate against the two estimates
+changed the count from 4,177 to 4,264 of 4,302 pictures. Changing 63
+controller masks then brought those counts to 4,195 and 4,285 respectively.
+The latter still leaves 17 misses. The test started from an earlier
+experimental search and exercised the refinement stage. It says nothing
+about whether an arbitrary recording will reach that stage. These are
+in-sample position fits. They cannot measure the fraction of original
+buttons recovered, establish unique controls or authenticate a recording.
+
 ### Sparse recordings
 
 The same command has a second solver for a common problem with older

@@ -2165,6 +2165,37 @@ that no contract serves. An error in the books themselves has the messages of
 [the next section](#locating-a-failed-check), with the name of the file at the end.
 `tests/test_lift_gate.py` writes small files from scratch.
 
+#### Receipts for books that did not change
+
+Most books of a long certificate stay the same from one bound to the next. The proof that
+a contract holds needs only the program, the goals and the file of books, not the gates or
+the table around it. So it can be done once:
+
+```sh
+liftcheck books ROM GOALS [--threads N] FILE... > receipts
+liftcheck ROM CERT ... --gates T GATES --gate-joint FILE ... --receipts receipts
+```
+
+The first command checks the contracts of each file for `GOALS`, written `ADDR&MASK=VAL,...`,
+and prints a line for each that is right. The line has the SHA-256 of the file and of the
+program, and the goals. It stops at the first wrong one. Several of these commands can run
+at once, on several machines.
+
+The second command leaves the rows of a file unread if there is a line for exactly that file,
+that program and those goals. Everything else is checked as always: what the file says
+about its entries and exits, the rows of the gates that it serves, and the prices. A file
+without a line that fits is read in full, and so is one of format 1, 2 or 3.
+
+**An answer that used receipts says so.** It starts with `if-receipts` and ends with the number
+of lines that it used and their SHA-256. What is proved of it has one more premise, that
+those files are right (`Vouched` in [`Parts.antt`](../crates/lift/specs/Parts.antt)). So such an
+answer is for the way there. Before a bound is published, run the command once without
+`--receipts`: then nothing is left to believe, and the statement is the one from before.
+
+The digest can't protect against a line that somebody wrote by hand. The number after `form=`
+goes up when the check of a book changes or a fault in it is repaired, and then all older lines
+are refused.
+
 #### Locating a failed check
 
 When checking a segment or an alternative, or using `--contracts 1`,

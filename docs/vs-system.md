@@ -26,6 +26,9 @@ ratnes run GAME.nes --movie IN.fm2 --force                  # command 16 of a fr
 It is a device beside the console, like the Arkanoid controller, so a savestate and a recording don't hold it, and `--panel` can't be used
 with them. `ratnes pipe` and `serve` have no panel yet: there the ports are a home console's. `search` refuses these images.
 
+A header that names the DualSystem (hardware types 5 and 6 of byte 13) is refused by all commands but `info`: that board has two
+CPUs and two PPUs that wait for each other, and ratnes has one of each.
+
 ## The PPU
 
 Byte 13 of the header names it. All of them make red, green and blue from a table inside the chip, so `--png` writes those colours (`src/rgb.rt`), as

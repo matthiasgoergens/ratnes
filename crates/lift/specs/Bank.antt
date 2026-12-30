@@ -4,10 +4,10 @@
 -- view. So a state here is a state of that machine and the registers of the cartridge's
 -- chip, and a step is a step of that machine on the view that those registers give.
 -- What a chip does is a parameter, the record `Chip`. The instances stand at the end: UNROM
--- (mapper 2), AxROM (mapper 7) and MMC1 (mappers 1 and 155).
+-- (mapper 2), AxROM (mapper 7) and MMC1 (mappers 1 and 155), the last also with its cartridge RAM.
 -- https://www.nesdev.org/wiki/Mapper
 -- https://www.nesdev.org/wiki/CPU_memory_map
-from Prim.Native.Nat use suc, zero, ℕ
+from Prim.Native.Nat use bit_and, suc, zero, ℕ, ◌-◌
 from Rattle.cart.specs.Boards use
     axrom_cpu_read, axrom_cpu_write_board, mmc1_cpu_clock, mmc1_cpu_read_for, mmc1_cpu_write_board,
     uxrom_cpu_read, uxrom_cpu_write_board
@@ -22,8 +22,9 @@ from Rattle.lift.specs.R1 use IsNromPowerOn'
 from Rattle.lift.specs.Safety use Check, SafeAt
 from Rattle.nes.types use Nes
 from RattleGenerated.Prelude use
-    Bool, List, None, Option, Some, [], cond, eqb, false, leb, length, not, true, ◌+◌, ◌<◌, ◌∷◌,
-    ◌≡◌, ◌≤◌
+    Bool, List, None, Option, Some, [], cond, eqb, false, leb, length, ltb, not, true, ◌&&◌, ◌+◌,
+    ◌<◌, ◌||◌, ◌∷◌, ◌≡◌, ◌≤◌
+from native.List use set
 from std.Option use some
 
 -- ============================================================================
@@ -240,3 +241,53 @@ abbrev pub IsMmc1BanksPowerOn : List ℕ → Mmc1Regs → Nes → Type 0
 IsMmc1BanksPowerOn img b n =
     (n.cart.board ≡ Board.Mmc1 b.chip) × (eqb n.cart.rom.header.mapper 155 ≡ b.first)
     × (b.chip.write_cooldown ≡ 0) × IsBankPowerOn mmc1 img b n
+
+-- ============================================================================
+-- MMC1 with 8 KB of cartridge RAM
+-- ============================================================================
+
+-- The RAM at 6000h to 7FFFh as one more register. `known` says that `ram` is what the cartridge
+-- holds. A store that perhaps doesn't count makes it false for good.
+-- https://www.nesdev.org/wiki/MMC1#Banks
+pub record Mmc1Ram : Type 0 where
+    pub regs : Mmc1Regs
+    pub ram : List ℕ
+    pub known : Bool
+
+-- The RAM answers wherever the PPU's address lines stand, and on every board with 8 KB of it. On an
+-- SNROM a CHR register can turn it off too, and which of the two counts depends on those lines, so
+-- both have to leave it on, or the CHR is one bank of 8 KB and the second doesn't count.
+-- https://www.nesdev.org/wiki/MMC1#SNROM
+abbrev pub mmc1_ram_answers : Mmc1 → Bool
+mmc1_ram_answers b =
+    eqb (bit_and b.prg_bank 16) 0 && eqb (bit_and b.chr_bank0 16) 0
+    && (eqb (bit_and b.control 16) 0 || eqb (bit_and b.chr_bank1 16) 0)
+
+abbrev pub in_cart_ram : ℕ → Bool
+in_cart_ram a = leb 24576 a && ltb a 32768
+
+-- What a store at `a` leaves in the RAM, by the registers from before it.
+abbrev pub mmc1_ram_store : Mmc1Ram → Mmc1Regs → ℕ → ℕ → Mmc1Ram
+mmc1_ram_store r regs a v = record {
+    regs = regs;
+    ram = cond (in_cart_ram a) (set r.ram (a - 24576) v) r.ram;
+    known = r.known && (not (in_cart_ram a) || mmc1_ram_answers r.regs.chip)
+}
+
+abbrev pub mmc1_ram_op : List ℕ → Mmc1Ram → BusOp → Mmc1Ram
+mmc1_ram_op img r (Read a) = record r { regs = mmc1_op img r.regs (Read a) }
+mmc1_ram_op img r (Write a v) = mmc1_ram_store r (mmc1_op img r.regs (Write a v)) a v
+
+abbrev pub mmc1_ram : Chip
+mmc1_ram = record {
+    Reg = Mmc1Ram;
+    op = mmc1_ram_op;
+    rest = λ r. record r { regs = mmc1.rest r.regs };
+    seen = λ img r i. mmc1.seen img r.regs i
+}
+
+abbrev pub IsMmc1RamPowerOn : List ℕ → Mmc1Ram → Nes → Type 0
+IsMmc1RamPowerOn img b n =
+    (n.cart.board ≡ Board.Mmc1 b.regs.chip) × (eqb n.cart.rom.header.mapper 155 ≡ b.regs.first)
+    × (b.regs.chip.write_cooldown ≡ 0) × IsBankPowerOn mmc1_ram img b n
+    × (b.known ≡ true → (n.cart.prg_ram ≡ b.ram) × (length b.ram ≡ 8192))

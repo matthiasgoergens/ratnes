@@ -18,10 +18,10 @@ import sys
 import tempfile
 import unittest
 
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import harness
-
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path[:0] = [ROOT, os.path.dirname(os.path.abspath(__file__))]
+import harness
+from tools.kit import boards, image, listing
 FRAMES = 400
 
 
@@ -100,7 +100,12 @@ def game(seed):
     return harness.ines(banks + bytes(last), mapper=2)
 
 
-def split_game(seed):
+def chr_game(seed):
+    """The same as a CNROM game: four banks of patterns in ROM, by which the hits differ, and both nametables."""
+    return split_game(seed, 3)
+
+
+def split_game(seed, mapper=7):
     """Four banks of 32 KiB that agree in the upper half. $10 is the scroll x, $11 the scroll y, $12/$13 the
     place of sprite 0, $14 how long the top stays dark, $20 counts hits, $21 frames without one."""
     rnd = random.Random(seed)
@@ -114,7 +119,7 @@ def split_game(seed):
         h("A2 03"), ("st",), h("BD 00 C8 95 40 CA"), (0x10, "st"),  # the routine goes to $0040
         lda_sta(0, 0x2006), lda_sta(0, 0x2006)] + copy(0xC900, 1) + [
         # both nametables, 1 KiB each, the board's bit first
-        h("A9 10 A0 10 20 40 00"), lda_sta(0x20, 0x2006), lda_sta(0, 0x2006)] + copy(0xCA00, 2) + copy(0xCB00, 3) + copy(0xCC00, 4) + copy(0xCD00, 5) + [
+        h("A9 10 A0 10 20 40 00"), lda_sta(0x20 if mapper == 7 else 0x2C, 0x2006), lda_sta(0, 0x2006)] + copy(0xCA00, 2) + copy(0xCB00, 3) + copy(0xCC00, 4) + copy(0xCD00, 5) + [
         h("A9 00 A0 00 20 40 00"), lda_sta(0x20, 0x2006), lda_sta(0, 0x2006)] + copy(0xCD00, 6) + copy(0xCC00, 7) + copy(0xCB00, 8) + copy(0xCA00, 9) + [
         h("A2 00 A9 F8"), ("oam",), h("9D 00 02 E8"), (0xD0, "oam"),
         bytes([0xA9, 0x20 + rnd.randrange(16), 0x85, 0x12, 0xA9, rnd.randrange(256), 0x85, 0x13, 0xA9, 4, 0x85, 0x14]),
@@ -147,6 +152,11 @@ def split_game(seed):
     table = bytes(k & 0x13 for k in range(0x20))
     for at, code in ((0xC000, reset), (0xC800, stub), (0xC900, tiles.ljust(256, bytes(1))), (0xCA00, names), (0xD000, nmi), (0xFF00, table), (0xFFFA, h("00 D0 00 C0 00 C0"))):
         top[at - 0xC000:at - 0xC000 + len(code)] = code
+    if mapper == 3:
+        chars = [tiles[:16] + bytes(rnd.choice([0, 0, 0x10, 0x81, 0xFF]) for _ in range(112)) for _ in range(4)]
+        image = bytearray(harness.ines(bank(0) + bytes(top), b"".join(c.ljust(0x1000, bytes(1)) * 2 for c in chars), 3, seed & 1))
+        image[7] |= 8
+        return bytes(image)
     image = bytearray(harness.ines(b"".join(bank(n) + bytes(top) for n in range(4)), mapper=7))
     image[7] |= 8   # NES 2.0: 8 KiB of character RAM and nothing at $6000
     image[11] = 7
@@ -303,6 +313,23 @@ class ClockedTests(unittest.TestCase):
         self.assertIn("1:8000", runs)
         self.assertNotIn("3:FFF0", runs)            # there is no code
 
+    def test_the_places_that_run(self):
+        """Every instruction in ROM is counted once, under the name that tools/kit gives its place."""
+        for make, mapper in ((game, 2), (chr_game, 3), (split_game, 7)):
+            cover = self.path("cover.txt")
+            self.compare(1, 0, 0, make, ["--ram-code", "--cover", cover])
+            with open(self.path("g.nes"), "rb") as f:
+                im = image.parse(f.read())
+            self.assertEqual(im.mapper, mapper)
+            board = boards.board(im)
+            with open(cover) as f:
+                rows = [line.split() for line in f]
+            ran, every = sum(int(n) for _, n in rows), int(self.out.split(" instructions")[0].split()[-1])
+            self.assertTrue(ran == every if make is game else every * 0.99 < ran < every, (ran, every))     # the others run a routine in RAM
+            self.assertEqual([board.name(board.parse(p)) for p, _ in rows], [p for p, _ in rows])
+            it = listing.Listing(im, [(board.parse(p), int(p.split(":")[1], 16)) for p, _ in rows])
+            self.assertLessEqual({board.parse(p) for p, _ in rows}, set(it.code))
+
     def test_axrom_with_sprite_0_and_code_in_ram(self):
         hits = misses = switched = 0
         for seed in range(12):
@@ -311,6 +338,14 @@ class ClockedTests(unittest.TestCase):
         self.assertGreater(hits, 300)
         self.assertGreater(misses, 100)
         self.assertGreater(switched, 0)
+
+    def test_cnrom_with_sprite_0_and_both_nametables(self):
+        hits = misses = 0
+        for seed in range(12):
+            self.compare(seed, seed % 3, seed // 3 % 2, chr_game, ["--ram-code"])
+            hits, misses = hits + self.last[0x20], misses + self.last[0x21]
+        self.assertGreater(hits, 300)
+        self.assertGreater(misses, 100)
 
     def test_unofficial_opcodes(self):
         ends = set()

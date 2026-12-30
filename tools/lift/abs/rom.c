@@ -1,4 +1,5 @@
 #include "rom.h"
+#include "../../kit/ines.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -88,85 +89,32 @@ void sha1_hex(const uint8_t sha1[20], char out[41]) {
 }
 
 bool rom_load_bytes(const uint8_t *data, size_t len, NromRom *out, char *err, size_t err_len) {
-    if (len < 16 || data[0] != 'N' || data[1] != 'E' || data[2] != 'S' || data[3] != 0x1Au) {
-        snprintf(err, err_len, "not an iNES / NES 2.0 image");
-        return false;
-    }
-    bool is_nes2 = (data[7] & 0x0Cu) == 0x08u;
-    uint16_t mapper = (uint16_t)(((data[6] >> 4) & 0x0Fu) | (data[7] & 0xF0u));
-    if (is_nes2) {
-        mapper |= (uint16_t)((data[8] & 0x0Fu) << 8);
-    }
-    if (mapper != 0) {
-        snprintf(err, err_len, "unsupported mapper %u (only NROM mapper 0 is supported)", mapper);
-        return false;
-    }
-    size_t prg_banks = data[4];
-    size_t chr_banks = data[5];
-    if (is_nes2) {
-        prg_banks |= (size_t)(data[9] & 0x0Fu) << 8;
-        chr_banks |= (size_t)((data[9] >> 4) & 0x0Fu) << 8;
-    }
-    if (prg_banks != 1 && prg_banks != 2) {
-        snprintf(err, err_len, "unsupported NROM PRG size: %zu x 16 KiB", prg_banks);
-        return false;
-    }
-    size_t trainer = (data[6] & 0x04u) ? 512u : 0u;
-    size_t prg_bytes = prg_banks * 16384u;
-    size_t chr_bytes = chr_banks * 8192u;
-    if (16u + trainer + prg_bytes + chr_bytes > len) {
-        snprintf(err, err_len, "truncated iNES image (need %zu bytes, have %zu)",
-                 16u + trainer + prg_bytes + chr_bytes, len);
-        return false;
-    }
+    KitImage im;
     memset(out, 0, sizeof(*out));
+    const char *why = kit_nrom(data, len, &im, out->prg, out->chr);
+    if (why) {
+        snprintf(err, err_len, "%s", why);
+        return false;
+    }
     sha1_compute(data, len, out->sha1);
-    const uint8_t *prg_src = data + 16u + trainer;
-    if (prg_banks == 1) {
-        memcpy(out->prg, prg_src, 16384u);
-        memcpy(out->prg + 16384u, prg_src, 16384u);
-        out->prg_mask = 0x3FFFu;
-    } else {
-        memcpy(out->prg, prg_src, 32768u);
-        out->prg_mask = 0x7FFFu;
-    }
-    if (chr_banks >= 1) {
-        memcpy(out->chr, prg_src + prg_bytes, 8192u);
-        out->has_chr_rom = true;
-    }
+    out->prg_mask = (uint16_t)(im.prg_len - 1u);
+    out->has_chr_rom = im.chr_len != 0;
     sha1_compute(out->prg, 32768u, out->prg_sha1);
     return true;
 }
 
 bool rom_load_file(const char *path, NromRom *out, char *err, size_t err_len) {
     FILE *f = fopen(path, "rb");
-    if (!f) {
-        snprintf(err, err_len, "cannot open ROM file: %s", path);
-        return false;
-    }
-    if (fseek(f, 0, SEEK_END) != 0) {
-        fclose(f);
-        snprintf(err, err_len, "fseek failed");
-        return false;
-    }
-    long sz = ftell(f);
-    if (sz < 0 || sz > 16 * 1024 * 1024) {
-        fclose(f);
-        snprintf(err, err_len, "invalid ROM size: %ld", sz);
-        return false;
-    }
-    rewind(f);
-    uint8_t *buf = (uint8_t *)malloc((size_t)sz);
-    if (!buf) {
-        fclose(f);
-        snprintf(err, err_len, "out of memory");
-        return false;
-    }
-    size_t got = fread(buf, 1, (size_t)sz, f);
-    fclose(f);
-    if (got != (size_t)sz) {
+    long sz = -1;
+    uint8_t *buf = NULL;
+    if (f && !fseek(f, 0, SEEK_END) && (sz = ftell(f)) >= 0 && !fseek(f, 0, SEEK_SET) && (buf = malloc((size_t)sz + 1u)) &&
+        fread(buf, 1, (size_t)sz, f) != (size_t)sz) {
         free(buf);
-        snprintf(err, err_len, "short read");
+        buf = NULL;
+    }
+    if (f) fclose(f);
+    if (!buf) {
+        snprintf(err, err_len, "cannot read ROM file: %s", path);
         return false;
     }
     bool ok = rom_load_bytes(buf, (size_t)sz, out, err, err_len);

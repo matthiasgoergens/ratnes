@@ -135,6 +135,64 @@ class HorizonTests(unittest.TestCase):
                 del todo[u]
             self.assertLess(len(todo), before)
 
+    def test_trimming_keeps_the_original_and_obeys_withdrawal_order(self):
+        graph = {A: (B, C), B: (1,), C: (2,), D: (3,)}
+        routing = horizon.Routing(graph, {u: (0,) * len(t) for u, t in graph.items()},
+                                  [(A, 0, D, 0), (A, 1, D, 0)])
+        original = routing.solve(10, {1: 9, 2: 9, 3: 7})
+        shared = original.trim_members({A: 6})
+        separate = original.trim_members({A: 6}, [3, 2, 1])
+        self.assertEqual([original.credit(i) for i in [A, 1, 2, 3]], [9, 9, 9, 7])
+        self.assertEqual([shared.credit(i) for i in [A, 1, 2, 3]], [7, 0, 0, 7])
+        self.assertEqual([separate.credit(i) for i in [A, 1, 2, 3]], [9, 9, 9, 0])
+        self.assertEqual(shared.plan({A: 6}), ({A: 6, D: 6, 3: 6}, {(A, 0): D, (A, 1): D}))
+        for order in ([1, 2], [2, 1, 1], [True, 2, 3], [1, 2, A]):
+            with self.assertRaises(ValueError):
+                original.trim_members({A: 6}, order)
+        for request in ({A: 10}, {E: 0}, {2: 1}, {A: -1}):
+            with self.assertRaises(ValueError):
+                original.trim_members(request)
+
+    def test_trimming_through_a_cycle_and_repeated_receivers(self):
+        routing = horizon.Routing({A: (B, B), B: (A, 2), C: (4,)},
+                                  {A: (0, 2), B: (0, 3), C: (0,)},
+                                  [(B, 1, C, 1), (A, 1, C, 0)])
+        initial = routing.solve(10, {2: 5, 4: 8, C: 6})
+        trimmed = initial.trim_members({A: 7, C: 5})
+        self.assertEqual([trimmed.credit(x) for x in (A, B, C, 2, 4)], [7, 7, 6, 0, 8])
+        self.assertEqual(trimmed.plan({A: 7})[1], {(B, 1): C})
+        self.assertEqual(trimmed.trim_members({}).credit(A), 3)
+
+    def test_trimming_matches_exhaustive_price_assignments(self):
+        rng = random.Random(17413)
+        for _ in range(160):
+            graph, costs, extra = {}, {}, []
+            for u in (A, B, C):
+                graph[u] = rng.choices([A, B, C, 2, 4], k=rng.randrange(4))
+                costs[u] = [rng.randrange(3) for v in graph[u]]
+                for j, v in enumerate(graph[u]):
+                    for t in (A, B, C, 2, 4):
+                        if v != t and rng.random() < 0.25:
+                            extra.append((u, j, t, rng.randrange(3)))
+            model = horizon.Routing(graph, costs, extra)
+            order = sorted(model.members, reverse=bool(rng.randrange(2)))
+            limit = rng.randrange(5)
+            bounds = {u: rng.randrange(6) for u in [C] + order}
+            sol = model.solve(limit, bounds)
+            want = {u: rng.randrange(1 + sol.credit(u)) for u in (A, B)}
+            trimmed = sol.trim_members(want, iter(order))
+            for v in order:
+                proposed = dict(bounds)
+                proposed[v] = 0
+                best, _ = greatest(graph, costs, extra, proposed, limit)
+                if all(best[k] >= n for k, n in want.items()):
+                    bounds = proposed
+            best, menu = greatest(graph, costs, extra, bounds, limit)
+            self.assertEqual({u: trimmed.credit(u) for u in graph}, best)
+            for v in order:
+                self.assertEqual(trimmed.credit(v), min(limit, bounds[v]))
+            self.check_limited(trimmed, menu, best, bounds, limit)
+
     def test_bad_input(self):
         graph, costs = {A: (4,)}, {A: (2,)}
         for bad in ({}, {A: ()}, {A: (-1,)}, {A: (1.5,)}, {A: (True,)}):
@@ -173,6 +231,13 @@ class HorizonTests(unittest.TestCase):
             self.assertEqual(output["edits"], [[A, 0, B, 4]])
             self.assertEqual(output["required"], [[4, 1], [A, 5]])
             self.assertEqual(output["blocked"], 0)
+            self.assertNotIn("members", output)
+            alts.write_text(link + f"{A}\t0\t4\t4\n{A}\t0\t2\t2\n")
+            bounds.write_text("label\tcredit\n4\t1\n2\t4\n")
+            trimmed = json.loads(subprocess.check_output(cmd + ["--trim-members"]))
+            self.assertEqual(trimmed["members"], [[2, 4]])
+            self.assertEqual(trimmed["edits"], [[A, 0, B, 2]])
+            self.assertEqual(trimmed["required"], [[2, 3], [A, 5]])
             prices.write_text(link + f"{A}\t0\t4\t0\n{B}\t0\t4\t3\n")
             got = subprocess.run(cmd, capture_output=True)
             self.assertEqual(got.returncode, 2)
