@@ -226,13 +226,35 @@ class Question:
             a, b = int(a, 0), int(b or a, 0)
             if not 0 <= a <= b <= 0x7FFF: raise Mistake('cannot ignore %s' % t)
             for i in range(max(a, first), min(b, first + size - 1) + 1): m[i - first] = 0
-        return ', '.join('0x%016Xul' % int.from_bytes(m[i:i + 8], 'little') for i in range(0, size, 8))
+        return bytes(m)
+
+    def key_rows(self, wram):
+        """For key_of in layer.h: the rows of 32 bytes in which something counts, with a salt for each of their words."""
+        out, words, n = [], [], 0
+        for name, area, size, m in (('RAM', 's->ram', 2048, self.mask(2048, 0)), ('WRAM', 's->wram', wram, self.mask(wram, 0x6000)), ('NT', 's->nt', 2048, b'\xff' * 2048)):
+            if name == 'NT' and (not self.numbers['picture'] or self.lift != 'no'): continue
+            masks = [int.from_bytes(m[i:i + 8], 'little') for i in range(0, size, 8)]
+            rows = [r for r in range(size // 32) if any(masks[4 * r:4 * r + 4])]
+            salts = []
+            for k, r in enumerate(rows):
+                for j in range(4):
+                    x = (n + 1) * 0x9E3779B97F4A7C15 & (1 << 64) - 1 # splitmix64
+                    x = (x ^ x >> 30) * 0xBF58476D1CE4E5B9 & (1 << 64) - 1
+                    x = (x ^ x >> 27) * 0x94D049BB133111EB & (1 << 64) - 1
+                    n += 1
+                    salts.append((x ^ x >> 31) if masks[4 * r + j] else 0)
+                    if masks[4 * r + j]: words.append('WORD(%s, %d, %d, 0x%016Xul, 0x%016Xul)' % (area, 4 * (k % 2) + j, 4 * r + j, masks[4 * r + j], salts[-1]))
+            if len(rows) % 2: rows, salts, masks = rows + [size // 32], salts + [0] * 4, masks + [0] * 4 # nothing
+            ats = [r if r < size // 32 else 0 for r in rows]
+            out += ['#define SEEK_%s_ROWS %du' % (name, len(rows)), 'TABLE u16 SEEK_%s_AT[] = {%s};' % (name, ', '.join(map(str, ats or [0])))]
+            for what, v in (('MASK', [x for r in rows for x in masks[4 * r:4 * r + 4]]), ('SALT', salts)):
+                out.append('TABLE u64 SEEK_%s_%s[] = {%s};' % (name, what, ', '.join('0x%016Xul' % x for x in v or [0])))
+        return ['#ifdef __OPENCL_VERSION__', '#define SEEK_WORDS ' + ' '.join(words), '#else'] + out + ['#endif']
 
     def goal_h(self, wram):
         f = ['/* made by route.py */', '#define SEEK_HOLD %d' % self.numbers['hold'], '#define SEEK_PICTURE %d' % self.numbers['picture'],
              '#ifndef RAM_AT /* reduce.c brings its own */', '#define RAM_AT(a) s->ram[(a) & 0x7FFu]', '#define WRAM_AT(a) %s' % ('s->wram[(a) & (RT_WRAM - 1u)]' if wram else '0u'), '#endif',
-             'TABLE u64 SEEK_MASK[256] = {%s};' % self.mask(2048, 0)]
-        if wram: f.append('TABLE u64 SEEK_WRAM_MASK[%d] = {%s};' % (wram // 8, self.mask(wram, 0x6000)))
+             ] + self.key_rows(wram)
         f += ['FN i32 signed_byte(i32 v) { return (v & 255) >= 128 ? (v & 255) - 256 : v & 255; }',
               'FN i32 far_from_0(i32 v) { return v < 0 ? -v : v; }',
               'FN i32 min_of(i32 a, i32 b) { return a < b ? a : b; }', 'FN i32 max_of(i32 a, i32 b) { return a > b ? a : b; }',
@@ -399,8 +421,8 @@ class Build:
             with open(os.path.join(self.dir, 'own.h'), 'w') as f: f.write('#include "%s"\n' % os.path.basename(self.own))
             shutil.copy(self.own, os.path.join(self.dir, os.path.basename(self.own)))
             self.sources.append(self.own)
-            m = bytes.fromhex(''.join(w[2:18] for w in self.q.mask(2048, 0).split(', '))) # each word from its last byte on
-            skip |= {i for i in range(size) if not m[i ^ 7]} # only what the search looks at
+            m = self.q.mask(2048, 0)
+            skip |= {i for i in range(size) if not m[i]} # only what the search looks at
         plain = self.compile('plain', 'replay.c', [], where)
         ways, a, b = (os.path.join(where, n) for n in ('ways.pads', 'exact.trace', 'plain.trace'))
         frames = same = 0
