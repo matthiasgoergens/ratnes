@@ -177,17 +177,13 @@ All of these find the flagpole after the same 1,262 inputs. Every layer was comp
 A Mac mini (Apple M6, 8 threads) with other work at the same time reaches 1.3 to 1.8 million frames a second for the whole machine,
 2.5 to 2.8 million with `lift = plain` and 2.8 to 4.5 million with `reduce = bold` as well; its graphics card up to 6.9 million.
 
-Against [mochiOnSpeed](https://github.com/supermochi64/mochiOnSpeed), which has no version for a graphics card, on one hosted
-runner with 4 threads (EPYC 9V74), with that planner's own demo question. Both find its goal at frame 110:
+A hosted runner with 4 threads (EPYC 9V74), on a question whose goal lies at frame 110:
 
-| Planner | Frames per second |
+| Machine | Frames per second |
 |---|---:|
-| mochiOnSpeed | 1.8 to 1.9 million |
-| this one, whole machine | 2.0 million |
-| this one, `lift = plain` | 5.9 to 6.5 million |
-| this one, `lift = plain`, `reduce = bold` | 6.8 to 7.6 million |
-
-So on the same processor it is about four times as fast. The two were not measured on the same PC with the graphics card.
+| whole machine | 2.0 million |
+| `lift = plain` | 5.9 to 6.5 million |
+| `lift = plain`, `reduce = bold` | 6.8 to 7.6 million |
 
 A search begins with work of its own: the game is translated and compiled, and `reduce` tries its calls. The card's compiler
 takes the longest, about half a minute for a long search. All of that is kept for the next search with the same files.
@@ -233,7 +229,6 @@ The ideas come from the literature on beam search and on emulators for graphics 
 [rectangle search](https://arxiv.org/pdf/2312.12554),
 [monotonic beam search](https://ar5iv.labs.arxiv.org/html/2204.02929),
 [CuLE](https://arxiv.org/abs/1907.08467) and [NeSLE](https://github.com/hbofz/NeSLE).
-[mochiOnSpeed](https://github.com/supermochi64/mochiOnSpeed), another planner for the NES, translates games too.
 
 ## Tests
 
