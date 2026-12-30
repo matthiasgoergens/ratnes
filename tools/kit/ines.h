@@ -83,4 +83,21 @@ static inline uint8_t *kit_load(const char *path, KitImage *o, const char **why)
     return d;
 }
 
+/* An NROM image for the tools that know no other board: PRG ROM of 16 KiB twice in the 32 KiB of `prg`, and in
+ * `chr`, if that isn't NULL, the first 8 KiB of CHR ROM or zeros. NULL, or what is wrong. */
+static inline const char *kit_nrom(const uint8_t *d, uint64_t size, KitImage *o, uint8_t *prg, uint8_t *chr) {
+    const char *why = kit_header(d, size, o);
+    if (why) return why;
+    if (o->mapper) return "only NROM (mapper 0) is supported here";
+    if (o->prg_len != 0x4000 && o->prg_len != 0x8000) return "NROM has 16 or 32 KiB of PRG ROM";
+    memcpy(prg, d + o->prg_at, 0x4000);
+    memcpy(prg + 0x4000, d + o->prg_at + (o->prg_len - 0x4000), 0x4000);
+    if (chr) {
+        uint64_t n = o->chr_len < 0x2000 ? o->chr_len : 0x2000;
+        memset(chr, 0, 0x2000);
+        memcpy(chr, d + o->chr_at, n);
+    }
+    return NULL;
+}
+
 #endif

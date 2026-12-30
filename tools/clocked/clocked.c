@@ -1,5 +1,6 @@
 /* clocked.c: see clocked.h. */
 #include "clocked.h"
+#include "../kit/cpu6502.h"
 #include "../kit/ines.h"
 
 #include <stdio.h>
@@ -23,26 +24,13 @@ static uint64_t done_at(uint64_t dot) { return 4u + 4u * dot; }
 /* The first cycle at whose clock `at` the dot is done. */
 static uint64_t cycle_of(uint64_t dot, uint32_t at) { uint64_t m = done_at(dot); return m <= at ? 0 : (m - at + 11u) / 12u; }
 
-static const uint8_t CYC[256] = {
-    7,6,0,0,0,3,5,0,3,2,2,0,0,4,6,0, 2,5,0,0,0,4,6,0,2,4,0,0,0,4,7,0,
-    6,6,0,0,3,3,5,0,4,2,2,0,4,4,6,0, 2,5,0,0,0,4,6,0,2,4,0,0,0,4,7,0,
-    6,6,0,0,0,3,5,0,3,2,2,0,3,4,6,0, 2,5,0,0,0,4,6,0,2,4,0,0,0,4,7,0,
-    6,6,0,0,0,3,5,0,4,2,2,0,5,4,6,0, 2,5,0,0,0,4,6,0,2,4,0,0,0,4,7,0,
-    0,6,0,0,3,3,3,0,2,0,2,0,4,4,4,0, 2,6,0,0,4,4,4,0,2,5,2,0,0,5,0,0,
-    2,6,2,0,3,3,3,0,2,2,2,0,4,4,4,0, 2,5,0,0,4,4,4,0,2,4,2,0,4,4,4,0,
-    2,6,0,0,3,3,5,0,2,2,2,0,4,4,6,0, 2,5,0,0,0,4,6,0,2,4,0,0,0,4,7,0,
-    2,6,0,0,3,3,5,0,2,2,2,0,4,4,6,0, 2,5,0,0,0,4,6,0,2,4,0,0,0,4,7,0,
-};
+#define CYC_ROW(code, name, mode, len, cycles, cross, access, tail, official) (official) ? (cycles) : 0,
+static const uint8_t CYC[256] = {KIT_OPS(CYC_ROW)};
 
 /* How many cycles at the end of an instruction are writes: 1 for stores and pushes, 2 for
  * read-modify-write. JSR (two, then one read) and BRK are looked after in `stall`. */
-static const uint8_t TAIL[256] = {
-    [0x85] = 1, [0x95] = 1, [0x8D] = 1, [0x9D] = 1, [0x99] = 1, [0x81] = 1, [0x91] = 1,
-    [0x86] = 1, [0x96] = 1, [0x8E] = 1, [0x84] = 1, [0x94] = 1, [0x8C] = 1, [0x48] = 1, [0x08] = 1,
-    [0x06] = 2, [0x16] = 2, [0x0E] = 2, [0x1E] = 2, [0x26] = 2, [0x36] = 2, [0x2E] = 2, [0x3E] = 2,
-    [0x46] = 2, [0x56] = 2, [0x4E] = 2, [0x5E] = 2, [0x66] = 2, [0x76] = 2, [0x6E] = 2, [0x7E] = 2,
-    [0xC6] = 2, [0xD6] = 2, [0xCE] = 2, [0xDE] = 2, [0xE6] = 2, [0xF6] = 2, [0xEE] = 2, [0xFE] = 2,
-};
+#define TAIL_ROW(code, name, mode, len, cycles, cross, access, tail, official) (official) ? (tail) : 0,
+static const uint8_t TAIL[256] = {KIT_OPS(TAIL_ROW)};
 
 static const uint16_t RATE[16] = {428, 380, 340, 320, 286, 254, 226, 214, 190, 160, 142, 128, 106, 84, 72, 54};
 
@@ -498,24 +486,9 @@ static void wr_io(Ctx *c, uint16_t a, uint8_t v, uint64_t cyc) {
 /* ---- instructions */
 
 /* Cycles of the unofficial opcodes; 0: not one of them, or one that differs from console to console. */
-static const uint8_t UNOFFICIAL[256] = {
-    0, 0, 0, 8, 3, 0, 0, 5, 0, 0, 0, 2, 4, 0, 0, 6,
-    0, 0, 0, 8, 4, 0, 0, 6, 0, 0, 2, 7, 4, 0, 0, 7,
-    0, 0, 0, 8, 0, 0, 0, 5, 0, 0, 0, 2, 0, 0, 0, 6,
-    0, 0, 0, 8, 4, 0, 0, 6, 0, 0, 2, 7, 4, 0, 0, 7,
-    0, 0, 0, 8, 3, 0, 0, 5, 0, 0, 0, 2, 0, 0, 0, 6,
-    0, 0, 0, 8, 4, 0, 0, 6, 0, 0, 2, 7, 4, 0, 0, 7,
-    0, 0, 0, 8, 3, 0, 0, 5, 0, 0, 0, 2, 0, 0, 0, 6,
-    0, 0, 0, 8, 4, 0, 0, 6, 0, 0, 2, 7, 4, 0, 0, 7,
-    2, 0, 2, 6, 0, 0, 0, 3, 0, 2, 0, 0, 0, 0, 0, 4,
-    0, 0, 0, 0, 0, 0, 0, 4, 0, 0, 0, 0, 0, 0, 0, 0,
-    0, 0, 0, 6, 0, 0, 0, 3, 0, 0, 0, 0, 0, 0, 0, 4,
-    0, 0, 0, 5, 0, 0, 0, 4, 0, 0, 0, 0, 0, 0, 0, 4,
-    0, 0, 2, 8, 0, 0, 0, 5, 0, 0, 0, 2, 0, 0, 0, 6,
-    0, 0, 0, 8, 4, 0, 0, 6, 0, 0, 2, 7, 4, 0, 0, 7,
-    0, 0, 2, 8, 0, 0, 0, 5, 0, 0, 0, 2, 0, 0, 0, 6,
-    0, 0, 0, 8, 4, 0, 0, 6, 0, 0, 2, 7, 4, 0, 0, 7,
-};
+#define UNSTABLE(op) ((op) == OP_JAM || (op) == OP_ANE || (op) == OP_LXA || (op) == OP_LAS || (op) == OP_SHA || (op) == OP_SHX || (op) == OP_SHY || (op) == OP_TAS)
+#define ODD_ROW(code, name, mode, len, cycles, cross, access, tail, official) (official) || UNSTABLE(OP_##name) ? 0 : (cycles),
+static const uint8_t UNOFFICIAL[256] = {KIT_OPS(ODD_ROW)};
 
 
 #define RAMAT(ad) s->ram[(ad) & 0x7FFu]

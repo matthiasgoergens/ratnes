@@ -1,5 +1,6 @@
 /* banked.c: see banked.h. */
 #include "banked.h"
+#include "../kit/cpu6502.h"
 #include "../kit/ines.h"
 
 #include <stdio.h>
@@ -16,35 +17,14 @@ enum Mode { BAD, IMP, ACC, IMM, ZP, ZX, ZY, IX, IY, IYW, AB, AX, AXW, AY, AYW, R
 
 /* Addressing mode and base cycles of the official opcodes. IYW, AXW and AYW always take the
  * extra cycle (stores and read-modify-write). https://www.nesdev.org/wiki/6502_cycle_times */
-static const uint8_t MODE[256] = {
-    [0x00] = IMP, [0x01] = IX, [0x05] = ZP, [0x06] = ZP, [0x08] = IMP, [0x09] = IMM, [0x0A] = ACC, [0x0D] = AB, [0x0E] = AB,
-    [0x10] = REL, [0x11] = IY, [0x15] = ZX, [0x16] = ZX, [0x18] = IMP, [0x19] = AY, [0x1D] = AX, [0x1E] = AXW,
-    [0x20] = AB, [0x21] = IX, [0x24] = ZP, [0x25] = ZP, [0x26] = ZP, [0x28] = IMP, [0x29] = IMM, [0x2A] = ACC, [0x2C] = AB, [0x2D] = AB, [0x2E] = AB,
-    [0x30] = REL, [0x31] = IY, [0x35] = ZX, [0x36] = ZX, [0x38] = IMP, [0x39] = AY, [0x3D] = AX, [0x3E] = AXW,
-    [0x40] = IMP, [0x41] = IX, [0x45] = ZP, [0x46] = ZP, [0x48] = IMP, [0x49] = IMM, [0x4A] = ACC, [0x4C] = AB, [0x4D] = AB, [0x4E] = AB,
-    [0x50] = REL, [0x51] = IY, [0x55] = ZX, [0x56] = ZX, [0x58] = IMP, [0x59] = AY, [0x5D] = AX, [0x5E] = AXW,
-    [0x60] = IMP, [0x61] = IX, [0x65] = ZP, [0x66] = ZP, [0x68] = IMP, [0x69] = IMM, [0x6A] = ACC, [0x6C] = IND, [0x6D] = AB, [0x6E] = AB,
-    [0x70] = REL, [0x71] = IY, [0x75] = ZX, [0x76] = ZX, [0x78] = IMP, [0x79] = AY, [0x7D] = AX, [0x7E] = AXW,
-    [0x81] = IX, [0x84] = ZP, [0x85] = ZP, [0x86] = ZP, [0x88] = IMP, [0x8A] = IMP, [0x8C] = AB, [0x8D] = AB, [0x8E] = AB,
-    [0x90] = REL, [0x91] = IYW, [0x94] = ZX, [0x95] = ZX, [0x96] = ZY, [0x98] = IMP, [0x99] = AYW, [0x9A] = IMP, [0x9D] = AXW,
-    [0xA0] = IMM, [0xA1] = IX, [0xA2] = IMM, [0xA4] = ZP, [0xA5] = ZP, [0xA6] = ZP, [0xA8] = IMP, [0xA9] = IMM, [0xAA] = IMP, [0xAC] = AB, [0xAD] = AB, [0xAE] = AB,
-    [0xB0] = REL, [0xB1] = IY, [0xB4] = ZX, [0xB5] = ZX, [0xB6] = ZY, [0xB8] = IMP, [0xB9] = AY, [0xBA] = IMP, [0xBC] = AX, [0xBD] = AX, [0xBE] = AY,
-    [0xC0] = IMM, [0xC1] = IX, [0xC4] = ZP, [0xC5] = ZP, [0xC6] = ZP, [0xC8] = IMP, [0xC9] = IMM, [0xCA] = IMP, [0xCC] = AB, [0xCD] = AB, [0xCE] = AB,
-    [0xD0] = REL, [0xD1] = IY, [0xD5] = ZX, [0xD6] = ZX, [0xD8] = IMP, [0xD9] = AY, [0xDD] = AX, [0xDE] = AXW,
-    [0xE0] = IMM, [0xE1] = IX, [0xE4] = ZP, [0xE5] = ZP, [0xE6] = ZP, [0xE8] = IMP, [0xE9] = IMM, [0xEA] = IMP, [0xEC] = AB, [0xED] = AB, [0xEE] = AB,
-    [0xF0] = REL, [0xF1] = IY, [0xF5] = ZX, [0xF6] = ZX, [0xF8] = IMP, [0xF9] = AY, [0xFD] = AX, [0xFE] = AXW,
-};
+enum { K_IMP = IMP, K_ACC = ACC, K_IMM = IMM, K_ZP = ZP, K_ZPX = ZX, K_ZPY = ZY, K_IZX = IX, K_IZY = IY, K_ABS = AB, K_ABX = AX, K_ABY = AY,
+       K_REL = REL, K_JMP_ABS = AB, K_JMP_IND = IND, K_JSR = AB, K_RTS = IMP, K_RTI = IMP, K_BRK = IMP };
+#define ALWAYS(mode, access) ((K_##mode == IY || K_##mode == AX || K_##mode == AY) && ACCESS_##access > ACCESS_READ)
+#define MODE_ROW(code, name, mode, len, cycles, cross, access, tail, official) (official) ? K_##mode + ALWAYS(mode, access) : BAD,
+static const uint8_t MODE[256] = {KIT_OPS(MODE_ROW)};
 
-static const uint8_t CYC[256] = {
-    7,6,0,0,0,3,5,0,3,2,2,0,0,4,6,0, 2,5,0,0,0,4,6,0,2,4,0,0,0,4,7,0,
-    6,6,0,0,3,3,5,0,4,2,2,0,4,4,6,0, 2,5,0,0,0,4,6,0,2,4,0,0,0,4,7,0,
-    6,6,0,0,0,3,5,0,3,2,2,0,3,4,6,0, 2,5,0,0,0,4,6,0,2,4,0,0,0,4,7,0,
-    6,6,0,0,0,3,5,0,4,2,2,0,5,4,6,0, 2,5,0,0,0,4,6,0,2,4,0,0,0,4,7,0,
-    0,6,0,0,3,3,3,0,2,0,2,0,4,4,4,0, 2,6,0,0,4,4,4,0,2,5,2,0,0,5,0,0,
-    2,6,2,0,3,3,3,0,2,2,2,0,4,4,4,0, 2,5,0,0,4,4,4,0,2,4,2,0,4,4,4,0,
-    2,6,0,0,3,3,5,0,2,2,2,0,4,4,6,0, 2,5,0,0,0,4,6,0,2,4,0,0,0,4,7,0,
-    2,6,0,0,3,3,5,0,2,2,2,0,4,4,6,0, 2,5,0,0,0,4,6,0,2,4,0,0,0,4,7,0,
-};
+#define CYC_ROW(code, name, mode, len, cycles, cross, access, tail, official) (official) ? (cycles) : 0,
+static const uint8_t CYC[256] = {KIT_OPS(CYC_ROW)};
 
 typedef struct {
     const BkRom *rom;
