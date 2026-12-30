@@ -19,7 +19,7 @@
 #include <time.h>
 
 static RtRom rom;
-static u32 cover[RT_PRG];
+static u32 cover[4u * RT_PRG]; /* by the 8 KiB slot it was seen in, then by place */
 
 static void sample(const Ctx *c, u8 out[2048]) {
     memcpy(out, c->s->ram, 2048);
@@ -83,7 +83,7 @@ int main(int argc, char **argv) {
     printf("\n");
     if (cov) {
         f = fopen(cov, "wb");
-        if (!f || fwrite(cover, 4, RT_PRG, f) != RT_PRG) { fprintf(stderr, "cannot write %s\n", cov); return 2; }
+        if (!f || fwrite(cover, 4, 4u * RT_PRG, f) != 4u * RT_PRG) { fprintf(stderr, "cannot write %s\n", cov); return 2; }
         fclose(f);
     }
     return 0;

@@ -61,6 +61,9 @@ typedef struct {
     u8 chr[RT_CHR ? RT_CHR : 16];
     u8 wait[RT_PRG]; /* marks at jumps that close waiting loops: 1 one that looks at memory, RT_POLL one
                         * that also looks at $2002, RT_STIR one that stirs a number. From lift.py. */
+#ifdef RT_LIFTED
+    u32 block[RT_PRG]; /* translated blocks by place: rt_block_at in lifted.h */
+#endif
 } RtRom;
 #define RT_STIR 255u
 #define RT_POLL 2u
@@ -778,6 +781,16 @@ FN u32 rt_read(Ctx *c, u32 a, u32 cyc) {
 #include "lifted.h"
 #endif
 
+/* After the instruction that ended in cycle `cyc`: 1 if an NMI is to be taken, 2 if the vertical blank has
+ * begun without one, 0 if the program goes on. */
+FN u32 due(Ctx *c, u32 cyc, u32 early) {
+    RtState *s = c->s;
+    if (s->frame && !(s->seen & 2u)) { dots_to(s, 12u * (cyc - 1u) + 7u); plan(c); }
+    const u32 seen = nmi_seen(c);
+    if (seen != RT_NEVER && seen + 2u + early <= cyc) return 1;
+    return seen > cyc - 1u && c->see <= cyc - 1u ? 2u : 0u;
+}
+
 /* Runs until an NMI is to be taken (1), the vertical blank has begun without one (0), or an error. */
 FN u32 rt_run(Ctx *c) {
     RtState *s = c->s;
@@ -788,7 +801,16 @@ FN u32 rt_run(Ctx *c) {
     set_flags(&r, s->p);
     for (;;) {
 #ifdef RT_LIFTED
-        if (!s->oam && r.pc >= 0x8000u) rt_blocks(c, &r, stop < ask ? stop : ask);
+        if (!s->oam && rt_blocks(c, &r, stop < ask ? stop : ask)) {
+            w.at = RT_NEVER;
+            if (c->err) { c->err_at |= r.pc << 16; break; }
+            ask = dmc_next(s); stop = quiet_until(c);
+            if (r.cyc > stop) {
+                const u32 n = due(c, r.cyc, 0);
+                if (n) { taken = n == 1u; break; }
+                stop = quiet_until(c);
+            }
+        }
 #endif
         /* one instruction */
         if (UNLIKELY(++turns > 2000000u)) { rt_fail(c, RT_STUCK, r.pc); break; }
@@ -803,7 +825,7 @@ FN u32 rt_run(Ctx *c) {
             b0 = rt_read(c, at, r.cyc); b1 = rt_read(c, (at + 1u) & 0xFFFFu, r.cyc); b2 = rt_read(c, (at + 2u) & 0xFFFFu, r.cyc);
         }
 #ifdef RT_COVER
-        if (c->cover && place != RT_NEVER) c->cover[place]++;
+        if (c->cover && place != RT_NEVER) c->cover[place + (at >> 13 & 3u) * RT_PRG]++;
 #endif
 #ifdef RT_COUNT
         c->instrs++;
@@ -990,14 +1012,13 @@ FN u32 rt_run(Ctx *c) {
         if (io) { ask = dmc_next(s); stop = quiet_until(c); }
         (void)nw; (void)old;
         if (r.cyc <= stop) continue;
-        if (s->frame && !(s->seen & 2u)) { dots_to(s, 12u * (r.cyc - 1u) + 7u); plan(c); }
 #ifdef RT_LATE
+        if (s->frame && !(s->seen & 2u)) { dots_to(s, 12u * (r.cyc - 1u) + 7u); plan(c); }
         for (u32 i = 0; i < nw; i++)
             if (w_cyc[i] > c->cut && c->late < 8u) { c->late_at[c->late] = w_at[i]; c->late_old[c->late++] = w_old[i]; }
 #endif
-        const u32 seen = nmi_seen(c);
-        if (seen != RT_NEVER && seen + 2u + early <= r.cyc) { taken = 1; break; }
-        if (seen > r.cyc - 1u && c->see <= r.cyc - 1u) break;
+        const u32 end = due(c, r.cyc, early);
+        if (end) { taken = end == 1u; break; }
         stop = quiet_until(c);
     }
     s->a = (u8)r.a; s->x = (u8)r.x; s->y = (u8)r.y; s->s = (u8)r.sp; s->pc = (u16)r.pc; s->cyc = r.cyc;
