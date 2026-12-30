@@ -40,9 +40,9 @@ jobs:
           path: ${{ runner.temp }}/rattle-cache
           key: rattle-3237c1496-f33002fb-linux-v1
       # Main proves everything in every run and publishes the results of each crate
-      # that has none yet. Other branches take what main published for a crate with
-      # exactly the same inputs. tools/proof_cache.py says what a key covers, and why
-      # nothing is missing from it.
+      # that has none yet. Other branches take what main published for a crate last, and
+      # Bazel uses of it what has exactly the same inputs. tools/proof_cache.py says why
+      # an old result can't stand for a new proof.
       - name: Identify the inputs of each crate's proofs
         id: proofs
         working-directory: ratnes
@@ -52,60 +52,70 @@ jobs:
         with:
           path: ${{ runner.temp }}/proofs/cpu
           key: ${{ steps.proofs.outputs.cpu }}
+          restore-keys: ${{ steps.proofs.outputs.cpu_like }}
           lookup-only: ${{ github.ref == 'refs/heads/main' }}
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         id: cart
         with:
           path: ${{ runner.temp }}/proofs/cart
           key: ${{ steps.proofs.outputs.cart }}
+          restore-keys: ${{ steps.proofs.outputs.cart_like }}
           lookup-only: ${{ github.ref == 'refs/heads/main' }}
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         id: apu
         with:
           path: ${{ runner.temp }}/proofs/apu
           key: ${{ steps.proofs.outputs.apu }}
+          restore-keys: ${{ steps.proofs.outputs.apu_like }}
           lookup-only: ${{ github.ref == 'refs/heads/main' }}
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         id: ppu
         with:
           path: ${{ runner.temp }}/proofs/ppu
           key: ${{ steps.proofs.outputs.ppu }}
+          restore-keys: ${{ steps.proofs.outputs.ppu_like }}
           lookup-only: ${{ github.ref == 'refs/heads/main' }}
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         id: movie
         with:
           path: ${{ runner.temp }}/proofs/movie
           key: ${{ steps.proofs.outputs.movie }}
+          restore-keys: ${{ steps.proofs.outputs.movie_like }}
           lookup-only: ${{ github.ref == 'refs/heads/main' }}
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         id: search
         with:
           path: ${{ runner.temp }}/proofs/search
           key: ${{ steps.proofs.outputs.search }}
+          restore-keys: ${{ steps.proofs.outputs.search_like }}
           lookup-only: ${{ github.ref == 'refs/heads/main' }}
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         id: nes
         with:
           path: ${{ runner.temp }}/proofs/nes
           key: ${{ steps.proofs.outputs.nes }}
+          restore-keys: ${{ steps.proofs.outputs.nes_like }}
           lookup-only: ${{ github.ref == 'refs/heads/main' }}
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         id: quick
         with:
           path: ${{ runner.temp }}/proofs/quick
           key: ${{ steps.proofs.outputs.quick }}
+          restore-keys: ${{ steps.proofs.outputs.quick_like }}
           lookup-only: ${{ github.ref == 'refs/heads/main' }}
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         id: exact
         with:
           path: ${{ runner.temp }}/proofs/exact
           key: ${{ steps.proofs.outputs.exact }}
+          restore-keys: ${{ steps.proofs.outputs.exact_like }}
           lookup-only: ${{ github.ref == 'refs/heads/main' }}
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         id: lift
         with:
           path: ${{ runner.temp }}/proofs/lift
           key: ${{ steps.proofs.outputs.lift }}
+          restore-keys: ${{ steps.proofs.outputs.lift_like }}
           lookup-only: ${{ github.ref == 'refs/heads/main' }}
       - name: Take the proof results that main published
         if: github.ref != 'refs/heads/main'
@@ -121,17 +131,23 @@ jobs:
         working-directory: ratnes
         run: bazel build --jobs=2 --keep_going --disk_cache="$RUNNER_TEMP/rattle-cache" //:ratnes //crates/lift //tools/cpucheck //tools/cartcheck //tools/ppucheck //tools/apucheck //tools/statecheck //tools/liftcheck
       # A proof/NAME branch is a proof attempt (tools/prove.sh): it stops after
-      # the step above. Behaviour is tested when the work reaches main.
+      # the step above. Behaviour is tested when the work reaches main. On a try/NAME
+      # branch the job below tests, on several machines at once; here only the tests that
+      # need the compiler's files run. Main tests here, before it publishes any result.
+      - name: Tests that need the compiler
+        if: startsWith(github.ref, 'refs/heads/try/')
+        working-directory: ratnes
+        run: CPUCHECK="$PWD/bazel-bin/tools/cpucheck/cpucheck" python3 -B tools/test_parallel.py -p test_lean_cpu.py -v
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        if: ${{ !startsWith(github.ref, 'refs/heads/proof/') }}
+        if: github.ref == 'refs/heads/main'
         with:
           path: ${{ runner.temp }}/roms
           key: test-roms-${{ hashFiles('ratnes/tools/fetch-test-roms.sh') }}
       - name: Fetch the pinned test programs
-        if: ${{ !startsWith(github.ref, 'refs/heads/proof/') }}
+        if: github.ref == 'refs/heads/main'
         run: ratnes/tools/fetch-test-roms.sh "$RUNNER_TEMP/roms"
       - name: Test the checked executables
-        if: ${{ !startsWith(github.ref, 'refs/heads/proof/') }}
+        if: github.ref == 'refs/heads/main'
         working-directory: ratnes
         timeout-minutes: 45
         run: |
@@ -159,6 +175,16 @@ jobs:
           name: ratnes-checked
           path: ratnes/ratnes-linux-x86_64.tar.gz
           retention-days: 7
+      - name: Collect all executables for the tests
+        if: startsWith(github.ref, 'refs/heads/try/')
+        working-directory: ratnes/bazel-bin
+        run: tar czhf ../executables.tar.gz ratnes tools/{cpucheck/cpucheck,cartcheck/cartcheck,ppucheck/ppucheck,apucheck/apucheck,statecheck/statecheck,liftcheck/liftcheck}
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: startsWith(github.ref, 'refs/heads/try/')
+        with:
+          name: executables
+          path: ratnes/executables.tar.gz
+          retention-days: 1
       # Publish only after the main branch passes the whole suite.
       - name: Collect the proof results that are new
         if: github.ref == 'refs/heads/main'
@@ -226,3 +252,43 @@ jobs:
         with:
           path: ${{ runner.temp }}/proofs/lift
           key: ${{ steps.proofs.outputs.lift }}
+
+  # The whole suite on the executables that the job above has proved, in three parts.
+  test:
+    if: startsWith(github.ref, 'refs/heads/try/')
+    needs: prove
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2, 3]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          path: ratnes
+      - name: Take the executables
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh run download "$GITHUB_RUN_ID" -R "$GITHUB_REPOSITORY" -n executables
+          mkdir built
+          tar xzf executables.tar.gz -C built
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/roms
+          key: test-roms-${{ hashFiles('ratnes/tools/fetch-test-roms.sh') }}
+      - name: Fetch the pinned test programs
+        run: ratnes/tools/fetch-test-roms.sh "$RUNNER_TEMP/roms"
+      - name: Test the checked executables
+        working-directory: ratnes
+        env:
+          PART: ${{ matrix.part }}
+        run: |
+          B=$GITHUB_WORKSPACE/built
+          RATNES="$B/ratnes" CPUCHECK="$B/tools/cpucheck/cpucheck" CARTCHECK="$B/tools/cartcheck/cartcheck" \
+            PPUCHECK="$B/tools/ppucheck/ppucheck" APUCHECK="$B/tools/apucheck/apucheck" \
+            STATECHECK="$B/tools/statecheck/statecheck" LIFTCHECK="$B/tools/liftcheck/liftcheck" \
+            RATNES_ROMS="$RUNNER_TEMP/roms" RATNES_REQUIRE_ROMS=1 RATNES_CPU_CASES=all \
+            python3 -B tools/test_parallel.py --shard "$PART/3" -v

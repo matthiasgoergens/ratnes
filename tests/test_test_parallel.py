@@ -1,5 +1,6 @@
 """Tests of tools/test_parallel.py: what it must notice, on small suites of its own."""
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -91,6 +92,25 @@ class RunnerTests(unittest.TestCase):
         status, text = self.run_it(files, "-k", "test_four")
         self.assertEqual(status, 1, text)
         self.assertIn("there is no test to run", text)
+
+    def test_parts_have_every_test_once(self):
+        files = {"test_f%d.py" % n: GOOD.replace("test_two", "test_two_of_%d" % n) for n in range(5)}
+        names = []
+        for part in (1, 2, 3):
+            status, text = self.run_it(files, "--shard", "%d/3" % part, "-v")
+            self.assertEqual(status, 0, text)
+            ran = re.findall(r"^(test_\w+) \((test_f\d)\.", text, re.M)
+            self.assertIn("part %d of 3: %d of 10 tests" % (part, len(ran)), text)
+            self.assertTrue(ran)
+            names += ran
+        self.assertEqual(len(names), 10)
+        self.assertEqual(len(set(names)), 10)
+
+    def test_wrong_part(self):
+        for text in ("0/3", "4/3", "1", "a/b", "1/0"):
+            status, said = self.run_it({"test_good.py": GOOD}, "--shard", text)
+            self.assertEqual(status, 2, said)
+            self.assertIn("is not K/N", said)
 
     def test_failures(self):
         self.fails({"test_bad.py": """

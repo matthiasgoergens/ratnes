@@ -61,7 +61,13 @@ class KeyTests(unittest.TestCase):
 
     def key(self, crate):
         with contextlib.redirect_stderr(io.StringIO()):
-            return proof_cache.key(crate)
+            return proof_cache.key(crate)[0]
+
+    def start(self, crate):
+        with contextlib.redirect_stderr(io.StringIO()):
+            whole, start = proof_cache.key(crate)
+        self.assertTrue(whole.startswith(start))
+        return start
 
     def changed(self, name, text="second"):
         """Which of the two crates' keys change with that file."""
@@ -86,7 +92,24 @@ class KeyTests(unittest.TestCase):
         first = self.key("ppu")
         self.commit()
         self.assertEqual(self.key("ppu"), first)
-        self.assertRegex(first, r"^ratnes-proof-\w+-ppu-[0-9a-f]{64}$")
+        self.assertRegex(first, r"^ratnes-proof-\w+-ppu-[0-9a-f]{64}-[0-9a-f]{64}$")
+
+    def test_what_changes_the_start_of_a_key(self):
+        # Sources don't: Bazel compares those. All settings and tools do.
+        for name, same in (
+                ("crates/cart/src/lib.rt", True), ("crates/ppu/proofs/Lib.antt", True), ("tools/rules/own.bzl", True),
+                ("docs/notes.txt", True), ("tools/rattle-source.sh", False), ("tools/preview-toolchain.sh", False),
+                (".bazelversion", False), (".bazelrc", False), ("MODULE.bazel", False), ("BUILD.bazel", False),
+                (".github/workflows/check.yml", False), ("tools/proof_cache.py", False)):
+            with self.subTest(name=name):
+                before = self.start("ppu")
+                self.write(name, "second")
+                self.commit()
+                self.assertEqual(self.start("ppu") == before, same)
+        self.assertNotEqual(self.start("ppu"), self.start("cart"))
+        before = self.start("ppu")
+        with mock.patch.object(proof_cache, "system", lambda: "ubuntu 26.04 x86_64"):
+            self.assertNotEqual(self.start("ppu"), before)
 
     def test_mode_and_system(self):
         first = self.key("cart")

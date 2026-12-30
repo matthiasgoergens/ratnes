@@ -157,8 +157,10 @@ open(sys.argv[2], "wb").write(rom)' "$file" "${file%.mtp}.nes"
 
 # An attachment of a post on forums.nesdev.org, unpacked into nesdev-forum/NAME. The forum is not
 # a mirror and may be down, so a failed download leaves the test out (tests/test_suites.py skips
-# it) instead of stopping everything. A file with other contents is still an error.
+# it) instead of stopping everything. A file with other contents is still an error. If the forum
+# answers 403, it doesn't want requests from this machine, so it gets no more of them.
 forum_wait=0
+forum_refuses=
 fetch_forum() { # NAME ATTACHMENT-ID SHA256 [FILE]: FILE names an attachment that is a bare ROM
     local name=nesdev-forum/$1 id=$2 want=$3 file=${4:-}
     local dir=$dest/$name
@@ -167,13 +169,18 @@ fetch_forum() { # NAME ATTACHMENT-ID SHA256 [FILE]: FILE names an attachment tha
         return
     fi
     rm -rf "$dir"
+    if [[ -n $forum_refuses ]]; then
+        echo "$name: NOT FETCHED (the forum refuses this machine); its tests will be skipped" >&2
+        return
+    fi
     mkdir -p "$dir"
-    local arc=$dir/.part
+    local arc=$dir/.part code
     sleep "$forum_wait"
     forum_wait=3
-    if ! curl -fsSL --retry 2 --retry-delay 10 --max-time 120 -A docs-reader \
-        "https://forums.nesdev.org/download/file.php?id=$id" -o "$arc"; then
+    if ! code=$(curl -fsSL --retry 2 --retry-delay 10 --max-time 120 -A docs-reader -w '%{http_code}' \
+        "https://forums.nesdev.org/download/file.php?id=$id" -o "$arc"); then
         rm -rf "$dir"
+        if [[ $code == 403 ]]; then forum_refuses=yes; fi
         echo "$name: NOT FETCHED (attachment $id); its tests will be skipped" >&2
         return
     fi
