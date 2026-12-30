@@ -412,17 +412,34 @@ impl AbsState {
         true
     }
 
-    /// Where the first 32 bytes of RAM begin that the states don't both have,
-    /// or 0. This is only advice on where to look first in the next state.
-    pub fn apart(&self, other: &AbsState) -> usize
-        ensures inside { result + 32 ≤ 2048 }
+    /// Where 32 bytes of RAM begin that the states don't both have. Place spot
+    /// is looked at first, because the states of a loop mostly differ in its
+    /// counter, and so at the same place as the state before.
+    pub fn apart(&self, other: &AbsState, spot: usize) -> Option<usize>
+        requires place { spot + 32 ≤ 2048 }
+        ensures inside { (i : ℕ) → result ≡ some i → i + 32 ≤ 2048 }
     {
+        if !typed_fast::alike(self, other, spot) { return Some(spot); }
         let mut i: usize = 0;
         while i < 2048 {
-            if !typed_fast::alike(self, other, i) { return i; }
+            if !typed_fast::alike(self, other, i) { return Some(i); }
             i += 32;
         }
-        0
+        None
+    }
+
+    /// The same for bytes of which sub allows a value that self doesn't.
+    pub fn uncovered(&self, sub: &AbsState, spot: usize) -> Option<usize>
+        requires place { spot + 32 ≤ 2048 }
+        ensures inside { (i : ℕ) → result ≡ some i → i + 32 ≤ 2048 }
+    {
+        if !self.block_subsumes(sub, spot) { return Some(spot); }
+        let mut i: usize = 0;
+        while i < 2048 {
+            if !self.block_subsumes(sub, i) { return Some(i); }
+            i += 32;
+        }
+        None
     }
 
     // The same for the 32 bytes of RAM from i on. Two states of one loop differ
@@ -445,9 +462,9 @@ impl AbsState {
     }
 
     /// True iff `self` and `other` have identical execution state except possibly
-    /// `min_until_tick`, identifying spin loops (such as `BIT $2002; BPL -` and
+    /// RAM (see `apart`) and `min_until_tick`, identifying spin loops (such as `BIT $2002; BPL -` and
     /// idle `JMP self`) without ever merging distinct `vblank`/`nmi_pending`/`cost`.
-    pub fn same_core(&self, other: &AbsState) -> bool {
+    pub fn same_registers(&self, other: &AbsState) -> bool {
         if self.regs.pc_known != other.regs.pc_known || self.regs.pc != other.regs.pc {
             return false;
         }
@@ -466,13 +483,6 @@ impl AbsState {
             || self.dmc_active != other.dmc_active
         {
             return false;
-        }
-        let mut i: usize = 0;
-        while i < 2048 {
-            if !typed_fast::alike(self, other, i) {
-                return false;
-            }
-            i += 32;
         }
         true
     }
@@ -677,11 +687,16 @@ impl ExecNode {
     }
 
     pub fn same_loop_core(&self, other: &ExecNode) -> bool {
+        self.same_but_ram(other) && self.st.apart(&other.st, 0).is_none()
+    }
+
+    /// The same without a look at RAM.
+    pub fn same_but_ram(&self, other: &ExecNode) -> bool {
         self.has_nmi == other.has_nmi
             && self.latched == other.latched
             && (!self.latched || self.leaf_idx == other.leaf_idx)
             && self.cost == other.cost
-            && self.st.same_core(&other.st)
+            && self.st.same_registers(&other.st)
     }
 
     pub fn widen_tick(&self) -> ExecNode

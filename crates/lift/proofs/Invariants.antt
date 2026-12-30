@@ -114,7 +114,7 @@ from Prim.Native.Nat use bit_and, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌<�
 from Rattle.cpu.specs.Instructions use Mem, Op, Regs, op_tag
 from Rattle.lift.crate.given use
     abs-impl-AbsState-contains_concrete-given,
-    abs-impl-AbsState-same_core-given,
+    abs-impl-AbsState-uncovered-given,
     abs-impl-AbsState-subsumes-given, abs-impl-AbsState-block_subsumes-given, abs-impl-AbsState-apart-given,
     abs_bus-impl-AbsBus-write_ram_masked-given,
     abs_bus-impl-AbsBus-write_ram_range-given,
@@ -240,8 +240,8 @@ abs-impl-AbsState-block_subsumes = record {
   loop-j-measure = λ now. (now.i + 32) - now.j;
 }
 
-abbrev pub abs-impl-AbsState-same_core {𝓁} : abs-impl-AbsState-same_core-given {𝓁, _}
-abs-impl-AbsState-same_core = record {
+abbrev pub abs-impl-AbsState-uncovered {𝓁} : abs-impl-AbsState-uncovered-given {𝓁, _}
+abs-impl-AbsState-uncovered = record {
   loop-i = λ now. (now.i ≤ 2048) × (now.i % 32 ≡ 0);
   loop-i-measure = λ now. 2048 - now.i;
 }
