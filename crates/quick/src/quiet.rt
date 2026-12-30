@@ -70,6 +70,9 @@ pub fn line_cycles(nes: &Nes) -> u32
         → specs.Hushed result result (specs.cart_irq nes.now.cart) nes.now
     }
 {
+    if let Board::Mmc5(b) = &nes.cart.board {
+        return crate::tiles::cycles(nes, b);
+    }
     let few = board_cycles(&nes.cart);
     if few == FOREVER {
         return few;

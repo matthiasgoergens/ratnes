@@ -1,0 +1,291 @@
+//! The picture of an MMC5.
+#![dialect(Rust)]
+
+use cart::board::bank_offset;
+use cart::board::mmc5::{set_vram_flag, vram_byte, vram_flag, Mmc5};
+use cart::{Board, Cart};
+use nes::clock;
+use nes::{Nes, Output};
+use ppu::background::{at_addr, nt_addr};
+use ppu::line::{self, Column};
+use ppu::timing::region_timing;
+use ppu::{many, Ppu, Video};
+use crate::clocks::Beat;
+use crate::draw::{self, Row};
+use crate::line::starts;
+
+const FOREVER: u32 = 100_000;
+
+pub fn is_mmc5(cart: &Cart) -> bool {
+    match &cart.board {
+        Board::Mmc5(_) => true,
+        _ => false,
+    }
+}
+
+/// Cycles in which the interrupt line certainly stays as it is.
+pub fn cycles(nes: &Nes, b: &Mmc5) -> u32 {
+    if !b.irq_enabled {
+        return FOREVER;
+    }
+    let p = &nes.ppu;
+    if vram_flag(&nes.cart.vram, 1024) || b.nt_match_count == 3 || !many::settled(p) {
+        return 0;
+    }
+    let t = region_timing(p.region);
+    let c = clock::timing(nes.region);
+    if !p.rendering_active {
+        return FOREVER;
+    }
+    let to_next = 341 - p.dot as u32;
+    let dots = if p.scanline >= 240 && p.scanline < t.pre_render_line {
+        (t.pre_render_line - p.scanline) as u32 * 341 - p.dot as u32 + 341
+    } else {
+        // Each line starts twice at most.
+        let need = if b.scanline_counter < b.irq_scanline && vram_flag(&nes.cart.vram, 1027) {
+            (b.irq_scanline - b.scanline_counter) as u32
+        } else {
+            b.irq_scanline as u32
+        };
+        let more = if p.dot >= 7 { 0 } else { 2 };
+        if need <= more {
+            return 0;
+        }
+        to_next + (need - more - 1) / 2 * 341 + 3
+    };
+    ((dots as u64 * c.ppu_div) / c.cpu_div).saturating_sub(2) as u32
+}
+
+/// The registers, as the lines of one picture use them.
+struct Tables {
+    back: [u32; 8],
+    front: [u32; 8],
+    sources: [u8; 4],
+    extended: bool,
+    shared: bool,
+    fill: u8,
+    paint: u8,
+    high: usize,
+}
+
+fn memory(cart: &Cart) -> &[u8] {
+    if cart.rom.chr.is_empty() { &cart.chr_ram } else { &cart.rom.chr }
+}
+
+fn pages(b: &Mmc5, len: usize, second: bool) -> [u32; 8] {
+    let mut at = [0u32; 8];
+    let mut i: usize = 0;
+    while i < 8 {
+        let addr = (i * 0x400) as u16;
+        at[i] = bank_offset(len, 0x400, b.chr_bank_for(second, addr), addr) as u32;
+        i += 1;
+    }
+    at
+}
+
+fn tables(b: &Mmc5, cart: &Cart) -> Tables {
+    let len = memory(cart).len();
+    let big = vram_byte(&cart.vram, 1025) & 1 != 0;
+    let m = b.nt_map;
+    Tables {
+        back: pages(b, len, big),
+        front: pages(b, len, false),
+        sources: [m & 3, (m >> 2) & 3, (m >> 4) & 3, m >> 6],
+        extended: b.exram_mode == 1,
+        shared: b.exram_mode < 2,
+        fill: b.fill_tile,
+        paint: b.fill_color * 0x55,
+        high: b.chr_hi as usize * 64,
+    }
+}
+
+/// As many whole lines as the `left` cycles have.
+pub fn counted(nes: &mut Nes, left: u32, out: &mut Output) -> u32 {
+    let b = match &nes.cart.board {
+        Board::Mmc5(b) => *b,
+        _ => return 0,
+    };
+    let len = memory(&nes.cart).len();
+    if !starts(&nes.ppu) || len == 0 || len % 1024 != 0 || nes.cart.vram.len() < 1055 {
+        return 0;
+    }
+    if !ready(&b, &nes.cart, &nes.ppu) {
+        return 0;
+    }
+    let look = tables(&b, &nes.cart);
+    let mut done: u32 = 0;
+    while done < left {
+        let over = one_line(nes, &look, left - done, out);
+        if over == 0 {
+            return done;
+        }
+        done += over;
+    }
+    done
+}
+
+/// Whether the chip counts along with the picture.
+fn ready(b: &Mmc5, cart: &Cart, p: &Ppu) -> bool {
+    vram_flag(&cart.vram, 1026) && vram_flag(&cart.vram, 1027)
+        && b.nt_match_count == 2 && b.last_nt_addr == nt_addr(p.v) && at_addr(p.v) != nt_addr(p.v)
+        && b.scanline_counter < 239 && b.m2_idle <= 1 && b.fetch == 10 && !b.counting && b.background
+        && b.shown == 7 && b.split_mode & 0x80 == 0 && b.split_pipe == 0
+}
+
+fn one_line(nes: &mut Nes, look: &Tables, left: u32, out: &mut Output) -> u32 {
+    let timing = clock::timing(nes.region);
+    let step = timing.ppu_div;
+    let length = timing.cpu_div;
+    let wait = nes.clock.ppu_wait;
+    if !starts(&nes.ppu) || wait == 0 || wait > length {
+        return 0;
+    }
+    let b = match &nes.cart.board {
+        Board::Mmc5(b) => *b,
+        _ => return 0,
+    };
+    if !ready(&b, &nes.cart, &nes.ppu) {
+        return 0;
+    }
+    let from = nes.ppu.dot as u32;
+    let next = wait + (341 - from) as u64 * step;
+    if next > left as u64 * length + step {
+        return 0;
+    }
+    let reached = (next - 1) / length;
+    let over = if reached < left as u64 { reached as u32 } else { left };
+    let frames = nes.ppu.frame;
+    let vblanks = nes.ppu.vblanks;
+    whole(&mut nes.ppu, &nes.cart, look, &mut out.video);
+    let before = (wait + (340 - from) as u64 * step - 1) / length;
+    passed(&mut nes.cart, b, nt_addr(nes.ppu.v), (over - before as u32) as u8);
+    many::decay(&mut nes.ppu, 341 - from);
+    nes.clock.ppu_wait = next - over as u64 * length;
+    nes.counters.frames = nes.counters.frames.wrapping_add(nes.ppu.frame.wrapping_sub(frames));
+    nes.counters.vblanks = nes.counters.vblanks.wrapping_add(nes.ppu.vblanks.wrapping_sub(vblanks));
+    over
+}
+
+/// What a line leaves in the chip.
+fn passed(cart: &mut Cart, was: Mmc5, name: u16, idle: u8) {
+    let mut b = was;
+    let line = was.scanline_counter + 1;
+    b.scanline_counter = line;
+    if line == was.irq_scanline {
+        set_vram_flag(&mut cart.vram, 1024, 1);
+    }
+    b.last_nt_addr = name;
+    b.m2_idle = idle;
+    b.ext = if b.exram_mode >= 2 { 0 } else { vram_byte(&cart.vram, (name & 0x3FF) as usize) };
+    b.split_reached = b.split_mode & 0x1F <= 2;
+    b.split_line = if was.split_line == 239 { 0 } else { was.split_line.wrapping_add(1) };
+    cart.board = Board::Mmc5(b);
+}
+
+fn whole(ppu: &mut Ppu, cart: &Cart, look: &Tables, video: &mut Video) {
+    let mut row = Row::new(ppu);
+    let here = 32 - (ppu.v & 0x1F);
+    let here = if here < 31 { here } else { 31 };
+    columns(ppu, cart, look, ppu.v, 0, here, &mut row);
+    columns(ppu, cart, look, line::right(ppu.v, here), here, 31 - here, &mut row);
+    draw::line(ppu, &mut row, video);
+    let v = ppu.v;
+    let hit = strikes(ppu, cart, look);
+    let a = column(ppu, cart, look, line::right(v, 29));
+    let b = column(ppu, cart, look, line::right(v, 30));
+    let c = column(ppu, cart, look, line::right(v, 31));
+    line::picture(ppu, hit, &a, &b, &c);
+    after(ppu, cart, look, video);
+}
+
+fn strikes(ppu: &Ppu, cart: &Cart, look: &Tables) -> bool {
+    let bits = line::zero_bits(ppu);
+    if bits == 0 {
+        return false;
+    }
+    let k = line::zero_tile(ppu);
+    line::meets(ppu, bits, shape(ppu, cart, look, k), shape(ppu, cart, look, k + 1))
+}
+
+fn shape(ppu: &Ppu, cart: &Cart, look: &Tables, k: u16) -> u8 {
+    if k < 2 {
+        return line::held_shape(ppu, k);
+    }
+    let c = column(ppu, cart, look, line::right(ppu.v, k - 2));
+    c.lo | c.hi
+}
+
+fn after(ppu: &mut Ppu, cart: &Cart, look: &Tables, video: &mut Video) {
+    let mut lo = [0u8; 8];
+    let mut hi = [0u8; 8];
+    let chr = memory(cart);
+    let mut i: usize = 0;
+    while i < 8 {
+        if line::on_line(ppu, i) {
+            let at = line::sprite_address(ppu, i) & 0x1FFF;
+            let place = look.front[(at >> 10) as usize] as usize + (at & 0x3FF) as usize;
+            lo[i] = chr[place];
+            hi[i] = chr[place + 8];
+        }
+        i += 1;
+    }
+    let v = line::next_start(ppu, false);
+    let a = column(ppu, cart, look, v);
+    let b = column(ppu, cart, look, line::right(v, 1));
+    let name = name(ppu, cart, look, line::right(v, 2));
+    line::fetches(ppu, video, false, &lo, &hi, &a, &b, name);
+}
+
+#[inline(always)]
+fn half(ppu: &Ppu) -> u16 {
+    if ppu.ctrl_out & 0x10 != 0 { 0x1000 } else { 0 }
+}
+
+/// The name byte of the column at `v`.
+#[inline(always)]
+fn name(ppu: &Ppu, cart: &Cart, look: &Tables, v: u16) -> u8 {
+    let inner = (v & 0x3FF) as usize;
+    match look.sources[(v >> 10) as usize & 3] {
+        0 => ppu.ciram[inner],
+        1 => ppu.ciram[0x400 + inner],
+        2 => if look.shared { cart.vram[inner] } else { 0 },
+        _ => look.fill,
+    }
+}
+
+#[inline(always)]
+fn attr(ppu: &Ppu, cart: &Cart, look: &Tables, v: u16) -> u8 {
+    let inner = (at_addr(v) & 0x3FF) as usize;
+    match look.sources[(v >> 10) as usize & 3] {
+        0 => ppu.ciram[inner],
+        1 => ppu.ciram[0x400 + inner],
+        2 => if look.shared { cart.vram[inner] } else { 0 },
+        _ => look.paint,
+    }
+}
+
+#[inline(always)]
+fn column(ppu: &Ppu, cart: &Cart, look: &Tables, v: u16) -> Column {
+    let chr = memory(cart);
+    let name = name(ppu, cart, look, v);
+    let at = half(ppu) | (name as u16) << 4 | (v >> 12) & 7;
+    if look.extended {
+        let ext = cart.vram[(v & 0x3FF) as usize];
+        let bank = (look.high + (ext & 0x3F) as usize) * 4 + ((at >> 10) & 3) as usize;
+        let place = bank_offset(chr.len(), 0x400, bank, at);
+        return Column { name, attr: (ext >> 6) * 0x55, lo: chr[place], hi: chr[place + 8] };
+    }
+    let place = look.back[(at >> 10) as usize] as usize + (at & 0x3FF) as usize;
+    Column { name, attr: attr(ppu, cart, look, v), lo: chr[place], hi: chr[place + 8] }
+}
+
+#[inline(always)]
+fn columns(ppu: &Ppu, cart: &Cart, look: &Tables, v: u16, first: u16, count: u16, row: &mut Row) {
+    let mut i: u16 = 0;
+    while i < count {
+        let at = v + i;
+        let c = column(ppu, cart, look, at);
+        row.put((first + i) as usize, c.lo, c.hi, (c.attr >> (((v >> 4) & 4) | at & 2)) & 3);
+        i += 1;
+    }
+}
