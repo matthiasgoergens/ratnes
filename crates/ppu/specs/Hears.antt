@@ -980,14 +980,16 @@ all-small (suc k) n p found oam h =
 
 pub found_small : (p : Ppu) → Small p.oam → Small (found_on p).1
 found_small p oam =
-  let clear : Small (replicate 32 255) = λ k.
+  let l : List ℕ = replicate 32 255 in
+  let long : length l ≡ 32 = length-replicate 32 255 in
+  let clear : Small l = λ k.
     elim_bool (ltb k 32)
       (λ e.
-        let v : get_or (replicate 32 255) k 0 ≡ 255 = get_or-replicate 255 0 32 ((ltb-eq-true_iff k 32).0 e) in
+        let inside : k < 32 = (ltb-eq-true_iff k 32).0 e in
+        let v : get_or l k 0 ≡ 255 = get_or-replicate 255 0 32 inside in
         omega (v))
       (λ e.
-        let long : length (replicate 32 255) ≡ 32 = length-replicate 32 255 in
-        let past : length (replicate 32 255) ≤ k = omega (long, (ltb-eq-false_iff k 32).0 e) in
-        let v : get_or (replicate 32 255) k 0 ≡ 0 = get_or-eq_default (replicate 32 255) 0 past in
+        let past : length l ≤ k = omega (long, (ltb-eq-false_iff k 32).0 e) in
+        let v : get_or l k 0 ≡ 0 = get_or-eq_default l 0 past in
         omega (v)) in
-  all-small 64 0 p (0, replicate 32 255) oam clear
+  all-small 64 0 p (0, l) oam clear
