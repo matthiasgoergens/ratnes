@@ -120,6 +120,9 @@ fn mmc5_blank(nes: &Nes, b: &Mmc5) -> u32
 
 /// How many cycles are over before the dot that comes after the next `dots`.
 fn over_before(nes: &Nes, dots: u32) -> u32
+    requires wait {
+        (0 < nes.now.clock.ppu_wait) × (nes.now.clock.ppu_wait ≤ (specs.timing_spec nes.now.region).cpu_div)
+    }
     ensures count { result ≤ specs.due nes.now.region nes.now.clock.ppu_wait dots }
 {
     let timing = clock::timing(nes.region);
@@ -179,10 +182,10 @@ pub struct Turn {
     pub until: u64,
 }
 
-/// The way to dot `first` (0 or 1) of the last line that begins in the `owed` cycles, if the dot after its
-/// dot 1 is in them too.
+/// The way to dot 1 (`second`) or dot 0 of the last line that begins in the `owed` cycles, if the dot after
+/// its dot 1 is in them too.
 /// https://www.nesdev.org/wiki/PPU_rendering#Line-by-line_timing
-pub fn last_line(nes: &Nes, owed: u32, first: u64) -> Turn
+pub fn last_line(nes: &Nes, owed: u32, second: bool) -> Turn
     ensures within {
         result.until + specs.ppu_div nes.now.region ≤ (specs.timing_spec nes.now.region).cpu_div
     }
@@ -201,6 +204,7 @@ pub fn last_line(nes: &Nes, owed: u32, first: u64) -> Turn
         return Turn { cycles: 0, until: 0 };
     }
     let lines = (dots + dot - 2) / 341;
+    let first: u64 = if second { 1 } else { 0 };
     let next = wait + (341 * lines + first - dot) * step;
     let cycles = (next - 1) / length;
     // The next dot is so far into the cycle after those, and the one before it a dot earlier.

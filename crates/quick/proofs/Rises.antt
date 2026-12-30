@@ -4,8 +4,10 @@ mod Rises ⦃this_target : ThisTarget⦄ where
 -- `src/rises.rt`: the lines to come, and `line_cycles` of `src/quiet.rt` on it.
 
 from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≤◌, ◌^◌
+from Rattle.cart.specs.Boards use mmc5_vram_flag
 from Rattle.cart.specs.Cart use cart_irq
 from Rattle.cart.specs.Hush use Hush, cart_hush, hush_fits, hush_holds
+from Rattle.cart.specs.LineMmc5 use Framed
 from Rattle.cart.specs.Sides use two_sided
 from Rattle.cart.specs.Tables use pattern_memory
 from Rattle.cart.types use Cart, board-mmc5-Mmc5 as Mmc5
@@ -18,14 +20,17 @@ from Rattle.ppu.specs.Line use start_is_ready
 from Rattle.ppu.specs.Rises use halved_short, halved_tall, tall
 from Rattle.ppu.specs.Stretches use blank_count
 from Rattle.ppu.specs.Timing use region_timing
-from Rattle.ppu.types use Ppu, RegionTiming
+from Rattle.ppu.types use Ppu, timing-RegionTiming as RegionTiming
 from Rattle.quick.crate.needs use
     quiet-line_cycles-returns-clause-still-goal, quiet-line_cycles-returns-then-few-eq100000-clause-still-goal,
+    rises-cycles-returns-clause-hushed-goal, rises-last_line-add-3-allowed-goal,
+    rises-last_line-add-next-allowed-goal, rises-last_line-mul-2-allowed-goal,
     rises-mmc3_cycles-returns-clause-hushed-goal, rises-mmc5_blank-returns-clause-hushed-goal,
     rises-mmc5_cycles-mmc5_blank-requires-clause-fits-goal,
     rises-mmc5_cycles-mmc5_picture-requires-clause-fits-goal, rises-mmc5_picture-returns-clause-hushed-goal,
     rises-one_half-loop-i-preserved-goal, rises-one_half-returns-clause-halved-goal,
-    rises-one_half-returns-then-ctrl_out-eq0-clause-halved-goal, rises-over_before-returns-clause-count-goal
+    rises-one_half-returns-then-ctrl_out-eq0-clause-halved-goal, rises-over_before-add-allowed-goal,
+    rises-over_before-returns-clause-count-goal, rises-over_before-sub-allowed-goal
 from Rattle.quick.crate.proofs.Look use bytes_in, element
 from Rattle.quick.specs.QuietMmc5 use Fits5, idle-of, mmc5_blank_hushed, mmc5_lines_hushed
 from Rattle.quick.specs.Turns use rises_hushed
@@ -33,6 +38,7 @@ from RattleGenerated.Prelude use Bool, List, bit_and, eqb, false, length, ltb, n
 from native.Bits use bit_and-le_right
 from native.Bool use eqb-eq-false_iff, eqb-eq-true_iff, ltb-eq-false_iff, ltb-eq-true_iff
 from native.List use get_or
+from native.Nat use div-mul-le_self, mul-le-mul, mul-le-mul_right
 from std.Logic use inl, inr
 from std.Path use ap, subst, sym, ◌∙◌
 
@@ -151,7 +157,8 @@ rises-mmc5_cycles-mmc5_picture-requires-clause-fits known =
     λ i. (known.timing.ensures.sem i).cpu_div in
   ( own
   , ap two_sided own ∙ whole
-  , sym known.vram_flag.ensures.sem ∙ known.if-vram_flag.is
+  , subst (λ (v : List ℕ). mmc5_vram_flag v 1024 ≡ false) known.deref.ensures.value
+      (sym known.vram_flag.ensures.sem ∙ known.if-vram_flag.is)
   , omega (known.if-wait-eq0.is)
   , omega (known.if-wait-cpu_div.is, length_is)
   )
@@ -164,10 +171,25 @@ rises-mmc5_cycles-mmc5_blank-requires-clause-fits known =
     λ i. (known.timing.ensures.sem i).cpu_div in
   ( own
   , ap two_sided own ∙ whole
-  , sym known.vram_flag.ensures.sem ∙ known.if-vram_flag.is
+  , subst (λ (v : List ℕ). mmc5_vram_flag v 1024 ≡ false) known.deref.ensures.value
+      (sym known.vram_flag.ensures.sem ∙ known.if-vram_flag.is)
   , omega (known.if-wait-eq0.is)
   , omega (known.if-wait-cpu_div.is, length_is)
   )
+
+pub rises-over_before-add-allowed {𝓁} : rises-over_before-add-allowed-goal {𝓁}
+rises-over_before-add-allowed known out =
+  let nes : Nes = known.args.nes.now in
+  let t = known.timing-timing in
+  let w : ℕ = nes.clock.ppu_wait in
+  let length_is : t.result.cpu_div ≡ (timing_spec nes.region).cpu_div = λ i. (t.ensures.sem i).cpu_div in
+  let short : w ≤ 16 = omega (known.requires.wait.1, length_is, t.ensures.unnamed-2.3) in
+  let dots : known.args.dots ≤ 4294967295 = omega (known.ranges.dots) in
+  let all : known.args.dots * t.result.ppu_div ≤ 4294967295 * 5 = mul-le-mul dots t.ensures.unnamed-2.5 in
+  absurd (omega (out, short, all))
+
+pub rises-over_before-sub-allowed {𝓁} : rises-over_before-sub-allowed-goal {𝓁}
+rises-over_before-sub-allowed known out = absurd (omega (out, known.requires.wait.0))
 
 pub rises-over_before-returns-clause-count {𝓁} : rises-over_before-returns-clause-count-goal {𝓁}
 rises-over_before-returns-clause-count known =
@@ -206,7 +228,9 @@ rises-mmc5_picture-returns-clause-hushed known = λ _.
   let r = known.ranges in
   let fits : Fits5 b nes = known.requires.fits in
   let starts = known.starts.ensures.sem known.if-not-starts.is in
-  let framed = known.in_frame.ensures.framed known.if-not-in_frame.is in
+  let framed : Framed 3 3 b nes.cart.vram =
+    subst (λ (v : List ℕ). Framed 3 3 b v) known.deref.ensures.value
+      (known.in_frame.ensures.framed known.if-not-in_frame.is) in
   let idle = known.in_frame.ensures.idle known.if-not-in_frame.is in
   let count : ℕ = b.scanline_counter in
   let small : count < 240 = omega (framed.2) in
@@ -271,6 +295,65 @@ rises-mmc5_blank-returns-clause-hushed known = λ _.
     , (r.nes-counters-frames, r.nes-counters-vblanks)
     , fits.3, fits.4)
     few
+
+-- ---- Any board, and the last line that begins ----
+
+pub rises-cycles-returns-clause-hushed {𝓁} : rises-cycles-returns-clause-hushed-goal {𝓁}
+rises-cycles-returns-clause-hushed known =
+  let nes : Nes = known.args.nes.now in
+  let Still : ℕ → Type 0 = λ n. 0 < n → Hushed n n (cart_irq nes.cart) nes in
+  elim known.match-board.branch [
+    inl way ↦ subst Still (sym way.value-is) way.mmc3_cycles.ensures.hushed
+    | inr (inl way) ↦ subst Still (sym way.value-is) way.mmc5_cycles.ensures.hushed
+    | inr (inr way) ↦ λ some. absurd (omega (some, way.value-is))
+  ]
+
+way-near :
+  (before dots dot lines first : ℕ) → dots ≡ before + 1 → 2 ≤ dots + dot → lines ≡ (dots + dot - 2) / 341 →
+  first ≤ 1 → 341 * lines + first - dot ≤ before
+way-near before dots dot lines first dots_is some lines_is one = omega (dots_is, some, lines_is, one)
+
+-- The way there is no longer than the cycles that are owed: `before` dots of `step` clocks fit into them.
+way-fits :
+  (clocks wait step dots dot lines first : ℕ) → wait ≤ clocks → dots ≡ (clocks - wait) / step + 1 →
+  2 ≤ dots + dot → lines ≡ (dots + dot - 2) / 341 → first ≤ 1 →
+  wait + (341 * lines + first - dot) * step ≤ clocks
+way-fits clocks wait step dots dot lines first late dots_is some lines_is one =
+  let before : ℕ = (clocks - wait) / step in
+  let near : 341 * lines + first - dot ≤ before = way-near before dots dot lines first dots_is some lines_is one in
+  let short : (341 * lines + first - dot) * step ≤ before * step = mul-le-mul_right step near in
+  let fits : before * step ≤ clocks - wait = div-mul-le_self (clocks - wait) step in
+  omega (late, short, fits)
+
+pub rises-last_line-add-3-allowed {𝓁} : rises-last_line-add-3-allowed-goal {𝓁}
+rises-last_line-add-3-allowed known out =
+  let one : known.if-second.first ≤ 1 = elim known.if-second.branch [
+      inl way ↦ omega (way.first-is)
+      | inr way ↦ omega (way.first-is)
+    ] in
+  absurd (omega (out, one, known.lines.is, known.add-2.passed, known.sub-2.passed))
+
+pub rises-last_line-mul-2-allowed {𝓁} : rises-last_line-mul-2-allowed-goal {𝓁}
+rises-last_line-mul-2-allowed known out =
+  let one : known.if-second.first ≤ 1 = elim known.if-second.branch [
+      inl way ↦ omega (way.first-is)
+      | inr way ↦ omega (way.first-is)
+    ] in
+  let fits = way-fits known.clocks.result known.args.nes.now.clock.ppu_wait known.timing-timing.result.ppu_div
+    known.dots.result known.dot.result known.lines.result known.if-second.first known.sub.passed known.dots.is
+    known.sub-2.passed known.lines.is one in
+  absurd (omega (out, fits, known.clocks.range))
+
+pub rises-last_line-add-next-allowed {𝓁} : rises-last_line-add-next-allowed-goal {𝓁}
+rises-last_line-add-next-allowed known out =
+  let one : known.if-second.first ≤ 1 = elim known.if-second.branch [
+      inl way ↦ omega (way.first-is)
+      | inr way ↦ omega (way.first-is)
+    ] in
+  let fits = way-fits known.clocks.result known.args.nes.now.clock.ppu_wait known.timing-timing.result.ppu_div
+    known.dots.result known.dot.result known.lines.result known.if-second.first known.sub.passed known.dots.is
+    known.sub-2.passed known.lines.is one in
+  absurd (omega (out, fits, known.clocks.range))
 
 -- ---- The board ----
 

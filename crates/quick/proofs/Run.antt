@@ -24,8 +24,8 @@ from Rattle.quick.crate.needs use
     step-returns-then-run_block-clause-went-goal, step-returns-then-run_copy-clause-ahead-goal,
     step-returns-then-run_copy-clause-shorter-goal, step-returns-then-run_copy-clause-went-goal,
     step-run_copy-requires-clause-ahead-goal, hear-returns-clause-moved-goal,
-    go_on-look_from-requires-clause-owing-goal, go_on-returns-clause-closer-goal, go_on-returns-clause-count-goal,
-    go_on-returns-clause-stands-goal, look_ahead-returns-clause-ahead-goal, look_from-returns-clause-ahead-goal,
+    go_on-look_from-requires-clause-owing-goal, go_on-returns-2-clause-closer-goal, go_on-returns-2-clause-count-goal,
+    go_on-returns-2-clause-stands-goal, look_ahead-returns-clause-ahead-goal, look_from-returns-clause-ahead-goal,
     run_block-returns-clause-some-goal, run_block-run-ran-requires-goal,
     run_frame-advance-requires-clause-ahead-goal, run_frame-loop-nes-init-goal,
     run_frame-loop-nes-preserved-goal, run_frame-loop-nes-smaller-goal,
@@ -116,8 +116,8 @@ go_on-look_from-requires-clause-owing known = λ _.
     known.args.out.new j turn.result.until known.picture.ensures.sem known.partway.ensures.sem in
   subst (λ (y : Nes × Output). Far ((q.owed - j) * (timing_spec y.0.region).cpu_div) y.0) (sym at) near.0
 
-pub go_on-returns-clause-stands {𝓁} : go_on-returns-clause-stands-goal {𝓁}
-go_on-returns-clause-stands known =
+pub go_on-returns-2-clause-stands {𝓁} : go_on-returns-2-clause-stands-goal {𝓁}
+go_on-returns-2-clause-stands known =
   let q = known.args.quick.old in
   let q1 = known.args.quick.new in
   let nes = known.args.nes.old in
@@ -138,8 +138,8 @@ go_on-returns-clause-stands known =
       (subst Small first (r1.nes-ppu-frame, r1.nes-ppu-vblanks))
       (subst Small at (r2.nes-ppu-frame, r2.nes-ppu-vblanks))
 
-pub go_on-returns-clause-count {𝓁} : go_on-returns-clause-count-goal {𝓁}
-go_on-returns-clause-count known =
+pub go_on-returns-2-clause-count {𝓁} : go_on-returns-2-clause-count-goal {𝓁}
+go_on-returns-2-clause-count known =
   let q = known.args.quick.old in
   let nes = known.args.nes.old in
   let out = known.args.out.old in
@@ -153,8 +153,8 @@ go_on-returns-clause-count known =
   ∙ ap (λ (y : Nes × Output). y.0.counters.vblanks) at
   ∙ near.1
 
-pub go_on-returns-clause-closer {𝓁} : go_on-returns-clause-closer-goal {𝓁}
-go_on-returns-clause-closer known =
+pub go_on-returns-2-clause-closer {𝓁} : go_on-returns-2-clause-closer-goal {𝓁}
+go_on-returns-2-clause-closer known =
   let q = known.args.quick.old in
   let nes = known.args.nes.old in
   let out = known.args.out.old in
