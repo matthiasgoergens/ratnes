@@ -7,6 +7,7 @@ The 1-1 work in the parent directory is a separate effort.
 
 | Frames | Split | Inputs including controls | Bytes | Claim time |
 | ---: | ---: | ---: | ---: | ---: |
+| [435 compact](compact/435.json) | 152 + 283 | 105 | 10,381,013,616 | 4,891.27 s |
 | [435](435.json) | 152 + 283 | 222 | 11,281,068,220 | 4,928.48 s |
 | [434](434.json) | 152 + 282 | 197 | 11,831,640,687 | 4,856.60 s |
 | [433](433.json) | 152 + 281 | 165 | 11,063,769,932 | 4,444.15 s |
@@ -43,12 +44,29 @@ bytes to retrieve. The second command reconstructs the original manifest
 byte for byte. The third reads each file from the local directory named by
 `PACKET` and checks its size and digest. These operations do not run the proof.
 
+## Compare two certificates for the same bound
+
+The original 435 record remains the default. Use `--compact` to select
+the second, independently replayed certificate. The comparison always
+uses the original record for `--from-lower`.
+
+```sh
+python3 -B replay.py 435 --compact --from-lower 435
+python3 -B replay.py 435 --compact --manifest > compact.sha256
+```
+
+The two packets share 61 files by digest. Reconstructing the compact one
+from the original still requires 44 files totaling 3,399,175,717 bytes.
+Use a separate directory for the compact packet because some names occur
+in both packets with different contents. To recheck it, add `--compact`
+to the replay command below and use 435 and the compact input directory.
+
 ## Replay with a local copy
 
 Use the [checked Linux binary](https://github.com/mikolalysenko/ratnes/actions/runs/51712393736),
 a matching local game image and the input directory. The tool checks the
 binary and all inputs before it starts the three cases. A full run can take
-about an hour and more than 13 GiB of resident memory.
+over an hour and use more than 13 GiB of resident memory.
 
 ```sh
 python3 -B replay.py 432 --packet "$PACKET" --checker "$LIFTCHECK" --image "$IMAGE"

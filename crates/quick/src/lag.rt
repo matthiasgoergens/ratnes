@@ -291,7 +291,7 @@ pub fn follow(nes: &mut Nes, map: &Map, ran: Ran, behind: u32, input: Input)
     nes.counters.cycles = nes.counters.cycles.wrapping_add(ran.cycles as u64);
     let odd = nes.apu.odd_cycle != (behind % 2 == 1);
     settle_ports(&mut nes.ports, ran.cycles, odd, input.pads);
-    cart::many::apart(&mut nes.cart, ran.cycles);
+    cart::many::own(&mut nes.cart, ran.cycles);
     remember_write(&mut nes.cart, ran.wrote && ran.last >= 0x2000);
 }
 
