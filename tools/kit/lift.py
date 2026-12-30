@@ -220,6 +220,13 @@ def _port(a):
     return a & 7 if a < 0x4000 else 8 + (a & 31) if a < 0x4020 else 40
 
 
+@lru_cache(None)
+def heard(mute):
+    """The same for a board with registers below $8000: a write there isn't mute."""
+    i = 48 + _port(0x4020)
+    return mute[:i >> 3] + bytes([mute[i >> 3] & ~(1 << (i & 7))]) + mute[(i >> 3) + 1:]
+
+
 def marked(there, i):
     return there[i >> 3] >> (i & 7) & 1
 
@@ -269,6 +276,7 @@ class Machine(ctypes.Structure):
             powers = program.board.powers()
             require(len(powers) == 1, "this board can start in %d ways: name one" % len(powers))
             state = powers[0]
+        require(not (cartridge and program.board.ports and any(map(program.board.hears, range(0x6000, 0x8000)))), "registers among the cartridge RAM")
         self.program = program
         self.remap(state)
         self.ram = Ram(array("H", [0]) * (0x2800 if cartridge else 0x800))
@@ -402,7 +410,7 @@ class Machine(ctypes.Structure):
         if c is not None:
             require(not STACK + self.roof < c <= min(STACK + self.roof + 3, 0x1FF), "a store over a return address at $%04X" % self.at)
             self.put(c, value)
-        elif addr >= 0x8000:
+        elif self.program.board.hears(addr):
             self.board_write(addr, value)
         else:
             self.io_write(addr, value)
@@ -712,11 +720,12 @@ class Machine(ctypes.Structure):
     def run(self, stops, limit=1 << 20):
         """Goes on, by at least one instruction, to one of the places marked in `stops`, and returns None; or
         to a branch that goes both ways, and returns the other state, which may stand at one of them too."""
+        mute = heard(self.mute) if self.program.board.ports else self.mute
         while limit > 0:
             self.settle()
             if ENGINE and self.quick:
                 why = ENGINE.kit_run(ctypes.addressof(self), self.ram.ids.buffer_info()[0], len(self.ram), self.program.prg,
-                                     len(self.program.prg), stops, self.traps, self.guard, self.mute, self.ceiling, limit)
+                                     len(self.program.prg), stops, self.traps, self.guard, mute, self.ceiling, limit)
                 if _count.value > len(SETS):
                     _learn()
                 limit -= self.count

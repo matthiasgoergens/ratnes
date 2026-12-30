@@ -30,7 +30,9 @@ against them. A result that has to be certain is replayed on `ratnes` or goes th
 
 2. **Read the code.** `python3 -m tools.kit list game.nes --out game.lst` follows the program from its vectors, also
    through jump tables. On a board with banks much stays open at first, because the listing doesn't guess which bank is
-   switched in. Give it places that are known to be code: `--from BB:AAAA`, or `--cover FILE` with what a run has shown.
+   switched in. Give it places that are known to be code: `--from BB:AAAA`, or `--cover FILE` with what a run has shown,
+   which `tools/clocked/ckrun game.nes run.pads --cover FILE` and `tools/banked` write. On one game with 256 KiB, a run of
+   a minute took the listing from 561 instructions to 14,880.
 
 3. **Write a profile**, one JSON file with what is known about the game. Every key but `bytes` is optional.
 
@@ -134,9 +136,11 @@ the others back. It is built when it is first needed. `KIT_NATIVE=0` turns it of
 
 ### Boards
 
-NROM (0), MMC1 (1), UxROM (2), CNROM (3), MMC3 (4), AxROM (7), Color Dreams (11), CPROM (13), BNROM (34), GxROM (66),
-Camerica (71), UxROM with the fixed bank first (180) and Namco 108 (206). To add one, write its rule in `boards.py`;
-`tests/test_kit.py` then plays random writes on it and on `crates/cart` and compares every address.
+93 mapper numbers, among them NROM, MMC1 to MMC5, UxROM, CNROM, AxROM, the VRC chips, Namco 108 and 163, FME-7,
+Bandai's, Jaleco's, Irem's, Taito's and Sunsoft's chips. Nearly every one is a row of the table `ROWS` in `boards.py`: which
+register each window shows, and which write sets it. To add one, write its row; `tests/test_kit.py` plays random
+writes on every row and on `crates/cart` and compares every window after each. A board that isn't there, or a
+submapper that is known to be wired differently, is an error. `tools/writers` refuses boards with registers below $8000.
 
 ### What is tested against what
 

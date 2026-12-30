@@ -18,10 +18,10 @@ import sys
 import tempfile
 import unittest
 
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import harness
-
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path[:0] = [ROOT, os.path.dirname(os.path.abspath(__file__))]
+import harness
+from tools.kit import boards, image, listing
 FRAMES = 400
 
 
@@ -312,6 +312,23 @@ class ClockedTests(unittest.TestCase):
         self.assertEqual(runs["0:C000"], 0)
         self.assertIn("1:8000", runs)
         self.assertNotIn("3:FFF0", runs)            # there is no code
+
+    def test_the_places_that_run(self):
+        """Every instruction in ROM is counted once, under the name that tools/kit gives its place."""
+        for make, mapper in ((game, 2), (chr_game, 3), (split_game, 7)):
+            cover = self.path("cover.txt")
+            self.compare(1, 0, 0, make, ["--ram-code", "--cover", cover])
+            with open(self.path("g.nes"), "rb") as f:
+                im = image.parse(f.read())
+            self.assertEqual(im.mapper, mapper)
+            board = boards.board(im)
+            with open(cover) as f:
+                rows = [line.split() for line in f]
+            ran, every = sum(int(n) for _, n in rows), int(self.out.split(" instructions")[0].split()[-1])
+            self.assertTrue(ran == every if make is game else every * 0.99 < ran < every, (ran, every))     # the others run a routine in RAM
+            self.assertEqual([board.name(board.parse(p)) for p, _ in rows], [p for p, _ in rows])
+            it = listing.Listing(im, [(board.parse(p), int(p.split(":")[1], 16)) for p, _ in rows])
+            self.assertLessEqual({board.parse(p) for p, _ in rows}, set(it.code))
 
     def test_axrom_with_sprite_0_and_code_in_ram(self):
         hits = misses = switched = 0

@@ -23,6 +23,8 @@ class Image:
     def __init__(self, data, copies=()):
         rom = image.parse(data)
         self.board = boards.board(rom)
+        if self.board.ports:
+            raise ValueError("mapper %d has registers below $8000, which this tool doesn't follow" % rom.mapper)
         self.mapper, self.prg = rom.mapper, rom.prg
         if len(self.prg) & len(self.prg) - 1:
             raise ValueError("%d bytes of PRG ROM: not a power of two" % len(self.prg))

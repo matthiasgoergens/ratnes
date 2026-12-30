@@ -212,60 +212,95 @@ class Images(BoardCase):
 
 
 def cases():
-    """(mapper, submapper, PRG KiB, CHR KiB) for every board in the kit."""
-    for mapper, submapper, prg, chars in (
-            (0, 0, 8, 8), (0, 0, 16, 8), (0, 0, 32, 8), (1, 0, 128, 8), (1, 0, 256, 0), (1, 5, 32, 8), (1, 8, 128, 8), (2, 0, 128, 0), (2, 1, 256, 0), (2, 2, 128, 0),
-            (3, 0, 32, 32), (4, 0, 128, 128), (4, 0, 512, 128), (4, 1, 128, 128), (4, 3, 128, 128), (7, 0, 128, 0), (7, 1, 256, 0), (7, 2, 128, 0),
-            (11, 0, 64, 32), (13, 0, 32, 0), (34, 2, 128, 0), (66, 0, 128, 32), (71, 0, 128, 0), (180, 0, 128, 0),
-            (206, 0, 128, 64), (206, 1, 32, 64)):
-        yield mapper, submapper, prg, chars
+    """(mapper, submapper, PRG KiB, CHR KiB) for every board in the kit, with and without its submappers."""
+    yield from ((0, 0, 8, 8), (0, 0, 16, 8), (1, 0, 128, 8), (1, 0, 256, 0), (1, 0, 512, 0), (1, 5, 32, 8), (1, 8, 128, 8), (2, 1, 256, 0),
+                (2, 2, 128, 0), (4, 0, 512, 128), (4, 1, 128, 128), (4, 3, 128, 128), (5, 0, 512, 128), (5, 0, 1024, 128), (7, 1, 256, 0),
+                (7, 2, 128, 0), (34, 0, 128, 0), (34, 0, 64, 64))
+    for mapper, row in boards.ROWS.items():
+        for sub in sorted(row, key=lambda s: s or 0) if isinstance(row, dict) else (None,):
+            if isinstance(row, dict) and row[sub] is None:
+                continue
+            fixed = (row[sub] if isinstance(row, dict) else row) is boards.FIXED
+            if not fixed and mapper not in (64, 158):       # the RAMBO-1 always has bank 31 at the end
+                yield mapper, sub or (2 if mapper == 34 else 0), 512, 0
+            yield mapper, sub or (2 if mapper == 34 else 0), 32 if fixed else 128, 0 if mapper in (2, 7, 13, 34, 71, 94, 180, 232) else 128 if mapper in (4, 64, 119) else 32
+
+
+def made(mapper, submapper, prg, chars, rng):
+    data = nes2(rng.getrandbits(8192 * prg).to_bytes(prg * 1024, "little"), bytes(chars * 1024), mapper, submapper,
+                chr_ram_shift=0 if chars else 7, prg_exp=(13, 0) if prg == 8 else None)
+    return data, boards.board(image.parse(data))
+
+
+def aimed(b, rng):
+    """An address where something may answer to a write."""
+    ports = [r[:2] for r in getattr(b, "rules", ())] or [(0x8001, at) for at in (0x8000, 0x8001, 0xA000, 0xC000, 0xE000)]
+    mask, at = rng.choice(ports)
+    addr = rng.choice((at, at | rng.randrange(0x10000) & ~mask, at ^ 1 << rng.randrange(13), rng.randrange(0x4100, 0x10000)))
+    return addr if addr >= 0x4100 else 0x8000 | addr
 
 
 class Boards(BoardCase):
     def test_every_board_is_tried(self):
-        self.assertEqual({c[0] for c in cases()}, set(boards.KINDS))
+        self.assertEqual({c[0] for c in cases()}, boards.KNOWN)
 
     def test_random_writes_against_the_cartridge(self):
-        rng = random.Random(2)
+        rng, moved = random.Random(2), set()
         for case in cases():
-            mapper, submapper, prg, chars = case
-            data = nes2(bytes(rng.randrange(256) for _ in range(prg * 1024)), bytes(chars * 1024), mapper, submapper,
-                        chr_ram_shift=0 if chars else 7, prg_exp=(13, 0) if prg == 8 else None)
-            b = boards.board(image.parse(data))
+            data, b = made(*case, rng)
             state, cmds, want = b.start, [], []
             for step in range(400):
                 for addr in (0x8000 + rng.randrange(0x2000) + 0x2000 * w for w in range(4)):
-                    cmds.append("r %04X" % addr)
-                    want.append("%02X" % b.byte(state, addr))
-                addr = rng.choice((0x8000, 0x8001, 0xA000, 0xC000, 0xE000, rng.randrange(0x8000, 0x10000)))
-                value = rng.choice((rng.randrange(256), rng.randrange(8), rng.randrange(128)))
+                    byte = b.byte(state, addr)
+                    if byte is not None or case[0] != 5:        # the MMC5 can have RAM there, and only it
+                        cmds.append("r %04X" % addr)
+                        want.append("%02X" % byte)
+                addr, value = aimed(b, rng), rng.choice((rng.randrange(256), rng.randrange(8), rng.randrange(16), rng.randrange(128)))
                 cmds += ["w %04X %02X" % (addr, value), "clk 2"]
-                state = b.write(state, addr, value)
+                new = b.write(state, addr, value)
+                self.assertTrue(new == state or b.hears(addr), (case, hex(addr)))
+                moved |= {case} if [b.bank(new, a) for a in (0x8000, 0xA000, 0xC000, 0xE000)] != [b.bank(state, a) for a in (0x8000, 0xA000, 0xC000, 0xE000)] else set()
+                state = new
             with self.subTest(case=case):
                 self.assertEqual(self.run_cmds(data, cmds), want)
+        self.assertEqual({c for c in cases() if c not in moved}, {c for c in cases() if not boards.board(image.parse(made(*c, rng)[0])).start})
+
+    def test_what_is_different_is_refused(self):
+        for mapper, submapper in ((1, 7), (4, 5), (68, 1), (28, 0), (155, 0)):
+            self.assertRaises(boards.Unsupported, made, mapper, submapper, 128, 32, random.Random(1))
+        self.assertRaises(boards.Unsupported, made, 7, 0, 16, 0, random.Random(1))
+
+    def test_the_power_on_states_cover_the_first(self):
+        """One of `powers` agrees with `start`, and each knows its reset vector."""
+        for case in cases():
+            b = made(*case, random.Random(1))[1]
+            powers = b.powers()
+            self.assertTrue(all(b.byte(s, 0xFFFC) is not None for s in powers), case)
+            self.assertTrue(any(all(x is None or x == y for x, y in zip(s, b.start)) for s in powers), (case, b.start, powers[:4]))
 
     def test_unknown_registers_cover_the_known_ones(self):
         """A board that knows less never names a wrong byte: it says None."""
         rng = random.Random(3)
-        for mapper, submapper, prg, chars in cases():
-            b = boards.board(image.Image(mapper, submapper, bytes(rng.randrange(256) for _ in range(prg * 1024)), bytes(chars * 1024),
-                                         "vertical", False, "ntsc", 0, 0, 0, 0, b"", True, "", ""))
+        for case in cases():
+            b = made(*case, rng)[1]
             for _ in range(60):
                 known, vague = b.start, tuple(None if rng.random() < 0.5 else r for r in b.start)
                 for _ in range(12):
-                    addr, value = rng.randrange(0x8000, 0x10000), rng.choice((rng.randrange(256), rng.randrange(8)))
+                    addr, value = aimed(b, rng), rng.choice((rng.randrange(256), rng.randrange(8), rng.randrange(16)))
                     known = b.write(known, addr, value)
                     vague = b.write(vague, addr, None if rng.random() < 0.2 else value)
                     for at in (0x8000, 0xA000, 0xC000, 0xE000):
-                        self.assertIn(b.offset(vague, at), (None, b.offset(known, at)), (mapper, known, vague))
+                        self.assertIn(b.offset(vague, at), (None, b.offset(known, at)), (case, known, vague))
 
     def test_names(self):
-        for mapper, submapper, prg, chars in cases():
-            b = boards.board(image.Image(mapper, submapper, bytes(prg * 1024), bytes(chars * 1024), "vertical", False, "ntsc",
-                                         0, 0, 0, 0, b"", True, "", ""))
-            for at in range(0, prg * 1024, 0x1FFF):
+        for case in cases():
+            b = made(*case, random.Random(1))[1]
+            for at in range(0, b.size, 0x1FFF):
                 self.assertEqual(b.parse(b.name(at)), at)
-            self.assertTrue(b.name(prg * 1024 - 1).endswith(":FFFF"))
+            if any(at + b.unit == 0x10000 for _, at in b.standing):
+                self.assertTrue(b.name(max(n for n, _ in b.standing) * b.unit + b.unit - 1).endswith(("FFFF", "BFFF")), case)
+        self.assertEqual([made(m, 0, k, 8, random.Random(1))[1].name(k * 1024 - 1) for m, k in ((0, 8), (0, 16), (0, 32), (1, 128), (2, 128), (4, 128), (7, 128), (180, 128), (97, 128))],
+                         ["00:FFFF", "00:FFFF", "01:FFFF", "07:FFFF", "07:FFFF", "0F:FFFF", "03:FFFF", "07:FFFF", "07:BFFF"])
 
 
 class Pads(unittest.TestCase):

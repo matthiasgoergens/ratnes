@@ -253,6 +253,25 @@ class Engine(unittest.TestCase):
         self.assertEqual(m.seen, ((0x8002, BYTE[3]), "here", (0x8006, BYTE[4])))
         self.assertEqual((m.lo, m.hi), (15, 15))
 
+    def test_a_register_below_the_rom(self):
+        """STA $4100 switches the bank on mapper 79, although that port is mute, and what runs next is in the other one."""
+        prg = bytearray(b"\xEA" * 0x10000)
+        prg[:9] = bytes.fromhex("A9088D0041A207EAEA")
+        prg[0x8000:0x8009] = bytes.fromhex("A9088D0041A209EAEA")
+        prg[0x7FFC:0x7FFE] = prg[0xFFFC:0xFFFE] = b"\x00\x80"
+        prog = Program(image.parse(ines(bytes(prg), bytes(0x2000), 79)))
+        for quick in (True, False):
+            m = Machine(prog, (0,))
+            m.quick, m.mute = quick, lift.mute_ports((), (0x4020,))
+            self.assertIsNone(m.run(mark((0x8007,))))
+            self.assertEqual((m.x, m.map), (BYTE[9], (1,)))
+            m = Machine(prog, (0,))
+            m.quick, m.mute, m.pc = quick, lift.mute_ports((), (0x4020,)), 0x8002
+            m.a = ANY
+            self.assertRaisesRegex(Rejected, "a bank switch by one of", m.run, mark((0x8007,)))
+        saved = Program(image.parse(ines(bytes(prg), bytes(0x2000), 140)))
+        self.assertRaisesRegex(Rejected, "registers among", Machine, saved, (0,), True)
+
     def test_join_and_covers(self):
         rng = random.Random(3)
         prog = program(b"")
