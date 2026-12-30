@@ -2,13 +2,14 @@
  * replay: plays a file of controller inputs on machine.h. The way to compare it with `ratnes`.
  *
  *   replay ROM.bin PADS [--dot-offset N] [--get-first 0|1] [--trace OUT] [--compare TRACE] [--cover OUT] [--repeat N] [--show N]
- *          [--forks N] [--then ROM.bin --at N]
+ *          [--forks N] [--then ROM.bin --at N] [--from N]
  *
  * ROM.bin is lift.py's; PADS has one line a frame, "p1 p2" in hex, A in bit 0 to Right in bit 7. A trace
  * has 2,048 bytes of RAM a frame, as `ratnes` has them at the start of each vertical blank. --compare ends
  * with status 1 at the first frame that differs. --forks tries N other pads in every frame, once as a
  * whole frame and once from where the pads are latched, and ends with status 1 if the machines differ.
- * --then goes on with another program from frame N on. --cover adds up how often each place of the program ran.
+ * --then goes on with another program from frame N on. --cover adds up how often each place of the program ran, from
+ * frame --from on.
  */
 #define RT_LATE
 #define RT_COUNT
@@ -60,7 +61,7 @@ static double now(void) { struct timespec t; clock_gettime(CLOCK_PROCESS_CPUTIME
 
 int main(int argc, char **argv) {
     const char *trace = 0, *compare = 0, *cov = 0, *then = 0;
-    size_t change = 0;
+    size_t change = 0, count_from = 0;
     unsigned dot = 0, get = 0, repeat = 1, show = 12, forks = 0;
     if (argc < 3) { fprintf(stderr, "usage: replay ROM.bin PADS [options]; see replay.c\n"); return 2; }
     for (int i = 3; i + 1 < argc; i += 2) {
@@ -71,6 +72,7 @@ int main(int argc, char **argv) {
         else if (!strcmp(argv[i], "--cover")) cov = argv[i + 1];
         else if (!strcmp(argv[i], "--repeat")) repeat = (unsigned)atoi(argv[i + 1]);
         else if (!strcmp(argv[i], "--then")) then = argv[i + 1];
+        else if (!strcmp(argv[i], "--from")) count_from = strtoull(argv[i + 1], 0, 0);
         else if (!strcmp(argv[i], "--at")) change = strtoull(argv[i + 1], 0, 0);
         else if (!strcmp(argv[i], "--forks")) forks = (unsigned)atoi(argv[i + 1]);
         else if (!strcmp(argv[i], "--show")) show = (unsigned)atoi(argv[i + 1]);
@@ -101,6 +103,9 @@ int main(int argc, char **argv) {
             if (!g || fread(&rom, sizeof rom, 1, g) != 1) { fprintf(stderr, "cannot read %s\n", then); return 2; }
             fclose(g);
         }
+#ifdef COVER
+        c.cover = i < count_from ? 0 : cover;
+#endif
         if (forks && i && !forks_agree(&s, forks, &seed)) { printf("frame %zu: a fork differs\n", i); return 1; }
         if (i == 0) e = rt_init(&c, &rom, &s, 0, dot, get);
         else { rt_context(&c, &rom, &s, pads[i][0], pads[i][1]); e = rt_frame(&c); }

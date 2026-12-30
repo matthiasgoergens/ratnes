@@ -269,14 +269,14 @@ class Build:
         cover = self.compile('cover', 'replay.c', ['-DCOVER'])
         self.translated = True
         seen, size = {}, len(self.game.prg)
-        movies = [self.q.start + [(p & 255, p >> 8)] * 60 for p in self.q.pads] + [read_movie(m) for m in self.q.learn]
+        movies = [self.q.start + w for w in self.walks(16, 240)] + [read_movie(m) for m in self.q.learn]
         known = os.path.join(self.dir, 'seen')
         key = hashlib.sha256(repr(movies).encode() + digest(cover).encode()).hexdigest()
         if not os.path.exists(known) or open(known, 'rb').read(64) != key.encode():
             for m in movies:
                 pads, out = os.path.join(self.dir, 'learn.pads'), os.path.join(self.dir, 'learn.cover')
                 write_pads(pads, m)
-                then = ['--then', self.image, '--at', str(len(self.q.start))] if self.whole else []
+                then = ['--from', str(len(self.q.start) - 1)] + (['--then', self.image, '--at', str(len(self.q.start))] if self.whole else [])
                 subprocess.run([cover, self.whole or self.image, pads, '--cover', out] + then, capture_output=True)
                 for at, n in translate.seen_in(out, size).items(): seen[at] = seen.get(at, 0) + n
             import json
@@ -317,9 +317,9 @@ class Build:
         ways = os.path.join(where, 'ways.pads')
         seen = {}
         cover = self.compile('cover', 'replay.c', ['-DCOVER'])
-        for p in self.q.pads:
-            write_pads(ways, self.q.start + [(p & 255, p >> 8)] * 120)
-            subprocess.run([cover, self.image, ways, '--cover', cover_file], capture_output=True)
+        for w in self.walks(16, 240):
+            write_pads(ways, self.q.start + w)
+            subprocess.run([cover, self.image, ways, '--cover', cover_file, '--from', str(len(self.q.start) - 1)], capture_output=True)
             for at, n in translate.seen_in(cover_file, size).items(): seen[at] = seen.get(at, 0) + n
         calls = {}
         for (p, pc), n in seen.items():
@@ -348,6 +348,18 @@ class Build:
         """The instructions in the straight run of code that a call leads to, times how often: a rough order."""
         t = self.game.prg[p + 1] | self.game.prg[p + 2] << 8
         return max((n for (q, pc), n in seen.items() if pc == t), default=0)
+
+    def walks(self, n, frames):
+        """Random ways to press the question's inputs, short presses and long ones: always the same."""
+        import random
+        r, out = random.Random(1), []
+        for i in range(n):
+            w = []
+            while len(w) < frames:
+                p = r.choice(self.q.pads)
+                w += [(p & 255, p >> 8)] * r.randint(1, 6 if r.random() < 0.5 else 40)
+            out.append(w[:frames])
+        return out
 
     def beam(self):
         where = self.goal()
