@@ -100,6 +100,11 @@ class Translator:
                 to = [arg] if KIND[op] in ('JMP', 'JSR') else [(pc + 2 + (arg ^ 0x80) - 0x80) & 0xFFFF] if KIND[op] == 'BRANCH' else []
                 if KIND[op] == 'JSR': to.append(pc + 3)
                 for t in to: self.heads.add(self.past(self.place(t, p, pc) if t != pc + 3 or (p + 3) % self.g.window else None, t))
+                # behind what a card leaves to the interpreter, which comes back only where a block begins
+                known = self.g.decode(p) and KIND[op] not in ('JMP', 'JMPI', 'RTS', 'JSR', 'BRANCH') and (p + LEN[mode]) % self.g.window
+                if known and (not self.useful(p, pc) or (mode == 'AB' and 0x2000 <= arg < 0x6000 and arg not in (0x4016, 0x4017))) or known and mode == 'AB' and arg == 0x4016 and OPS[op] in STORES:
+                    at = self.past(p + LEN[mode], pc + LEN[mode])
+                    if at in self.count and self.g.decode(at[0]) and self.useful(*at): self.heads.add(at); self.need(*at)
         for at in sorted({self.past(*at) for at in self.count}):
             if at not in after and self.g.decode(at[0]) and self.useful(*at): self.need(*at)
         for at in sorted(self.count):
@@ -218,7 +223,7 @@ class Translator:
                 if crosses: s += 't += (0x%02Xu + %s) >> 8; ' % (arg & 0xFF, reg)
                 if reads: s += 'm = %s; ' % src
                 s += act
-                if writes: s += ' %s = (u8)m;' % src
+                if writes: s += ' WROTE(%s) %s = (u8)m;' % (src[4:-1], src) # src is RAM(...)
                 out.append(s)
                 p, pc = after, nxt
                 continue
