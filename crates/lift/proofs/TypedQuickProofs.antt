@@ -1,7 +1,10 @@
 -- The quick ways to compare a row with a row of another table: a byte by its
 -- known bits, a pair by whole lines of its relation, and sums by their terms.
+from RattleGenerated.Prelude use ThisTarget
+mod TypedQuickProofs {𝓁} ⦃this_target : ThisTarget⦄ where
+
 from Prim.Native.Nat use ℕ, ◌*◌, ◌+◌, ◌<◌, ◌^◌, ◌≤◌
-from Rattle.lift.crate.needs use
+from Rattle.lift.crate.needs {𝓁} use
     typed_gate-alike-loop-i-preserved-goal,
     typed_gate-byte_ok-returns-clause-sem-goal,
     typed_gate-named-loop-i-preserved-goal,
