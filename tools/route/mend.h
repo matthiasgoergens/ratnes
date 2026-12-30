@@ -1,30 +1,35 @@
 /*
- * mend.h: a part of beam.c. A search that begins in the middle of a run which is known, and looks for a way to be ahead of it:
- * --run FILE [--way FILE] --from N --window N --windows N [--lens BYTES]. improve.py puts many of them together.
+ * mend.h: a part of beam.c. A short search that begins in the middle of a run which is known, and looks for a way to be ahead of
+ * it: --run FILE [--way FILE] --from N --window N [--hold N] [--lens BYTES]. improve.py puts many of them together.
  *
  * The files have inputs after the start, one line for each layer of the search. The search begins after the first N of --way, or
- * else of --run. After every window it looks who is ahead of the run: a state is, by L layers, if its score is at least the
- * highest that the run has had L layers later. Behind the best of them, one for each niche, it plays the rest of the run: as it
- * is, and with some inputs left out. If that arrives sooner, or at the same time with a higher score, it is the answer. If no rest
- * fits, because a timer or an enemy is elsewhere, the search goes on, and ends when nobody is ahead or its windows are used
- * up. Then the way to the state that was ahead last goes to OUT.ahead, for others to begin from.
+ * else of --run, and lasts for a window. A state is ahead of the run by L layers if its score is at least the highest that the
+ * run has had L layers later. Behind the best of those in the last layer, one for each niche, the rest of the run is played: without
+ * its next L inputs, or a few less, and as it is. If it arrives sooner, or at the same time with a higher score, that is the
+ * answer. If it doesn't, because a timer or an enemy is elsewhere, it may still have stayed ahead for a while. The ways to the
+ * state that was ahead the most, and to the last one that was ahead by half of that, go to OUT.most and OUT.last, for other
+ * searches to begin from.
  *
  * So a state is as good as another here if the score says so and the rest of the run arrives from it. Its memory is not compared:
  * a counter of frames alone makes it different.
+ *
+ * A run that doesn't arrive yet is known up to its highest score. Whoever has a higher one is ahead.
+ *
+ * --hold: states choose their input only in every Nth layer and keep it in between. --lens: other niches than the question's.
  */
 #ifndef ROUTE_MEND_H
 #define ROUTE_MEND_H
 
-enum { TRIED_STATES = 16, BEHIND = 32 /* a rest that is behind the run for so many layers is given up */, LOOKS = 16 };
+enum { TRIED_STATES = 16, BEHIND = 32 /* a rest that is behind the run for so many layers is given up */, LOOKS = 16 /* so often it looks who is ahead */ };
 static struct {
     u16 *pad;
     i32 *top;          /* the highest score after so many inputs or fewer */
-    size_t n, from, window, windows, hold;
+    size_t n, from, window, hold;
     int arrives, niches; /* do they tell states apart? */
     u64 frames;        /* played here */
     size_t until, left_out, length; /* the answer: where the old run goes on, and how long the new one is */
     i32 ends;          /* its score at the goal */
-} road = {.windows = 1, .hold = 1};
+} road = {.hold = 1};
 
 static size_t read_way(const char *path, u16 **way) {
     FILE *f = fopen(path, "r");
@@ -142,9 +147,9 @@ static void write_run(const char *path, const char *end, const u16 *way, size_t 
     for (size_t i = rest; i < length; i++) { const u16 p = road.pad[i + road.left_out < road.n ? i + road.left_out : road.n - 1]; fprintf(f, "%x %x\n", p & 255, p >> 8); }
     fclose(f);
 }
-/* Who is ahead in this layer? At the end of a window, tries the rest of the run behind the best states. Is one the answer? Then
- * it is written to `out`. *over: nobody is ahead at the end of a window, or it was the last. */
-static int mend(const Layer *l, const char *out, int *over) {
+/* Who is ahead in this layer? In the last one it tries the rest of the run behind the best states. Is one the answer? Then it is
+ * written to `out`. */
+static int mend(const Layer *l, const char *out) {
     const size_t at = road.from + depth;
     Front *all = malloc((l->n + 1) * sizeof *all);
     if (!all) die("not enough memory");
@@ -155,19 +160,19 @@ static int mend(const Layer *l, const char *out, int *over) {
     qsort(all, l->n, sizeof *all, by_front);
     size_t near = at, tried = 0, best = l->n;
     if (l->n) reached(ahead_by(all[0].score, at, &near), all[0].score, all[0].at, 0, 0);
-    if (depth % road.window) { free(all); return 0; }
     u32 niche[TRIED_STATES];
-    for (size_t i = 0; road.arrives && i < l->n && tried < TRIED_STATES && all[i].score > top_at(at); i++) {
+    for (size_t i = 0; depth == road.window && road.arrives && i < l->n && tried < TRIED_STATES && all[i].score > top_at(at); i++) {
         size_t k = 0;
         while (k < tried && niche[k] != all[i].niche) k++;
         if (road.niches && k < tried) continue;
         niche[tried++] = all[i].niche;
         const size_t by = ahead_by(all[i].score, at, &near);
-        for (size_t less = by; less + 2 >= by; less--) { if (rest_fits(l, all[i].at, less)) best = all[i].at; if (!less) break; }
+        for (size_t less = by; ; less--) {
+            if (rest_fits(l, all[i].at, less)) best = all[i].at;
+            if (!less || less + 2 == by) break;
+        }
         if (by > 2 && rest_fits(l, all[i].at, 0)) best = all[i].at;
     }
-    if (getenv("MEND")) fprintf(stderr, "from %zu at %zu: %zu states, best %d, run %d, most %zu at %zu, last %zu at %zu, tried %zu, %s\n", road.from, at, l->n, l->n ? all[0].score : 0, top_at(at), most.by, most.at, last.by, last.at, tried, best == l->n ? "none fits" : "fits");
-    *over = --road.windows == 0 || !l->n || all[0].score < top_at(at + 1);
     free(all);
     if (best == l->n) return 0;
     u16 *way = malloc(2 * depth);

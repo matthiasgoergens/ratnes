@@ -4,6 +4,7 @@
  *
  *   beam ROM.bin START.pads OUT.pads --pads 82,83,80 [--width N] [--frames N] [--quota N] [--threads N]
  *        [--whole ROM.bin --again LIBRARY --again-rom ROM.bin] [--patient] [--sample FILE] [--check] [--hand FILE] [--seen MB] [--more N] [--gpu] [--every N] [--dot-offset N] [--get-first 0|1]
+ *        [--hold N] [--run FILE --from N --window N [--way FILE] [--lens BYTES]]
  *
  * --check only plays OUT.pads, on the whole program, and ends with status 0 if its last frame reaches the goal. START.pads is
  * its beginning, before the search.
@@ -12,6 +13,7 @@
  * keeping. The whole one, in the library that again.c makes, plays the start, the winners and the goal, so every state that is kept
  * is right. The ways to some of the children that came out otherwise go to OUT.pads.ways. If they are many, beam ends with
  * status 3, unless it is --patient: route.py then reduces less.
+ * --run and what goes with it: mend.h. --hold: the states choose an input only in every Nth layer, and keep it in between.
  * --sample: writes some of the states' ways to FILE every 64 layers, for a reduction to learn from, and more of them,
  * each with 100 random frames at its end, to test it on.
  *
@@ -598,7 +600,6 @@ int main(int argc, char **argv) {
         else if (!strcmp(o, "--run")) run = v;
         else if (!strcmp(o, "--lens")) read_lens(v);
         else if (!strcmp(o, "--way")) way = v;
-        else if (!strcmp(o, "--windows")) road.windows = strtoull(v, 0, 0);
         else if (!strcmp(o, "--hold")) road.hold = strtoull(v, 0, 0);
         else if (!strcmp(o, "--from")) road.from = strtoull(v, 0, 0);
         else if (!strcmp(o, "--window")) road.window = strtoull(v, 0, 0);
@@ -713,7 +714,7 @@ int main(int argc, char **argv) {
     int exact = !whole && !run;
     for (depth = 0; depth < frames && l.n; ) {
         double t = now();
-        l.held = run && depth % road.hold ? past[depth - 1].p : 0;
+        l.held = depth % road.hold ? past[depth - 1].p : 0;
         if (g) gpu_expand(g, &l); else each((l.n + CHUNK - 1) / CHUNK, cpu_expand_part, &l);
         t_expand += now() - t; t = now();
         Facts facts;
@@ -769,13 +770,12 @@ int main(int argc, char **argv) {
         l.n = m;
         depth++;
         if (found && depth >= answer + more) break;
-        if (run && (depth % road.window == 0 || depth % LOOKS == 0)) {
-            int over = 0;
-            if (mend(&l, argv[3], &over)) {
+        if (run && (depth == road.window || depth % LOOKS == 0)) {
+            if (mend(&l, argv[3])) {
                 printf("mended: %zu inputs, score %d, from %zu to %zu, %zu left out\n", road.length, road.ends, road.from, road.until, road.left_out);
                 found = 1;
             }
-            if (found || over) break;
+            if (found || depth == road.window) break;
         }
         if (samples && m && depth % 64 == 0) sample(samples, m);
         if (m && depth % 64 == 0) prune();

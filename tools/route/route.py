@@ -39,7 +39,7 @@ RUNS = 32 # so many random runs show a reduction what matters
 QUOTA = 3 # so many states of a niche go on, if the question doesn't say
 DECIDES = 80 # `niche = auto`: in so many of 1,000 tries a byte has to change the score to count
 NUMBERS = dict(width=10000, quota=None, hold=1, frames=1000, more=0, picture=0, seen=256, time=0, budget=0, memory=4096)
-MEND = 100 # so wide are the searches that begin within a run
+MEND = 25 # so wide are the searches that begin within a run, or twice or four times as wide
 
 
 class Mistake(Exception): pass
@@ -726,8 +726,8 @@ class Windows:
         if not m:
             known = self.first.q
             if known.bytes is None: known.bytes = self.first.deciding(([self.movie(self.run)[len(q.start):]] if self.run else b.walks(16, 240)) + b.learned())
-            print('searches within the best run, by %d bytes on which the score hangs' % len(known.bytes), flush=True)
             m = self.mender = improve.Mender(call, os.path.join(self.first.dir, 'windows'), self.run, known.bytes, self.a.threads or os.cpu_count() or 4, self.agrees)
+            print('searches within a run of %d inputs, %s; the score hangs on %d bytes' % (len(m.run), 'which arrives' if m.arrives else 'which does not arrive yet', len(known.bytes)), flush=True)
         else:
             m.order, m.memory = call, self.first.q.bytes
             if self.run != m.run: m.take(self.run)

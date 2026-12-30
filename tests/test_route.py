@@ -744,6 +744,72 @@ class RouteTests(unittest.TestCase):
         self.assertRegex(text, r"seconds are left: a search of width 8 for something shorter")
         self.assertRegex(text, r"no shorter way: nothing was left out|no way with these inputs is shorter")
 
+    # -- searches within a run
+
+    def slow_run(self, arrives=True):
+        """Right in two of three frames, and a jump just before the pit; or only the way to the pit."""
+        state, run = (0, 0, 0), []
+        while state[0] >> 8 < (END if arrives else PIT - 1):
+            right, jump = len(run) % 3 > 0, state[0] >= (PIT << 8) - 0x44
+            state = frame(state, right, jump)
+            self.assertIsNotNone(state)
+            run.append((0x80 * right | jump, 0))
+        return run
+
+    def improve(self, more, run, *args):
+        """What `improve` says, and the length of its run, which has to reach the goal in its last frame."""
+        self.write(more)
+        kit.write(self.path("slow.fm2"), kit.Movie([(0, 0)] * START + run))
+        r = subprocess.run([sys.executable, "-B", os.path.join(ROUTE, "route.py"), "improve", self.path("q.txt"), self.path("slow.fm2"), *args],
+                           env=dict(os.environ, ROUTE_CACHE=self.path("cache")), capture_output=True, text=True, timeout=600)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        pads = route.read_pads(self.path("q.fm2"))
+        ram = self.theirs(self.path("walker.nes"), pads)
+        self.assertEqual([f for f in range(len(pads)) if ram[f * 2048 + 0x11] >= END], [len(pads) - 1])
+        return r.stdout, len(pads) - START
+
+    def test_a_run_gets_shorter(self):
+        run = self.slow_run()
+        self.assertGreater(len(run), self.best + 5)
+        more = "budget = 1\nignore = 0x04 0x1A 0x70-0x7F 0x100-0x1FF\n"
+        one, n = self.improve(more, run, "--threads", "1")
+        self.assertEqual(n, self.best)
+        self.assertEqual(one, self.improve(more, run, "--threads", "5")[0])
+        self.assertEqual(self.improve(more + "lift = plain\nreduce = bold\nniche = auto\n", run)[1], self.best)
+
+    def test_a_run_that_does_not_arrive_goes_on(self):
+        text, n = self.improve("budget = 1\nlift = plain\nignore = auto\n", self.slow_run(arrives=False))
+        self.assertIn("which does not arrive yet", text)
+        self.assertEqual(n, self.best)
+
+    def test_a_run_from_another_start(self):
+        self.write("")
+        kit.write(self.path("slow.fm2"), kit.Movie([(1, 0)] * START + self.slow_run()))
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err), unittest.mock.patch.dict(os.environ, ROUTE_CACHE=self.path("cache")), \
+                unittest.mock.patch.object(sys, "argv", ["route.py", "improve", self.path("q.txt"), self.path("slow.fm2")]):
+            self.assertEqual(route.main(), 2)
+        self.assertIn("does not begin with the inputs of the start", err.getvalue())
+        self.assertFalse(os.path.exists(self.path("q.fm2")))
+
+    def test_a_search_with_a_budget(self):
+        """Counted in frames, so it says the same on any number of threads. It begins with searches within a run of no inputs."""
+        more = "width = 20\nbudget = 3\nlift = plain\nignore = auto\n"
+        text = [re.sub(r"in [\d.]+ s: .*|, \d+ frames/s", "", self.search(more, "--threads", n, first=False)) for n in ("1", "5")]
+        self.assertEqual(text[0], text[1])
+        self.assertIn("within a run of 0 inputs, which does not arrive yet", text[0])
+        self.assertRegex(text[0], r"million frames are left: a search of width \d+ for something shorter")
+
+    def test_a_budget_with_inputs_that_are_held(self):
+        self.write("hold = 2\nwidth = 20\nbudget = 1\nlift = plain\nignore = auto\n")
+        r = subprocess.run([sys.executable, "-B", os.path.join(ROUTE, "route.py"), "search", self.path("q.txt")],
+                           env=dict(os.environ, ROUTE_CACHE=self.path("cache")), capture_output=True, text=True, timeout=600)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        pads = route.read_pads(self.path("q.fm2"))[START:]
+        self.assertEqual(pads[::2], pads[1::2])
+        self.assertLessEqual(self.best, len(pads))
+        self.assertGreaterEqual(self.theirs(self.path("walker.nes"), [(0, 0)] * START + pads)[-2048 + 0x11], END)
+
     def test_a_start_that_cannot_be_kept(self):
         self.write("")
         for head, flags in (({"power-on.ram": "fill:FF"}, {}), ({"region": "pal"}, {}), ({}, {3: "r"})):

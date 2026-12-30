@@ -1,10 +1,18 @@
-"""Makes a run shorter, or longer if it doesn't arrive yet: `route.py improve`, and a search with `time`. docs/route.md has more."""
+"""Makes a run shorter, or longer if it doesn't reach the goal yet, by many short searches that begin within it: `route.py improve`,
+and a search with `time` or a `budget`. docs/route.md says how well, and from whom the idea is.
+
+One of these searches (mend.h) begins at a state of the run, or at a state that is ahead of it, with a narrow beam. It is worth
+something if one of its states gets ahead of the run and the rest of the run, played from there, arrives sooner. What it found
+otherwise, a state that is ahead but from which the rest doesn't fit, is a lead: others begin there.
+
+Which place and which kind of beam will do is not known. So the place is chosen by what there is to save behind it, and the kind by
+chance. The same seed gives the same searches, whatever the number of threads."""
 import bisect, concurrent.futures, os, random, re, subprocess
 
-BATCH = 12   # searches at a time: always as many, so that what comes out doesn't depend on the number of threads
-SPAN = 32
-FAR, AGAIN = 0.7, 0.9
-HOLDS = 1, 2, 4, 8, 16
+BATCH = 12 # searches at a time: always as many, so that what comes out doesn't depend on the number of threads
+SPAN = 32 # layers: over so many the pace of the run is taken, and of so many one state is kept to begin from
+FAR, AGAIN = 0.7, 0.9 # a place is worth less for each SPAN before the next loss, and for each search that was there
+HOLDS = 1, 2, 4, 8, 16 # for so many layers the states of a search keep an input
 
 
 class Lead:
@@ -30,7 +38,6 @@ class Mender:
             with open(path, 'w') as f: f.write(''.join('%x %x\n' % p for p in w or []))
         cmd = self.order[:3] + outs[:1] + self.order[4:] + ['--run', known, '--every', '0', '--seen', '16', '--threads', '1'] + ['--way', other] * (way is not None) + list(more)
         r = subprocess.run(cmd, capture_output=True, text=True)
-        if os.environ.get('MEND'): print(' '.join(more), r.stderr, end='')
         found = []
         for path in outs:
             if not os.path.exists(path): found.append(None); continue
@@ -95,8 +102,9 @@ class Mender:
         return saved * FAR ** ((self.next[i] - i) / SPAN) * AGAIN ** self.tries.get(cell, 0)
 
     def plan(self, by, lead, at, width):
-        """What one search does. Much of it is chance: where it begins, a little before the place, how wide it is, and niches
-        by a few of the bytes, some without their lowest bits, so that each search keeps states of another kind."""
+        """What one search does. Much of it is chance: how far before the place it begins, how wide it is, for how long its states
+        keep an input, and whether they have niches: by a few of the bytes, some without their lowest bits, so that each search
+        keeps states of another kind."""
         r = self.random
         self.jobs += 1
         lens = ','.join('%x:%d' % (a, r.randrange(6)) for a in r.sample(self.memory, min(len(self.memory), r.randint(2, 5))))
@@ -104,7 +112,7 @@ class Mender:
         widths = [width, width * 2, width * 4]
         i = min(at + by, len(self.run)) # a loss that the run has can only show behind it
         size = back + r.choice((32, 64)) + (self.next[i] - i + SPAN if self.next[i] > i else 0)
-        return self.jobs, lead, at - back, size, r.choices(widths, [1 / w for w in widths])[0], lens, r.choice((1, 3)), r.choices(HOLDS, [h / (h + 8) for h in HOLDS])[0]
+        return self.jobs, lead, at - back, size, r.choices(widths, [1 / w for w in widths])[0], lens, r.choice((0, 0, 1, 3)), r.choices(HOLDS, [h / (h + 8) for h in HOLDS])[0]
 
     def round(self, width):
         """A batch of searches, from states of the run and from others that are ahead of it. Did the run get better?"""
@@ -121,8 +129,11 @@ class Mender:
         with concurrent.futures.ThreadPoolExecutor(self.threads) as pool: found = list(pool.map(self.window, jobs))
         better = sorted((b for b, _ in found if b and b[0] < self.value), key=lambda b: b[0])
         best = next((b for b in better if b[0][0] or self.agrees(b[1])), None)
-        for l in (l for _, leads in found for l in leads):
-            if not any((len(l.way), l.score) == (len(k.way), k.score) for k in self.leads): self.leads.append(l)
+        best_of = {} # of those in one cell only the best is ever used
+        for l in self.leads + [l for _, leads in found for l in leads]:
+            k = best_of.setdefault(len(l.way) // SPAN, l)
+            if l.by > k.by: best_of[len(l.way) // SPAN] = l
+        self.leads = list(best_of.values())
         if best: self.take(best[1])
         if best: self.say('  %d inputs%s, score %d, after %.1f million frames in %d searches' % (len(self.run), '' if self.arrives else ', no goal yet', self.top[-1], self.frames / 1e6, self.jobs), flush=True)
         return best is not None
