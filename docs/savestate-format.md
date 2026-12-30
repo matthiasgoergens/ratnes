@@ -6,9 +6,10 @@ integers are little-endian. Booleans are encoded as a single byte (`0` = `false`
 `1` = `true`); any other byte is rejected on load. `Option<T>` values are encoded
 as a tag byte (`0` = `None`, `1` = `Some` followed by `T`).
 
-Format version: **`23`** (`nes::FORMAT_VERSION`).
+Format version: **`24`** (`nes::FORMAT_VERSION`).
 
 Changelog:
+- Version `24`: two fields of `PPU\0` hold more, in `save` and `key`. `v_copy_delay` goes up to 5, since the two dots after a copy from `$2006` count too, and the bits 2 to 5 of `addr_held` are the wait for the pulse of a write to `$2004` while the PPU renders.
 - Version `23`: `dma.prev_read` in `CONS` became `dma.last_access` with a third case, in `save` and `key`: the byte in OAM that a write to `$2004` replaced in the cycle before, which the PPU's late store may still change.
 - Version `22`: added `last_byte` (`bool`) to `APU\0` at the end of the DMC, in `save` and `key`: whether the byte that a stopped channel may still get is the sample's last. After it `unseen` (`bool`): whether the byte in the buffer came too late for the output unit's next clock.
 - Version `21`: added `slow_rise` (`bool`) to `PPU\0` behind `restart_dot`, in `save` and `key`: whether the CPU raises a bit so slowly that the PPU's registers miss it.
@@ -58,8 +59,8 @@ them) derives `Clone`, `PartialEq`, and `Eq`. Forking a state is `nes.clone()`.
 
 | Format | Magic (4 bytes) | Version (u16 LE) | Sections |
 |---|---|---|---|
-| Savestate (`Nes::save`) | `RNST` (`52 4E 53 54`) | `23` | `CONS`, `CPU\0`, `PPU\0`, `APU\0`, `CART` |
-| Search key (`Nes::key`) | `RNKY` (`52 4E 4B 59`) | `23` | `CONS`, `CPU\0`, `PPU\0`, `APU\0`, `CART` |
+| Savestate (`Nes::save`) | `RNST` (`52 4E 53 54`) | `24` | `CONS`, `CPU\0`, `PPU\0`, `APU\0`, `CART` |
+| Search key (`Nes::key`) | `RNKY` (`52 4E 4B 59`) | `24` | `CONS`, `CPU\0`, `PPU\0`, `APU\0`, `CART` |
 
 Each section is framed as:
 
@@ -157,10 +158,10 @@ Owner: `crates/ppu/src/state.rt`.
 5. `latch_decay_dots`: `u64`
 6. *(save only)* `power_on_oam`: `[u8; 256]`, `power_on_palette`: `[u8; 32]`, `power_on_vblank`: `bool`, `power_on_sprite_overflow`: `bool`
 7. `warmup_enabled`: `bool`, `oam_prerender_copy`: `bool`, `reset_wired`: `bool`, `memories_readable`: `bool`, `skips_dot`: `bool`, `restart_dot`: `u8`, `slow_rise`: `bool`
-8. Registers: `ctrl`, `mask`, `rendering_active` (`bool`), `mask_next_active` (`bool`), `mask_delay` (`<= MASK_WAIT_MAX`), `v_copy_delay` (`<= V_COPY_WAIT_MAX`), `oam_addr`, `v` (`u16 <= 0x7FFF`), `t` (`u16 <= 0x7FFF`), `fine_x` (`<= 7`), `w` (`bool`), `read_buffer`, `addr_latch`, `bus_data`, `ppudata_read_pending` (`<= PPUDATA_PENDING_MAX`), `latch_follows` (`<= 1`), `ctrl_out`, `mask_out`, `out_wait` (`<= 2`), `io_latch`, `latch_age` (`[u64; 8]`)
+8. Registers: `ctrl`, `mask`, `rendering_active` (`bool`), `mask_next_active` (`bool`), `mask_delay` (`<= MASK_WAIT_MAX`), `v_copy_delay` (`<= V_COPIED`), `oam_addr`, `v` (`u16 <= 0x7FFF`), `t` (`u16 <= 0x7FFF`), `fine_x` (`<= 7`), `w` (`bool`), `read_buffer`, `addr_latch`, `bus_data`, `ppudata_read_pending` (`<= PPUDATA_PENDING_MAX`), `latch_follows` (`<= 1`), `ctrl_out`, `mask_out`, `out_wait` (`<= 2`), `io_latch`, `latch_age` (`[u64; 8]`)
 9. Flags: `vblank`, `sprite0_hit`, `sprite_overflow`, `sprite_overflow_pending`, `suppress_vbl`, `suppress_nmi`, `odd_frame`, `warming_up` (all `bool`)
 10. Background (`BgState`): `latch_nt`, `latch_at`, `latch_lo`, `latch_hi`, `shift_pat_lo`, `shift_pat_hi`, `shift_at_lo`, `shift_at_hi` (last four `u16`), `early` (`bool`), `was_on` (`bool`), `next_access` (`<= 12`), `addr_high` (`<= 63`)
-11. Sprites (`SpriteState`): `secondary_oam` (`[u8; 32]`), `oam2_addr` (`<= 31`), `oam2_overflow` (`bool`), `eval_copy_step` (`<= 3`), `eval_end` (`bool`), `sprite0_in_next` (`bool`), `oam_read_latch`, `eval_from`, `eval_copies` (`bool`), `addr_held` (`u8`; `0` to `2`, and more counts as `0`), `addr_copies` (`bool`), `fetch_tile`, `fetch_attr`, `fetch_row` (`u16`), `pat_lo` (`[u8; 8]`), `pat_hi` (`[u8; 8]`), `attr` (`[u8; 8]`), `x` (`[u8; 8]`), `is_zero` (`[bool; 8]`), `active` (`[bool; 8]`), `counting_reset_pending` (`bool`), `row_turns` (`bool`)
+11. Sprites (`SpriteState`): `secondary_oam` (`[u8; 32]`), `oam2_addr` (`<= 31`), `oam2_overflow` (`bool`), `eval_copy_step` (`<= 3`), `eval_end` (`bool`), `sprite0_in_next` (`bool`), `oam_read_latch`, `eval_from`, `eval_copies` (`bool`), `addr_held` (`u8`: in bits 0 and 1 what a write to `$2003` holds, `0` to `2`, and `3` counts as `0`; in bit 2 that a write to `$2004` steps OAMADDR at the end of this dot; in bits 3 to 5 the same for the next three dots), `addr_copies` (`bool`), `fetch_tile`, `fetch_attr`, `fetch_row` (`u16`), `pat_lo` (`[u8; 8]`), `pat_hi` (`[u8; 8]`), `attr` (`[u8; 8]`), `x` (`[u8; 8]`), `is_zero` (`[bool; 8]`), `active` (`[bool; 8]`), `counting_reset_pending` (`bool`), `row_turns` (`bool`)
 12. Pixels on their way to the screen (`PixelState`): `tile_lo`, `tile_hi`, `attr_lo`, `attr_hi`, `sprite`, `fine_x` (`<= 7`), `mask`, `out` (`[u8; 2]`, each `<= 31`), `color` (`<= 63`), `own` (`<= 63`: `v` as an address in the palette when the last dot began, with bit 5 set, or 0)
 
 ### `APU\0` (2A03 Audio Processing Unit)
