@@ -42,6 +42,10 @@ Ready prg meta bs p =
     × IsAllStatesMember (table p bs) p.cert.all_states_member
     × InitMemberCovers prg (table p bs)
 
+-- Every marked row is right.
+abbrev pub Marked : List ℕ → List ℕ → Plan → List Bool → Type 0
+Marked prg bs p marks = (i : ℕ) → get_elem? marks i ≡ some true → MemberOk prg (table p bs) i
+
 abbrev pub owner : ℕ → Bool
 owner i = eqb (i % 2) 1
 

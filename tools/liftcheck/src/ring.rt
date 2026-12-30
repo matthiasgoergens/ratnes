@@ -6,7 +6,7 @@
 use std::fs;
 
 use lift::{CertError, GoalRec};
-use lift::batch::Via;
+use lift::batch::{Via, prepare};
 use lift::cert_v3::Location;
 use lift::parts::Taken;
 use lift::ring::{Hand, Open, check_next, cross, decode_all, joined, ready};
@@ -117,7 +117,9 @@ pub fn verify_with(
     let os = match decode_all(ds, hands, log) { Ok(v) => v, Err(e) => return Err(Fault::Check(e)) };
     if let Err(e) = cross(ds, &os, hands, log) { return Err(Fault::Check(e)); }
     check_all(prg, ds, &os, joint, others, gated, contracts, workers, hints, receipts, taken, side, miss, log)?;
-    let v = match joined(prg, meta, data, raw, ds, &os, gs, delay, r, any_shifts, hints, log) {
+    let p = match prepare(prg, meta, data, raw) { Ok(p) => p, Err(e) => return Err(Fault::Check(e)) };
+    let marks = parallel::rows(prg, data, &p, delay, hints, workers);
+    let v = match joined(prg, meta, data, p, &marks, ds, &os, gs, delay, r, any_shifts, hints, log) {
         Ok(v) => v,
         Err(e) => return Err(Fault::Check(e)),
     };
