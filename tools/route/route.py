@@ -717,7 +717,13 @@ class Windows:
 
     def movie(self, run): return self.q.start + [p for p in run for _ in range(self.q.numbers['hold'])]
 
-    def write(self, run): return self.first.write('windows.pads', ''.join('%02X %02X\n' % p for p in self.movie(run)))
+    def arrival(self, run):
+        """The movie up to the frame in which the whole machine is at the goal, or None. That may be before the last input was held for long enough."""
+        movie = self.movie(run)
+        for less in range(self.q.numbers['hold'] - 1, -1, -1):
+            part = movie[:len(movie) - less]
+            if reaches(self.judge, self.first, self.first.write('windows.pads', ''.join('%02X %02X\n' % p for p in part))): return part
+        return None
 
     def whole(self, run):
         """The highest score after each input on the whole machine, up to where the run ends there, and whether it arrives."""
@@ -731,22 +737,22 @@ class Windows:
 
     def agrees(self, run, top, arrives):
         """Does the whole machine reach the goal with this run, or else the same score?"""
-        return reaches(self.judge, self.first, self.write(run)) if arrives else self.whole(run)[0] == top
+        return self.arrival(run) is not None if arrives else self.whole(run)[0] == top
 
-    def take(self, movie, reached):
-        """A run that another search has found, or that somebody brought. Does it reach the goal in the whole game?"""
+    def take(self, movie):
+        """A run that another search has found, or that somebody brought."""
         m, hold = self.mender, self.q.numbers['hold']
         run = movie[len(self.q.start)::hold]
-        if self.movie(run) != movie: raise Mistake('the run does not hold each of its inputs for %d frames' % hold)
-        if reached and (self.best is None or len(run) < self.best): self.best = len(run)
+        if self.movie(run)[:len(movie)] != movie: raise Mistake('the run does not hold each of its inputs for %d frames' % hold)
         value, played, top = m.worth(run)
-        theirs, arrives = self.whole(played)
-        if top != theirs or arrives == bool(value[0]): # a frame that is too long for the console, for example, which a lift doesn't always see
+        theirs, arrives = self.whole(run)
+        if arrives: self.best = min(self.best or len(run), len(theirs) - 1)
+        if top != theirs[:len(top)] or not value[0] and (not arrives or len(top) != len(theirs)): # a frame that is too long for the console, for example, which a lift doesn't always see
             n = next((i for i, (x, y) in enumerate(zip(top, theirs)) if x != y), min(len(top), len(theirs)))
             n = max(n - improve.SPAN, 0)
             print('after about %d of its %d inputs this run is another one in the whole game: only what comes before is of use' % (n, len(run)))
             value, played, top = m.worth(run[:n])
-        elif reached and value[0]: print('with this lift the run stops after %d of its %d inputs, so another way is looked for from there' % (len(played), len(run)))
+        elif arrives and value[0]: print('with this lift the run stops after %d of its %d inputs, so another way is looked for from there' % (len(played), len(run)))
         if value < m.value: m.take(played)
 
     def go(self, b, q, enough):
@@ -765,7 +771,7 @@ class Windows:
             if m.arrives and (self.best is None or len(m.run) < self.best):
                 self.best, found = len(m.run), True
                 print('goal after %d inputs, %.2f million frames in all' % (len(m.run), self.a.played / 1e6))
-                keep(self.a, q, self.movie(m.run))
+                keep(self.a, q, self.arrival(m.run))
         if m.refused > refused: print('%d better runs were given up, because they are others in the whole game' % (m.refused - refused))
         if m.idle(): print('this run is nowhere slower than at its best, so there is no place to begin at')
         print('0 layers, %d frames in searches within the run' % (self.counted - began), flush=True)
@@ -781,8 +787,8 @@ def better(a):
     if movie[:len(q.start)] != q.start: raise Mistake('%s does not begin with the inputs of the start' % a.movie)
     b, judge, rest = first, first.judge(first.goal()), movie[len(q.start):]
     w = Windows(a, q, judge, first)
-    w.take(movie, reaches(judge, first, first.write('scout.found', ''.join('%02X %02X\n' % p for p in movie))))
-    if w.best is None: print('this movie does not end at the goal in the whole game')
+    w.take(movie)
+    if w.best is None: print('this movie does not reach the goal in the whole game')
     if q.sense: b.find_niche([rest] + b.learned())
     if q.reduce != 'no':
         q.ways.append((0, rest))
@@ -804,9 +810,8 @@ def search(a):
         q = copy.copy(q)
         movie = scout(b, q, a, '--hold', str(KEEP))
         if movie:
-            reached = reaches(judge, first, b.write('scout.found', ''.join('%02X %02X\n' % p for p in movie)))
-            if reached: best = keep(a, q, movie)
-            windows.take(movie, reached)
+            if reaches(judge, first, b.write('scout.found', ''.join('%02X %02X\n' % p for p in movie))): best = keep(a, q, movie)
+            windows.take(movie)
         best = windows.go(b, q, lambda: left(a, q) <= 0 or a.played > 2 * max(windows.last, 500000)) or best
         along = windows.movie(windows.mender.run)[len(q.start):]
         if left(a, q) <= 0: return 0 if best else 1
@@ -846,7 +851,7 @@ def search(a):
         elif r not in (0, 4) or not os.path.exists(out): return 1 if r == 5 else r or 1
         elif turns and not b.whole and not reaches(judge, first, out):
             print('the found inputs do not reach the goal in the whole game')
-            windows.take(read_pads(out), False)
+            windows.take(read_pads(out))
         else:
             # what was found counts only if the whole game, instruction by instruction, agrees
             if not reaches(judge, first, out):
@@ -858,7 +863,7 @@ def search(a):
                 continue
             movie = read_pads(out)
             best = keep(a, q, movie)
-            if turns: windows.take(movie, True)
+            if turns: windows.take(movie)
             if r == 4 or q.numbers['frames'] < 1: return 0
         if left(a, q) <= 0: return 0 if best else 1
         # as long as this search took: in seconds if they are what counts, since a card is much faster than the processor

@@ -782,6 +782,12 @@ class RouteTests(unittest.TestCase):
         self.assertIn("which does not arrive yet", text)
         self.assertEqual(n, self.best)
 
+    def test_a_run_that_goes_on_after_the_goal(self):
+        run = self.slow_run()
+        text, n = self.improve("budget = 1\nlift = plain\nignore = auto\n", run + [(0x80, 0)] * 9)
+        self.assertIn("within a run of %d inputs, which arrives" % len(run), text)
+        self.assertEqual(n, self.best)
+
     def says(self, *args):
         """The status of route.py with these arguments, and what it says."""
         out = io.StringIO()
@@ -832,14 +838,18 @@ class RouteTests(unittest.TestCase):
         self.assertEqual(len(route.read_pads(self.path("q.fm2"))) - START, self.best)
 
     def test_a_budget_with_inputs_that_are_held(self):
-        self.write("hold = 2\nwidth = 20\nbudget = 1\nlift = plain\nignore = auto\n")
+        """The goal may be reached before the last input was held for long enough."""
+        self.write("hold = 5\nwidth = 20\nbudget = 2\nlift = plain\nignore = auto\n")
         r = subprocess.run([sys.executable, "-B", os.path.join(ROUTE, "route.py"), "search", self.path("q.txt")],
                            env=dict(os.environ, ROUTE_CACHE=self.path("cache")), capture_output=True, text=True, timeout=600)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         pads = route.read_pads(self.path("q.fm2"))[START:]
-        self.assertEqual(pads[::2], pads[1::2])
+        self.assertEqual(pads, [p for p in pads[::5] for _ in range(5)][:len(pads)])
         self.assertLessEqual(self.best, len(pads))
-        self.assertGreaterEqual(self.theirs(self.path("walker.nes"), [(0, 0)] * START + pads)[-2048 + 0x11], END)
+        ram = self.theirs(self.path("walker.nes"), [(0, 0)] * START + pads)
+        self.assertGreaterEqual(ram[-2048 + 0x11], END)
+        self.assertLess(ram[-2 * 2048 + 0x11], END)
+        self.assertIn("a search of width", r.stdout)
 
     def test_a_start_that_cannot_be_kept(self):
         self.write("")
