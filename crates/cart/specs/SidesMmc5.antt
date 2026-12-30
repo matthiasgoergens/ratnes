@@ -1,0 +1,231 @@
+-- What the picture chip changes on an MMC5, and what it leaves for the program.
+--
+-- The chip follows the picture chip's reads: it counts them, and with them the lines, and keeps two flags
+-- of that in its bytes, an interrupt that waits and whether it is in the frame. The program's banks don't
+-- go by any of it (`mmc5_unheard`), and the bytes from 1028 on, of the sound and the converter, stay
+-- (`step_past`, `tick_past`, `names_past`).
+--
+-- Sources:
+-- - https://www.nesdev.org/wiki/MMC5#Scanline_Detection_and_Scanline_IRQ
+-- - https://www.nesdev.org/wiki/MMC5_audio
+
+from Prim.Native.Nat use ℕ, ◌<◌, ◌≤◌
+from Rattle.cart.specs.Boards use mmc5_set_vram_flag, mmc5_vram_byte, mmc5_vram_flag
+from Rattle.cart.specs.Iterate use if_false, iterate_one
+from Rattle.cart.specs.ManyMmc5 use mmc5_clocks_board, mmc5_clocks_is, mmc5_clocks_vram, mmc5_own_clock
+from Rattle.cart.specs.ManySound use put_is_set
+from Rattle.cart.specs.Mmc5 use
+    mmc5_count_read, mmc5_cpu_clock_board, mmc5_cpu_clock_vram, mmc5_cpu_read_vram, mmc5_end_line,
+    mmc5_end_read, mmc5_idle, mmc5_keep_ext, mmc5_leave_frame, mmc5_match_read, mmc5_nt_source,
+    mmc5_ppu_read_step_board, mmc5_ppu_read_step_vram, mmc5_ppu_write_nt_vram, mmc5_rendering,
+    mmc5_snoop_vram, mmc5_split_now, mmc5_start_line, mmc5_start_line_vram, mmc5_started_vram,
+    mmc5_starting
+from Rattle.cart.specs.Sound use mmc5_convert, mmc5_sound_after_read
+from Rattle.cart.types use board-mmc5-Mmc5 as Mmc5
+from RattleGenerated.Prelude use
+    Bool, List, bit_and, cond, eqb, false, leb, ltb, not, refl, true, ◌%◌, ◌&&◌, ◌*◌, ◌+◌, ◌/◌, ◌≡◌, ◌≢◌,
+    ◌||◌
+from native.Bits use bit_and-le_right
+from native.List use get_or, get_or-set-ne
+from std.Path use ap, ◌∙◌
+
+-- ============================================================================
+-- The registers
+-- ============================================================================
+
+-- An MMC5 without what it knows of the picture chip's bus.
+abbrev pub mmc5_unheard : Mmc5 → Mmc5
+mmc5_unheard b = record b {
+    scanline_counter = 0;
+    last_nt_addr = 0;
+    nt_match_count = 0;
+    m2_idle = 0;
+    fetch = 0;
+    counting = false;
+    background = false;
+    shown = 0;
+    split_reached = false;
+    split_pipe = 0;
+    split_line = 0;
+    ext = 0;
+}
+
+alike_if : (t : Bool) (x y b : Mmc5)
+    → mmc5_unheard x ≡ mmc5_unheard b → mmc5_unheard y ≡ mmc5_unheard b
+    → mmc5_unheard (cond t x y) ≡ mmc5_unheard b
+alike_if true x y b hx hy = hx
+alike_if false x y b hx hy = hy
+
+count_unheard : (b : Mmc5) (rendering : Bool) → mmc5_unheard (mmc5_count_read b rendering) ≡ mmc5_unheard b
+count_unheard b rendering =
+    let b1 : Mmc5 = record b {
+        fetch = (b.fetch + 1) % 256;
+        counting = cond (eqb b.fetch 9) false b.counting;
+    } in
+    let shows : Mmc5 = record b1 { background = false } in
+    let inside : Mmc5 = cond (eqb (bit_and b.fetch 151) 135) shows b1 in
+    alike_if (eqb (bit_and b.fetch 167) 167) (mmc5_end_line b1 rendering) inside b
+        refl
+        (alike_if (eqb (bit_and b.fetch 151) 135) shows b1 b refl refl)
+
+end_unheard : (b : Mmc5) (rendering split : Bool)
+    → mmc5_unheard (mmc5_end_read b rendering split) ≡ mmc5_unheard b
+end_unheard b rendering split =
+    let b1 : Mmc5 = record b {
+        shown = cond rendering (bit_and b.shown 3 * 2 + cond b.background 1 0) 0;
+        split_pipe = cond rendering (bit_and b.split_pipe 1 * 2 + cond split 1 0) 0;
+        split_reached = cond (eqb (b.fetch / 4) (bit_and b.split_mode 31)) true b.split_reached;
+    } in
+    alike_if b.counting (mmc5_count_read b1 rendering) b1 b (count_unheard b1 rendering) refl
+
+match_unheard : (b : Mmc5) (addr : ℕ) → mmc5_unheard (mmc5_match_read b addr) ≡ mmc5_unheard b
+match_unheard b addr =
+    let none : Mmc5 = record b { nt_match_count = 0; last_nt_addr = 0 } in
+    let first : Mmc5 = record b { nt_match_count = 1; last_nt_addr = addr } in
+    let again : Mmc5 = record b { nt_match_count = b.nt_match_count + 1 } in
+    let more : Mmc5 = cond (ltb b.nt_match_count 3) again b in
+    let other : Bool = eqb b.nt_match_count 0 || not (eqb addr b.last_nt_addr) in
+    alike_if (ltb addr 8192 || leb 12288 addr) none (cond other first more) b
+        refl
+        (alike_if other first more b
+            refl
+            (alike_if (ltb b.nt_match_count 3) again b b refl refl))
+
+-- After a read of the picture chip's.
+pub step_unheard : (b : Mmc5) (addr : ℕ) (v : List ℕ)
+    → mmc5_unheard (mmc5_ppu_read_step_board b addr v) ≡ mmc5_unheard b
+step_unheard b addr v =
+    let b1 : Mmc5 = mmc5_keep_ext b addr v in
+    let b2 : Mmc5 = cond (mmc5_starting b) (mmc5_start_line b1 v) b1 in
+    let h2 : mmc5_unheard b2 ≡ mmc5_unheard b = alike_if (mmc5_starting b) (mmc5_start_line b1 v) b1 b refl refl in
+    let inside : Bool = mmc5_vram_flag (mmc5_started_vram b v) 1027 in
+    let ended : Mmc5 = mmc5_end_read b2 (mmc5_rendering b v) (mmc5_split_now b v) in
+    let h3 : mmc5_unheard (cond inside ended b2) ≡ mmc5_unheard b =
+        alike_if inside ended b2 b (end_unheard b2 (mmc5_rendering b v) (mmc5_split_now b v) ∙ h2) h2 in
+    match_unheard (cond inside ended b2) addr ∙ h3
+
+own_unheard : (b : Mmc5) (v : List ℕ) → mmc5_unheard (mmc5_cpu_clock_board b v) ≡ mmc5_unheard b
+own_unheard b v =
+    let idle : ℕ = mmc5_idle b in
+    let left : List ℕ = mmc5_leave_frame b v in
+    let in_frame : Bool = mmc5_vram_flag left 1027 in
+    let b1 : Mmc5 = record b {
+        m2_idle = idle;
+        last_nt_addr = cond (leb 3 idle) 0 b.last_nt_addr;
+        scanline_counter = cond in_frame b.scanline_counter 0;
+    } in
+    alike_if (in_frame && mmc5_vram_flag left 1026)
+        b1 (record b1 { shown = 0; split_pipe = 0; split_line = b.split_scroll }) b refl refl
+
+-- After one of the clocks that wait for it.
+pub tick_unheard : (b : Mmc5) (v : List ℕ) → mmc5_unheard (mmc5_clocks_board 1 b v) ≡ mmc5_unheard b
+tick_unheard b v =
+    ap (λ (s : Mmc5 × List ℕ). mmc5_unheard s.0) (mmc5_clocks_is 1 (b, v) ∙ iterate_one mmc5_own_clock (b, v))
+    ∙ own_unheard b v
+
+-- ============================================================================
+-- The bytes
+-- ============================================================================
+
+put_before : (v : List ℕ) (i j x : ℕ) → i < 1028 → 1028 ≤ j
+    → mmc5_vram_byte (mmc5_set_vram_flag v i x) j ≡ mmc5_vram_byte v j
+put_before v i j x small far =
+    let other : i ≢ j = λ e. omega (e, small, far) in
+    ap (λ (u : List ℕ). get_or u j 0) (put_is_set v i x) ∙ get_or-set-ne v i j x 0 other
+
+byte_if : (t : Bool) (x y v : List ℕ) (j : ℕ)
+    → mmc5_vram_byte x j ≡ mmc5_vram_byte v j → mmc5_vram_byte y j ≡ mmc5_vram_byte v j
+    → mmc5_vram_byte (cond t x y) j ≡ mmc5_vram_byte v j
+byte_if true x y v j hx hy = hx
+byte_if false x y v j hx hy = hy
+
+started_past : (b : Mmc5) (v : List ℕ) (j : ℕ) → 1028 ≤ j
+    → mmc5_vram_byte (mmc5_started_vram b v) j ≡ mmc5_vram_byte v j
+started_past b v j far =
+    let line : ℕ = (b.scanline_counter + 1) % 256 in
+    let raised : List ℕ = mmc5_set_vram_flag v 1024 1 in
+    let matched : List ℕ = cond (eqb line b.irq_scanline) raised v in
+    let left : List ℕ = mmc5_set_vram_flag matched 1027 0 in
+    let dropped : List ℕ = mmc5_set_vram_flag v 1024 0 in
+    let entered : List ℕ = mmc5_set_vram_flag dropped 1027 1 in
+    let hm : mmc5_vram_byte matched j ≡ mmc5_vram_byte v j =
+        byte_if (eqb line b.irq_scanline) raised v v j (put_before v 1024 j 1 omega far) refl in
+    let hin : mmc5_vram_byte (cond (leb 240 line) left matched) j ≡ mmc5_vram_byte v j =
+        byte_if (leb 240 line) left matched v j (put_before matched 1027 j 0 omega far ∙ hm) hm in
+    let hout : mmc5_vram_byte entered j ≡ mmc5_vram_byte v j =
+        put_before dropped 1027 j 1 omega far ∙ put_before v 1024 j 0 omega far in
+    byte_if (mmc5_starting b) (mmc5_start_line_vram b v) v v j
+        (byte_if (mmc5_vram_flag v 1027) (cond (leb 240 line) left matched) entered v j hin hout)
+        refl
+
+pub step_past : (b : Mmc5) (addr : ℕ) (v : List ℕ) (j : ℕ) → 1028 ≤ j
+    → mmc5_vram_byte (mmc5_ppu_read_step_vram b addr v) j ≡ mmc5_vram_byte v j
+step_past b addr v j far =
+    let started : List ℕ = mmc5_started_vram b v in
+    let same : mmc5_vram_byte started j ≡ mmc5_vram_byte v j = started_past b v j far in
+    byte_if (not (mmc5_vram_flag started 1027) && mmc5_starting (mmc5_ppu_read_step_board b addr v))
+        (mmc5_set_vram_flag started 1024 0) started v j
+        (put_before started 1024 j 0 omega far ∙ same)
+        same
+
+own_past : (b : Mmc5) (v : List ℕ) (j : ℕ) → 1028 ≤ j
+    → mmc5_vram_byte (mmc5_cpu_clock_vram b v) j ≡ mmc5_vram_byte v j
+own_past b v j far =
+    let left : List ℕ = mmc5_leave_frame b v in
+    let same : mmc5_vram_byte left j ≡ mmc5_vram_byte v j =
+        byte_if (leb 3 (mmc5_idle b)) (mmc5_set_vram_flag v 1027 0) v v j (put_before v 1027 j 0 omega far) refl in
+    byte_if (not (mmc5_vram_flag left 1027) && mmc5_starting b) (mmc5_set_vram_flag left 1024 0) left v j
+        (put_before left 1024 j 0 omega far ∙ same)
+        same
+
+pub tick_past : (b : Mmc5) (v : List ℕ) (j : ℕ) → 1028 ≤ j
+    → mmc5_vram_byte (mmc5_clocks_vram 1 b v) j ≡ mmc5_vram_byte v j
+tick_past b v j far =
+    ap (λ (s : Mmc5 × List ℕ). mmc5_vram_byte s.1 j) (mmc5_clocks_is 1 (b, v) ∙ iterate_one mmc5_own_clock (b, v))
+    ∙ own_past b v j far
+
+-- A write to a nametable that is in the chip's own RAM.
+pub names_past : (b : Mmc5) (addr byte : ℕ) (v : List ℕ) (j : ℕ) → 1028 ≤ j
+    → mmc5_vram_byte (mmc5_ppu_write_nt_vram b addr byte v) j ≡ mmc5_vram_byte v j
+names_past b addr byte v j far =
+    let at : ℕ = bit_and addr 1023 in
+    let small : at < 1028 = omega (bit_and-le_right addr 1023) in
+    byte_if (ltb addr 12288 && eqb (mmc5_nt_source b addr) 2 && ltb b.exram_mode 2)
+        (mmc5_set_vram_flag v at byte) v v j (put_before v at j byte small far) refl
+
+-- ============================================================================
+-- What the program does beside it
+-- ============================================================================
+
+-- The writes that the chip takes note of: to the picture chip's first two registers, and the one that
+-- begins a sprite DMA.
+abbrev pub snoops : ℕ → Bool
+snoops a = eqb a 8192 || eqb a 8193 || eqb a 16404
+
+pub unsnooped : (v : List ℕ) (a byte : ℕ) → snoops a ≡ false → mmc5_snoop_vram v a byte ≡ v
+unsnooped v a byte h =
+    let first : eqb a 8192 ≡ false = grind only (h) in
+    let second : eqb a 8193 ≡ false = grind only (h) in
+    let copy : eqb a 16404 ≡ false = grind only (h) in
+    if_false _ _ first ∙ if_false _ _ second ∙ if_false _ _ copy
+
+-- With the converter's read mode off a read from $6000 to $FFF9 leaves all as it is.
+abbrev pub mmc5_rests : (converts : ℕ) → (a : ℕ) → Bool
+mmc5_rests converts a = eqb converts 0 && leb 24576 a && ltb a 65530
+
+unconverted : (within heard : Bool) (x v : List ℕ) → heard ≡ false → cond within (cond heard x v) v ≡ v
+unconverted true heard x v h = if_false x v h
+unconverted false heard x v h = refl
+
+pub unread : (v : List ℕ) (a byte : ℕ) → mmc5_rests (bit_and (mmc5_vram_byte v 1050) 1) a ≡ true
+    → mmc5_sound_after_read (mmc5_cpu_read_vram v a) a byte ≡ v
+unread v a byte h =
+    let status : eqb a 20996 ≡ false = grind only (h) in
+    let vectors : (eqb a 65530 || eqb a 65531) ≡ false = grind only (h) in
+    let mode : eqb a 20496 ≡ false = grind only (h) in
+    let deaf : not (eqb (bit_and (mmc5_vram_byte v 1050) 1) 0) ≡ false = grind only (h) in
+    let quiet : mmc5_cpu_read_vram v a ≡ v = if_false _ _ status ∙ if_false _ _ vectors in
+    ap (λ (u : List ℕ). mmc5_sound_after_read u a byte) quiet
+    ∙ if_false _ _ mode
+    ∙ unconverted (leb 32768 a && ltb a 49152) (not (eqb (bit_and (mmc5_vram_byte v 1050) 1) 0))
+        (mmc5_convert v byte) v deaf

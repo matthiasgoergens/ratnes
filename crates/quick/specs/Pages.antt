@@ -10,8 +10,10 @@ from Rattle.cart.specs.Cart use cart_cpu_read, cart_cpu_write
 from Rattle.cart.specs.Places use
     cart_ram_place, cart_rom_place, has_mmc1a, hollow, large_seen, low_read, page_of, paged_whole_sided,
     ram_open, ram_place_page, ram_read, ram_write, ram_writes, rom_paged, rom_place_page, rom_read,
-    hollow_stays, same_hollow, same_ram_open, same_ram_place, same_ram_writes, same_rom_paged, same_rom_place
-from Rattle.cart.specs.Sides use Like, cooldown, read_rests, two_sided, worked
+    hollow_stays, no_rom_page, rom_here, same_hollow, same_ram_open, same_ram_place, same_ram_writes,
+    same_rom_here, same_rom_paged, same_rom_place, same_rom_top
+from Rattle.cart.specs.Sides use
+    Like, converting, cooldown, high_stays, read_rests, rom_top, two_sided, worked
 from Rattle.cart.types use Board, Cart, Rom
 from Rattle.cpu.specs.Block use Env, env, nowhere, paged, plain, put_wram, takes
 from Rattle.cpu.specs.Plain use
@@ -41,7 +43,8 @@ prg_length c = length c.rom.prg
 abbrev pub ram_length : Cart → ℕ
 ram_length c = length c.prg_ram
 
--- A board that puts its program down by whole pages, and memories that 32 bits can count.
+-- A board that puts its program down by whole pages, and memories that 32 bits can count. An MMC5's
+-- converter doesn't listen to what the program reads.
 abbrev pub Covered : Cart → Type 0
 Covered c =
   (rom_paged c.board ≡ true)
@@ -50,6 +53,7 @@ Covered c =
   × (prg_length c < 4294967295)
   × (length c.prg_ram < 4294967295)
   × (cooldown c.board ≤ 2)
+  × (converting c ≡ 0)
 
 -- Whether cartridge RAM can be used by pages: the board lets the program at it, and it is made of whole
 -- ones.
@@ -75,6 +79,7 @@ Table c m =
   × (m.wram ≡ ram_page c 24576 ∷ ram_page c 28672 ∷ [])
   × (m.wram_writes ≡ ram_writes c.board)
   × (m.hollow ≡ hollow c.board)
+  × (m.top ≡ rom_top c.board)
 
 -- ============================================================================
 -- Reads
@@ -108,13 +113,33 @@ two p i = elim i as (λ (n : ℕ). n < 2
   | suc (suc n) ↦ λ bad. absurd (omega (bad))
   ]
 
+-- What is found, and that the board takes no notice of it.
+abbrev Reads : Cart → (a v : ℕ) → Type 0
+Reads k a v = (cart_cpu_read k a ≡ Some v) × (read_rests k a ≡ true)
+
+rests :
+  (c : Cart) → Covered c → (k : Cart) (a : ℕ) → Like c k → 24576 ≤ a → a < rom_top c.board
+  → read_rests k a ≡ true
+rests c hc k a hk low high =
+  high_stays k a (hk.4 ∙ hc.6) low (subst (λ (n : ℕ). a < n) (sym (same_rom_top c k hk)) high)
+
+-- An MMC5's page of RAM is beyond the end of program ROM.
+no-rom :
+  (c : Cart) (a : ℕ) → Covered c → 32768 ≤ a → rom_here c.board a ≡ false
+  → get_elem? c.rom.prg (cart_rom_place c (page_of a) + a % 4096) ≡ None
+no-rom c a hc ge none =
+  let place : cart_rom_place c (page_of a) ≡ 4294967295 =
+    no_rom_page (has_mmc1a c) c.board (prg_length c) a none ge in
+  let far : prg_length c ≤ cart_rom_place c (page_of a) + a % 4096 = omega (place, hc.3) in
+  get_elem?-eq-none c.rom.prg far
+
 program-read :
   (c : Cart) (m : Map) → Covered c → Table c m
   → (ram : List ℕ) (k : Cart) (a v : ℕ) → Like c k
   → ltb a 32768 ≡ false
   → (ltb a 65536 && ltb a m.top) ≡ true
   → plain (env c.rom.prg m) ram k.prg_ram a ≡ Some v
-  → cart_cpu_read k a ≡ Some v
+  → Reads k a v
 program-read c m hc ht ram k a v hk h2 h3 hv =
   let e : Env = env c.rom.prg m in
   let i : ℕ = (a / 4096) % 8 in
@@ -126,17 +151,26 @@ program-read c m hc ht ram k a v hk h2 h3 hv =
     ap (λ (l : List ℕ). get_elem? l i) ht.0
     ∙ eight (cart_rom_place c) i few
     ∙ ap (λ (x : ℕ). Some (cart_rom_place c x)) at in
-  let follows : cart_rom_place c a ≡ cart_rom_place c (page_of a) + a % 4096 =
-    rom_place_page (has_mmc1a c) c.board (prg_length c) a ge hc.1 hc.2 in
-  let place : paged m.prg i a ≡ Some (cart_rom_place c a) =
-    page_at m.prg i a (cart_rom_place c (page_of a)) found ∙ ap (λ (x : ℕ). Some x) (sym follows) in
-  let byte : get_elem? c.rom.prg (cart_rom_place c a) ≡ Some v =
-    sym (plain_program e ram k.prg_ram a h2 h3 ∙ ap (in_pages c.rom.prg) place) ∙ hv in
-  let hb : rom_paged k.board ≡ true = same_rom_paged c k hk ∙ hc.0 in
-  let hl : 0 < length k.rom.prg = subst (λ (r : Rom). 0 < length r.prg) (sym hk.1) hc.1 in
-  let there : get_elem? k.rom.prg (cart_rom_place k a) ≡ get_elem? c.rom.prg (cart_rom_place c a) =
-    λ j. get_elem? (hk.1 j).prg (same_rom_place c k a hk j) in
-  rom_read k a hb ge hl ∙ there ∙ byte
+  let at_page : get_elem? c.rom.prg (cart_rom_place c (page_of a) + a % 4096) ≡ Some v =
+    sym (plain_program e ram k.prg_ram a h2 h3
+      ∙ ap (in_pages c.rom.prg) (page_at m.prg i a (cart_rom_place c (page_of a)) found))
+    ∙ hv in
+  let below : a < m.top = grind (h3) in
+  let under : a < rom_top c.board = subst (λ (n : ℕ). a < n) ht.4 below in
+  elim (split (rom_here c.board a)) [
+    inl rom ↦
+      let follows : cart_rom_place c a ≡ cart_rom_place c (page_of a) + a % 4096 =
+        rom_place_page (has_mmc1a c) c.board (prg_length c) a rom ge hc.1 hc.2 in
+      let byte : get_elem? c.rom.prg (cart_rom_place c a) ≡ Some v =
+        ap (get_elem? c.rom.prg) follows ∙ at_page in
+      let hb : rom_paged k.board ≡ true = same_rom_paged c k hk ∙ hc.0 in
+      let here : rom_here k.board a ≡ true = same_rom_here c k a hk ∙ rom in
+      let hl : 0 < length k.rom.prg = subst (λ (r : Rom). 0 < length r.prg) (sym hk.1) hc.1 in
+      let there : get_elem? k.rom.prg (cart_rom_place k a) ≡ get_elem? c.rom.prg (cart_rom_place c a) =
+        λ j. get_elem? (hk.1 j).prg (same_rom_place c k a hk j) in
+      (rom_read k a hb here ge hl ∙ there ∙ byte, rests c hc k a hk (omega (ge)) under)
+    | inr none ↦ absurd (none-ne-some v (sym (no-rom c a hc ge none) ∙ at_page))
+  ]
 
 work-found :
   (c : Cart) (m : Map) → Table c m
@@ -170,13 +204,16 @@ no-work-place c x j h small =
   let e : ram_page c x ≡ 4294967295 = ap (λ (b : Bool). cond b (cart_ram_place c x) 4294967295) h in
   omega (e, small)
 
+below-top : (b : Board) (a : ℕ) → a < 32768 → a < rom_top b
+below-top b a low = elim b as (λ (k : Board). a < rom_top k) [ Board.Mmc5 _ ↦ omega (low) | _ ↦ omega (low) ]
+
 work-read :
   (c : Cart) (m : Map) → Covered c → Table c m
   → (ram : List ℕ) (k : Cart) (a v : ℕ) → Like c k
   → ltb a 24576 ≡ false
   → ltb a 32768 ≡ true
   → plain (env c.rom.prg m) ram k.prg_ram a ≡ Some v
-  → cart_cpu_read k a ≡ Some v
+  → Reads k a v
 work-read c m hc ht ram k a v hk h1 h2 hv =
   let e : Env = env c.rom.prg m in
   let ge : 24576 ≤ a = grind (h1) in
@@ -193,9 +230,12 @@ work-read c m hc ht ram k a v hk h1 h2 hv =
       let some : 0 < length k.prg_ram =
         let o : 0 < length c.prg_ram = grind only (w) in
         omega (o, hk.2) in
-      ram_read k a hb ho ge lt some
-      ∙ ap (get_elem? k.prg_ram) (sym (work-place c k a hk ge w))
-      ∙ byte
+      let under : a < rom_top c.board = below-top c.board a lt in
+      ( ram_read k a hb ho ge lt some
+        ∙ ap (get_elem? k.prg_ram) (sym (work-place c k a hk ge w))
+        ∙ byte
+      , rests c hc k a hk ge under
+      )
     | inr w ↦
       let past : length c.prg_ram ≤ at = no-work-place c (page_of a) (a % 4096) w hc.4 in
       let far : length k.prg_ram ≤ at = subst (λ (n : ℕ). n ≤ at) (sym hk.2) past in
@@ -206,7 +246,7 @@ reads :
   (c : Cart) (m : Map) → Covered c → Table c m
   → (ram : List ℕ) (k : Cart) (a v : ℕ) → Like c k → 8192 ≤ a
   → plain (env c.rom.prg m) ram k.prg_ram a ≡ Some v
-  → cart_cpu_read k a ≡ Some v
+  → Reads k a v
 reads c m hc ht ram k a v hk ha hv =
   let e : Env = env c.rom.prg m in
   let h0 : ltb a 8192 ≡ false = grind (ha) in
@@ -233,10 +273,10 @@ nothing :
   (c : Cart) (m : Map) → Covered c → Table c m
   → (k : Cart) (a : ℕ) → Like c k
   → nowhere m a ≡ true
-  → (cart_cpu_read k a ≡ None) × (read_rests k.board a ≡ true)
+  → (cart_cpu_read k a ≡ None) × (read_rests k a ≡ true)
 nothing c m hc ht k a hk h =
   let empty : hollow k.board ≡ true = same_hollow c k hk ∙ sym ht.3 ∙ nowhere_hollow m a h in
-  (low_read k k.board a (same_rom_paged c k hk ∙ hc.0) empty (nowhere_is m a h).1, hollow_stays k.board a empty)
+  (low_read k k.board a (same_rom_paged c k hk ∙ hc.0) empty (nowhere_is m a h).1, hollow_stays k a empty)
 
 -- ============================================================================
 -- Writes
@@ -290,5 +330,6 @@ covered_sides c h = elim c.board as (λ k. rom_paged k ≡ true → two_sided k 
     | Board.Latch _ ↦ λ s. s
     | Board.Paged b ↦ λ s. paged_whole_sided b.kind s
     | Board.Ntbank _ ↦ λ s. s
+    | Board.Mmc5 _ ↦ λ s. s
     | _ ↦ λ s. cc only (s)
   ] h.0

@@ -6,9 +6,12 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use lift::batch::{self, Plan, prepare, check, conclude, free_shifts, observe};
 use lift::cert_v3::Location;
 use lift::parts::{self, Aid, Part};
+use lift::ring::Open;
+use lift::ring_gate::{self, Gates};
 use lift::{CertError, GoalRec, VerifiedClaim};
 ghost { from Rattle.lift.specs.Batch use Valid, Lane, Both, Marked, Sound, Uniform, Survey };
 ghost { from Rattle.lift.specs.Parts use Fit, Shown };
+ghost { from Rattle.lift.specs.RingGate use Able, Held };
 ghost { from Rattle.lift.specs.TypedBond use Sound as BooksSound };
 ghost { from native.List use get_elem? };
 ghost { from std.Option use some };
@@ -172,6 +175,65 @@ pub fn rows(prg: &[u8], data: &[u8], p: &Plan, delay: u32, hints: &[u8], workers
     if workers < 2 { return Vec::new(); }
     let board = Board { turns: AtomicUsize::new(0), wrong: AtomicUsize::new(usize::MAX) };
     gang(prg, data, p, delay, hints, &board, workers)
+}
+
+// So many members of a table are one turn. Some of them take long, so that a
+// worker with too many at once would keep the others waiting in the end.
+const TURN: usize = 16;
+
+// One worker for the members of a table, as block is for the rows of the first
+// certificate.
+fn part(
+    prg: &[u8], d: &[u8], o: &Open, contracts: bool, gs: &Gates, aid: &Aid, hints: &[u8], board: &Board,
+) -> Vec<bool>
+    requires able { Able prg.now d.now o.now aid.now }
+    ensures held { Held prg.now d.now o.now result }
+{
+    let n = ring_gate::size(o);
+    let mut marks: Vec<bool> = vec![false; n];
+    let mut from = board.turns.fetch_add(TURN, Ordering::Relaxed);
+    while from < n && from < board.wrong.load(Ordering::Relaxed) {
+        if !ring_gate::ahead(prg, d, o, contracts, gs, aid, from, from.saturating_add(TURN), hints, &mut marks) {
+            board.wrong.fetch_min(from, Ordering::Relaxed);
+        }
+        from = board.turns.fetch_add(TURN, Ordering::Relaxed);
+    }
+    marks
+}
+
+/// The members of a table that so many workers found right, for
+/// lift::ring_gate::finish.
+pub fn members(
+    prg: &[u8], d: &[u8], o: &Open, contracts: bool, gs: &Gates, aid: &Aid, hints: &[u8], workers: usize,
+) -> Vec<bool>
+    requires able { Able prg.now d.now o.now aid.now }
+    ensures held { Held prg.now d.now o.now result }
+{
+    let board = Board { turns: AtomicUsize::new(0), wrong: AtomicUsize::new(usize::MAX) };
+    share(prg, d, o, contracts, gs, aid, hints, &board, workers)
+}
+
+// So many workers for the members, one of them on this thread.
+fn share(
+    prg: &[u8], d: &[u8], o: &Open, contracts: bool, gs: &Gates, aid: &Aid, hints: &[u8], board: &Board,
+    workers: usize,
+) -> Vec<bool>
+    requires able { Able prg.now d.now o.now aid.now }
+    ensures held { Held prg.now d.now o.now result }
+{
+    if workers < 2 { return part(prg, d, o, contracts, gs, aid, hints, board); }
+    let half = workers / 2;
+    let results = std::thread::join(
+        move ||
+            requires { Able prg.now d.now o.now aid.now }
+            ensures { Held prg.now d.now o.now result }
+        { share(prg, d, o, contracts, gs, aid, hints, board, half) },
+        move ||
+            requires { Able prg.now d.now o.now aid.now }
+            ensures { Held prg.now d.now o.now result }
+        { share(prg, d, o, contracts, gs, aid, hints, board, workers - half) },
+    );
+    either(&results.0, &results.1)
 }
 
 // One worker. It takes turns until there are none, and leaves out what comes

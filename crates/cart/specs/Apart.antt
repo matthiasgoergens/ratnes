@@ -38,10 +38,10 @@ from Rattle.cart.specs.Iterate use either, if_false, if_true
 from Rattle.cart.specs.ManyCounters use mmc3_clocks
 from Rattle.cart.specs.ManyParts use cart_beside, cart_beside_append
 from Rattle.cart.specs.Sides use
-    Kept, addr_unheard, cart_beside_none, chr_seen, in_patterns, kept_addr, kept_beside, kept_none,
-    kept_on, kept_read_state, kept_two_sided, kept_write_cart, maps_tables, mmc3_unheard, own_tables,
-    pattern_seen, read_leaves, read_rests, seen_through, taken_then, to_patterns, two_sided, uncounted, unheard, unmapped,
-    with_pattern, with_table, write_is
+    Kept, addr_unheard, cart_beside_none, chr_seen, converting, fetches, in_patterns, kept_addr, kept_beside,
+    kept_none, kept_on, kept_read_state, kept_two_sided, kept_write_cart, maps_tables, mmc3_unheard, own_tables,
+    pattern_seen, read_leaves, read_rests, seen_through, taken_then, to_patterns, two_sided, unconverting,
+    uncounted, unfetching, unheard, unmapped, with_pattern, with_table, write_is
 from Rattle.cart.types use
     Board, Cart, Mirroring, Rom, board-Arrangement as Arrangement, board-action53-Action53 as Action53,
     board-axrom-Axrom as Axrom, board-camerica-Camerica as Camerica, board-cnrom-Cnrom as Cnrom,
@@ -756,10 +756,12 @@ swap_write c a v addr byte t =
     let told : Cart = cart_ppu_addr c masked in
     let still : cart_write_apart told addr byte ≡ true =
         kept_write_apart c told addr byte (kept_addr c masked two) t in
-    write_is (cart_cpu_write c addr byte) a v (write_two_sided c addr byte t)
+    let plain : fetches c.board ≡ false = unfetching c.board (apart_uncounted c addr byte t) in
+    let after : Cart = cart_cpu_write c addr byte in
+    write_is after a v (write_two_sided c addr byte t) (unfetching after.board (write_uncounted c addr byte t))
     ∙ ap (put_down a v) (swap_addr c masked addr byte t)
     ∙ swap_put_down told a v addr byte still
-    ∙ ap (λ (z : Cart). cart_cpu_write z addr byte) (sym (write_is c a v two))
+    ∙ ap (λ (z : Cart). cart_cpu_write z addr byte) (sym (write_is c a v two plain))
 
 -- Whatever the picture chip does, it comes to the same before and after the write.
 pub write_swaps : (m : Move) (c : Cart) (addr byte : ℕ) → cart_write_apart c addr byte ≡ true
@@ -773,11 +775,13 @@ write_swaps (OnClocks n) c addr byte t = swap_clocks n c addr byte t
 -- Reads
 -- ============================================================================
 
--- None of them has the Namco 163's port.
-pub apart_stays : (c : Cart) (addr : ℕ) → cart_read_apart c addr ≡ true → read_rests c.board addr ≡ true
+-- None of them has the Namco 163's port or the MMC5's converter.
+pub apart_stays : (c : Cart) (addr : ℕ) → cart_read_apart c addr ≡ true → read_rests c addr ≡ true
 apart_stays c addr t =
-    elim c.board as (λ (k : Board). board_read_apart k addr ≡ true → read_rests k addr ≡ true) [
+    elim c.board as (λ (k : Board). board_read_apart k addr ≡ true
+        → read_rests (record c { board = k }) addr ≡ true) [
         Board.Ntbank _ ↦ λ bad. absurd (cc only (bad))
+        | Board.Mmc5 _ ↦ λ bad. absurd (cc only (bad))
         | _ ↦ λ _. refl
     ] t
 
@@ -928,6 +932,13 @@ write_seen c addr byte t =
         | _ ↦ λ s. cc only (s)
     ] t
 
+-- None of these is an MMC5.
+write_converts : (c : Cart) (addr byte : ℕ) → cart_write_apart c addr byte ≡ true
+    → converting (cart_cpu_write c addr byte) ≡ 0
+write_converts c addr byte t =
+    unconverting (cart_cpu_write c addr byte)
+        (unfetching (cart_cpu_write c addr byte).board (write_uncounted c addr byte t))
+
 -- The write does the same to the program's side, whatever the picture chip has done before it.
 pub written_kept : (c k : Cart) (addr byte : ℕ) → Kept c k → cart_write_apart c addr byte ≡ true
     → Kept (cart_cpu_write c addr byte) (cart_cpu_write k addr byte)
@@ -950,6 +961,7 @@ written_kept c k addr byte h t =
         (write_blind c.rom addr byte) (ram_after_unheard c addr byte)
         (λ b ram tables s size. ap (λ (z : Cart). z.prg_ram) (over b ram tables s size)) h t
     , write_seen k addr byte there ∙ h.3 ∙ sym (write_seen c addr byte t)
+    , write_converts k addr byte there ∙ sym (write_converts c addr byte t)
     )
 
 still_low : (t : Bool) → false ≡ cond t false false
@@ -991,6 +1003,7 @@ hush_here own beside line c addr byte t h =
         → Hush own beside (cart_irq (cart_cpu_write (record c { board = k }) addr byte))
             (cart_cpu_write (record c { board = k }) addr byte)) [
         Board.Mmc3 b ↦ λ s g. mmc3_hushed beside b addr byte s (refl, g.1)
+        | Board.Mmc5 _ ↦ λ bad _. absurd (cc only (bad))
         | _ ↦ λ s g m few. cc only (s)
     ] t h
 

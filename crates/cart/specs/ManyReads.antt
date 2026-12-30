@@ -126,7 +126,7 @@ steady_split : (c : Cart) → cart_steady c ≡ true → cart_split_fits c
 steady_split c steady =
     elim c.board as (λ (b : Board).
         cart_steady (record c { board = b }) ≡ true → cart_split_fits (record c { board = b })) [
-        Board.Mmc5 _ ↦ λ h. cc only (h)
+        Board.Mmc5 _ ↦ λ bad. absurd (cc only (bad))
         | _ ↦ λ _. tt
     ] steady
 
