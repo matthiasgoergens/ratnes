@@ -1,5 +1,6 @@
 /* banked.c: see banked.h. */
 #include "banked.h"
+#include "../kit/ines.h"
 
 #include <stdio.h>
 #include <string.h>
@@ -475,20 +476,20 @@ BkError bk_step(const BkRom *rom, BkRun *r, BkState *s, uint8_t pad1, uint8_t pa
 
 int bk_load(const char *path, BkRom *rom, char *err, size_t errlen) {
     memset(rom, 0, sizeof *rom);
-    FILE *f = fopen(path, "rb");
-    uint8_t h[16];
-    if (!f) { snprintf(err, errlen, "cannot open the image"); return -1; }
-    if (fread(h, 1, 16, f) != 16 || memcmp(h, "NES\x1a", 4)) { fclose(f); snprintf(err, errlen, "not an iNES image"); return -1; }
-    rom->mapper = (uint8_t)((h[6] >> 4) | (h[7] & 0xF0u));
-    rom->prg_len = h[4] * 16384u;
-    int ok = (rom->mapper == 0 || rom->mapper == 1) && rom->prg_len && rom->prg_len <= BK_MAX_PRG && !(rom->prg_len & (rom->prg_len - 1u));
-    if (ok && (h[6] & 4u)) ok = fseek(f, 512, SEEK_CUR) == 0;
-    if (ok) ok = fread(rom->prg, 1, rom->prg_len, f) == rom->prg_len;
-    rom->chr_len = h[5] * 8192u;
-    if (ok && rom->chr_len) ok = fread(rom->chr, 1, BK_CHR, f) == BK_CHR;
-    fclose(f);
-    if (!ok) { snprintf(err, errlen, "mapper %u with %u bytes of PRG is not supported", rom->mapper, rom->prg_len); return -1; }
-    return 0;
+    KitImage im;
+    const char *why;
+    uint8_t *d = kit_load(path, &im, &why);
+    if (!d) { snprintf(err, errlen, "%s", why); return -1; }
+    int ok = (im.mapper == 0 || im.mapper == 1) && im.prg_len <= BK_MAX_PRG && !(im.prg_len & (im.prg_len - 1u)) && im.chr_len <= UINT32_MAX;
+    if (ok) {
+        rom->mapper = (uint8_t)im.mapper;
+        rom->prg_len = (uint32_t)im.prg_len;
+        rom->chr_len = (uint32_t)im.chr_len;
+        memcpy(rom->prg, d + im.prg_at, im.prg_len);
+        memcpy(rom->chr, d + im.chr_at, im.chr_len < BK_CHR ? im.chr_len : BK_CHR);
+    } else snprintf(err, errlen, "mapper %u with %llu bytes of PRG is not supported", im.mapper, (unsigned long long)im.prg_len);
+    free(d);
+    return ok ? 0 : -1;
 }
 
 const char *bk_error(BkError e) {

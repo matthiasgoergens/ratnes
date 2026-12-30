@@ -33,7 +33,7 @@ static void changed(void *user, const CkState *s, uint16_t pc, uint16_t addr, ui
 /* The offset in PRG ROM of B:AAAA. Banks have the size that the board switches; its fixed part is written as the last bank. */
 static long offset(const CkRom *r, unsigned bank, unsigned addr) {
     uint32_t size = r->mapper == 2 ? 0x4000u : 0x8000u;
-    if (r->mapper == 0) return addr < 0x8000u ? -1 : (long)((addr - 0x8000u) % r->prg_len);
+    if (r->mapper == 0 || r->mapper == 3) return addr < 0x8000u ? -1 : (long)((addr - 0x8000u) % r->prg_len);
     return addr < 0x8000u || (bank + 1u) * size > r->prg_len ? -1 : (long)(bank * size + (addr & (size - 1u)));
 }
 

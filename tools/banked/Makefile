@@ -8,7 +8,7 @@ FLAGS = $(CFLAGS) -DBK_TRANSLATED='"$(abspath $(CODE))"'
 else
 FLAGS = $(CFLAGS)
 endif
-CORE = banked.c banked.h fast.inc trans.inc $(CODE)
+CORE = banked.c banked.h ../kit/ines.h fast.inc trans.inc $(CODE)
 
 all: $(OUT)/banked $(OUT)/layers $(OUT)/walk $(OUT)/fuzz
 

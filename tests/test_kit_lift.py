@@ -56,6 +56,9 @@ class Flat(Open):
         self.sp = self.sp + 1 & 0xFF
         return self.bytes[0x100 + self.sp]
 
+    def kept(self, at, value):
+        return False
+
     @staticmethod
     def harmless(addr):
         return True
