@@ -12,7 +12,6 @@
  * keeping. The whole one, in the library that again.c makes, plays the start, the winners and the goal, so every state that is kept
  * is right. The ways to some of the children that came out otherwise go to OUT.pads.ways. If they are many, beam ends with
  * status 3, unless it is --patient: route.py then reduces less.
- * --far FILE: if no goal is found, the way to the highest score goes there. Not on a card.
  * --sample: writes some of the states' ways to FILE every 64 layers, for a reduction to learn from, and more of them,
  * each with 100 random frames at its end, to test it on.
  *
@@ -575,7 +574,7 @@ int main(int argc, char **argv) {
     const char *whole = 0, *again = 0, *again_rom = 0, *hand = 0;
     int patient = 0;
     FILE *samples = 0;
-    const char *run = 0, *way = 0, *far = 0;
+    const char *run = 0, *way = 0;
     u32 check = 0, quota = 0, dot = RT_DOT_OFFSET, get = RT_GET_FIRST, use_gpu = 0;
     if (argc < 4) die("usage: beam ROM.bin START.pads OUT.pads --pads 82,83 [options]; see beam.c");
     threads = (u32)sysconf(_SC_NPROCESSORS_ONLN);
@@ -598,7 +597,6 @@ int main(int argc, char **argv) {
         else if (!strcmp(o, "--again")) again = v;
         else if (!strcmp(o, "--run")) run = v;
         else if (!strcmp(o, "--lens")) read_lens(v);
-        else if (!strcmp(o, "--far")) far = v;
         else if (!strcmp(o, "--way")) way = v;
         else if (!strcmp(o, "--windows")) road.windows = strtoull(v, 0, 0);
         else if (!strcmp(o, "--hold")) road.hold = strtoull(v, 0, 0);
@@ -711,9 +709,7 @@ int main(int argc, char **argv) {
     past = calloc(frames + 1, sizeof *past);
     const double c0 = cpu_now();
     double t0 = now(), t_expand = 0, t_choose = 0, t_follow = 0;
-    size_t found = 0, answer = 0, far_n = 0;
-    i32 highest = -2147483647 - 1;
-    u16 *far_way = 0;
+    size_t found = 0, answer = 0;
     int exact = !whole && !run;
     for (depth = 0; depth < frames && l.n; ) {
         double t = now();
@@ -773,13 +769,6 @@ int main(int argc, char **argv) {
         l.n = m;
         depth++;
         if (found && depth >= answer + more) break;
-        if (far && !g && m && !found && facts.top > highest) {
-            size_t i = 0;
-            highest = facts.top;
-            while (i + 1 < m && seek_score(&l.states[i], pads[past[depth - 1].p[i].input]) != highest) i++;
-            if (!(far_way = realloc(far_way, 2 * depth))) die("not enough memory");
-            way_to(far_n = depth, (u32)i, far_way);
-        }
         if (run && (depth % road.window == 0 || depth % LOOKS == 0)) {
             int over = 0;
             if (mend(&l, argv[3], &over)) {
@@ -796,13 +785,6 @@ int main(int argc, char **argv) {
         }
     }
     total += road.frames;
-    if (far_n && !found) {
-        if (!(f = fopen(far, "w"))) die("cannot write the --far file");
-        for (size_t i = 0; i < before; i++) fprintf(f, "%02x %02x\n", start[i][0], start[i][1]);
-        put_way(f, far_way, far_n);
-        fclose(f);
-        printf("the highest score, %d, is reached after %zu inputs\n", highest, far_n);
-    }
     if (run && !found) for (u32 i = 0; i < 2u; i++) {
         const Reach *r = i ? &last : &most;
         if (!r->by || (i && last.at == most.at)) continue;

@@ -109,7 +109,7 @@ class Mender:
     def round(self, width):
         """A batch of searches, from states of the run and from others that are ahead of it. Did the run get better?"""
         cells = {} # for each time the best state that is known
-        for at in range(SPAN, len(self.run) + 1, SPAN): cells[at // SPAN] = 0, None, at
+        for at in [*range(0, len(self.run) + 1, SPAN)] + [len(self.run)] * (not self.arrives): cells[at // SPAN] = 0, None, at
         for l in self.leads:
             c = len(l.way) // SPAN
             if c not in cells or l.by > cells[c][0]: cells[c] = l.by, l, len(l.way)
@@ -124,6 +124,5 @@ class Mender:
         for l in (l for _, leads in found for l in leads):
             if not any((len(l.way), l.score) == (len(k.way), k.score) for k in self.leads): self.leads.append(l)
         if best: self.take(best[1])
-        self.say('  %d inputs%s, score %d; %d searches, %.2f million frames; ahead: %s' % (len(self.run), '' if self.arrives else ' (no goal yet)', self.top[-1], self.jobs, self.frames / 1e6,
-                 ', '.join('%d after %d' % (l.by, len(l.way)) for l in sorted(self.leads, key=lambda l: -l.by)[:3]) or 'nobody'), flush=True)
+        if best: self.say('  %d inputs%s, score %d, after %.1f million frames in %d searches' % (len(self.run), '' if self.arrives else ', no goal yet', self.top[-1], self.frames / 1e6, self.jobs), flush=True)
         return best is not None
