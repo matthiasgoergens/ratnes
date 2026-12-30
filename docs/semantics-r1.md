@@ -1181,8 +1181,23 @@ The bounds on what the channel takes come from the DMC's fastest rate and
 [the rules of its DMA](https://www.nesdev.org/wiki/DMA), cycle by cycle, in
 the `BankSample` files. [`BankWide.broad`](../crates/lift/proofs/BankWide.antt)
 is `tight` with this clock, and with `prompt` only while the channel is
-silent. `BankWide.broadened` is its bound. It asks nothing of the program,
-so it is the one to use for a game.
+silent. `BankWide.broadened` is its bound, and it asks nothing of the
+program.
+
+[`BankWhole.whole`](../crates/lift/proofs/BankWhole.antt) is `broad` with
+one more mark, for bit 6 of the status register, the flag of the
+[sprite 0 hit](https://www.nesdev.org/wiki/PPU_OAM#Sprite_zero_hits). Many
+games wait for that flag to go down before they set the scroll, and the
+length of the wait decides how much time a handler takes. The flag goes up
+only while the picture is drawn. The pre-render line takes it down, 6,820
+dots behind the start of the vertical blank. So up to then every load finds
+what the last one found, and from then until the picture is drawn again
+every load finds the bit clear. The gauge says so for loads that are over
+in time: those of instructions that begin at most 2,262 cycles behind the
+tick, and those that begin between 2,280 and 2,372. This holds while the
+sample channel is silent. The proof that the console keeps to it is in the
+`BankGlow` files. `BankWholly.wholly` is the bound with this gauge, and the
+one to use for a game.
 
 To add a chip, give a `Chip` and prove `Laws` for it. If its registers do
 more than hold a bank number, `Holds true` describes them right after a
@@ -1203,8 +1218,9 @@ an MMC1 and 8 KB of RAM. The program is
 The table is a finite list of *places*. A place is a set of states of the
 machine: what is known of each bit of the registers, of the 2 KB and the
 8 KB of RAM, of the chip, and of the NMI; and a time, that is how many
-ticks have passed at least, and between which two numbers the cycles since
-the last tick lie. The first place holds the console at power-on. Each
+ticks have passed at least, between which two numbers the cycles since the
+last tick lie, and what the last load from the status register found in
+bit 6. The first place holds the console at power-on. Each
 place has a *script*, which the checker follows instruction by
 instruction. Wherever a run can leave the script, at a branch with an
 unknown flag, at a tick, at the entry to an NMI, the script names another
@@ -1229,6 +1245,27 @@ line is only followed if its rule holds.
 | `Late` | from here on ticks need not be counted at once. Only while NMIs are off and none is due |
 | `Count` | counts them again. The runs with a tick still to count are in a place |
 | `Book` | all runs have a tick to count, and it is counted |
+| `Look` | one instruction that loads from the status register. The runs that find bit 6 set go to a place, and the others go on |
+| `Rungs n` | the first `n` rungs of a ladder go to a place, and the rest goes on |
+
+Two kinds of places stand for many at once, and keep the table short:
+
+* **Rows.** A handler that is interrupted before it returns leaves its
+  return address on the stack, and the next one runs one level deeper. It
+  finds the same memory but for the stack, and a later time. So a row of
+  the table is a place at up to 128 depths. At depth `d` it takes the
+  template and the time that are `d` further on in their lists, and its
+  bytes of the stack, with the stack pointer, `3 d` lower. Each of these
+  entries is checked on its own, with the lines of the row lowered to its
+  depth. A row has two scripts, one for depth 0 and one for all others,
+  because a return at the lowest depth leads out of the row.
+  [`Table.antt`](../crates/lift/specs/Table.antt) says which place an entry
+  stands for.
+* **Ladders.** A loop whose passes all take the same number of cycles has
+  one place for all of them. Its time is a pair of numbers and any number
+  of *rungs* more, the same number of rungs for both. Only a `Late` place
+  can be one. A run that leaves the loop leaves the ladder from some rung,
+  and `Rungs` splits off the first ones.
 
 What `act.rt` does with one instruction is proved from the list of its bus
 accesses ([`Trail`](../crates/lift/specs/Trail.antt)), not from the
@@ -1237,14 +1274,16 @@ nothing that a place speaks of, then the last one says what comes behind
 it. A lookup whose index is not known gives any value. The rules for the
 time are in [`Hour.antt`](../crates/lift/specs/Hour.antt), and
 [`Beat`](../crates/lift/proofs/Beat.antt) shows that they say what the
-gauge `broad` says.
+gauge `whole` says.
 
 The checker refuses the addressing modes `($nn,X)` and `$nn,Y`, `BRK`,
 opcodes that are not official, and a program counter outside the ROM and
 the known part of the cartridge RAM. It also wants the interrupt flag set
 at every instruction, so that no IRQ can come. The format of the file is
-described in [`places.rt`](../tools/liftcheck/src/places.rt). A place is
-stored as a template of the memory and the cells that differ from it.
+described in [`places.rt`](../tools/liftcheck/src/places.rt). A row is
+stored as a template of the memory for each depth and the cells that differ
+from it. Files that begin with `WALK0002`, from before there were rows and
+ladders, are refused.
 
 **Limits of the theorem.** NTSC. Mapper 1 without submappers 5 and 7, no
 trainer. All RAM is zero at power-on, that of the cartridge too, so a

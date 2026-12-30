@@ -9,15 +9,17 @@
 -- specs/R1.antt). `Open` is what the machine asks of a window, `Able` what the clock and the NMI
 -- allow of it. https://www.nesdev.org/wiki/PPU_frame_timing
 -- https://www.nesdev.org/wiki/NMI
-from Prim.Native.Nat use bit_and, suc, zero, ℕ, ◌+◌, ◌<◌
+-- https://www.nesdev.org/wiki/PPU_registers#PPUSTATUS
+from Prim.Native.Nat use bit_and, suc, zero, ℕ, ◌+◌, ◌/◌, ◌<◌, ◌≤◌
 from Rattle.cart.specs.Boards use mmc1_new
 from Rattle.cpu.specs.Cycles use BusOp
 from Rattle.cpu.specs.Instructions use Instr, Regs, decode_official, is_store
 from Rattle.cpu.specs.Ops use flag_i
-from Rattle.lift.specs.Act use looked
+from Rattle.lift.specs.Act use Acted, looked
 from Rattle.lift.specs.Bank use Mmc1Ram, bank_power_on, mmc1_ram, port, view
 from Rattle.lift.specs.Code use SafeIn, Stored, safe_code
-from Rattle.lift.specs.Hour use Allowed, Beat, Sound, Timed, onward
+from Rattle.lift.specs.Hour use
+    Allowed, Beat, Passed, Rightly, Sound, Timed, onward, period, price, top
 from Rattle.lift.specs.Machine use
     LState, MemAgrees, PadsValid, cpu_trace_instr, is_ppu_status, tick_state
 from Rattle.lift.specs.R1 use
@@ -27,9 +29,10 @@ from Rattle.lift.specs.Spot use In
 from Rattle.lift.specs.Table use Entry
 from Rattle.lift.specs.Trail use reach
 from Rattle.lift.types use
-    abs-AbsByte as Byte, hour-Hour as Hour, spot-Spot as Spot, table-Table as Table,
-    walk-Claim as Claim, walk-Node as Node
-from RattleGenerated.Prelude use Bool, List, [], cond, eqb, false, true, ⊤, ◌≡◌, ◌||◌
+    abs-AbsByte as Byte, act-Act as Act, hour-Hour as Hour, spot-Spot as Spot,
+    table-Table as Table, walk-Claim as Claim, walk-Node as Node
+from RattleGenerated.Prelude use
+    Bool, List, [], cond, eqb, false, true, ⊤, ◌≡◌, ◌≢◌, ◌⊎◌, ◌||◌
 from native.List use get_or, replicate
 from std.Option use some
 
@@ -70,6 +73,24 @@ Dark b s p =
     is_ppu_status (reach s.regs p.mem k.mode) ≡ true →
     bit_and (p.mem (reach s.regs p.mem k.mode)) 128 ≡ 0
 
+-- What the window's instruction loads of bit 6 from the status register, as 0 or 64. 1 if it is no
+-- such load.
+abbrev pub sight : LState → Plan → Kind → ℕ
+sight s p (Normal k) =
+    cond (is_store k.op) 1
+        (cond (is_ppu_status (reach s.regs p.mem k.mode))
+            (bit_and (p.mem (reach s.regs p.mem k.mode)) 64) 1)
+sight s p _ = 1
+
+-- That bit is the flag of the sprite 0 hit. It stays as the last load has found it until the
+-- pre-render line takes it down, and from then on it is down until the picture is drawn again.
+-- https://www.nesdev.org/wiki/PPU_OAM#Sprite_zero_hits
+abbrev pub Dim : Beat → LState → Plan → Type 0
+Dim b s p =
+    b.loud ≡ false → hit p ≡ false → sight s p p.kind ≢ 1 →
+    (b.glow ≢ 1 → b.hi ≤ 2262 → sight s p p.kind ≡ b.glow)
+    × (2280 ≤ b.lo → b.loan ≡ false → b.hi ≤ 2372 → sight s p p.kind ≡ 0)
+
 -- The CPU comes out of RESET once, before all else. A tick stands behind the operation if that
 -- reads the status register, and before it if not.
 abbrev pub Able : Beat → LState → Plan → Type 0
@@ -80,6 +101,7 @@ Able b s p =
     × (p.late ≡ true → looked (row s p) ≡ true)
     × (p.early ≡ true → looked (row s p) ≡ false)
     × Dark b s p
+    × Dim b s p
 
 -- ============================================================================
 -- The next `n` windows
@@ -95,7 +117,8 @@ Fine img q (suc n) t b s r =
     × ((p : Plan) → Open (view mmc1_ram img r) s p → Able b s p →
         (met q (halted (view mmc1_ram img r) s p p.kind).ram ≡ false)
         × Fine img q n (t + cond (hit p) 1 0)
-            (onward b (hit p) p.kind (row s p) (updated (view mmc1_ram img r) s p).dmc_active)
+            (onward b (hit p) p.kind (row s p) (sight s p p.kind)
+                (updated (view mmc1_ram img r) s p).dmc_active)
             (updated (view mmc1_ram img r) s p) (turned img r s.regs p p.kind))
 
 -- After `t` ticks the machine is in this place, at a time that it allows. The clock counts in the
@@ -155,6 +178,11 @@ abbrev pub Proved : List ℕ → Claim → Table → ℕ → Type 0
 Proved img q nodes me =
     (n : ℕ) → All img q nodes n → Later img q nodes me n → Held img q nodes me (suc n)
 
+-- Every entry of row `r` is proved.
+abbrev pub Column : List ℕ → Claim → Table → ℕ → Type 0
+Column img q nodes r =
+    (i : ℕ) (x : Node) → i / 128 ≡ r → Entry nodes i x → Proved img q nodes i
+
 -- ============================================================================
 -- What src/walk.rt asks of a place
 -- ============================================================================
@@ -168,8 +196,22 @@ Masked p = (s : LState) (r : Mmc1Ram) → In p s r → flag_i s.regs.p ≡ true
 abbrev pub Struck : Spot → Spot → Type 0
 Struck p q = (s : LState) (r : Mmc1Ram) → In p s r → In q (tick_state s) r
 
-abbrev pub glance : Hour → Byte
-glance h = cond h.seen (record { val = 0; mask = 128 }) (record { val = 0; mask = 0 })
+-- What a load finds in the status register if no tick comes with it. `seen`: bit 7 is clear. And
+-- bit 6 is `bit`, if that is not 1.
+abbrev pub sighted : Bool → ℕ → Byte
+sighted seen bit = record {
+    val = cond (eqb bit 1) 0 bit; mask = cond seen 128 0 + cond (eqb bit 1) 0 64
+}
+
+-- One instruction without a tick leads from `c` to `z`, for the runs that load `bit` as bit 6 of
+-- the status register, or do not load it at all. There is no room for a tick in it, or the runs
+-- with one were `followed` in another way.
+abbrev pub Went : List ℕ → Claim → Node → ℕ → Bool → Node → Type 0
+Went img q c bit followed z =
+    (w : Act) × Acted img c.spot (sighted c.hour.seen bit) z.spot w
+    × Passed (Rightly c.spot.loud z.spot.loud) c.hour w bit z.hour
+    × ((followed ≡ true) ⊎ (top c.hour + price c.spot.loud w ≤ period c.spot.loud))
+    × Missed q z.spot
 
 -- A tick in the next instruction: where a run stops inside it, and what comes behind it.
 abbrev pub Ticked : List ℕ → Claim → Table → Node → Type 0
@@ -179,7 +221,8 @@ Ticked img q nodes c =
     (k : Instr) → p.kind ≡ Normal k →
     (met q (halted (view mmc1_ram img r) s p p.kind).ram ≡ false)
     × Fine img q n (t + 1)
-        (onward b true p.kind (row s p) (updated (view mmc1_ram img r) s p).dmc_active)
+        (onward b true p.kind (row s p) (sight s p p.kind)
+            (updated (view mmc1_ram img r) s p).dmc_active)
         (updated (view mmc1_ram img r) s p) (turned img r s.regs p p.kind)
 
 -- A tick while the CPU is held between two instructions.
@@ -188,7 +231,7 @@ abbrev pub Paused : List ℕ → Claim → Table → Node → Type 0
 Paused img q nodes c =
     (n : ℕ) → All img q nodes n → (t : ℕ) (b : Beat) (s : LState) (r : Mmc1Ram) → At c t b s r →
     Allowed b true Idle [] →
-    Fine img q n (t + 1) (onward b true Idle [] s.dmc_active) (tick_state s) r
+    Fine img q n (t + 1) (onward b true Idle [] 1 s.dmc_active) (tick_state s) r
 
 -- The entry to an NMI. No tick comes in it.
 abbrev pub Entering : List ℕ → Claim → Table → Node → Type 0
@@ -197,7 +240,8 @@ Entering img q nodes c =
     (p : Plan) → Open (view mmc1_ram img r) s p → Able b s p → p.kind ≡ TakeNmi →
     hit p ≡ false →
     Fine img q n t
-        (onward b false p.kind (row s p) (updated (view mmc1_ram img r) s p).dmc_active)
+        (onward b false p.kind (row s p) (sight s p p.kind)
+            (updated (view mmc1_ram img r) s p).dmc_active)
         (updated (view mmc1_ram img r) s p) r
 
 -- ============================================================================
@@ -207,10 +251,14 @@ Entering img q nodes c =
 -- The clock at power-on, and seven cycles later when the CPU is out of RESET. In between nothing of
 -- the machine changes. https://www.nesdev.org/wiki/CPU_power_up_state
 abbrev pub dawn : Beat
-dawn = record { lo = 2386; hi = 2389; loan = false; seen = false; soon = 0; loud = false }
+dawn = record {
+    lo = 2386; hi = 2389; loan = false; seen = false; soon = 0; loud = false; glow = 1
+}
 
 abbrev pub risen : Beat
-risen = record { lo = 2393; hi = 2396; loan = false; seen = false; soon = 0; loud = false }
+risen = record {
+    lo = 2393; hi = 2396; loan = false; seen = false; soon = 0; loud = false; glow = 1
+}
 
 abbrev pub Begins : List ℕ → Mmc1Ram → Node → Type 0
 Begins img r x =

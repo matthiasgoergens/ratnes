@@ -43,7 +43,8 @@ fn heard(ppu: &mut Ppu, t: &RegionTiming, cart: &mut Cart, video: &mut Video, le
     if done == 0 { one_by_one(ppu, t, cart, video, left) } else { done }
 }
 
-/// The rest of the line, or `left` dots if that is less. Returns how many it has done.
+/// The rest of the line, or as much of it as comes before the next dot that `stretch` can take, or `left`
+/// dots if that is less. Returns how many it has done.
 fn one_by_one(ppu: &mut Ppu, t: &RegionTiming, cart: &mut Cart, video: &mut Video, left: u64) -> u64
     requires width { t.now.dots_per_line ≡ 341 }
     ensures within { result ≤ left }
@@ -53,11 +54,17 @@ fn one_by_one(ppu: &mut Ppu, t: &RegionTiming, cart: &mut Cart, video: &mut Vide
     let line = t.dots_per_line as u64 - ppu.dot as u64;
     let count = if line < left { line } else { left };
     let mut n: u64 = 0;
-    while n < count {
+    while n < count && (n == 0 || !stretches(ppu, t)) {
         ppu.tick(cart, video);
         n += 1;
     }
-    count
+    n
+}
+
+/// Whether `stretch` takes the next dot, but for the few on which something happens all the same.
+fn stretches(ppu: &Ppu, t: &RegionTiming) -> bool {
+    let after = ppu.scanline >= 240 && ppu.scanline < t.pre_render_line;
+    (after || !ppu.rendering_active) && !ppu.sprite_overflow_pending && many::settled(ppu)
 }
 
 /// `left`, or as much of it as fits.

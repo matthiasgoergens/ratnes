@@ -1,5 +1,7 @@
 # The bonus room of level 1-1: a limit for the list of picture updates
 
+**Update of 30 December 2026: the room is closed**, with a price for the way through it (217 frames up to the side pipe) and with the second start. The proved checker accepted both books as parts of the [769-frame proof](../README.md). The page below shows the state of 25 December.
+
 State (25 December, 03:16): the limit is accepted by the proved checker on the untouched ROM, for this section alone (book u7). Not done: joining it with the books before and after it, a price for the way through the room, a second start.
 Background: `docs/semantics-lift.md` (the lifted machine, the checker). A **book** is a certificate made of contracts, one per routine and case. A **writer** makes it from a settings file; only `liftcheck` decides whether it is right. All numbers for cells and addresses are hexadecimal, limits and lengths are decimal.
 Labels: [CHECKER] accepted by the proved checker, [WRITER] computed by the writer and not checked, [READ] read in the game's code, [CALCULATED] on paper.

@@ -1,5 +1,7 @@
 # Joining the pieces of level 1-1: the chain, its short pieces and the tools
 
+**Update of 30 December 2026: chain 1 is joined and accepted, [769 frames](../README.md)**, with books for dying and falling and with real start rows in the place of the stand-ins. The page below shows the state of 25 December.
+
 This folder holds one part of an unfinished proof: a lower bound for Super Mario Bros. from power-on through level 1-1. The public bound is 372 frames. With all pieces in place the chain is worth 767 frames, and about 1,683 when the game's own clock is priced too. Both numbers are calculated, nothing here proves them yet. The long outdoor pieces, the side room and the castle have folders of their own; this one has everything that connects them.
 
 Words: a **book** is a file of format `RLTJ` with contracts (see "books" in `docs/semantics-lift.md`). A **gate** is the set of rows at which a book may be entered at the start of a frame; a book promises a number of steps from each gate row. One step is one frame. The **loader** is the game's column loader: page `0725`, column `0726`, phase `071F`. Its position is the measure of progress, written 04/02/07. "Accepted" always means: by the proved checker, the public `liftcheck` of hosted run 51712393736. "Closed" means only that the search program (the **writer**) finished; that proves nothing.
