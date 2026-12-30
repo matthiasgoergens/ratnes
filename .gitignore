@@ -22,3 +22,5 @@ __pycache__/
 /tools/lift/gap/lift-gap
 /tools/lift/attack/lift-attack
 /tools/lift/abs/lift_abs
+/tools/clocked/ckrun
+/tools/banked/fuzz

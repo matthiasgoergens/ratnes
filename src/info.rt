@@ -17,6 +17,9 @@
 //! 15. `experimental` (`yes` if the board is known only from other emulators, so that nothing says
 //!     that a cartridge works the same; or `no`)
 //!
+//! `named_by` follows if the lines above are not what the header says, but what an older one stands
+//! for (`src/image.rt`): `checksum` for a game of `src/known.rt`, or `flag` for bit 3 of byte 6.
+//!
 //! An image for the Vs. System has four more: `console` (`vs`), `vs_ppu`, `vs_board` (one CPU or
 //! two, and the protection) and `first_stick` (`left` or `right`, the first player's).
 #![dialect(Rust)]
@@ -83,6 +86,11 @@ pub fn info(path: &str) -> ExitCode {
         experimental,
     );
     crate::print(&out);
+    if crate::image::by_checksum(&image).is_some() {
+        crate::print("named_by: checksum\n");
+    } else if crate::image::named(&image).is_some() {
+        crate::print("named_by: flag\n");
+    }
     if let Some(board) = cart::vs_board(&image, h.nes2) {
         crate::print(&format!(
             "console: vs\nvs_ppu: {}\nvs_board: {}\nfirst_stick: {}\n",
@@ -101,6 +109,5 @@ fn error_message(error: RomError) -> &'static str {
         RomError::Truncated => "ratnes: ROM image is truncated\n",
         RomError::NoPrg => "ratnes: ROM image has no PRG ROM\n",
         RomError::SizeOverflow => "ratnes: ROM image header specifies an impossibly large size\n",
-        RomError::InvalidRamSize => "ratnes: ROM image header uses reserved RAM shift count 15\n",
     }
 }

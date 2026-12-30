@@ -1,5 +1,7 @@
 /* clocked.c: see clocked.h. */
 #include "clocked.h"
+#include "../kit/cpu6502.h"
+#include "../kit/ines.h"
 
 #include <stdio.h>
 #include <string.h>
@@ -22,26 +24,13 @@ static uint64_t done_at(uint64_t dot) { return 4u + 4u * dot; }
 /* The first cycle at whose clock `at` the dot is done. */
 static uint64_t cycle_of(uint64_t dot, uint32_t at) { uint64_t m = done_at(dot); return m <= at ? 0 : (m - at + 11u) / 12u; }
 
-static const uint8_t CYC[256] = {
-    7,6,0,0,0,3,5,0,3,2,2,0,0,4,6,0, 2,5,0,0,0,4,6,0,2,4,0,0,0,4,7,0,
-    6,6,0,0,3,3,5,0,4,2,2,0,4,4,6,0, 2,5,0,0,0,4,6,0,2,4,0,0,0,4,7,0,
-    6,6,0,0,0,3,5,0,3,2,2,0,3,4,6,0, 2,5,0,0,0,4,6,0,2,4,0,0,0,4,7,0,
-    6,6,0,0,0,3,5,0,4,2,2,0,5,4,6,0, 2,5,0,0,0,4,6,0,2,4,0,0,0,4,7,0,
-    0,6,0,0,3,3,3,0,2,0,2,0,4,4,4,0, 2,6,0,0,4,4,4,0,2,5,2,0,0,5,0,0,
-    2,6,2,0,3,3,3,0,2,2,2,0,4,4,4,0, 2,5,0,0,4,4,4,0,2,4,2,0,4,4,4,0,
-    2,6,0,0,3,3,5,0,2,2,2,0,4,4,6,0, 2,5,0,0,0,4,6,0,2,4,0,0,0,4,7,0,
-    2,6,0,0,3,3,5,0,2,2,2,0,4,4,6,0, 2,5,0,0,0,4,6,0,2,4,0,0,0,4,7,0,
-};
+#define CYC_ROW(code, name, mode, len, cycles, cross, access, tail, official) (official) ? (cycles) : 0,
+static const uint8_t CYC[256] = {KIT_OPS(CYC_ROW)};
 
 /* How many cycles at the end of an instruction are writes: 1 for stores and pushes, 2 for
  * read-modify-write. JSR (two, then one read) and BRK are looked after in `stall`. */
-static const uint8_t TAIL[256] = {
-    [0x85] = 1, [0x95] = 1, [0x8D] = 1, [0x9D] = 1, [0x99] = 1, [0x81] = 1, [0x91] = 1,
-    [0x86] = 1, [0x96] = 1, [0x8E] = 1, [0x84] = 1, [0x94] = 1, [0x8C] = 1, [0x48] = 1, [0x08] = 1,
-    [0x06] = 2, [0x16] = 2, [0x0E] = 2, [0x1E] = 2, [0x26] = 2, [0x36] = 2, [0x2E] = 2, [0x3E] = 2,
-    [0x46] = 2, [0x56] = 2, [0x4E] = 2, [0x5E] = 2, [0x66] = 2, [0x76] = 2, [0x6E] = 2, [0x7E] = 2,
-    [0xC6] = 2, [0xD6] = 2, [0xCE] = 2, [0xDE] = 2, [0xE6] = 2, [0xF6] = 2, [0xEE] = 2, [0xFE] = 2,
-};
+#define TAIL_ROW(code, name, mode, len, cycles, cross, access, tail, official) (official) ? (tail) : 0,
+static const uint8_t TAIL[256] = {KIT_OPS(TAIL_ROW)};
 
 static const uint16_t RATE[16] = {428, 380, 340, 320, 286, 254, 226, 214, 190, 160, 142, 128, 106, 84, 72, 54};
 
@@ -106,9 +95,16 @@ static uint8_t sprite_row(const CkState *s, int32_t line) {
     return b;
 }
 
+/* Where an address of a nametable stands in the console's 2 KiB. */
+static uint32_t table(const CkState *s, uint32_t a) {
+    uint32_t n = a >> 10 & 3u, k = !s->wires ? s->upper : s->wires == 1u + KIT_VERTICAL ? n & 1u : n >> 1;
+    return k * 0x400u + (a & 0x3FFu);
+}
+
 static int background(const CkState *s, uint32_t x) {
-    uint32_t p = x + s->fine, col = ((s->v0 & 31u) + 30u + (p >> 3)) & 31u; /* two columns were fetched ahead */
-    uint32_t tile = s->nt[(uint32_t)s->upper * 0x400u + (s->v0 & 0x3E0u) + col];
+    /* two columns were fetched ahead, and 32 columns on is the next table */
+    uint32_t p = x + s->fine, col = ((s->v0 >> 10 & 1u) * 32u + (s->v0 & 31u) + 62u + (p >> 3)) & 63u;
+    uint32_t tile = s->nt[table(s, (s->v0 & 0xBE0u) | (col & 32u) << 5 | (col & 31u))];
     uint32_t at = (s->ctrl >> 4 & 1u) * 0x1000u + tile * 16u + (s->v0 >> 12);
     return ((s->chr[at] | s->chr[at + 8u]) >> (7u - (p & 7u))) & 1;
 }
@@ -157,10 +153,14 @@ static void draw(CkState *s, uint64_t m) {
     draw_to(s, (int32_t)((int64_t)((m - 4u) / 4u) - (int64_t)s->vbl + 241 * (int64_t)LINE + 1));
 }
 
+static void show_bank(const CkRom *rom, CkState *s, uint32_t bank) {
+    memcpy(s->chr, rom->chr + bank * 0x2000u % rom->chr_len, sizeof s->chr);
+}
+
 static uint8_t *video(CkState *s, uint32_t a) {
     a &= 0x3FFFu;
     if (a < 0x2000u) return &s->chr[a];
-    if (a < 0x3F00u) return &s->nt[(uint32_t)s->upper * 0x400u + (a & 0x3FFu)];
+    if (a < 0x3F00u) return &s->nt[table(s, a)];
     return &s->pal[a & (a & 3u ? 31u : 15u)];
 }
 
@@ -183,7 +183,7 @@ static uint8_t read_data(Ctx *c, uint64_t cyc) {
     if (a < 0x3F00u) s->buffer = *video(s, a);
     else {
         out = s->pal[a & (a & 3u ? 31u : 15u)];
-        s->buffer = s->nt[(uint32_t)s->upper * 0x400u + (a & 0x3FFu)];
+        s->buffer = s->nt[table(s, a)];
     }
     s->v = (uint16_t)((s->v + (s->ctrl & 4u ? 32u : 1u)) & 0x7FFFu);
     s->bus = out;
@@ -204,7 +204,7 @@ static void write_picture(Ctx *c, uint32_t reg, uint8_t v, uint64_t cyc) {
         else { s->t = (uint16_t)((s->t & 0x7F00u) | v); s->v = s->t; s->known = 1; }
         s->second ^= 1u;
     } else if (reg == 7u && may_use(c, 0x2007u)) {
-        *video(s, s->v) = v;
+        if ((s->v & 0x2000u) || !s->fixed) *video(s, s->v) = v;
         s->v = (uint16_t)((s->v + (s->ctrl & 4u ? 32u : 1u)) & 0x7FFFu);
     }
 }
@@ -394,10 +394,10 @@ static uint8_t rd(Ctx *c, uint16_t a, uint64_t cyc) {
     }
 #ifdef CK_PICTURE
     if (a < 0x4000u && (a & 7u) == 7u) return read_data(c, cyc);
-    /* Nothing answers there on an AxROM board, and the bus still holds the address's upper byte, which
+    /* Nothing answers there, and the bus still holds the address's upper byte, which
      * came last. If the index crossed a page it is the byte before, or what a first read found: not here.
      * https://www.nesdev.org/wiki/Open_bus_behavior */
-    if (a >= 0x4020u && c->rom->mapper == 7) return (uint8_t)(a >> 8);
+    if (a >= 0x4020u && c->rom->open) return (uint8_t)(a >> 8);
 #endif
     c->err = CK_UNMODELLED;
     c->r->err_addr = a;
@@ -429,10 +429,11 @@ static void write_ctrl(Ctx *c, uint8_t v, uint64_t cyc) {
 static void wr_io(Ctx *c, uint16_t a, uint8_t v, uint64_t cyc) {
     CkState *s = c->s;
     if (a >= 0x8000u) {
-        /* The board has no protection from bus conflicts: https://www.nesdev.org/wiki/UxROM */
-        if (c->rom->mapper == 2) s->bank = v & rd(c, a, cyc) & 15u;
+        /* Most boards have no protection from bus conflicts: https://www.nesdev.org/wiki/Bus_conflict */
+        if (c->rom->conflicts) v &= rd(c, a, cyc);
+        if (c->rom->mapper == 2) s->bank = v & 15u;
 #ifdef CK_PICTURE
-        /* Submapper 0 is taken as a board without such conflicts, as `ratnes` does. */
+        if (c->rom->mapper == 3 && c->rom->chr_len > 0x2000u) { draw(s, 12u * cyc + 7u); show_bank(c->rom, s, v); }
         if (c->rom->mapper == 7) {
             if (s->upper != (v >> 4 & 1u)) { draw(s, 12u * cyc + 7u); s->upper = v >> 4 & 1u; }
             s->bank = v & 7u;
@@ -485,24 +486,9 @@ static void wr_io(Ctx *c, uint16_t a, uint8_t v, uint64_t cyc) {
 /* ---- instructions */
 
 /* Cycles of the unofficial opcodes; 0: not one of them, or one that differs from console to console. */
-static const uint8_t UNOFFICIAL[256] = {
-    0, 0, 0, 8, 3, 0, 0, 5, 0, 0, 0, 2, 4, 0, 0, 6,
-    0, 0, 0, 8, 4, 0, 0, 6, 0, 0, 2, 7, 4, 0, 0, 7,
-    0, 0, 0, 8, 0, 0, 0, 5, 0, 0, 0, 2, 0, 0, 0, 6,
-    0, 0, 0, 8, 4, 0, 0, 6, 0, 0, 2, 7, 4, 0, 0, 7,
-    0, 0, 0, 8, 3, 0, 0, 5, 0, 0, 0, 2, 0, 0, 0, 6,
-    0, 0, 0, 8, 4, 0, 0, 6, 0, 0, 2, 7, 4, 0, 0, 7,
-    0, 0, 0, 8, 3, 0, 0, 5, 0, 0, 0, 2, 0, 0, 0, 6,
-    0, 0, 0, 8, 4, 0, 0, 6, 0, 0, 2, 7, 4, 0, 0, 7,
-    2, 0, 2, 6, 0, 0, 0, 3, 0, 2, 0, 0, 0, 0, 0, 4,
-    0, 0, 0, 0, 0, 0, 0, 4, 0, 0, 0, 0, 0, 0, 0, 0,
-    0, 0, 0, 6, 0, 0, 0, 3, 0, 0, 0, 0, 0, 0, 0, 4,
-    0, 0, 0, 5, 0, 0, 0, 4, 0, 0, 0, 0, 0, 0, 0, 4,
-    0, 0, 2, 8, 0, 0, 0, 5, 0, 0, 0, 2, 0, 0, 0, 6,
-    0, 0, 0, 8, 4, 0, 0, 6, 0, 0, 2, 7, 4, 0, 0, 7,
-    0, 0, 2, 8, 0, 0, 0, 5, 0, 0, 0, 2, 0, 0, 0, 6,
-    0, 0, 0, 8, 4, 0, 0, 6, 0, 0, 2, 7, 4, 0, 0, 7,
-};
+#define UNSTABLE(op) ((op) == OP_JAM || (op) == OP_ANE || (op) == OP_LXA || (op) == OP_LAS || (op) == OP_SHA || (op) == OP_SHX || (op) == OP_SHY || (op) == OP_TAS)
+#define ODD_ROW(code, name, mode, len, cycles, cross, access, tail, official) (official) || UNSTABLE(OP_##name) ? 0 : (cycles),
+static const uint8_t UNOFFICIAL[256] = {KIT_OPS(ODD_ROW)};
 
 
 #define RAMAT(ad) s->ram[(ad) & 0x7FFu]
@@ -864,6 +850,7 @@ static int run(Ctx *c) {
                     if (loop == 1) stir(ram[code[-5]], &ram[code[-3]], &cf, k);
                     cyc += turn * k;
                     n += (loop == 1 ? 4u : 1u) * k;
+                    if (r->exec) for (uint32_t i = 0, p = place(rom, s, at); i < (loop == 1 ? 4u : 1u); i++) r->exec[p - 2u * i] += (uint32_t)k;
                 }
                 break;
             }
@@ -989,6 +976,11 @@ CkError ck_init(const CkRom *rom, CkRun *r, CkState *s, CkPhase phase, const uin
     s->begin = s->next = 0xC000u;
     s->bits = 8;
     s->request = CK_NEVER;
+#ifdef CK_PICTURE
+    s->wires = rom->mapper == 7 ? 0 : (uint8_t)(1u + rom->wires);
+    s->fixed = rom->chr_len != 0;
+    if (s->fixed) show_bank(rom, s, 0);
+#endif
     Ctx c = {.rom = rom, .r = r, .s = s};
     s->pc = (uint16_t)(rd(&c, 0xFFFCu, 0) | rd(&c, 0xFFFDu, 0) << 8);
     return finish(&c);
@@ -1014,22 +1006,28 @@ void ck_rebase(CkState *s) {
 
 int ck_load(const char *path, CkRom *rom, char *err, size_t errlen) {
     memset(rom, 0, sizeof *rom);
-    FILE *f = fopen(path, "rb");
-    uint8_t h[16];
-    if (!f) { snprintf(err, errlen, "cannot open the image"); return -1; }
-    if (fread(h, 1, 16, f) != 16 || memcmp(h, "NES\x1a", 4)) { fclose(f); snprintf(err, errlen, "not an iNES image"); return -1; }
-    rom->mapper = (uint8_t)((h[6] >> 4) | (h[7] & 0xF0u));
-    rom->prg_len = h[4] * 16384u;
+    KitImage im;
+    const char *why;
+    uint8_t *d = kit_load(path, &im, &why);
+    if (!d) { snprintf(err, errlen, "%s", why); return -1; }
+    int ok = im.mapper == 0 || im.mapper == 2 || im.mapper == 3;
 #ifdef CK_PICTURE
-    int ok = rom->mapper == 0 || rom->mapper == 2 || (rom->mapper == 7 && rom->prg_len >= 0x8000u);
-#else
-    int ok = rom->mapper == 0 || rom->mapper == 2;
+    ok = (ok && im.wires != KIT_FOUR) || (im.mapper == 7 && im.prg_len >= 0x8000u);
 #endif
-    ok = ok && rom->prg_len && rom->prg_len <= CK_MAX_PRG && !(rom->prg_len & (rom->prg_len - 1u));
-    if (ok && (h[6] & 4u)) ok = fseek(f, 512, SEEK_CUR) == 0;
-    if (ok) ok = fread(rom->prg, 1, rom->prg_len, f) == rom->prg_len;
-    fclose(f);
-    if (!ok) { snprintf(err, errlen, "mapper %u with %u bytes of PRG is not supported", rom->mapper, rom->prg_len); return -1; }
+    ok = ok && im.prg_len >= 0x4000u && im.prg_len <= CK_MAX_PRG && !(im.prg_len & (im.prg_len - 1u)) && im.chr_len <= CK_MAX_CHR && im.chr_len % 0x2000u == 0;
+    if (ok) {
+        rom->mapper = (uint8_t)im.mapper;
+        rom->prg_len = (uint32_t)im.prg_len;
+        rom->chr_len = (uint32_t)im.chr_len;
+        memcpy(rom->prg, d + im.prg_at, im.prg_len);
+        memcpy(rom->chr, d + im.chr_at, im.chr_len);
+        rom->wires = im.wires;
+        rom->open = im.mapper == 7 || (im.nes2 && !im.prg_ram && !im.prg_nvram);
+        /* Submapper 0 is taken as `ratnes` does: AxROM without conflicts, the others with them. */
+        rom->conflicts = im.mapper == 7 ? im.submapper == 2 : im.mapper && im.submapper != 1;
+    } else snprintf(err, errlen, "mapper %u with %llu bytes of PRG is not supported", im.mapper, (unsigned long long)im.prg_len);
+    free(d);
+    if (!ok) return -1;
     for (uint32_t p = 6; p + 2u < rom->prg_len; p++) {
         const uint8_t *q = rom->prg + p - 6;
         int high = rom->mapper == 7 ? (p & 0x4000u) != 0 : p >= rom->prg_len - 0x4000u;
