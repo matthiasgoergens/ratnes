@@ -22,6 +22,7 @@ pub mod Turns
 pub mod WaitsMmc5
 pub mod QuietMmc5
 pub mod QuietFalls
+pub mod QuietCounter
 pub mod Gather
 pub mod Reads
 
@@ -43,6 +44,7 @@ pub from Heard use Quiet, counts, heard
 pub from Line use Fetched, Pictured, Starts, Struck
 pub from Look use Looked, Paged, Sees, away, name_place, pattern_place, tables_in
 pub from Pages use Covered, Table, ram_length, ram_page
+pub from QuietCounter use FitsMmc3, HasMmc3
 pub from QuietFalls use Fits48, HasFile
 pub from QuietMmc5 use Fits5, Has5
 pub from Reads use Asked, Drawn, Known, brought

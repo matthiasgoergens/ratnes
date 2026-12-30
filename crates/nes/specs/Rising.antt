@@ -54,7 +54,7 @@ Sided c = uncounted c.board ≡ true
 -- A line that is up
 -- ============================================================================
 
-pending-beside : (j : ℕ) (b : Mmc3) → (mmc3_clocks j b).irq_pending ≡ b.irq_pending
+pub pending-beside : (j : ℕ) (b : Mmc3) → (mmc3_clocks j b).irq_pending ≡ b.irq_pending
 unfolding mmc3_cpu_clock
 pending-beside j b =
   let one : (x : Mmc3) → (mmc3_cpu_clock x).irq_pending ≡ x.irq_pending = λ x.

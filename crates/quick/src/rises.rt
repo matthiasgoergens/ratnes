@@ -7,6 +7,10 @@
 //! counts once in it at most, and not before dot 257. `crates/ppu/specs/Rises.antt` proves that.
 //! https://www.nesdev.org/wiki/MMC3#IRQ_Specifics
 //!
+//! After the picture the chip fetches nothing, so the address line stays as it is and nothing counts, however
+//! few clocks the counter still needs (`counter_blank`).
+//! https://www.nesdev.org/wiki/PPU_rendering#Vertical_blanking_lines_(241-260)
+//!
 //! The MMC5 finds the lines by itself: one begins with the read after three in a row from one nametable
 //! address. In a line of the picture that can't be more than three times, whatever the program scrolls.
 //! `specs/QuietMmc5.antt` proves that nothing happens before the line that `$5203` names.
@@ -37,11 +41,44 @@ pub fn cycles(nes: &Nes) -> u32
     ensures hushed { 0 < result → specs.Hushed result result (specs.cart_irq nes.now.cart) nes.now }
 {
     match &nes.cart.board {
-        Board::Mmc3(_) => mmc3_cycles(nes),
+        Board::Mmc3(b) => counter_cycles(nes, b),
         Board::Mmc5(b) => mmc5_cycles(nes, b),
         Board::Paged(b) => falls_cycles(nes, b),
         _ => 0,
     }
+}
+
+/// Those of an MMC3 or a chip like it.
+fn counter_cycles(nes: &Nes, b: &Mmc3) -> u32
+    requires board { specs.HasMmc3 b.now nes.now }
+    ensures hushed { 0 < result → specs.Hushed result result (specs.cart_irq nes.now.cart) nes.now }
+{
+    let wait = nes.clock.ppu_wait;
+    if wait == 0 || wait > clock::timing(nes.region).cpu_div {
+        return 0;
+    }
+    if nes.ppu.scanline >= 240 {
+        return counter_blank(nes, b);
+    }
+    mmc3_cycles(nes)
+}
+
+/// After the picture the chip reads nothing, so address line 12 doesn't move and nothing clocks the counter.
+/// What the program does about the chip's address ends a block.
+/// https://www.nesdev.org/wiki/PPU_rendering#Vertical_blanking_lines_(241-260)
+fn counter_blank(nes: &Nes, b: &Mmc3) -> u32
+    requires fits { specs.FitsMmc3 b.now nes.now }
+    ensures hushed { 0 < result → specs.Hushed result result (specs.cart_irq nes.now.cart) nes.now }
+{
+    let p = &nes.ppu;
+    let t = region_timing(p.region);
+    if p.scanline < 240 || p.scanline >= t.pre_render_line || p.dot >= 341 {
+        return 0;
+    }
+    if !settled(p) || p.sprite_overflow_pending {
+        return 0;
+    }
+    over_before(nes, blank_room(p, &t, BLANK))
 }
 
 /// The cycles in which the line certainly stays as it is: a line of the picture for each clock that the

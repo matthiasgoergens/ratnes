@@ -1,0 +1,89 @@
+-- For how long an MMC3, or a chip like it, asks for no interrupt after the picture (`src/rises.rt`).
+--
+-- The chip reads nothing there, so address line 12 stays as it is and the board's counter is never clocked,
+-- however short of its end it is. The cycles count for the MMC3's filter alone, and that does nothing without a
+-- rise. The MC-ACC has no filter, and the cycles are nothing to it (`counter_blank_hushed`).
+--
+-- References:
+-- - https://www.nesdev.org/wiki/MMC3#IRQ_Specifics
+-- - https://www.nesdev.org/wiki/PPU_rendering#Vertical_blanking_lines_(241-260)
+
+from Prim.Native.Nat use ℕ, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.cart.specs.Cart use cart_irq
+from Rattle.cart.specs.ManyCounters use mmc3_clocks
+from Rattle.cart.specs.ManyParts use cart_beside
+from Rattle.cart.specs.Sides use own_clock, two_sided
+from Rattle.cart.types use Board, Cart, board-mmc3-Mmc3 as Mmc3
+from Rattle.nes.specs.Along use holds_through, hushed_along
+from Rattle.nes.specs.Clock use timing_spec
+from Rattle.nes.specs.Dots use Counts
+from Rattle.nes.specs.Hushed use Hushed
+from Rattle.nes.specs.Rising use pending-beside
+from Rattle.nes.specs.Woven use between, due, given
+from Rattle.nes.types use Nes
+from Rattle.ppu.specs.Many use settled
+from Rattle.ppu.specs.Stretches use blank_count
+from Rattle.ppu.specs.Timing use region_timing
+from Rattle.ppu.specs.Woven use woven_tick
+from Rattle.ppu.types use Ppu, Video
+from Rattle.quick.specs.QuietMmc5 use blank-quiet
+from Rattle.quick.specs.Waiting use blank_alone
+from RattleGenerated.Prelude use Bool, false, true, ◌≡◌
+from std.Path use ap, sym, ◌∙◌
+
+-- The board of the console is the MMC3, or the chip like it, `b`.
+abbrev pub HasMmc3 : Mmc3 → Nes → Type 0
+HasMmc3 b nes = nes.cart.board ≡ Board.Mmc3 b
+
+-- And the next dot is in the next cycle.
+abbrev pub FitsMmc3 : Mmc3 → Nes → Type 0
+FitsMmc3 b nes =
+  HasMmc3 b nes × (0 < nes.clock.ppu_wait) × (nes.clock.ppu_wait ≤ (timing_spec nes.region).cpu_div)
+
+-- ---- After the picture ----
+
+-- `k` has such a board, and its interrupt line is at `line`.
+abbrev Stays : (line : Bool) → Cart → Type 0
+Stays line k = (m : Mmc3) × (k.board ≡ Board.Mmc3 m) × (m.irq_pending ≡ line)
+
+stays-irq : (line : Bool) (k : Cart) → Stays line k → cart_irq k ≡ line
+stays-irq line k h = ap (λ (x : Board). cart_irq (record k { board = x })) h.1 ∙ h.2
+
+stays-own : (line : Bool) (k : Cart) → Stays line k → Stays line (own_clock k)
+stays-own line k h = (h.0, ap (λ (x : Board). (own_clock (record k { board = x })).board) h.1, h.2)
+
+stays-beside : (line : Bool) (j : ℕ) (k : Cart) → Stays line k → Stays line (cart_beside j k)
+stays-beside line j k h =
+  ( mmc3_clocks j h.0
+  , ap (λ (x : Board). (cart_beside j (record k { board = x })).board) h.1
+  , pending-beside j h.0 ∙ h.2
+  )
+
+-- The lines after the picture, up to the dots that `blank_count` counts.
+pub counter_blank_hushed :
+  (left cycles : ℕ) (b : Mmc3) (nes : Nes) →
+  FitsMmc3 b nes → settled nes.ppu ≡ true → nes.ppu.sprite_overflow_pending ≡ false → 240 ≤ nes.ppu.scanline →
+  nes.ppu.scanline < (region_timing nes.ppu.region).pre_render_line → nes.ppu.dot < 341 →
+  Counts nes.ppu.frame nes.ppu.vblanks → Counts nes.counters.frames nes.counters.vblanks →
+  (let p = nes.ppu in
+   let n = blank_count (region_timing p.region) p.rendering_active p.scanline p.dot left in
+   cycles ≤ due nes.region nes.clock.ppu_wait n) →
+  Hushed cycles cycles (cart_irq nes.cart) nes
+counter_blank_hushed left cycles b nes fits hs ho hl hpre hd chip clocks few =
+  let c : Cart = nes.cart in
+  let p : Ppu = nes.ppu in
+  let r = nes.region in
+  let wait : ℕ = nes.clock.ppu_wait in
+  let line : Bool = cart_irq c in
+  let n = blank_count (region_timing p.region) p.rendering_active p.scanline p.dot left in
+  let own : ℕ → Cart → Cart = between r wait in
+  let says : b.irq_pending ≡ line = sym (ap (λ (x : Board). cart_irq (record c { board = x })) fits.0) in
+  let now : Stays line c = (b, fits.0, says) in
+  let sides : two_sided c.board ≡ true = ap two_sided fits.0 in
+  let steps : (j : ℕ) (k : Cart) → Stays line k → Stays line (own j k) = λ j.
+    stays-beside line (due r wait j - given r wait j) in
+  let ticks : (vid : Video) (m : ℕ) → m ≤ n → Stays line (woven_tick own m p c vid).1 = λ vid m less.
+    let alone = blank_alone p left vid hs ho hl hpre hd in
+    (blank-quiet (Stays line) own steps n p c vid alone now m less (alone m less)).2 in
+  hushed_along (Stays line) cycles cycles line nes sides (stays-irq line) (stays-own line) now
+    (holds_through (Stays line) n cycles nes (stays-beside line) chip clocks fits.1 fits.2 few ticks)
