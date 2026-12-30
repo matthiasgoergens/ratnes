@@ -5,6 +5,8 @@ pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
 
 pub mod ParallelProofs
 pub from Rattle.liftcheck.crate.proofs.ParallelProofs use
+    parallel-block-loop-from-init,
+    parallel-gang-returns-clause-marked,
     parallel-work-loop-turn-init,
     parallel-work-loop-turn-preserved,
     parallel-either-loop-t-preserved,
