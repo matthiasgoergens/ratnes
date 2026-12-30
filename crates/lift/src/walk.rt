@@ -11,11 +11,11 @@
 use crate::abs::{AbsByte, TB_ANY, TB_FALSE, TB_TRUE, tb_or};
 use crate::act::{Act, act};
 use crate::hour::{
-    Hour, current, drift, enter, lag, land, may_enter, may_rest, may_tick, near, part, pass, rest,
-    spans, vacant,
+    Hour, current, drift, enter, hint, lag, land, may_enter, may_rest, may_tick, near, part, pass,
+    rest, spans, split, vacant,
 };
 use crate::spot::{CELLS, Spot, covers, cut, cut_flag};
-use crate::table::{Table, load};
+use crate::table::{DEPTHS, Table, load};
 use crate::vector::{begin, interrupt};
 
 ghost { from std.Option use some };
@@ -56,6 +56,13 @@ pub struct Exits {
     pub held: u32,
 }
 
+/// The first `count` rungs of a ladder, which are in entry `to`.
+#[derive(Copy, Clone)]
+pub struct Climb {
+    pub count: u32,
+    pub to: u32,
+}
+
 #[derive(Copy, Clone)]
 pub enum Line {
     /// So many instructions, none of which can hold a tick or let an NMI in.
@@ -72,9 +79,18 @@ pub enum Line {
     Count(u32),
     /// All runs have a tick to count. It is counted now.
     Book,
+    /// One instruction that loads from the status register, with nothing else that could happen.
+    /// The runs that find bit 6 set are in the entry behind it, and the others go on.
+    /// https://www.nesdev.org/wiki/PPU_registers#PPUSTATUS
+    Look(u32),
+    /// Leaves the first rungs of a ladder to an entry, and goes on with those further up.
+    Rungs(Climb),
 }
 
-/// The lines of an entry, and the entry that the last of them leads to.
+/// Lines, and the entry that the last of them leads to. A row has two scripts, one for its entry
+/// at depth 0 and one for all the others, since a return from the lowest handler leads out of all
+/// of them, and any other return into the one below. An entry that a line names is meant for depth
+/// 0, and `below` finds the one for depth `d`.
 #[derive(Copy, Clone)]
 pub struct Script {
     pub from: u32,
@@ -121,11 +137,14 @@ fn strike(p: &mut Spot)
     p.up = TB_TRUE;
 }
 
-/// What a load from the status register finds if no tick comes with it.
-fn glance(h: &Hour) -> AbsByte
-    ensures sem { result ≡ specs.walk.glance h.now }
+/// What a load from the status register finds if no tick comes with it: bit 7 is clear if it was
+/// `seen` before, and bit 6 is `bit`, unless that is 1.
+fn glance(seen: bool, bit: u8) -> AbsByte
+    ensures sem { result ≡ specs.walk.sighted seen bit }
 {
-    if h.seen { AbsByte { val: 0, mask: 0x80 } } else { AbsByte::unknown() }
+    let dark: u8 = if seen { 0x80 } else { 0 };
+    if bit == 1 { return AbsByte { val: 0, mask: dark }; }
+    AbsByte { val: bit, mask: dark + 0x40 }
 }
 
 /// No NMI waits here, or one more instruction has to pass first.
@@ -219,19 +238,40 @@ fn short(followed: bool, h: &Hour, w: &Act, loud: bool) -> bool
     followed || !may_tick(h, w, loud)
 }
 
+/// One instruction without a tick, for the runs that load `bit` as bit 6 of the status register, or
+/// that do not load from there. If `bit` is 1, for all runs.
+fn go(c: &mut Node, img: &[u8], q: &Claim, bit: u8, followed: bool) -> bool
+    ensures sem { result ≡ true → specs.walk.Went img.now q.now c.old bit followed c.new }
+{
+    let loud = c.spot.loud;
+    let view = glance(c.hour.seen, bit);
+    let Some(w) = act(&mut c.spot, img, view) else { return false };
+    if !short(followed, &c.hour, &w, loud) { return false; }
+    c.hour = pass(&c.hour, &w, bit, loud, c.spot.loud);
+    missed(&c.spot, q)
+}
+
 /// One instruction in a place where every tick is counted.
 fn step(c: &mut Node, img: &[u8], q: &Claim, nodes: &Table, to: &Exits) -> bool
     ensures sem { result ≡ true → specs.walk.Stepped img.now q.now nodes.now c.old c.new }
 {
-    let loud = c.spot.loud;
     if c.hour.late || !masked(&c.spot) || !missed(&c.spot, q) { return false; }
     if !rests(c, q, nodes, to.held) || !enters(c, img, q, nodes, to.nmi) { return false; }
     let followed = lands(c, img, q, nodes, to.tick);
-    let view = glance(&c.hour);
-    let Some(w) = act(&mut c.spot, img, view) else { return false };
-    if !short(followed, &c.hour, &w, loud) { return false; }
-    c.hour = pass(&c.hour, &w, loud, c.spot.loud);
-    missed(&c.spot, q)
+    let bit = hint(&c.hour, c.spot.loud);
+    go(c, img, q, bit, followed)
+}
+
+/// The same, once for the runs that find bit 6 set in the status register, which are in entry `to`
+/// behind it, and once for those that find it clear. No tick and no NMI can come here.
+fn look(c: &mut Node, img: &[u8], q: &Claim, nodes: &Table, to: u32) -> bool
+    ensures sem { result ≡ true → specs.walk.Stepped img.now q.now nodes.now c.old c.new }
+{
+    if c.hour.late || !masked(&c.spot) || !missed(&c.spot, q) { return false; }
+    if !rests(c, q, nodes, NONE) || !enters(c, img, q, nodes, NONE) { return false; }
+    let mut set = *c;
+    if !go(&mut set, img, q, 0x40, false) || !settled(q, nodes, to, &set) { return false; }
+    go(c, img, q, 0, false)
 }
 
 /// One instruction in a late place. No NMI is on, so a tick is only one more to count.
@@ -336,6 +376,19 @@ fn count(c: &mut Node, q: &Claim, nodes: &Table, to: u32) -> bool
     true
 }
 
+/// The runs on the first rungs of the ladder are in the entry that `up` names.
+fn climb(c: &mut Node, q: &Claim, nodes: &Table, up: &Climb) -> bool
+    ensures sem {
+        (img : List ℕ) → result ≡ true →
+        specs.walk.Shared img q.now nodes.now up.now.to c.old c.new
+    }
+{
+    let Some((low, high)) = split(&c.hour, up.count) else { return false };
+    if !settled(q, nodes, up.to, &Node { spot: c.spot, hour: low }) { return false; }
+    c.hour = high;
+    true
+}
+
 fn book(c: &mut Node) -> bool
     ensures sem {
         (img : List ℕ) (q : types.walk-Claim) (n : ℕ) → result ≡ true →
@@ -379,35 +432,105 @@ fn line(
         }
         Line::Count(to) => when((moved || to as usize > me) && count(c, q, nodes, to), moved),
         Line::Book => when(book(c), moved),
+        Line::Look(to) => when(look(c, img, q, nodes, to), true),
+        Line::Rungs(up) => when((moved || up.to as usize > me) && climb(c, q, nodes, &up), moved),
     }
 }
 
-/// Whether the script of entry `me` holds.
-fn script(img: &[u8], q: &Claim, nodes: &Table, lines: &[Line], s: &Script, me: usize) -> bool
+// The entry that a line means at depth `d`: the one `d` deeper than `to`, in this row or in the
+// one that serves where this one does not stand. Nothing rests on it: a wrong number leads to an
+// entry that does not hold the place, or to none.
+fn below(nodes: &Table, to: u32, d: u32) -> u32 {
+    if to == NONE { return NONE; }
+    let i = to.wrapping_add(d);
+    let depth = i % 128;
+    let mut r = i / 128;
+    let mut turn: u32 = 0;
+    while turn < 4 {
+        if r as usize >= nodes.rows.len() { return NONE; }
+        let w = &nodes.rows[r as usize];
+        if w.low as u32 <= depth && depth < w.high as u32 {
+            return r.wrapping_mul(128).wrapping_add(depth);
+        }
+        r = w.other;
+        turn += 1;
+    }
+    NONE
+}
+
+fn deeper(nodes: &Table, h: Half, d: u32) -> Half {
+    Half { cell: h.cell, bit: h.bit, one: h.one, to: below(nodes, h.to, d) }
+}
+
+/// What a line says at depth `d`.
+fn lowered(nodes: &Table, l: Line, d: u32) -> Line {
+    match l {
+        Line::Step(to) => Line::Step(Exits {
+            nmi: below(nodes, to.nmi, d),
+            tick: below(nodes, to.tick, d),
+            held: below(nodes, to.held, d),
+        }),
+        Line::Cut(h) => Line::Cut(deeper(nodes, h, d)),
+        Line::Flag(h) => Line::Flag(deeper(nodes, h, d)),
+        Line::Count(to) => Line::Count(below(nodes, to, d)),
+        Line::Look(to) => Line::Look(below(nodes, to, d)),
+        Line::Rungs(up) => Line::Rungs(Climb { count: up.count, to: below(nodes, up.to, d) }),
+        other => other,
+    }
+}
+
+/// Whether the script of entry `me` holds, which lies at depth `d`. Where the time of the claim is
+/// over, it need not.
+fn script(
+    img: &[u8], q: &Claim, nodes: &Table, lines: &[Line], s: &Script, me: usize, d: u32,
+) -> bool
     ensures sem { result ≡ true → specs.walk.Proved img.now q.now nodes.now me }
 {
     if s.upto as usize > lines.len() { return false; }
     let Some(start) = load(nodes, me) else { return false };
+    if past(q, &start) { return true; }
     let mut c = start;
     let mut moved = false;
     let mut i = s.from as usize;
     while i < s.upto as usize {
-        let Some(new) = line(&mut c, img, q, nodes, lines[i], me, moved) else { return false };
+        let l = lowered(nodes, lines[i], d);
+        let Some(new) = line(&mut c, img, q, nodes, l, me, moved) else { return false };
         moved = new;
         i += 1;
     }
-    (moved || s.to as usize > me) && settled(q, nodes, s.to, &c)
+    let to = below(nodes, s.to, d);
+    (moved || to as usize > me) && settled(q, nodes, to, &c)
+}
+
+/// Whether the scripts of row `r` hold at each depth where it stands.
+fn column(
+    img: &[u8], q: &Claim, nodes: &Table, lines: &[Line], scripts: &[Script], r: usize,
+) -> bool
+    requires inside { r < length nodes.now.rows }
+    requires few { length nodes.now.rows < 16777216 }
+    requires two { length scripts.now ≡ 2 * length nodes.now.rows }
+    ensures sem { result ≡ true → specs.walk.Column img.now q.now nodes.now r }
+{
+    let high = nodes.rows[r].high as usize;
+    if high > DEPTHS { return false; }
+    let mut d = nodes.rows[r].low as usize;
+    while d < high {
+        let s = if d == 0 { scripts[2 * r] } else { scripts[2 * r + 1] };
+        if !script(img, q, nodes, lines, &s, r * DEPTHS + d, d as u32) { return false; }
+        d += 1;
+    }
+    true
 }
 
 /// Whether all scripts hold. Then the claim holds for every run that starts in an entry.
 pub fn verify(img: &[u8], q: &Claim, nodes: &Table, scripts: &[Script], lines: &[Line]) -> bool
     ensures sem { result ≡ true → specs.walk.Upheld img.now q.now nodes.now }
 {
-    if scripts.len() != nodes.rows.len() { return false; }
-    let mut me: usize = 0;
-    while me < nodes.rows.len() {
-        if !script(img, q, nodes, lines, &scripts[me], me) { return false; }
-        me += 1;
+    if nodes.rows.len() >= 0x100_0000 || scripts.len() != 2 * nodes.rows.len() { return false; }
+    let mut r: usize = 0;
+    while r < nodes.rows.len() {
+        if !column(img, q, nodes, lines, scripts, r) { return false; }
+        r += 1;
     }
     true
 }

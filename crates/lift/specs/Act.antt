@@ -71,6 +71,12 @@ Glance view r m k =
     is_store k.op ≡ false → is_ppu_status (reach r m k.mode) ≡ true →
     byte_in_abs view (m (reach r m k.mode))
 
+-- An instruction reads the status register only as its own operand. No read on the way to an
+-- address goes there.
+abbrev pub Direct : Act → Regs → Mem → Instr → Type 0
+Direct w r m k =
+    w.looks ≡ true → (is_store k.op ≡ false) × (is_ppu_status (reach r m k.mode) ≡ true)
+
 abbrev pub Follows : List ℕ → Spot → LState → Mmc1Ram → Pads → Mem → Instr → ℕ → ℕ → Type 0
 Follows img q s r pads m k d0 d1 =
     In q (finish_instr_state s pads m k d0 d1)
@@ -83,6 +89,7 @@ Goes img view q w s r pads m k d0 d1 =
     (is_brk_mode k.mode ≡ false) × (is_rmw_4016 s.regs m k ≡ false)
     × Took (cpu_trace_instr s.regs m k) w
     × (Glance view s.regs m k → Follows img q s r pads m k d0 d1)
+    × Direct w s.regs m k
 
 -- For every instruction of one kind.
 abbrev pub Done : List ℕ → Spot → Byte → (Instr → Type 0) → ℕ → Spot → Act → Type 0
@@ -110,6 +117,7 @@ Acted img p view q w =
     (k : Instr) × (decode_official (m s.regs.pc) ≡ some k) × (safe_code s.regs m k ≡ true)
     × Took (cpu_trace_instr s.regs m k) w
     × ((pads : Pads) (d0 d1 : ℕ) → Glance view s.regs m k → Follows img q s r pads m k d0 d1)
+    × Direct w s.regs m k
 
 -- ============================================================================
 -- A store
