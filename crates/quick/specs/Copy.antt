@@ -160,9 +160,10 @@ Halts c = Reads c × (((cpu_pins_fn c).addr < 16384) ⊎ (16416 ≤ (cpu_pins_fn
 abbrev pub Unread : Ports → Type 0
 Unread p = (p.oe ≡ 0) × (p.strobe ≡ false) × (p.out_strobe ≡ false)
 
--- The beam stays in the vertical blank for `cycles` cycles.
+-- The beam stays in the vertical blank for `cycles` cycles, and for three dots more: the last byte gets
+-- into OAM so much later.
 abbrev pub StaysBlank : (cycles : ℕ) → Nes → Type 0
-StaysBlank cycles x = (x.clock.ppu_wait ≤ ppu_div x.region) × Stays (dots_in cycles x) x.ppu
+StaysBlank cycles x = (x.clock.ppu_wait ≤ ppu_div x.region) × Stays (dots_in cycles x + 3) x.ppu
 
 -- For so long the sound chip asks for no sample, and neither it nor the cartridge moves its interrupt
 -- line.
@@ -370,7 +371,7 @@ room_next n x some
   let next = (dots_next a 2 x).0 in
   let all : dots_in (a + 2) x ≡ dots_in (2 * suc n) x = ap (λ (c : ℕ). dots_in c x) cycles in
   let falls = wait_falls r a x.clock.ppu_wait (omega (some)) hwait in
-  let stays : Stays (dots_in 2 y) y.ppu = (omega, omega (hstays.1), omega (hstays.2, next, all)) in
+  let stays : Stays (dots_in 2 y + 3) y.ppu = (omega, omega (hstays.1), omega (hstays.2, next, all)) in
   let onward : (k : ℕ) → apu_clocks (a + k) x.apu ≡ apu_clocks k y.apu = λ k. apu_clocks-add a k x.apu in
   let along : (k : ℕ) → cart_clocks (a + k) x.cart ≡ cart_clocks k y.cart =
     λ k. cart_clocks_append a k x.cart in

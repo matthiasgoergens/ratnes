@@ -77,43 +77,71 @@ reg_read_oam_data ppu moment =
   let follows = cond drives (cond moment.follows 1 0) ppu.latch_follows in
   (reg_refresh_latch (record ppu { latch_follows = follows }) val 255, val)
 
--- Whether a write to `$2004` only moves OAMADDR on.
+-- The dot in which the pulse of a write to `$2004` comes, counted from the start of the present line: the
+-- one after the first whose middle comes after M2 has fallen.
 -- https://www.nesdev.org/wiki/PPU_registers#OAMDATA
-abbrev pub reg_steps_only : Ppu → Bool
-reg_steps_only ppu =
-  let t = region_timing ppu.region in
-  let in_forced_refresh = t.forced_oam_refresh && leb 265 ppu.scanline && leb ppu.scanline 310 in
-  (in_render_line ppu && ppu.rendering_active) || in_forced_refresh
+abbrev pub reg_pulse_dot : Ppu → Moment → ℕ
+reg_pulse_dot ppu moment = ppu.dot + 1 + moment.middles
 
--- The wait for the pulse of a write to `$2004` while the PPU renders, as it enters `addr_held`: it
--- comes in the dot after the first one whose middle comes after M2 has fallen.
+-- The line of that dot. The line after the pre-render line renders as well, so that one counts on.
+abbrev pub reg_pulse_line : Ppu → Moment → ℕ
+reg_pulse_line ppu moment =
+  cond (ltb (reg_pulse_dot ppu moment) 341 || eqb ppu.scanline (region_timing ppu.region).pre_render_line)
+    ppu.scanline (ppu.scanline + 1)
+
+-- Whether a write to `$2004` only moves OAMADDR on: its pulse comes while the PPU renders, or while a
+-- 2C07 refreshes OAM on its own.
+-- https://www.nesdev.org/wiki/PPU_registers#OAMDATA
+abbrev pub reg_steps_only : Ppu → Moment → Bool
+reg_steps_only ppu moment =
+  let t = region_timing ppu.region in
+  let line = reg_pulse_line ppu moment in
+  let in_forced_refresh = t.forced_oam_refresh && leb 265 line && leb line 310 in
+  ((ltb line t.visible_lines || eqb line t.pre_render_line) && ppu.rendering_active) || in_forced_refresh
+
+-- Whether that pulse comes in dot 0 of the pre-render line, where the CPU's byte still gets into OAM.
+-- https://www.nesdev.org/wiki/PPU_registers#OAMDATA
+abbrev pub reg_enters : Ppu → Moment → Bool
+reg_enters ppu moment =
+  ppu.rendering_active
+    && (eqb (ppu.scanline + 1) (region_timing ppu.region).pre_render_line && eqb (reg_pulse_dot ppu moment) 341)
+
+-- The wait for the pulse of a write to `$2004`, as it enters `addr_held` (`reg_pulse_dot`).
 -- https://www.nesdev.org/wiki/PPU_registers#OAMDATA
 abbrev pub reg_step_wait : Moment → ℕ
 reg_step_wait moment = cond (eqb moment.middles 0) 8 (cond (eqb moment.middles 1) 16 32)
 
--- Writes OAMDATA ($2004). During rendering on visible/pre-render lines, or
+-- Writes OAMDATA ($2004). When the pulse of the write comes while the PPU renders, or
 -- during PAL 2C07 forced OAM refresh (scanlines 265..=310; exact write glitch
--- UNPINNED), the byte is not stored. A pulse some dots later makes OAMADDR step (`spr_step_late`),
--- to the next multiple of four in AccuracyCoin's `Address $2004 behavior` subtest A.
+-- UNPINNED), the byte is not stored. The pulse makes OAMADDR step (`spr_step_late`), to the next
+-- multiple of four in AccuracyCoin's `Address $2004 behavior` subtest A, and puts the byte that OAM
+-- shows into OAM (`spr_pulse`). In dot 0 of the pre-render line the byte goes both to OAMADDR and to the
+-- secondary byte of the same row. After the picture it is stored like any other, and `addr_held` only
+-- says that it comes after that line's copy of a row (`spr_turn_rows`).
 -- https://www.nesdev.org/wiki/PPU_registers#OAMDATA
 -- https://www.nesdev.org/wiki/Cycle_reference_chart
 abbrev pub reg_write_oam_data : Ppu → ℕ → Moment → Ppu
 reg_write_oam_data ppu byte moment =
-  cond (reg_steps_only ppu)
-    (record ppu { spr = record ppu.spr {
-      addr_held = bit_or (bit_and ppu.spr.addr_held 252) (reg_step_wait moment);
-    } })
-    (let val = cond (eqb (bit_and ppu.oam_addr 3) 2) (bit_and byte 227) byte in
-     record ppu {
-       oam = set ppu.oam ppu.oam_addr val;
-       oam_addr = (ppu.oam_addr + 1) % 256;
-     })
+  let only = reg_steps_only ppu moment in
+  let entering = reg_enters ppu moment in
+  let drawn = ltb ppu.scanline (region_timing ppu.region).visible_lines in
+  let val = cond (eqb (bit_and ppu.oam_addr 3) 2) (bit_and byte 227) byte in
+  record ppu {
+    oam = cond (not only || entering) (set ppu.oam ppu.oam_addr val) ppu.oam;
+    oam_addr = cond only ppu.oam_addr ((ppu.oam_addr + 1) % 256);
+    spr = record ppu.spr {
+      addr_held = cond (only || (drawn && ppu.rendering_active))
+        (bit_or (bit_and ppu.spr.addr_held 252) (reg_step_wait moment)) ppu.spr.addr_held;
+      secondary_oam = cond (only && entering)
+        (set ppu.spr.secondary_oam (ppu.oam_addr / 8) byte) ppu.spr.secondary_oam;
+    };
+  }
 
 -- The byte that a write to `$2004` replaces, if one now stores anything. The 2C02 stores about two dots
 -- after the CPU's cycle, and takes what the next cycle has put on its internal data bus: see
 -- `registers::replaced`.
-abbrev pub reg_replaced : Ppu → Option ℕ
-reg_replaced ppu = cond (reg_steps_only ppu) None (Some (get_or ppu.oam ppu.oam_addr 0))
+abbrev pub reg_replaced : Ppu → Moment → Option ℕ
+reg_replaced ppu moment = cond (reg_steps_only ppu moment) None (Some (get_or ppu.oam ppu.oam_addr 0))
 
 -- The PPU before the last write to `$2004`, which replaced the byte in `before`. Nothing has to be
 -- undone if the cycle before stored nothing. (`bit_and b 255` is `b`, as `b` is a byte.)

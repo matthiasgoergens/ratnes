@@ -277,13 +277,51 @@ spr_evaluates ppu dot =
   ppu.rendering_active && ltb ppu.scanline (region_timing ppu.region).visible_lines
     && ltb 64 dot && leb dot 256
 
--- What a write to `$2004` does while the PPU renders, in the dot in which its pulse comes: OAMADDR
--- goes on by one while a sprite is copied and otherwise to the next multiple of four, except in an
--- even dot of evaluation, which loads it anyway. The pulse also opens the cell that OAM shows, and in
--- the odd dots of the clear that is the one at OAMADDR, with `$FF` on the sprite unit's bus.
+-- Whether the PPU uses OAM itself in the present dot: it renders, or a 2C07 refreshes OAM.
+-- https://www.nesdev.org/wiki/PPU_OAM#Dynamic_RAM_decay
+abbrev pub spr_uses_oam : Ppu → Bool
+spr_uses_oam ppu =
+  let t = region_timing ppu.region in
+  (ppu.rendering_active && (ltb ppu.scanline t.visible_lines || eqb ppu.scanline t.pre_render_line))
+    || (t.forced_oam_refresh && leb 265 ppu.scanline && leb ppu.scanline 310)
+
+-- Whether the pulse of a write to `$2004` (bit 2 of `addr_held`) comes in the present dot while the PPU
+-- renders. In dot 0 of the pre-render line the write itself has stored its byte.
+-- https://www.nesdev.org/wiki/PPU_registers#OAMDATA
+abbrev pub spr_pulses : Ppu → Bool
+spr_pulses ppu =
+  let t = region_timing ppu.region in
+  not (eqb (bit_and ppu.spr.addr_held 4) 0) && (ppu.rendering_active
+    && (ltb ppu.scanline t.visible_lines || (eqb ppu.scanline t.pre_render_line && not (eqb ppu.dot 0))))
+
+-- What it does to primary and to secondary OAM: the cell that OAM shows in this dot takes the byte of
+-- the dot before, which is still on the sprite unit's bus.
+abbrev pub spr_pulse_oam : Ppu → List ℕ
+spr_pulse_oam ppu =
+  let byte = ppu.spr.oam_read_latch in
+  cond (spr_uses_primary ppu ppu.dot)
+    (set ppu.oam ppu.oam_addr (cond (eqb (bit_and ppu.oam_addr 3) 2) (bit_and byte 227) byte)) ppu.oam
+
+abbrev pub spr_pulse_second : Ppu → List ℕ
+spr_pulse_second ppu =
+  cond (spr_uses_primary ppu ppu.dot) ppu.spr.secondary_oam
+    (set ppu.spr.secondary_oam (bit_and ppu.spr.oam2_addr 31) ppu.spr.oam_read_latch)
+
+abbrev pub spr_pulse : Ppu → Ppu
+spr_pulse ppu = record ppu {
+  oam = cond (spr_pulses ppu) (spr_pulse_oam ppu) ppu.oam;
+  spr = record ppu.spr {
+    secondary_oam = cond (spr_pulses ppu) (spr_pulse_second ppu) ppu.spr.secondary_oam;
+  };
+}
+
+-- The step of OAMADDR at the end of that dot: by one while a sprite is copied and otherwise to the next
+-- multiple of four, except in an even dot of evaluation, which loads it anyway. Where the PPU leaves
+-- OAM alone the write has stored like any other.
 -- https://www.nesdev.org/wiki/PPU_registers#OAMDATA
 abbrev pub spr_late_lost : Ppu → Bool
-spr_late_lost ppu = spr_evaluates ppu ppu.dot && eqb (bit_and ppu.dot 1) 0
+spr_late_lost ppu =
+  not (spr_uses_oam ppu) || (spr_evaluates ppu ppu.dot && eqb (bit_and ppu.dot 1) 0)
 
 abbrev pub spr_late_addr : Ppu → ℕ
 spr_late_addr ppu =
@@ -291,13 +329,8 @@ spr_late_addr ppu =
     (cond (not (eqb ppu.spr.eval_copy_step 0)) ((ppu.oam_addr + 1) % 256)
       (bit_and ((ppu.oam_addr + 4) % 256) 252))
 
-abbrev pub spr_late_oam : Ppu → List ℕ
-spr_late_oam ppu =
-  cond (not (spr_late_lost ppu) && (leb ppu.dot 64 && spr_uses_primary ppu ppu.dot))
-    (set ppu.oam ppu.oam_addr (cond (eqb (bit_and ppu.oam_addr 3) 2) 227 255)) ppu.oam
-
 abbrev pub spr_step_late : Ppu → Ppu
-spr_step_late ppu = record ppu { oam = spr_late_oam ppu; oam_addr = spr_late_addr ppu }
+spr_step_late ppu = record ppu { oam_addr = spr_late_addr ppu }
 
 -- The OAMADDR of the dot in which M2 rises for a write to `$2003`, the last one before the write;
 -- evaluation may have stepped it since.
@@ -354,14 +387,18 @@ sprite_pattern_addr ctrl row tile attr =
 
 -- What dot 0 of the pre-render line does to OAM while rendering is on, and dot 0 of the line after
 -- the picture (`ends`): OAM goes from OAMADDR (`addr`) to the secondary address or back with a row
--- open, and the row it goes to takes a copy of the open one.
+-- open, and the row it goes to takes a copy of the open one. After the picture that is before a write
+-- to `$2004` which still counts in `addr_held`: its byte stays.
 -- https://www.nesdev.org/wiki/PPU_registers#OAMADDR_precautions
 -- https://www.nesdev.org/wiki/Errata#Video
 abbrev pub spr_turn_rows : Ppu → ℕ → Bool → Ppu
 spr_turn_rows ppu addr ends =
+  let stored = not (eqb (bit_and ppu.spr.addr_held 252) 0) in
+  let at = cond stored ((addr + 255) % 256) addr in
+  let copied = spr_copy_row ppu ppu.spr.oam2_addr (at / 8) in
   cond ppu.oam_prerender_copy
     (cond ends
-      (spr_copy_row ppu ppu.spr.oam2_addr (addr / 8))
+      (record copied { oam = cond stored (set copied.oam at (get_or ppu.oam at 0)) copied.oam })
       (spr_copy_row ppu (addr / 8) ppu.spr.oam2_addr))
     ppu
 

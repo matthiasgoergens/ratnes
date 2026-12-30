@@ -78,7 +78,7 @@ from Rattle.ppu.specs.Ppu use
     keeps_board, ppu_blank_line, ppu_nmi, ppu_reset, ppu_tick, ppu_vblank_ends_next
 from Rattle.ppu.specs.Timing use ppu_is_rendering
 from Rattle.ppu.specs.Registers use
-    reg_read, reg_read_after, reg_replaced, reg_write, reg_write_after
+    reg_read, reg_read_after, reg_replaced, reg_write_after, reg_write_with_bus
 from Rattle.ppu.specs.Timing use region_timing
 from Rattle.ppu.types use Ppu, Video
 from RattleGenerated.Prelude use
@@ -1993,11 +1993,11 @@ perform_bus_access_spec_indep_counters n1 n2 BusOwner.Cpu cpu_addr cpu_data cw i
       let hw = write_spec_indep_counters n1 n2 cpu_addr cpu_data input h in
       let hpair = ap {B = CoreState × ℕ} (λ cs.
         let r : Nes = with_counters cs n1.counters in
-        let d' = dma_note_store (dma_record_bus r.dma cpu_addr true) (stored_by n1.ppu cpu_addr) in
+        let d' = dma_note_store (dma_record_bus r.dma cpu_addr true) (stored_by n1.ppu (ppu_moment n1.region n1.clock) cpu_addr) in
         (core_of (record r { dma = d'; ports = ports_finish_bus r.ports 0 input.pads }), cpu_data)) hw
         ∙ ap {B = CoreState × ℕ} (λ cs.
         let r : Nes = write_spec n2 cpu_addr cpu_data input in
-        let d' = dma_note_store (dma_record_bus r.dma cpu_addr true) (stored_by cs.ppu cpu_addr) in
+        let d' = dma_note_store (dma_record_bus r.dma cpu_addr true) (stored_by cs.ppu (ppu_moment cs.region cs.clock) cpu_addr) in
         (core_of (record r { dma = d'; ports = ports_finish_bus r.ports 0 input.pads }), cpu_data)) h in
       (rw ht (ap (λ p. p.0) hpair), rw ht refl)
     | inr hf ↦
@@ -2046,8 +2046,9 @@ perform_bus_access_spec_indep_counters n1 n2 (BusOwner.OamRead addr) cpu_addr _ 
 perform_bus_access_spec_indep_counters n1 n2 (BusOwner.OamWrite byte) _ _ _ input h =
   let hpair = ap {B = CoreState × ℕ} (λ cs.
     let r : Nes = with_counters cs n1.counters in
-    let rp = reg_write r.ppu 4 byte r.cart in
-    (core_of (record r { bus = byte; ppu = rp.0; cart = record rp.1 { vram = cart_snoop_vram rp.1 8196 byte }; dma = dma_note_store (dma_record_bus r.dma 8196 true) (reg_replaced r.ppu); ports = ports_finish_bus r.ports 0 input.pads }), byte)) h in
+    let at = ppu_moment r.region r.clock in
+    let rp = reg_write_with_bus r.ppu 4 byte r.bus at r.cart in
+    (core_of (record r { bus = byte; ppu = rp.0; cart = record rp.1 { vram = cart_snoop_vram rp.1 8196 byte }; dma = dma_note_store (dma_record_bus r.dma 8196 true) (reg_replaced r.ppu at); ports = ports_finish_bus r.ports 0 input.pads }), byte)) h in
   (ap (λ p. p.0) hpair, refl)
 perform_bus_access_spec_indep_counters n1 n2 (BusOwner.DmcRead addr) cpu_addr _ _ input h =
   let hr = read_dma_bus_spec_indep_counters n1 n2 addr cpu_addr input true h in

@@ -36,7 +36,7 @@ from Rattle.ppu.specs.Registers use
     reg_read_status, reg_refresh_latch, reg_reload_again, reg_seen, reg_shown, reg_store, reg_tick_decay, reg_write, reg_write_addr,
     reg_write_data, reg_write_data_body,
     reg_write_mask, reg_write_oam_addr,
-    reg_step_wait, reg_steps_only, reg_store_late, reg_take_back, reg_write_after, reg_write_oam_data, reg_write_scroll, reg_write_with_bus, some_moment, with_column, with_line
+    reg_store_late, reg_take_back, reg_write_after, reg_write_oam_data, reg_write_scroll, reg_write_with_bus, some_moment, with_column, with_line
 from Rattle.ppu.specs.Sprites use
     spr_apply_counting_reset, spr_fetch_body, spr_fetch_oam, spr_fetch_step, spr_pattern_addr,
     spr_pattern_body
@@ -386,14 +386,7 @@ write-others-keep {A = A} f h p r byte prev_bus moment c =
     (cond-eq (eqb r 3) _ _ F (f p)
       (h p (reg_write_oam_addr p byte prev_bus moment))
     (cond-eq (eqb r 4) _ _ F (f p)
-      (cond-eq (reg_steps_only p) _ _ f (f p)
-        (h p (record p { spr = record p.spr {
-           addr_held = bit_or (bit_and p.spr.addr_held 252) (reg_step_wait moment);
-         } }))
-        (h p (record p {
-           oam = set p.oam p.oam_addr (cond (eqb (bit_and p.oam_addr 3) 2) (bit_and byte 227) byte);
-           oam_addr = (p.oam_addr + 1) % 256;
-         })))
+      (h p (reg_write_oam_data p byte moment))
     (cond-eq (eqb r 5) _ _ F (f p) (write-scroll-keeps f h p byte prev_bus moment)
     (cond-eq (eqb r 6) _ _ F (f p) (write-addr-keeps f h p byte prev_bus moment)
     (cond-eq (eqb r 7) _ _ F (f p)

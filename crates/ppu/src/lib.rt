@@ -488,7 +488,8 @@ impl Ppu {
         timing::advance_dot(self, &t, video);
     }
 
-    /// Sets the sprite overflow flag, which shows one dot late.
+    /// Sets the sprite overflow flag, which shows one dot late, and lets the pulse of a write to
+    /// `$2004` into OAM.
     fn count_waits(&mut self)
         ensures keeps_pos {
             (self.new.region ≡ self.old.region)
@@ -502,6 +503,7 @@ impl Ppu {
             self.sprite_overflow = true;
             self.sprite_overflow_pending = false;
         }
+        sprites::pulse(self);
     }
 
     /// What dot `dot` of line `line` does.
@@ -811,11 +813,11 @@ impl Ppu {
         registers::write_with_bus(self, reg, data, prev_bus, moment, cart);
     }
 
-    /// The byte that a write to `$2004` would replace now, if it stored one.
-    pub fn replaced(&self) -> Option<u8>
-        ensures sem { result ≡ specs.reg_replaced self.now }
+    /// The byte that a write to `$2004` at `moment` would replace now, if it stored one.
+    pub fn replaced(&self, moment: Moment) -> Option<u8>
+        ensures sem { result ≡ specs.reg_replaced self.now moment }
     {
-        registers::replaced(self)
+        registers::replaced(self, moment)
     }
 
     /// `read` in the CPU cycle after one that stored in OAM, if `before` has the byte that it replaced:
@@ -1112,6 +1114,7 @@ impl Ppu {
             // https://www.nesdev.org/wiki/PPU_registers#OAMADDR_precautions
             // https://www.nesdev.org/wiki/Errata#Video
             sprites::turn_rows(self, self.oam_addr, false);
+            sprites::show_secondary(self);
             // The bus still shows `v` here; the first address of the line comes in dot 1
             // (docs/semantics-ppu.md). An access to `$2007` counts its dots all the same.
             background::step_access(self);

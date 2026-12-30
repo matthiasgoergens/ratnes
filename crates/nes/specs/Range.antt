@@ -52,8 +52,8 @@ from Rattle.ppu.specs.Ppu use
 from Rattle.ppu.specs.Range use
     PpuByteValid, ppu_power_on_valid, ppu_reset_keeps_valid, ppu_take_pins_valid,
     ppu_tick_ranged_keeps_valid, reg_read_after_ranged_keeps_valid, reg_read_after_ranged_lt,
-    reg_write_after_ranged_keeps_valid, reg_write_ranged_keeps_valid
-from Rattle.ppu.specs.Registers use reg_read_after, reg_write, reg_write_after
+    reg_write_after_ranged_keeps_valid, reg_write_with_bus_ranged_keeps_valid
+from Rattle.ppu.specs.Registers use reg_read_after, reg_write_after, reg_write_with_bus
 from Rattle.ppu.specs.Timing use ppu_is_rendering
 from Rattle.ppu.types use Ppu, Video
 from RattleGenerated.Prelude use
@@ -578,9 +578,10 @@ perform_bus_access_spec_ranged_valid n owner cpu_addr cpu_data cpu_write input h
       let hr = read_dma_bus_spec_ranged_valid n addr cpu_addr input false hn hb in
       ((hr.0.0, hr.0.1, hr.0.2, hr.2, hr.0.4, hr.0.5, hr.0.6), hr.1, hr.2)
     go (BusOwner.OamWrite byte) hbyte =
-      let rp = reg_write_ranged_keeps_valid n.ppu 4 byte n.cart hn.4 hn.6 hb hbyte in
+      let at = ppu_moment n.region n.clock in
+      let rp = reg_write_with_bus_ranged_keeps_valid n.ppu 4 byte n.bus at n.cart hn.4 hn.6 hb hbyte in
       ((hbyte, hn.1, hn.2, hn.3, rp.0, hn.5, cart_snoop_ranged_keeps_valid
-        (reg_write n.ppu 4 byte n.cart).1 8196 byte rp.1 rp.2), rp.2, hbyte)
+        (reg_write_with_bus n.ppu 4 byte n.bus at n.cart).1 8196 byte rp.1 rp.2), rp.2, hbyte)
     go (BusOwner.DmcRead addr) _ =
       let r = read_dma_bus_spec n addr cpu_addr input true in
       let hr = read_dma_bus_spec_ranged_valid n addr cpu_addr input true hn hb in

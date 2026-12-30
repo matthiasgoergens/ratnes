@@ -15,8 +15,8 @@ from Rattle.ppu.specs.Latch use reg_refresh_latch
 from Rattle.ppu.specs.Pixel use pixel_new, pixel_own_address, pixel_step
 from Rattle.ppu.specs.Registers use reg_finish_access, reg_tick_decay
 from Rattle.ppu.specs.Sprites use
-    fetch_only, spr_apply_counting_reset, spr_copy_row, spr_fetch_step, spr_late_addr, spr_late_oam, spr_latch_row, spr_new, spr_only,
-    spr_pre_render_step, spr_secondary_byte, spr_show_secondary,
+    fetch_only, spr_apply_counting_reset, spr_copy_row, spr_fetch_step, spr_late_addr, spr_latch_row, spr_new, spr_only,
+    spr_pre_render_step, spr_pulse_oam, spr_pulse_second, spr_pulses, spr_secondary_byte, spr_show_secondary,
     spr_switch_step, spr_turn_rows, spr_visible_step
 from Rattle.ppu.specs.Timing use
     advance_dot_ppu, advance_dot_video, copy_horizontal, copy_vertical, dots_to_vblank, ppu_is_rendering, region_timing
@@ -185,13 +185,18 @@ line_only ppu q = record (fetch_only ppu q) {
   pixel = q.pixel;
 }
 
--- Sets the sprite overflow flag, which shows one dot late.
+-- Sets the sprite overflow flag, which shows one dot late, and lets the pulse of a write to `$2004`
+-- into OAM (`spr_pulse`).
 -- https://www.nesdev.org/wiki/PPU_registers
 abbrev pub ppu_count_waits : Ppu → Ppu
 ppu_count_waits ppu =
   record ppu {
     sprite_overflow = cond ppu.sprite_overflow_pending true ppu.sprite_overflow;
     sprite_overflow_pending = false;
+    oam = cond (spr_pulses ppu) (spr_pulse_oam ppu) ppu.oam;
+    spr = record ppu.spr {
+      secondary_oam = cond (spr_pulses ppu) (spr_pulse_second ppu) ppu.spr.secondary_oam;
+    };
   }
 
 -- Dot 0 of a line of the picture. On `(0, 0)` after an NTSC odd-frame skip
@@ -287,7 +292,7 @@ ppu_pre_render_body ppu dot c =
   cond (not ppu.rendering_active)
     (ppu, c)
   (cond (eqb dot 0)
-    (bg_step_access (spr_turn_rows ppu ppu.oam_addr false), c)
+    (bg_step_access (spr_show_secondary (spr_turn_rows ppu ppu.oam_addr false)), c)
   (cond (leb dot 256)
     (let f = bg_fetch_step (bg_shift ppu) dot c in (spr_pre_render_step f.0 dot, f.1))
   (cond (leb dot 320)
@@ -455,7 +460,6 @@ ppu_end_dot ppu addr c =
   (record ppu {
     v = cond (eqb ppu.v_copy_delay 1) ppu.t ppu.v;
     v_copy_delay = ppu_copy_waits ppu.v_copy_delay;
-    oam = cond due (spr_late_oam ppu) ppu.oam;
     oam_addr = cond (eqb held 1) addr (cond due (spr_late_addr ppu) ppu.oam_addr);
     spr = record ppu.spr { addr_held = bit_and (held / 2) 252 };
     bg = record ppu.bg { was_on = ppu.rendering_active };

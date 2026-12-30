@@ -100,11 +100,11 @@ class OamStore(unittest.TestCase):
 
 
 def rendering(body, wait):
-    """Sprites that are all out of range, F8 11 22 33 again and again, by a DMA; rendering on in the vertical
-    blank; `body` so that it starts `wait` cycles later; rendering off long after; then $2003 = 0 and OAM goes to $0300."""
-    code = bytearray([0x78, 0xD8, 0xA2, 0xFF, 0x9A, 0xA9, 0x00, 0x8D, 0x00, 0x20, 0x8D, 0x01, 0x20])
-    code += bytes([0xA2, 0x00, 0x8A, 0x29, 0x03, 0xA8, 0xB9, 0x00, 0xF0, 0x9D, 0x00, 0x02, 0xE8, 0xD0, 0xF3])
-    _emit_exact_delay(code, 83500)
+    """Sprites whose Y are $40 to $7F and whose other bytes are 0, by a DMA; rendering on in the vertical blank; `body` so that
+    it starts `wait` cycles later; rendering off in the next one; then $2003 = 0 and OAM goes to $0300."""
+    code = bytearray([0x78, 0xD8, 0xA2, 0xFF, 0x9A, 0xA9, 0x00, 0x8D, 0x00, 0x20, 0x8D, 0x01, 0x20, 0xA2, 0x00, 0xA0, 0x40])
+    code += bytes([0x98, 0x9D, 0x00, 0x02, 0xC8, 0xE8, 0xE8, 0xE8, 0xE8, 0xD0, 0xF5])       # TYA; STA $0200,X; INY; INX four times; BNE
+    _emit_exact_delay(code, 87100)
     code += bytes([0xA9, 0x00, 0x8D, 0x03, 0x20, 0xA9, 0x02, 0x8D, 0x14, 0x40, 0xA9, 0x1E, 0x8D, 0x01, 0x20])
     _emit_exact_delay(code, wait)
     code += bytes(body)
@@ -113,23 +113,21 @@ def rendering(body, wait):
     code += bytes([0xAD, 0x04, 0x20, 0x9D, 0x00, 0x03, 0x8D, 0x04, 0x20, 0xE8, 0xD0, 0xF4])
     at = ORG + len(code)
     code += bytes([0x4C, at & 0xFF, at >> 8])
-    prg = bytearray(code + bytes(0x4000 - len(code)))
-    prg[0x3000:0x3004] = bytes([0xF8, 0x11, 0x22, 0x33])
-    prg[0x3FFA:] = bytes([ORG & 0xFF, ORG >> 8] * 3)
-    return ines(bytes(prg), bytes(8192))
+    return ines(bytes(code + bytes(0x3FFA - len(code)) + bytes([ORG & 0xFF, ORG >> 8] * 3)), bytes(8192))
 
 
 class WhileRendering(unittest.TestCase):
-    """A write to $2004 while the PPU renders. The byte goes nowhere, but OAMADDR moves on, about two dots after the
-    write has ended. In the odd dots of the clear, dots 1 to 63, the write also puts $FF into OAM at OAMADDR.
+    """A write to $2004 while the PPU renders. The CPU's byte goes nowhere, but a pulse about two dots after the write puts
+    the byte that OAM showed in the dot before into the cell that it shows now, and moves OAMADDR on.
 
     The rule is read from the 2C02's netlist, and no console's record is known. These tests hold what it says; the
     chips' own answers, for each dot and in all four positions, are in tools/hwtests (OAM WRITES, RANDOM OAM)."""
 
-    STY = [0xA0, 0x77, 0x8C, 0x04, 0x20]                                  # LDY #$77; STY $2004
-    LINE = 2700                                                           # cycles from rendering on to a visible line
+    STY = [0xA0, 0x99, 0x8C, 0x04, 0x20]                                  # LDY #$99; STY $2004
+    LINE = 2700                                                           # cycles from rendering on to one of the first lines
 
     def after(self, body, wait, alignment):
+        """The bytes of OAM that `body` changes."""
         rom = rendering(body, wait)
         with tempfile.TemporaryDirectory() as folder:
             path, movie = os.path.join(folder, "t.nes"), os.path.join(folder, "t.rnm")
@@ -140,34 +138,41 @@ class WhileRendering(unittest.TestCase):
                         f"power-on.ram fill:00\npower-on.alignment {alignment}\npower-on.dot-offset 0\n"
                         "port0 gamepad\nport1 none\nport2 none\n" + "f . ........ -\n" * 8)
             done = subprocess.run([RATNES, "pipe", path, "--movie", movie],
-                                  input=b"step_cycles 140000 00 00\npeek 0300 256\nquit\n",
+                                  input=b"step_cycles 180000 00 00\npeek 0300 256\nquit\n",
                                   capture_output=True, timeout=60)
         self.assertEqual(done.returncode, 0, done.stderr)
         oam = bytes.fromhex(done.stdout.decode().splitlines()[2].split()[-1])
-        plain = bytes([0xF8, 0x11, 0x22, 0x33] * 64)
-        return {i: oam[i] for i in range(256) if oam[i] != plain[i]}
+        return {i: oam[i] for i in range(256) if oam[i] != (0 if i & 3 else 0x40 + i // 4)}
 
-    def test_every_other_cycle_of_the_clear_stores_ff(self):
-        # One line is 113 2/3 cycles, and the clear 21 1/3 of them. A cycle is three dots, so every other write hits an odd dot.
+    @staticmethod
+    def pulse(dot):
+        """What a pulse in dot `dot` changes, on a line where no sprite is in range: only odd dots show OAM at OAMADDR."""
+        if dot % 2 == 0 or dot > 256:
+            return {}
+        if dot == 1:
+            return {0: 0x7F}                                              # secondary OAM's first byte, the Y seen last on the line before
+        if dot <= 65:
+            return {0: 0xFF}                                              # the clear
+        if dot <= 191:
+            return {2 * (dot - 65): 0x40 + (dot - 65) // 2 - 1}           # a sprite gets the Y of the one before it
+        return {2 * (dot - 193): 0x7F}                                    # all are seen, and secondary OAM shows the last Y
+
+    def test_each_dot_of_a_line(self):
+        # A line is 113 2/3 cycles. The writes are a cycle apart, so their pulses are three dots apart.
         for alignment in range(4):
-            hits = []
-            for k in range(114):
-                left = self.after(self.STY, self.LINE + k, alignment)
-                self.assertIn(left, ({}, {0: 0xFF}), (alignment, k))
-                if left:
-                    hits.append(k)
-            with self.subTest(alignment=alignment, hits=hits):
-                self.assertIn(len(hits), (10, 11))
-                steps = [(b - a) % 114 for a, b in zip(hits, hits[1:] + hits[:1])]
-                self.assertEqual(sorted(steps)[:-1], [2] * (len(hits) - 1))
+            seen = [self.after(self.STY, self.LINE + k, alignment) for k in range(114)]
+            first = [d for d in range(341) if all(seen[k] == self.pulse((d + 3 * k) % 341) for k in range(114))]
+            with self.subTest(alignment=alignment, seen=seen):
+                self.assertEqual(len(first), 1)
 
     def test_oamaddr_moves_on_by_four(self):
         # Two writes seven cycles apart, so that one of them hits an odd dot and the other an even one.
         twice = self.STY + [0xA5, 0x00, 0x8C, 0x04, 0x20]                 # LDA $00; STY $2004
         for alignment in range(4):
-            seen = {tuple(self.after(twice, self.LINE + k, alignment).items()) for k in range(114)}
+            seen = [self.after(twice, self.LINE + k, alignment) for k in range(0, 114, 3)]
+            clear = [s for s in seen if 0xFF in s.values()]
             with self.subTest(alignment=alignment):
-                self.assertEqual(seen, {(), ((0, 0xFF),), ((4, 0xFF),)})
+                self.assertEqual({tuple(s) for s in clear}, {(0,), (4,)})
 
 
 class SecondCopy(unittest.TestCase):
