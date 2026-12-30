@@ -25,6 +25,7 @@ pub mod QuietFalls
 pub mod QuietCounter
 pub mod RestsMmc5
 pub mod TilesMmc5
+pub mod TilesLatched
 pub mod Gather
 pub mod Reads
 
@@ -51,6 +52,8 @@ pub from QuietFalls use Fits48, HasFile
 pub from QuietMmc5 use Fits5, Has5
 pub from Reads use Asked, Drawn, Known, brought
 pub from RestsMmc5 use OnMmc5
+pub from TilesLatched use
+    Banked4, LatchedRow, LatchedTile, OnMmc24, Unturned, latched_answers, latched_byte, latched_bytes, name24
 pub from TilesMmc5 use
     Banked, PlainSprite, PlainTile, Within, byte_in, counted_four, passed, row_byte, sprite_byte, tile_answers,
     tile_bank, tile_bytes, tile_colour, tile_name

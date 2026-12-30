@@ -74,11 +74,11 @@ tile_bank b own vram at =
     ((b.chr_hi * 64 + bit_and own 63) * 4 + bit_and (at / 1024) 3)
     (mmc5_chr_bank_for b (not (eqb (bit_and (mmc5_vram_byte vram 1025) 1) 0)) at)
 
--- A byte of the row at `at`: `more` is 0 for the first and 8 for the second.
+-- A byte of the row at `at`, where the banks have `size` bytes: `more` is 0 for the first and 8 for the second.
 -- https://www.nesdev.org/wiki/PPU_pattern_tables
-abbrev pub row_byte : List ℕ → (bank at more : ℕ) → ℕ
-row_byte chr bank at more =
-  cond (eqb (length chr) 0) 0 (get_or chr (bank_offset (length chr) 1024 bank at + more) 0)
+abbrev pub row_byte : List ℕ → (size bank at more : ℕ) → ℕ
+row_byte chr size bank at more =
+  cond (eqb (length chr) 0) 0 (get_or chr (bank_offset (length chr) size bank at + more) 0)
 
 -- Where the row is of the tile with the number `name`.
 abbrev pub tile_row : (v ctrl name : ℕ) → ℕ
@@ -90,7 +90,7 @@ tile_answers b v ctrl chr vram ciram =
   let name = tile_name b vram ciram (nt_addr v) in
   let at = tile_row v ctrl name in
   let bank = tile_bank b own vram at in
-  (name, tile_colour b own vram ciram (at_addr v), row_byte chr bank at 0, row_byte chr bank at 8)
+  (name, tile_colour b own vram ciram (at_addr v), row_byte chr 1024 bank at 0, row_byte chr 1024 bank at 8)
 
 abbrev pub tile_bytes : (v ctrl : ℕ) → (ciram : List ℕ) → Cart → ℕ × ℕ × ℕ × ℕ
 tile_bytes v ctrl ciram c =
@@ -102,7 +102,7 @@ tile_bytes v ctrl ciram c =
 abbrev pub sprite_byte : (at more : ℕ) → Cart → ℕ
 sprite_byte at more c =
   elim c.board [
-    Board.Mmc5 b ↦ row_byte c.rom.chr (mmc5_chr_bank_for b false at) at more
+    Board.Mmc5 b ↦ row_byte c.rom.chr 1024 (mmc5_chr_bank_for b false at) at more
     | _ ↦ 0
   ]
 
@@ -492,16 +492,16 @@ row_beside len bank at some whole h =
 -- Where they go
 -- ============================================================================
 
-names_at : (v : ℕ) → (8192 ≤ nt_addr v) × (nt_addr v < 12288)
+pub names_at : (v : ℕ) → (8192 ≤ nt_addr v) × (nt_addr v < 12288)
 names_at v = let s = name_sum v in (omega (s), omega (s))
 
-colours_at : (v : ℕ) → (8192 ≤ at_addr v) × (at_addr v < 12288) × (bit_and (at_addr v) 960 ≡ 960)
+pub colours_at : (v : ℕ) → (8192 ≤ at_addr v) × (at_addr v < 12288) × (bit_and (at_addr v) 960 ≡ 960)
 colours_at v =
   let s = attr_sum v in
   (omega (s), omega (s), omega (s, bit_and_run (at_addr v) 960, bit_and-zero (at_addr v)))
 
 -- The first of a sprite's reads has the page of one place in the nametables and the rest of another.
-first_at : (u v : ℕ) → (8192 ≤ first_read u v) × (first_read u v < 12288)
+pub first_at : (u v : ℕ) → (8192 ≤ first_read u v) × (first_read u v < 12288)
 first_at u v =
   let y : ℕ = nt_addr v in
   let low : ℕ = bit_and (nt_addr u) 255 in
@@ -519,7 +519,8 @@ table-cases ctrl =
     (λ e. (1, omega, λ i. cond (e i) 4096 0))
     (λ e. (0, omega, λ i. cond (e i) 4096 0))
 
-rows_at : (v ctrl name : ℕ) → name < 256 → (tile_row v ctrl name < 8192) × (tile_row v ctrl name % 16 < 8)
+pub rows_at : (v ctrl name : ℕ) → name < 256 →
+  (tile_row v ctrl name < 8192) × (tile_row v ctrl name % 16 < 8) × (tile_row v ctrl name / 16 % 256 ≡ name)
 rows_at v ctrl name h =
   let k = table-cases ctrl in
   let t : ℕ = k.0 in
@@ -531,7 +532,7 @@ rows_at v ctrl name h =
     (λ i. bit_or (bit_or (k.2 i) (e1 i)) (e2 i))
     ∙ ap (λ (y : ℕ). bit_or y f) (mul-two-pow-bit_or 12 t (name * 16) (omega (h)) ∙ whole)
     ∙ mul-two-pow-bit_or 4 (t * 256 + name) f omega in
-  (omega (sum, h, k.1), omega (sum))
+  (omega (sum, h, k.1), omega (sum), omega (sum, h))
 
 -- ============================================================================
 -- Four reads
@@ -697,11 +698,11 @@ own-plain b e n a addr v =
   ∙ (λ i. cond (sym (and_false colour) i) (mmc5_colour_byte b byte false) other)
 
 -- A byte of a row as the code finds it.
-row-is : (chr : List ℕ) (bank at more : ℕ) → 0 < length chr →
-  get_or chr (bank_offset (length chr) 1024 bank at + more) 0 ≡ row_byte chr bank at more
-row-is chr bank at more some =
+pub row_is : (chr : List ℕ) (size bank at more : ℕ) → 0 < length chr →
+  get_or chr (bank_offset (length chr) size bank at + more) 0 ≡ row_byte chr size bank at more
+row_is chr size bank at more some =
   let full : eqb (length chr) 0 ≡ false = (eqb-eq-false_iff (length chr) 0).1 (λ e. omega (e, some)) in
-  λ i. cond (sym full i) 0 (get_or chr (bank_offset (length chr) 1024 bank at + more) 0)
+  λ i. cond (sym full i) 0 (get_or chr (bank_offset (length chr) size bank at + more) 0)
 
 -- The two reads of a row, after two others of the same kind.
 row_values : (c : Cart) (x2 x3 : Mmc5) (at : ℕ) (ciram : List ℕ) (tiles : Bool) →
@@ -709,8 +710,8 @@ row_values : (c : Cart) (x2 x3 : Mmc5) (at : ℕ) (ciram : List ℕ) (tiles : Bo
   bit_and x2.split_pipe 2 ≡ 0 → bit_and x3.split_pipe 2 ≡ 0 →
   not (eqb (bit_and x2.shown 4) 0) ≡ tiles → not (eqb (bit_and x3.shown 4) 0) ≡ tiles →
   bank_at x3 c.vram tiles at ≡ bank_at x2 c.vram tiles at →
-  (cart_ppu_read_val (onto c x2) at ciram ≡ row_byte c.rom.chr (bank_at x2 c.vram tiles at) at 0)
-  × (cart_ppu_read_val (onto c x3) (at + 8) ciram ≡ row_byte c.rom.chr (bank_at x2 c.vram tiles at) at 8)
+  (cart_ppu_read_val (onto c x2) at ciram ≡ row_byte c.rom.chr 1024 (bank_at x2 c.vram tiles at) at 0)
+  × (cart_ppu_read_val (onto c x3) (at + 8) ciram ≡ row_byte c.rom.chr 1024 (bank_at x2 c.vram tiles at) at 8)
 row_values c x2 x3 at ciram tiles h2 h3 banked low small p2 p3 s2 s3 same =
   let chr : List ℕ = c.rom.chr in
   let bank : ℕ = bank_at x2 c.vram tiles at in
@@ -718,11 +719,11 @@ row_values c x2 x3 at ciram tiles h2 h3 banked low small p2 p3 s2 s3 same =
   let low8 : at + 8 < 8192 = omega (low, small) in
   ( value_pattern c x2 at ciram tiles h2 banked.0 low p2 s2
     ∙ ap (λ (y : ℕ). get_or chr y 0) none
-    ∙ row-is chr bank at 0 banked.0
+    ∙ row_is chr 1024 bank at 0 banked.0
   , value_pattern c x3 (at + 8) ciram tiles h3 banked.0 low8 p3 s3
     ∙ (λ i. get_or chr (bank_offset (length chr) 1024 ((bank_beside x3 c.vram tiles at small ∙ same) i) (at + 8)) 0)
     ∙ ap (λ (y : ℕ). get_or chr y 0) (row_beside (length chr) bank at banked.0 banked.1 small)
-    ∙ row-is chr bank at 8 banked.0
+    ∙ row_is chr 1024 bank at 8 banked.0
   )
 
 tile-onto : (v ctrl : ℕ) (ciram : List ℕ) (c : Cart) (b : Mmc5) → Banked c → Within b c.vram → InTiles b →
@@ -776,8 +777,8 @@ tile-onto v ctrl ciram c b banked w t small =
   let bus4 : bit_and ((at + 8) % 65536) 16383 ≡ at + 8 =
     ap (λ (y : ℕ). bit_and y 16383) (omega (low8)) ∙ fits_bus (at + 8) (omega (low8)) in
   let bank : ℕ = tile_bank b e vram at in
-  let lo : ℕ = row_byte c.rom.chr bank at 0 in
-  let hi : ℕ = row_byte c.rom.chr bank at 8 in
+  let lo : ℕ = row_byte c.rom.chr 1024 bank at 0 in
+  let hi : ℕ = row_byte c.rom.chr 1024 bank at 8 in
   let g3 : (lo, onto c x3) ≡ fetched (bit_and at 16383) ciram (onto c x2) =
     (λ i. (sym rows.0 i, sym s.2.6 i)) ∙ (λ i. fetched (sym bus3 i) ciram (onto c x2)) in
   let left : cart_ppu_read_state (onto c x3) (at + 8) ≡ onto c (counted_four b vram a1 7) =
@@ -807,7 +808,7 @@ sprite-onto : (v i at : ℕ) (q : Ppu) (c : Cart) (b : Mmc5) → at ≡ sprite_a
   let first = first_read (held_v q.v v i) v in
   let bank = mmc5_chr_bank_for b false at in
   let r = sprite_fetch v q.v (sight q) i (onto c b) in
-  (row_byte c.rom.chr bank at 0 ≡ r.0.1) × (row_byte c.rom.chr bank at 8 ≡ r.0.2)
+  (row_byte c.rom.chr 1024 bank at 0 ≡ r.0.1) × (row_byte c.rom.chr 1024 bank at 8 ≡ r.0.2)
   × (onto c (counted_four b c.vram first 0) ≡ r.1)
 sprite-onto v i at q c b place banked w t low small =
   let vram : List ℕ = c.vram in
@@ -841,8 +842,8 @@ sprite-onto v i at q c b place banked w t low small =
   let bus4 : bit_and (at + 8) 16383 ≡ at + 8 = fits_bus (at + 8) (omega (low8)) in
   let bank : ℕ = mmc5_chr_bank_for b false at in
   let unused : ℕ = cart_ppu_read_val (onto c x1) a2 ciram in
-  let lo : ℕ = row_byte c.rom.chr bank at 0 in
-  let hi : ℕ = row_byte c.rom.chr bank at 8 in
+  let lo : ℕ = row_byte c.rom.chr 1024 bank at 0 in
+  let hi : ℕ = row_byte c.rom.chr 1024 bank at 8 in
   let g0 : onto c x1 ≡ cart_ppu_read_state (onto c b) (bit_and a1 16383) =
     sym s.2.4 ∙ (λ j. cart_ppu_read_state (onto c b) (sym bus1 j)) in
   let g1 : (unused, onto c x2) ≡ fetched a2 ciram (onto c x1) = λ j. (unused, sym s.2.5 j) in

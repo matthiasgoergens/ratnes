@@ -83,13 +83,14 @@ tiles5-coloured-returns-clause-sem known =
 pub tiles5-pattern-returns-clause-sem {𝓁} : tiles5-pattern-returns-clause-sem-goal {𝓁}
 tiles5-pattern-returns-clause-sem known =
   let chr : List ℕ = known.args.chr.now in
+  let size : ℕ = known.args.size in
   let bank : ℕ = known.args.bank in
   let at : ℕ = known.args.at in
   let from : ℕ = known.bank_offset-from.result in
-  let there : ℕ = bank_offset (length chr) 1024 bank at in
+  let there : ℕ = bank_offset (length chr) size bank at in
   let full : eqb (length chr) 0 ≡ false = sym known.is_empty.ensures.value ∙ known.if-is_empty.is in
   let is : from ≡ there =
-    known.bank_offset-from.ensures.sem ∙ (λ i. bank_offset (known.len.ensures.value i) 1024 bank at) in
+    known.bank_offset-from.ensures.sem ∙ (λ i. bank_offset (known.len.ensures.value i) size bank at) in
   let first : from ≡ there + 0 = omega (is) in
   ( sym (element chr from known.element-chr.value known.element-chr.is)
     ∙ (λ i. get_or chr (first i) 0)

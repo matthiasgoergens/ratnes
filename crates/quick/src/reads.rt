@@ -5,7 +5,7 @@
 //! make them, in their order, and then the picture is drawn from the bytes in one piece. Of the
 //! processor's cycles between them it only counts those since the last read, and three of them end a
 //! frame. There are never as many within a line, so they can come at the line's end. Most of the reads come
-//! in fours that need no asking (`tiles5`).
+//! in fours that need no asking (`tiles5`, and `tiles24` for the boards below).
 //! https://www.nesdev.org/wiki/MMC5#Scanline_Detection_and_Scanline_IRQ
 //!
 //! An MMC2 or an MMC4 changes its pattern banks by the tiles that are fetched, and gets its lines the same
@@ -22,6 +22,7 @@ use ppu::{Ppu, Video};
 use crate::clocks::{self, Beat};
 use crate::draw::{self, Row};
 use crate::line::starts;
+use crate::tiles24;
 use crate::tiles5::{self, Pattern};
 
 /// What the fetches of a line's 32 columns have brought.
@@ -178,6 +179,9 @@ fn fetch(cart: &mut Cart, ciram: &[u8; 2048], ctrl: u8, v: u16) -> Column
     if tiles5::plain_tile(cart) {
         return tiles5::tile(cart, ciram, ctrl, v);
     }
+    if tiles24::unlatching_tile(cart, ciram, v) {
+        return tiles24::latched_tile(cart, ciram, ctrl, v);
+    }
     let name = read(cart, ciram, nt_addr(v));
     let attr = read(cart, ciram, at_addr(v));
     let at = table(ctrl) | (name as u16) << 4 | (v >> 12) & 7;
@@ -266,6 +270,9 @@ fn sprite(ppu: &Ppu, cart: &mut Cart, v: u16, i: usize) -> Pattern
     let at = line::sprite_address(ppu, i);
     if tiles5::plain_sprite(cart, at) {
         return tiles5::row(cart, first, at);
+    }
+    if tiles24::unlatching_row(cart, at) {
+        return tiles24::latched_row(cart, at);
     }
     cart.ppu_addr(shown);
     cart.ppu_read(first, &ppu.ciram);

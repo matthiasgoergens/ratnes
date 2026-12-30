@@ -1,0 +1,20 @@
+from RattleGenerated.Prelude use ThisTarget
+mod Tiles24 ⦃this_target : ThisTarget⦄ where
+
+-- `src/tiles24.rt`: the bytes that an MMC2 or an MMC4 answers to a tile's reads.
+
+from Prim.Native.Nat use ℕ
+from Rattle.cart.specs.Addressing use ciram_index
+from Rattle.quick.crate.needs use tiles24-named-returns-clause-sem-goal
+from Rattle.quick.crate.proofs.Look use element
+from RattleGenerated.Prelude use List, ◌≡◌
+from native.List use get_or
+from std.Path use sym, ◌∙◌
+
+pub tiles24-named-returns-clause-sem {𝓁} : tiles24-named-returns-clause-sem-goal {𝓁}
+tiles24-named-returns-clause-sem known =
+  let addr : ℕ = known.args.addr in
+  let ciram : List ℕ = known.args.ciram.now in
+  sym (element ciram known.ciram_index.result known.element-ciram.value known.element-ciram.is)
+  ∙ (λ i. get_or ciram (known.ciram_index.ensures.sem i) 0)
+  ∙ (λ i. get_or ciram (ciram_index (known.arrangement.ensures.sem i) addr) 0)

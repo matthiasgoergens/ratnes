@@ -1,0 +1,123 @@
+//! A tile's four reads on an MMC2 or an MMC4 in one piece, and a sprite's.
+//!
+//! These boards have two banks for each half of the pattern tables, and a latch says which of them shows.
+//! The second read of a row turns a latch, if the tile has the number $FD or $FE. No other read does anything
+//! to the board. So a tile with another number brings what the registers and the latches say, and leaves the
+//! board as it was. The two tiles themselves go to the board read by read (`reads::fetch`).
+//! https://www.nesdev.org/wiki/MMC2#CHR_banking
+//! https://www.nesdev.org/wiki/MMC4#Banks
+#![dialect(Rust)]
+
+use cart::board::ciram_index;
+use cart::board::mmc24::Mmc24;
+use cart::{Board, Cart};
+use ppu::background::{at_addr, nt_addr};
+use ppu::line::Column;
+use crate::look::four_screens;
+use crate::tiles5::{pattern, table, Pattern};
+
+/// Whether the board is one of these, and the tile at `v` turns no latch.
+#[inline(always)]
+pub fn unlatching_tile(cart: &Cart, ciram: &[u8; 2048], v: u16) -> bool
+    ensures sem { result ≡ true → specs.LatchedTile v ciram.now cart.now }
+{
+    match &cart.board {
+        Board::Mmc24(b) => other_tile(cart, b, ciram, v),
+        _ => false,
+    }
+}
+
+/// The same with the board at hand.
+#[inline(always)]
+fn other_tile(cart: &Cart, b: &Mmc24, ciram: &[u8; 2048], v: u16) -> bool
+    requires board { specs.OnMmc24 b.now cart.now }
+    ensures sem { result ≡ true → specs.LatchedTile v ciram.now cart.now }
+{
+    if !banked(cart) {
+        return false;
+    }
+    let name = named(b, ciram, nt_addr(v));
+    name != 0xFD && name != 0xFE
+}
+
+/// Whether the board is one of these, and the sprite whose row is at `at` turns no latch.
+#[inline(always)]
+pub fn unlatching_row(cart: &Cart, at: u16) -> bool
+    ensures sem { result ≡ true → specs.LatchedRow at cart.now }
+{
+    match &cart.board {
+        Board::Mmc24(b) => other_row(cart, b, at),
+        _ => false,
+    }
+}
+
+#[inline(always)]
+fn other_row(cart: &Cart, b: &Mmc24, at: u16) -> bool
+    requires board { specs.OnMmc24 b.now cart.now }
+    ensures sem { result ≡ true → specs.LatchedRow at cart.now }
+{
+    if !banked(cart) || at >= 8192 || at % 16 >= 8 {
+        return false;
+    }
+    let name = (at / 16) as u8;
+    name != 0xFD && name != 0xFE
+}
+
+/// Whether the patterns are in ROM, in whole banks, and the nametables in the console's memory.
+#[inline(always)]
+fn banked(cart: &Cart) -> bool
+    ensures sem { result ≡ true → specs.Banked4 cart.now }
+{
+    if four_screens(cart) {
+        return false;
+    }
+    let len = cart.rom.chr.len();
+    len != 0 && len % 4096 == 0
+}
+
+/// The byte of the nametables at `addr`.
+#[inline(always)]
+fn named(b: &Mmc24, ciram: &[u8; 2048], addr: u16) -> u8
+    ensures sem { result ≡ specs.name24 b.now ciram.now addr }
+{
+    ciram[ciram_index(b.arrangement(), addr)]
+}
+
+/// The four bytes of the tile at `v`, while `$2000` is `ctrl`.
+/// https://www.nesdev.org/wiki/PPU_rendering#Cycles_1-256
+#[inline(always)]
+pub fn latched_tile(cart: &Cart, ciram: &[u8; 2048], ctrl: u8, v: u16) -> Column
+    ensures real { result.name < 256 }
+    ensures sem { specs.bytes_of result ≡ specs.latched_bytes v ctrl ciram.now cart.now }
+{
+    match &cart.board {
+        Board::Mmc24(b) => answers(b, &cart.rom.chr, ciram, ctrl, v),
+        _ => Column { name: 0, attr: 0, lo: 0, hi: 0 },
+    }
+}
+
+#[inline(always)]
+fn answers(b: &Mmc24, chr: &[u8], ciram: &[u8; 2048], ctrl: u8, v: u16) -> Column
+    ensures real { result.name < 256 }
+    ensures sem { specs.bytes_of result ≡ specs.latched_answers b.now v ctrl chr.now ciram.now }
+{
+    let name = named(b, ciram, nt_addr(v));
+    let attr = named(b, ciram, at_addr(v));
+    let at = table(ctrl) | (name as u16) << 4 | (v >> 12) & 7;
+    let row = pattern(chr, 4096, b.chr_bank(at), at);
+    Column { name, attr, lo: row.lo, hi: row.hi }
+}
+
+/// The two bytes of a sprite's row at `at`.
+/// https://www.nesdev.org/wiki/PPU_rendering#Cycles_257-320
+#[inline(always)]
+pub fn latched_row(cart: &Cart, at: u16) -> Pattern
+    ensures sem {
+        (result.lo ≡ specs.latched_byte at 0 cart.now) × (result.hi ≡ specs.latched_byte at 8 cart.now)
+    }
+{
+    match &cart.board {
+        Board::Mmc24(b) => pattern(&cart.rom.chr, 4096, b.chr_bank(at), at),
+        _ => Pattern { lo: 0, hi: 0 },
+    }
+}
