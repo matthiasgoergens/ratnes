@@ -112,9 +112,50 @@ WATCHED = {
 }
 
 
+def asking_code(loop, tables, jump, waits):
+    """A program that waits for the interrupt of a line, up to `waits` times 27 cycles at once, so that blocks can
+    begin while it is on (crates/quick/src/rises.rt). It names lines at the top of the picture more often than the
+    others. The board counts a line with each read after three from one address, which is once in a line nearly
+    everywhere. Where the third tile of a line is the last one of the last row, its name and its attributes have the
+    same address, and it counts two. So the picture often starts there.
+    https://www.nesdev.org/wiki/MMC5#Scanline_Detection_and_Scanline_IRQ
+    https://www.nesdev.org/wiki/PPU_scrolling#Tile_and_attribute_fetching"""
+    def table(n, op):
+        at = tables + 32 * n
+        return [op, at & 0xFF, at >> 8]
+    return (
+        [0xE6, 0x16, 0xA5, 0x16] + MIX + [0xA5, 0x14, 0x45, 0x11, 0x85, 0x11]
+        + NUMBER + [0x29, waits - 1, 0xAA] + WAIT
+        + one_in(2, NUMBER + [0x29, 0x1F, 0xAA] + table(1, 0xBD) + [0x85, 0x01]
+                 + NUMBER + table(2, 0x3D) + table(0, 0x1D) + [0x85, 0x00]
+                 + NUMBER + table(3, 0x3D) + table(4, 0x1D) + [0xA0, 0x00, 0x91, 0x00])
+        + one_in(4, NUMBER + [0x29, 0x1F, 0x8D, 0x03, 0x52])
+        + one_in(8, read(0x5204))
+        # A new start of the picture, by $2005, half the time with X from 232 and Y from 248 on.
+        + one_in(8, NUMBER + [0x8D, 0x05, 0x20] + NUMBER + [0x8D, 0x05, 0x20])
+        + one_in(8, NUMBER + [0x29, 0x07, 0x09, 0xE8, 0x8D, 0x05, 0x20] + NUMBER + [0x09, 0xF8, 0x8D, 0x05, 0x20])
+        + one_in(8, NUMBER + [0x29, 0x38, 0x09, 0x80, 0x8D, 0x00, 0x20])
+        + [0xA9, 0x1E] + one_in(16, NUMBER + [0x29, 0x1E]) + [0x8D, 0x01, 0x20]
+        + one_in(16, store(0x02, 0x4014))
+        + [0x4C, loop & 0xFF, loop >> 8]
+    )
+
+
+def asked(registers, waits):
+    return board_rom(5, 0, 256, 256, registers, ENDS, 10, first=FIRST, program=asking_code, waits=waits)
+
+
+ON = [(0x5204, 0, 0x7F, 0x80)]
+ASKED = {
+    "long waits for a line": asked(PATTERNS + NAMES + LINE + ON * 4 + [(0x5204, 0, 0xFF, 0)], 128),
+    "short waits for a line": asked(PATTERNS + NAMES + LINE + ON * 4 + [(0x5204, 0, 0xFF, 0)], 32),
+    "waits for a line beside a split screen": asked(PATTERNS + LINE + ON * 6 + SPLIT, 64),
+}
+
+
 class Mmc5(Compared):
     def all(self, *options):
-        for name, rom in (IMAGES | WATCHED).items():
+        for name, rom in (IMAGES | WATCHED | ASKED).items():
             with self.subTest(name):
                 self.both(rom, *options, listens=False)
 

@@ -89,7 +89,8 @@ pub fn advance(nes: &mut Nes, quick: &mut Quick, input: Input, out: &mut Output)
 }
 
 /// Where no block can start because nobody knows how the next cycles are, the picture chip catches up to the
-/// last line that has begun. From there one can look further ahead on a board that counts in the lines.
+/// last line that has begun. From there one can look further ahead on a board that counts in the lines:
+/// from dot 1 on an MMC3, and from dot 0 on an MMC5, for which that dot counts already.
 fn go_on(nes: &mut Nes, quick: &mut Quick, input: Input, out: &mut Output)
     requires ahead { specs.Ahead quick.old nes.old input }
     ensures ahead { specs.Ahead quick.new nes.new input }
@@ -97,10 +98,11 @@ fn go_on(nes: &mut Nes, quick: &mut Quick, input: Input, out: &mut Output)
     ensures count { nes.new.counters.vblanks ≡ nes.old.counters.vblanks }
     ensures closer { specs.to_go quick.new nes.new input ≤ specs.to_go quick.old nes.old input }
 {
-    if quick.owed == 0 || quick.left >= block::LONGEST || !clocks::follows(&nes.cart) {
+    let counting = clocks::follows(&nes.cart);
+    if quick.owed == 0 || quick.left >= block::LONGEST || !(counting || reads::follows(&nes.cart)) {
         return;
     }
-    let turn = rises::last_line(nes, quick.owed);
+    let turn = rises::last_line(nes, quick.owed, counting);
     if turn.cycles == 0 || turn.cycles >= quick.owed {
         return;
     }

@@ -81,6 +81,20 @@ FN void key_of(const RtState *s, u32 key[2]) {
     key[1] = (u32)(h >> 32);
 }
 
+#ifdef __OPENCL_VERSION__
+/* Makes s what mid is, where only the lines in `dirty` differ, the stack, and all that isn't RAM. */
+FN void put_back(RtState *s, const RtState *mid, const u32 dirty[2]) {
+    u32 *to = (u32 *)s;
+    const u32 *was = (const u32 *)mid;
+    for (u32 k = 0; k < 2u; k++)
+        for (u32 left = dirty[k] | (k ? 0u : 0xFF00u); left; left &= left - 1u) {
+            const u32 at = (k * 32u + 31u - clz(left & (0u - left))) * 8u;
+            for (u32 i = 0; i < 8u; i++) to[at + i] = was[at + i];
+        }
+    for (u32 i = 512; i < sizeof(RtState) / 4u; i++) to[i] = was[i];
+}
+#endif
+
 /* What became of a winner when the whole program played it. */
 enum { CAME_STOPPED = 1 /* an error, or work that doesn't fit into a frame */, CAME_GOAL = 2, CAME_OTHER = 4 /* not as `said` */, CAME_DEAD = 8 };
 FN u32 came_out(RtState *s, u32 pad, FROM Child *said) {
@@ -134,20 +148,33 @@ FN void expand(ROMQ RtRom *rom, FROM RtState *from, RtState *mid, RtState *s, PA
 FN void expand(ROMQ RtRom *rom, FROM RtState *from, RtState *mid, RtState *s, PADS u16 *pads, u32 n, INTO Child *out, INTO RtState *keep) {
     Ctx c, fork;
     u32 how = RT_FORKED, i = 0, frames = 0, pad = 0, go = 0; /* go: 0 up to the pads, 1 an input's first frame, 2 a later one */
-    if (STAGE(from) == GONE) { if (keep) *keep = *from; else no_children(n, out); return; }
-    COPY(mid, from);
-    rt_context(&c, rom, mid, 0, 0);
+#ifdef __OPENCL_VERSION__
+    u32 dirty[2] = {0, 0}; /* what the last child wrote */
+#endif
+    if (STAGE(from) == GONE) { STAGE(s) = GONE; if (keep) *keep = *from; else no_children(n, out); return; }
+    /* One child has nothing to share, but it stops there too: a card's lanes meet again where the pads are latched. */
+    RtState *first = keep ? s : mid;
+    COPY(first, from);
+    rt_context(&c, rom, first, 0, 0);
     c.fork = 1;
     rt_begin(&c);
     for (;;) {
         u32 e = rt_go(&c);
-        if (go == 0u) { how = e; fork = c; }
-        else {
+        if (go == 0u) {
+            how = e;
+#ifdef __OPENCL_VERSION__
+            c.dirty[0] = c.dirty[1] = 0;
+#endif
+            if (!keep) fork = c;
+        } else {
+#ifdef __OPENCL_VERSION__
+            dirty[0] |= c.dirty[0]; dirty[1] |= c.dirty[1];
+#endif
             frames++;
             seek_on(s, pad);
             if (!e && frames < SEEK_HOLD && !seek_goal(s, pad)) go = 2;
             else {
-                if (keep) { *keep = *s; if (e) STAGE(keep) = GONE; return; }
+                if (keep) { if (e) STAGE(s) = GONE; *keep = *s; return; }
                 judge(s, pad, e, &out[i]); i++; go = 0;
             }
         }
@@ -157,22 +184,27 @@ FN void expand(ROMQ RtRom *rom, FROM RtState *from, RtState *mid, RtState *s, PA
             frames = 0;
             go = 1;
             if (how == RT_FORKED) {
-                COPY(s, mid);
-                c = fork;
-                c.s = s;
+                if (!keep) {
+#ifdef __OPENCL_VERSION__
+                    if (i) { put_back(s, mid, dirty); dirty[0] = dirty[1] = 0; } else
+#endif
+                    COPY(s, mid);
+                    c = fork;
+                    c.s = s;
+                }
                 rt_choose(&c, pad & 255u, pad >> 8);
                 continue;
             }
             if (how == RT_OK && SEEK_HOLD == 1) { /* the pads were not read: the first child is all of them */
-                seek_on(mid, pad);
-                if (keep) { *keep = *mid; return; }
-                judge(mid, pad, 0, &out[0]);
+                seek_on(first, pad);
+                if (keep) { *keep = *first; return; }
+                judge(first, pad, 0, &out[0]);
                 no_children(n - 1u, &out[1]);
                 return;
             }
             COPY(s, from);
             if (how != RT_OK && how != RT_NO_FORK) {
-                if (keep) { *keep = *s; STAGE(keep) = GONE; return; }
+                if (keep) { STAGE(s) = GONE; *keep = *s; return; }
                 for (; i < n; i++) judge(s, pad, how, &out[i]);
                 return;
             }

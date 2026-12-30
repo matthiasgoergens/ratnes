@@ -5,18 +5,23 @@
 -- two reads the cycles lie (`beside_waits`, `state_waits`). It stays in the frame as long as its counter of
 -- lines doesn't come to 240, and that goes up only with a read that follows three of one nametable address.
 -- A read of a pattern starts those three again (`step_starts`, `step_rests`). What it answers are bytes
--- (`names_small`).
+-- (`names_small`). As long as none of its next lines is the one that `$5203` names, it asks for no interrupt
+-- either (`silent_starts`, `silent_rests`), and neither the cycles without a read nor its own sound does
+-- (`unasked_beside`, `unasked_own`).
 --
 -- Sources:
 -- - https://www.nesdev.org/wiki/MMC5#Scanline_Detection_and_Scanline_IRQ
 -- - https://www.nesdev.org/wiki/MMC5#PPU_Data_Substitution_Enable_.28.242001_.3D_PPUMASK.29
 
-from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
+from Prim.Native.Nat use suc, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
 from Rattle.cart.specs.Boards use mmc5_set_vram_flag, mmc5_vram_byte, mmc5_vram_flag
-from Rattle.cart.specs.Cart use cart_ppu_addr, cart_ppu_read_chr, cart_ppu_read_state, cart_ppu_read_val
-from Rattle.cart.specs.Iterate use either, if_false, if_true
+from Rattle.cart.specs.Cart use
+    cart_irq, cart_ppu_addr, cart_ppu_read_chr, cart_ppu_read_state, cart_ppu_read_val
+from Rattle.cart.specs.Iterate use either, if_false, if_true, iterate_keeps, iterate_one
+from Rattle.cart.specs.ManyAccess use byte_mmc5
 from Rattle.cart.specs.ManyMmc5 use
-    clocked, flagged, mmc5_clocks, mmc5_clocks_none, mmc5_clocks_some, mmc5_own_clock, own_is
+    byte_put_there, clocked, flagged, left_by, mmc5_clocks, mmc5_clocks_is, mmc5_clocks_none, mmc5_clocks_some,
+    mmc5_own_clock, own_is
 from Rattle.cart.specs.ManyParts use cart_beside
 from Rattle.cart.specs.ManySound use put_is_set
 from Rattle.cart.specs.Mmc5 use
@@ -25,11 +30,15 @@ from Rattle.cart.specs.Mmc5 use
     mmc5_ppu_read_step_vram, mmc5_rendering, mmc5_split_address, mmc5_split_now, mmc5_start_line,
     mmc5_start_line_vram, mmc5_started_vram, mmc5_starting, mmc5_table_byte
 from Rattle.cart.specs.Range use ByteList, byte_list_set
+from Rattle.cart.specs.Sides use own_clock
+from Rattle.cart.specs.SidesMmc5 use step_unheard, tick_past
+from Rattle.cart.specs.Sound use mmc5_sound_irq
 from Rattle.cart.types use Board, Cart, board-mmc5-Mmc5 as Mmc5
 from RattleGenerated.Prelude use
     Bool, List, bit_and, cond, eqb, false, leb, ltb, not, refl, true, ◌%◌, ◌&&◌, ◌*◌, ◌/◌, ◌≡◌, ◌≢◌, ◌⊎◌,
     ◌||◌
 from native.Bits use bit_and-le_right
+from native.Bool use eqb-eq-false_iff
 from native.List use get_or-set-ne, set
 from std.Logic use inl, inr
 from std.Path use ap, subst, sym, ◌∙◌
@@ -495,3 +504,153 @@ names_small c b addr ciram high h names =
     let pattern : ℕ = cart_ppu_read_chr (Board.Mmc5 b) c.rom.chr c.chr_ram c.vram masked in
     subst small (sym (if_false pattern (mmc5_ppu_read_nt b masked ciram c.vram) above))
         (nametable_small b masked ciram c.vram h names)
+
+-- ============================================================================
+-- The interrupt
+-- ============================================================================
+
+-- None waits, and none of the next `lines` lines is the one that `$5203` names.
+-- https://www.nesdev.org/wiki/MMC5#Scanline_Detection_and_Scanline_IRQ
+abbrev pub Silent : (lines : ℕ) → Mmc5 → List ℕ → Type 0
+Silent lines b v =
+    (mmc5_vram_flag v 1024 ≡ false) × ((k : ℕ) → k < lines → b.scanline_counter + suc k ≢ b.irq_scanline)
+
+-- What a read leaves of that where `counter` is the count of lines after it.
+silent_left : (b : Mmc5) (addr : ℕ) (v : List ℕ) (lines counter : ℕ)
+    → (let b1 : Mmc5 = mmc5_ppu_read_step_board b addr v in b1.scanline_counter) ≡ counter
+    → mmc5_ppu_read_step_vram b addr v ≡ v
+    → mmc5_vram_flag v 1024 ≡ false
+    → ((k : ℕ) → k < lines → counter + suc k ≢ b.irq_scanline)
+    → (let v1 : List ℕ = mmc5_ppu_read_step_vram b addr v in
+       (v1 ≡ v) × Silent lines (mmc5_ppu_read_step_board b addr v) v1)
+silent_left b addr v lines counter count bytes none far =
+    let named : (let b1 : Mmc5 = mmc5_ppu_read_step_board b addr v in b1.irq_scanline) ≡ b.irq_scanline =
+        ap (λ (x : Mmc5). x.irq_scanline) (step_unheard b addr v) in
+    ( bytes
+    , ( ap (λ (u : List ℕ). mmc5_vram_flag u 1024) bytes ∙ none
+      , λ k few e. far k few (omega (e, count, named))
+      )
+    )
+
+-- A read that no line begins with.
+silent_still : (b : Mmc5) (addr : ℕ) (v : List ℕ) (lines : ℕ) → mmc5_starting b ≡ false → Rendered v
+    → Silent lines b v
+    → (let v1 : List ℕ = mmc5_ppu_read_step_vram b addr v in
+       (v1 ≡ v) × Silent lines (mmc5_ppu_read_step_board b addr v) v1)
+silent_still b addr v lines still h quiet =
+    let after = calm_left b addr v still in
+    silent_left b addr v lines b.scanline_counter (λ i. (after i).1) (calm_vram b addr v still h) quiet.0 quiet.1
+
+pub silent_rests : (b : Mmc5) (addr : ℕ) (v : List ℕ) (same lines : ℕ) → same ≤ 2 → Framed same lines b v
+    → Silent lines b v
+    → (let v1 : List ℕ = mmc5_ppu_read_step_vram b addr v in
+       (v1 ≡ v) × Silent lines (mmc5_ppu_read_step_board b addr v) v1)
+silent_rests b addr v same lines few h quiet =
+    silent_still b addr v lines (calm b (omega (few, h.1))) h.0 quiet
+
+silent_begins : (b : Mmc5) (addr : ℕ) (v : List ℕ) (lines : ℕ) → mmc5_starting b ≡ true → Framed 3 (lines + 1) b v
+    → Silent (lines + 1) b v
+    → (let v1 : List ℕ = mmc5_ppu_read_step_vram b addr v in
+       (v1 ≡ v) × Silent lines (mmc5_ppu_read_step_board b addr v) v1)
+silent_begins b addr v lines starts h quiet =
+    let low : b.scanline_counter + 1 < 240 = omega (h.2) in
+    let after = begins_left b addr v starts low h.0 in
+    let line : ℕ = (b.scanline_counter + 1) % 256 in
+    let first : 0 < lines + 1 = omega in
+    let other : line ≢ b.irq_scanline = λ e. quiet.1 0 first (omega (e, low)) in
+    let unnamed : eqb line b.irq_scanline ≡ false = (eqb-eq-false_iff line b.irq_scanline).1 other in
+    let bytes : mmc5_ppu_read_step_vram b addr v ≡ v =
+        begins_vram b addr v starts low h.0 h.3.3 ∙ if_false (mmc5_set_vram_flag v 1024 1) v unnamed in
+    silent_left b addr v lines (b.scanline_counter + 1) (λ i. (after i).1) bytes quiet.0
+        (λ k few e. quiet.1 (suc k) (omega (few)) (omega (e)))
+
+-- A read that a line may begin with.
+pub silent_starts : (b : Mmc5) (addr : ℕ) (v : List ℕ) (lines : ℕ) → Framed 3 (lines + 1) b v
+    → Silent (lines + 1) b v
+    → (let v1 : List ℕ = mmc5_ppu_read_step_vram b addr v in
+       (v1 ≡ v) × Silent lines (mmc5_ppu_read_step_board b addr v) v1)
+silent_starts b addr v lines h quiet =
+    elim (either (mmc5_starting b)) [
+        inl starts ↦ silent_begins b addr v lines starts h quiet
+        | inr still ↦ silent_still b addr v lines still h.0 (quiet.0, λ k few. quiet.1 k (omega (few)))
+    ]
+
+-- ---- What nobody asks for ----
+
+-- The cartridge has an MMC5 on which no interrupt of the lines waits. Its interrupt line is `line`, which is
+-- then the converter's alone.
+abbrev pub Unasked : (line : Bool) → Cart → Type 0
+Unasked line c =
+    (b : Mmc5) × (c.board ≡ Board.Mmc5 b) × (mmc5_vram_flag c.vram 1024 ≡ false) × (mmc5_sound_irq c.vram ≡ line)
+
+never : (on other : Bool) → ((on && false) || other) ≡ other
+never true other = refl
+never false other = refl
+
+pub unasked_irq : (line : Bool) (c : Cart) → Unasked line c → cart_irq c ≡ line
+unasked_irq line c h =
+    let b : Mmc5 = h.0 in
+    ap (λ (k : Board). cart_irq (record c { board = k })) h.1
+    ∙ (λ i. (b.irq_enabled && h.2 i) || mmc5_sound_irq c.vram)
+    ∙ never b.irq_enabled (mmc5_sound_irq c.vram)
+    ∙ h.3
+
+-- The converter's interrupt goes by two bytes.
+converter_same : (x v : List ℕ)
+    → mmc5_vram_byte x 1050 ≡ mmc5_vram_byte v 1050 → mmc5_vram_byte x 1051 ≡ mmc5_vram_byte v 1051
+    → mmc5_sound_irq x ≡ mmc5_sound_irq v
+converter_same x v mode raised = λ i. not (eqb (raised i) 0) && not (eqb (bit_and (mode i) 128) 0)
+
+none_left : (v : List ℕ) (over : Bool) → mmc5_vram_flag v 1024 ≡ false → mmc5_vram_flag (left_by v over) 1024 ≡ false
+none_left v true none = flag_put v 1027 1024 0 (λ e. omega only (e)) ∙ none
+none_left v false none = none
+
+none_dropped : (test : Bool) (v : List ℕ) → mmc5_vram_flag v 1024 ≡ false
+    → mmc5_vram_flag (cond test (mmc5_set_vram_flag v 1024 0) v) 1024 ≡ false
+none_dropped true v none = ap (λ (x : ℕ). not (eqb x 0)) (byte_put_there v 1024)
+none_dropped false v none = none
+
+-- What a cycle without a read leaves of the bytes `v`.
+abbrev Quieted : List ℕ → Mmc5 × List ℕ → Type 0
+Quieted v s =
+    (mmc5_vram_flag s.1 1024 ≡ false) × (mmc5_vram_byte s.1 1050 ≡ mmc5_vram_byte v 1050)
+        × (mmc5_vram_byte s.1 1051 ≡ mmc5_vram_byte v 1051)
+
+one_quiet : (v : List ℕ) (s : Mmc5 × List ℕ) → Quieted v s → Quieted v (mmc5_own_clock s)
+one_quiet v s h =
+    let b : Mmc5 = s.0 in
+    let u : List ℕ = s.1 in
+    let over : Bool = leb 3 (mmc5_idle b) in
+    let frame : Bool = mmc5_vram_flag u 1027 in
+    let none : mmc5_vram_flag (mmc5_own_clock (b, u)).1 1024 ≡ false =
+        ap (λ (x : Mmc5 × List ℕ). mmc5_vram_flag x.1 1024) (own_is b u)
+        ∙ none_dropped (not (cond over false frame) && mmc5_starting b) (left_by u over) (none_left u over h.0) in
+    let one : mmc5_clocks 1 (b, u) ≡ mmc5_own_clock (b, u) =
+        mmc5_clocks_is 1 (b, u) ∙ iterate_one mmc5_own_clock (b, u) in
+    let same : (j : ℕ) → 1028 ≤ j → mmc5_vram_byte (mmc5_own_clock (b, u)).1 j ≡ mmc5_vram_byte u j = λ j far.
+        ap (λ (x : Mmc5 × List ℕ). mmc5_vram_byte x.1 j) (sym one) ∙ tick_past b u j far in
+    (none, same 1050 omega ∙ h.1, same 1051 omega ∙ h.2)
+
+pub unasked_beside : (n : ℕ) (line : Bool) (c : Cart) → Unasked line c → Unasked line (cart_beside n c)
+unasked_beside n line c h =
+    let b : Mmc5 = h.0 in
+    let s : Mmc5 × List ℕ = mmc5_clocks n (b, c.vram) in
+    let k : Quieted c.vram s =
+        subst (Quieted c.vram) (sym (mmc5_clocks_is n (b, c.vram)))
+            (iterate_keeps mmc5_own_clock (Quieted c.vram) (one_quiet c.vram) n (b, c.vram) (h.2, refl, refl)) in
+    let after : Unasked line (cart_beside n (record c { board = Board.Mmc5 b })) =
+        (s.0, refl, k.0, converter_same s.1 c.vram k.1 k.2 ∙ h.3) in
+    subst (λ (x : Board). Unasked line (cart_beside n (record c { board = x }))) (sym h.1) after
+
+pub unasked_own : (line : Bool) (c : Cart) → Unasked line c → Unasked line (own_clock c)
+unasked_own line c h =
+    let b : Mmc5 = h.0 in
+    let v : List ℕ = c.vram in
+    let after : Unasked line (own_clock (record c { board = Board.Mmc5 b })) =
+        ( b
+        , refl
+        , ap (λ (x : ℕ). not (eqb x 0)) (byte_mmc5 1 v 1024 refl) ∙ h.2
+        , converter_same (own_clock (record c { board = Board.Mmc5 b })).vram v (byte_mmc5 1 v 1050 refl)
+            (byte_mmc5 1 v 1051 refl) ∙ h.3
+        ) in
+    subst (λ (x : Board). Unasked line (own_clock (record c { board = x }))) (sym h.1) after
