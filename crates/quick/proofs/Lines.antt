@@ -342,7 +342,7 @@ line-lines-loop-left-preserved known =
   let start : Scene = (known.args.ppu.old, known.args.cart.old, known.args.video.old) in
   let here : Scene = (known.loop-left.ppu, known.loop-left.cart, known.loop-left.video) in
   let there : Scene =
-    (known.borrow-step-then-starts.new, known.borrow-step-then-starts-2.new, known.borrow-step.new) in
+    (known.borrow-step.new, known.borrow-step-then-starts.new, known.borrow-step-then-starts-2.new) in
   let starts = known.starts-then-sub-ge341.ensures.sem known.if-starts.is in
   let board = known.step-count.ensures.board in
   ( omega (known.if-sub-ge341.is, known.done.is, known.step-count.ensures.within)
