@@ -7,6 +7,8 @@ from Prim.Native.Nat use ℕ, ◌*◌, ◌+◌, ◌<◌, ◌^◌, ◌≤◌
 from Rattle.lift.crate.needs {𝓁} use
     typed_gate-alike-loop-i-preserved-goal,
     typed_gate-byte_ok-returns-clause-sem-goal,
+    typed_gate-easy-returns-clause-sem-goal,
+    typed_gate-kept-returns-clause-sem-goal,
     typed_gate-named-loop-i-preserved-goal,
     typed_gate-quick-returns-clause-sem-goal,
     typed_gate-quick-returns-then-subset-2-clause-sem-goal,
@@ -30,6 +32,34 @@ from RattleGenerated.Prelude use List, length, ◌≡◌, ◌⊎◌
 from native.List use get_elem?, get_or, get_or-eq_default, set
 from std.Logic use inl, inr
 from std.Path use ap, subst, sym, ◌∙◌
+
+-- A set of one table is part of a set of another.
+pub typed_gate-kept-returns-clause-sem : typed_gate-kept-returns-clause-sem-goal
+typed_gate-kept-returns-clause-sem k ok v low held =
+    let t = k.args.t.now in
+    let u = k.args.u.now in
+    let xs = k.deref-3.result.now in
+    let ys = k.deref-4.result.now in
+    let from : xs ≡ t.sets = grind_qf only k.deref-3.ensures.value in
+    let to : ys ≡ u.sets = grind_qf only k.deref-4.ensures.value in
+    let here : In xs k.kind-q.result v =
+        grind_qf only (held, from, k.deref.ensures.value, k.kind-q.ensures.sem) in
+    let start : k.kind-q.result * 256 + v ≡ k.a.result + v = omega only k.a.is in
+    let stop : k.b.result + v ≡ k.kind-p.result * 256 + v = omega only k.b.is in
+    let there : In ys k.kind-p.result v = subst (λ z. get_or ys z 0 ≡ 1) stop
+        (k.subset.ensures.sem ok v low (subst (λ z. get_or xs z 0 ≡ 1) start here)) in
+    grind_qf only (there, to, k.deref-2.ensures.value, k.kind-p.ensures.sem)
+
+-- The tables alone say that a byte fits.
+pub typed_gate-easy-returns-clause-sem : typed_gate-easy-returns-clause-sem-goal
+typed_gate-easy-returns-clause-sem k ok s obeys =
+    let r = k.args.r.now in
+    let e = k.args.e.now in
+    let c = k.args.c in
+    (k.kept.ensures.sem ok (cell s c) (below k.args.t.now r s obeys c) (obeys.0.0 c k.requires.small),
+     byte_subsumes_sound (look e.st c) (look r.st c)
+        (grind_qf only (k.if-not-subsumes.is, k.subsumes.ensures.sem, k.peek-b.ensures.sem, k.peek.ensures.sem))
+        (cell s c) (seen r.st s c obeys.1.0))
 
 -- What a byte can be fits the next row if its known bits do.
 pub typed_gate-byte_ok-returns-clause-sem : typed_gate-byte_ok-returns-clause-sem-goal

@@ -797,6 +797,8 @@ pub from Rattle.lift.crate.proofs.TypedGateProofs use
 pub mod TypedQuickProofs
 pub from Rattle.lift.crate.proofs.TypedQuickProofs use
     typed_gate-byte_ok-returns-clause-sem,
+    typed_gate-easy-returns-clause-sem,
+    typed_gate-kept-returns-clause-sem,
     typed_gate-quick-returns-then-subset-clause-sem,
     typed_gate-quick-returns-then-subset-2-clause-sem,
     typed_gate-quick-returns-clause-sem,
