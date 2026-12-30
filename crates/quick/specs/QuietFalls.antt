@@ -1,15 +1,52 @@
 -- For how long a TC0690 (mapper 48) asks for no interrupt while its interrupt is on (`src/rises.rt`).
 --
+-- In a line of the picture with its sprites in one half of the pattern tables the board counts once at most
+-- (`crates/ppu/specs/Falls.antt`), and its request comes with the fall after the 255th. After the picture the
+-- chip reads nothing at all. `falls_lines_hushed` and `falls_blank_hushed` say so in cycles, which are nothing
+-- to this board.
+--
 -- References:
 -- - https://www.nesdev.org/wiki/INES_Mapper_048
 -- - https://www.nesdev.org/wiki/PPU_rendering#Line-by-line_timing
 
-from Prim.Native.Nat use ◌<◌, ◌≤◌
+from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.cart.specs.Addressing use bank_offset
+from Rattle.cart.specs.Boards use paged_chr_page_of
+from Rattle.cart.specs.Cart use cart_ciram_index, cart_irq, cart_ppu_read_val
 from Rattle.cart.specs.Hush use paged_rests
-from Rattle.cart.types use Board, board-paged-Paged as Paged
+from Rattle.cart.specs.ManyParts use cart_beside
+from Rattle.cart.specs.Range use ByteList
+from Rattle.cart.specs.Sides use own_clock, two_sided
+from Rattle.cart.types use
+    Board, Cart, Mirroring, board-paged-Paged as Paged, board-paged-PagedKind as PagedKind
+from Rattle.nes.specs.Along use holds_through, hushed_along
 from Rattle.nes.specs.Clock use timing_spec
+from Rattle.nes.specs.Dots use Counts
+from Rattle.nes.specs.Hushed use Hushed
+from Rattle.nes.specs.Woven use between, due, given
 from Rattle.nes.types use Nes
-from RattleGenerated.Prelude use false, ◌≡◌
+from Rattle.ppu.specs.Choice use cond_holds
+from Rattle.ppu.specs.Falls use Paced, Stands48, Unasked48, drop, falls_quiet
+from Rattle.ppu.specs.Hears use Small
+from Rattle.ppu.specs.Jump use Starting
+from Rattle.ppu.specs.Many use settled
+from Rattle.ppu.specs.Rises use Halved
+from Rattle.ppu.specs.Stretches use blank_count
+from Rattle.ppu.specs.Tiles use Bytes
+from Rattle.ppu.specs.Timing use region_timing
+from Rattle.ppu.specs.Watch use tiles_high
+from Rattle.ppu.specs.Woven use woven_tick
+from Rattle.ppu.types use Ppu, Video
+from Rattle.quick.specs.QuietMmc5 use blank-quiet
+from Rattle.quick.specs.Waiting use blank_alone
+from RattleGenerated.Prelude use
+    Bool, bit_and, cond, eqb, false, leb, length, ltb, refl, true, ◌||◌, ◌≡◌
+from native.Bits use bit_and-le_right
+from native.List use get_or
+from std.Bool use true≢false
+from std.Path use ap, subst, sym, ◌∙◌
+
+-- ---- What the code asks ----
 
 -- The board of the console is the TC0690 `b`, and its line can still go up.
 abbrev pub Has48 : Paged → Nes → Type 0
@@ -19,3 +56,141 @@ Has48 b nes = (nes.cart.board ≡ Board.Paged b) × (paged_rests b ≡ false)
 abbrev pub Fits48 : Paged → Nes → Type 0
 Fits48 b nes =
   Has48 b nes × (0 < nes.clock.ppu_wait) × (nes.clock.ppu_wait ≤ (timing_spec nes.region).cpu_div)
+
+-- The console's frames are counted as they should be.
+abbrev pub Framed48 : Nes → Type 0
+Framed48 nes =
+  Counts nes.ppu.frame nes.ppu.vblanks × Counts nes.counters.frames nes.counters.vblanks
+
+-- ---- The board ----
+
+first-off : (x y : Bool) → (x || y) ≡ false → x ≡ false
+first-off true y h = h
+first-off false y h = refl
+
+-- One that doesn't rest is a TC0690 that has asked for nothing.
+busy-is : (b : Paged) → paged_rests b ≡ false → (b.kind ≡ PagedKind.M48) × (b.irq_pending ≡ false)
+busy-is b h =
+  elim b.kind as (λ (k : PagedKind).
+    paged_rests (record b { kind = k }) ≡ false → (k ≡ PagedKind.M48) × (b.irq_pending ≡ false)) [
+    PagedKind.M48 ↦ λ g. (refl, first-off b.irq_pending (eqb (bit_and b.irq_ctl 1) 0) g)
+    | _ ↦ λ bad. absurd (true≢false bad)
+  ] h
+
+-- Such a cartridge, with that in its place.
+abbrev plain : Cart → Paged → Cart
+plain k b = record k { board = Board.Paged (record b { kind = PagedKind.M48; irq_pending = false }) }
+
+plain-is : (k : Cart) (h : Unasked48 k) → k ≡ plain k h.0
+plain-is k h =
+  (λ i. record k { board = h.1 i })
+  ∙ (λ i. record k { board = Board.Paged (record h.0 { kind = h.2 i; irq_pending = h.3 i }) })
+
+unasked-irq : (k : Cart) → Unasked48 k → cart_irq k ≡ false
+unasked-irq k h = ap cart_irq (plain-is k h)
+
+unasked-own : (k : Cart) → Unasked48 k → Unasked48 (own_clock k)
+unasked-own k h =
+  ( record h.0 { kind = PagedKind.M48; irq_pending = false }
+  , ap (λ (x : Cart). (own_clock x).board) (plain-is k h)
+  , refl
+  , refl
+  )
+
+-- The processor's cycles are nothing to it.
+still48 : (j : ℕ) (k : Cart) → Stands48 false k → cart_beside j k ≡ k
+still48 j k h =
+  let is : k ≡ record k { board = Board.Paged (record h.0 { kind = PagedKind.M48 }) } =
+    (λ i. record k { board = h.1 i }) ∙ (λ i. record k { board = Board.Paged (record h.0 { kind = h.2 i }) }) in
+  ap (cart_beside j) is ∙ sym is
+
+unasked-beside : (j : ℕ) (k : Cart) → Unasked48 k → Unasked48 (cart_beside j k)
+unasked-beside j k h =
+  subst Unasked48 (sym (still48 j k (h.0, h.1, h.2, λ bad. absurd (true≢false (sym bad))))) h
+
+-- What it answers is a byte.
+pub bytes48 :
+  (p : Ppu) (c : Cart) (b : Paged) → c.board ≡ Board.Paged b →
+  ByteList c.rom.chr → ByteList c.chr_ram → ByteList c.vram → ByteList p.ciram → Bytes p c
+bytes48 p c b board chr ram four names a _ =
+  let Byte : ℕ → Type 0 = λ x. x < 256 in
+  let k : Cart = record c { board = Board.Paged b } in
+  let at : ℕ = bit_and a 16383 in
+  let page : ℕ = paged_chr_page_of b (eqb (length c.rom.chr) 0) at in
+  let open : ℕ = bit_and at 255 in
+  let in_ram : ℕ = get_or c.chr_ram (bank_offset (length c.chr_ram) 1024 page at) 0 in
+  let in_rom : ℕ = get_or c.rom.chr (bank_offset (length c.rom.chr) 1024 page at) 0 in
+  let written : ℕ = cond (eqb (length c.chr_ram) 0) open in_ram in
+  let pattern : Byte (cond (eqb (length c.rom.chr) 0) written in_rom) =
+    cond_holds Byte (eqb (length c.rom.chr) 0) written in_rom
+      (cond_holds Byte (eqb (length c.chr_ram) 0) open in_ram
+        (omega (bit_and-le_right at 255)) (ram (bank_offset (length c.chr_ram) 1024 page at)))
+      (chr (bank_offset (length c.rom.chr) 1024 page at)) in
+  let wide : Bool =
+    elim c.rom.header.mirroring [ Mirroring.FourScreen ↦ leb 4096 (length c.vram) | _ ↦ false ] in
+  let own : ℕ = get_or c.vram (bit_and at 4095) 0 in
+  let shared : ℕ = get_or p.ciram (cart_ciram_index k at) 0 in
+  let name : Byte (cond wide own shared) =
+    cond_holds Byte wide own shared (four (bit_and at 4095)) (names (cart_ciram_index k at)) in
+  subst (λ (x : Board). Byte (cart_ppu_read_val (record c { board = x }) a p.ciram)) (sym board)
+    (cond_holds Byte (ltb at 8192) (cond (eqb (length c.rom.chr) 0) written in_rom) (cond wide own shared) pattern name)
+
+sides48 : (b : Paged) (nes : Nes) → Has48 b nes → two_sided nes.cart.board ≡ true
+sides48 b nes h =
+  let kind = (busy-is b h.1).0 in
+  ap two_sided (h.0 ∙ (λ i. Board.Paged (record b { kind = kind i })))
+
+-- ---- In cycles ----
+
+-- A TC0690 at dot 0 of a line of the picture asks for no interrupt in `w` lines and before dot 257 of the
+-- next one, if it has room for one fall in each and for the first tile's.
+pub falls_lines_hushed :
+  (w cycles : ℕ) (b : Paged) (s : Bool) (nes : Nes) →
+  Fits48 b nes → Starting nes.ppu nes.cart → Halved s nes.ppu → Small nes.ppu.oam → nes.ppu.scanline + w < 240 →
+  b.irq_count + (w + drop b.a12_last (tiles_high nes.ppu)) ≤ 255 → Framed48 nes →
+  cycles ≤ due nes.region nes.clock.ppu_wait (341 * w + 256) →
+  Hushed cycles cycles (cart_irq nes.cart) nes
+falls_lines_hushed w cycles b s nes fits start halved small low room counts few =
+  let c : Cart = nes.cart in
+  let p : Ppu = nes.ppu in
+  let r = nes.region in
+  let wait : ℕ = nes.clock.ppu_wait in
+  let t : ℕ = 341 * w + 256 in
+  let high : Bool = b.a12_last in
+  let busy = busy-is b fits.0.1 in
+  let now : Unasked48 c = (b, fits.0.0, busy.0, busy.1) in
+  let paced : Paced c b (w + drop high (tiles_high p)) high c = (b.irq_count, room, plain-is c now) in
+  let own : ℕ → Cart → Cart = between r wait in
+  let ticks : (vid : Video) (n : ℕ) → n ≤ t → Unasked48 (woven_tick own n p c vid).1 = λ vid n less.
+    falls_quiet c b high s w p vid own (λ j. still48 (due r wait j - given r wait j)) start halved small low paced
+      n less in
+  subst (λ (line : Bool). Hushed cycles cycles line nes) (sym (unasked-irq c now))
+    (hushed_along Unasked48 cycles cycles false nes (sides48 b nes fits.0) unasked-irq unasked-own now
+      (holds_through Unasked48 t cycles nes unasked-beside counts.0 counts.1 fits.1 fits.2 few ticks))
+
+-- The lines after the picture, up to the dots that `blank_count` counts.
+pub falls_blank_hushed :
+  (left cycles : ℕ) (b : Paged) (nes : Nes) →
+  Fits48 b nes → settled nes.ppu ≡ true → nes.ppu.sprite_overflow_pending ≡ false → 240 ≤ nes.ppu.scanline →
+  nes.ppu.scanline < (region_timing nes.ppu.region).pre_render_line → nes.ppu.dot < 341 → Framed48 nes →
+  (let p = nes.ppu in
+   let n = blank_count (region_timing p.region) p.rendering_active p.scanline p.dot left in
+   cycles ≤ due nes.region nes.clock.ppu_wait n) →
+  Hushed cycles cycles (cart_irq nes.cart) nes
+falls_blank_hushed left cycles b nes fits hs ho hl hpre hd counts few =
+  let c : Cart = nes.cart in
+  let p : Ppu = nes.ppu in
+  let r = nes.region in
+  let wait : ℕ = nes.clock.ppu_wait in
+  let n = blank_count (region_timing p.region) p.rendering_active p.scanline p.dot left in
+  let own : ℕ → Cart → Cart = between r wait in
+  let busy = busy-is b fits.0.1 in
+  let now : Unasked48 c = (b, fits.0.0, busy.0, busy.1) in
+  let steps : (j : ℕ) (k : Cart) → Unasked48 k → Unasked48 (own j k) = λ j.
+    unasked-beside (due r wait j - given r wait j) in
+  let ticks : (vid : Video) (m : ℕ) → m ≤ n → Unasked48 (woven_tick own m p c vid).1 = λ vid m less.
+    let alone = blank_alone p left vid hs ho hl hpre hd in
+    (blank-quiet Unasked48 own steps n p c vid alone now m less (alone m less)).2 in
+  subst (λ (line : Bool). Hushed cycles cycles line nes) (sym (unasked-irq c now))
+    (hushed_along Unasked48 cycles cycles false nes (sides48 b nes fits.0) unasked-irq unasked-own now
+      (holds_through Unasked48 n cycles nes unasked-beside counts.0 counts.1 fits.1 fits.2 few ticks))

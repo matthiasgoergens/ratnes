@@ -338,7 +338,7 @@ lines-quiet (suc left) m lags line v says p c vid h n few =
 -- ---- After the picture ----
 
 -- `n` dots that leave every cartridge as it is, with the steps `own` between them.
-blank-quiet :
+pub blank-quiet :
   (P : Cart → Type 0) (own : ℕ → Cart → Cart) → ((j : ℕ) (c : Cart) → P c → P (own j c)) →
   (n : ℕ) (p : Ppu) (c : Cart) (vid : Video) → ((m : ℕ) → m ≤ n → Alone m p vid) → P c →
   (m : ℕ) (few : m ≤ n) (a : Alone m p vid) →

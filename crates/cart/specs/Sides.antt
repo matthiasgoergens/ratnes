@@ -33,7 +33,7 @@
 -- - https://www.nesdev.org/wiki/VRC7
 -- - https://www.nesdev.org/wiki/Category:Discrete_logic_mappers
 
-from Prim.Native.Nat use suc, ℕ, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≤◌
+from Prim.Native.Nat use suc, ℕ, ◌%◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≤◌
 from Rattle.cart.specs.Addressing use bank_offset, write_chr
 from Rattle.cart.specs.Boards use
     latch_ppu_addr, mmc1_ppu_write_chr, mmc3_clock_irq, mmc3_cpu_clock, mmc3_is_mcacc, mmc3_ppu_addr,
@@ -70,7 +70,7 @@ from Rattle.cart.types use
 from RattleGenerated.Prelude use
     Bool, List, bit_and, cond, eqb, false, leb, length, ltb, not, refl, true, ◌&&◌, ◌≡◌, ◌||◌
 from native.List use length-set, set
-from std.Logic use inl
+from std.Logic use inl, inr
 from std.Path use ap, subst, sym, ◌∙◌
 
 -- Of the boards with a latch one listens to the picture chip's bus.
