@@ -2,7 +2,7 @@
 -- in the lifted machine has not been set. Check the actual byte
 -- returned earlier in this operation. The CPU side only has to
 -- connect an echo to some earlier read, never prove DMC silence.
--- https://www.nesdev.org/wiki/APU#Status_($4015)
+-- https://www.nesdev.org/wiki/APU#Master_Control_/_Status_($4015)
 -- https://www.nesdev.org/wiki/APU_DMC
 from Prim.Native.Nat use ℕ, bit_and
 from Rattle.cart.types use Region

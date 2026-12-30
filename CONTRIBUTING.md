@@ -21,7 +21,9 @@ What **does** belong in the repository:
 - Small synthetic test ROMs built in Python with `tests/harness.py`.
 - Clean game-independent tooling (`src/`, `crates/`, `tools/`).
 - Documented game analyses, memory-observation definitions, category/clock specifications,
-  and reproducible experiments (see [docs/game-analysis.md](docs/game-analysis.md)).
+  and reproducible experiments (see [docs/game-analysis.md](docs/game-analysis.md)). New analysis tools
+  start from `tools/kit` ([docs/toolkit.md](docs/toolkit.md)) instead of their own opcode table, image reader or
+  movie reader.
 
 ### Start by pinning down the exact question
 

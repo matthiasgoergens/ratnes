@@ -1,7 +1,9 @@
-"""Minimal 6502 opcode table and effective-address helpers (stdlib only)."""
+"""6502 opcodes, from tools/kit/cpu.py, and effective-address helpers (stdlib only)."""
 from __future__ import annotations
 
-from typing import Dict, NamedTuple, Optional, Tuple
+from typing import NamedTuple, Optional, Tuple
+
+from tools.kit import cpu
 
 
 class OpcodeInfo(NamedTuple):
@@ -14,132 +16,11 @@ class OpcodeInfo(NamedTuple):
     is_branch: bool
 
 
-# Addressing modes:
-#   imp, acc, imm, zp, zpx, zpy, abs, abx, aby, ind, izx, izy, rel
-_MODE_LEN: Dict[str, int] = {
-    "imp": 1,
-    "acc": 1,
-    "imm": 2,
-    "zp": 2,
-    "zpx": 2,
-    "zpy": 2,
-    "rel": 2,
-    "izx": 2,
-    "izy": 2,
-    "abs": 3,
-    "abx": 3,
-    "aby": 3,
-    "ind": 3,
-}
-
-# Exact category flags derived from mnemonic.
-_LOAD_READ = {
-    "LDA", "LDX", "LDY", "BIT", "CMP", "CPX", "CPY",
-    "AND", "ORA", "EOR", "ADC", "SBC", "NOP",
-    "LAX", "ANC", "ALR", "ARR", "AXS", "LAS", "ANE", "LXA",
-}
-_STORE_WRITE = {"STA", "STX", "STY", "SAX", "SHA", "SHX", "SHY", "SHS"}
-_RMW = {
-    "ASL", "LSR", "ROL", "ROR", "INC", "DEC",
-    "SLO", "RLA", "SRE", "RRA", "DCP", "ISC",
-}
-_BRANCH = {"BPL", "BMI", "BVC", "BVS", "BCC", "BCS", "BNE", "BEQ"}
-
-# Complete 256-opcode table (official + unofficial 6502 mnemonics and modes).
-_RAW: Tuple[Tuple[str, str], ...] = (
-    # 0x00..0x0F
-    ("BRK", "imp"), ("ORA", "izx"), ("KIL", "imp"), ("SLO", "izx"),
-    ("NOP", "zp"),  ("ORA", "zp"),  ("ASL", "zp"),  ("SLO", "zp"),
-    ("PHP", "imp"), ("ORA", "imm"), ("ASL", "acc"), ("ANC", "imm"),
-    ("NOP", "abs"), ("ORA", "abs"), ("ASL", "abs"), ("SLO", "abs"),
-    # 0x10..0x1F
-    ("BPL", "rel"), ("ORA", "izy"), ("KIL", "imp"), ("SLO", "izy"),
-    ("NOP", "zpx"), ("ORA", "zpx"), ("ASL", "zpx"), ("SLO", "zpx"),
-    ("CLC", "imp"), ("ORA", "aby"), ("NOP", "imp"), ("SLO", "aby"),
-    ("NOP", "abx"), ("ORA", "abx"), ("ASL", "abx"), ("SLO", "abx"),
-    # 0x20..0x2F
-    ("JSR", "abs"), ("AND", "izx"), ("KIL", "imp"), ("RLA", "izx"),
-    ("BIT", "zp"),  ("AND", "zp"),  ("ROL", "zp"),  ("RLA", "zp"),
-    ("PLP", "imp"), ("AND", "imm"), ("ROL", "acc"), ("ANC", "imm"),
-    ("BIT", "abs"), ("AND", "abs"), ("ROL", "abs"), ("RLA", "abs"),
-    # 0x30..0x3F
-    ("BMI", "rel"), ("AND", "izy"), ("KIL", "imp"), ("RLA", "izy"),
-    ("NOP", "zpx"), ("AND", "zpx"), ("ROL", "zpx"), ("RLA", "zpx"),
-    ("SEC", "imp"), ("AND", "aby"), ("NOP", "imp"), ("RLA", "aby"),
-    ("NOP", "abx"), ("AND", "abx"), ("ROL", "abx"), ("RLA", "abx"),
-    # 0x40..0x4F
-    ("RTI", "imp"), ("EOR", "izx"), ("KIL", "imp"), ("SRE", "izx"),
-    ("NOP", "zp"),  ("EOR", "zp"),  ("LSR", "zp"),  ("SRE", "zp"),
-    ("PHA", "imp"), ("EOR", "imm"), ("LSR", "acc"), ("ALR", "imm"),
-    ("JMP", "abs"), ("EOR", "abs"), ("LSR", "abs"), ("SRE", "abs"),
-    # 0x50..0x5F
-    ("BVC", "rel"), ("EOR", "izy"), ("KIL", "imp"), ("SRE", "izy"),
-    ("NOP", "zpx"), ("EOR", "zpx"), ("LSR", "zpx"), ("SRE", "zpx"),
-    ("CLI", "imp"), ("EOR", "aby"), ("NOP", "imp"), ("SRE", "aby"),
-    ("NOP", "abx"), ("EOR", "abx"), ("LSR", "abx"), ("SRE", "abx"),
-    # 0x60..0x6F
-    ("RTS", "imp"), ("ADC", "izx"), ("KIL", "imp"), ("RRA", "izx"),
-    ("NOP", "zp"),  ("ADC", "zp"),  ("ROR", "zp"),  ("RRA", "zp"),
-    ("PLA", "imp"), ("ADC", "imm"), ("ROR", "acc"), ("ARR", "imm"),
-    ("JMP", "ind"), ("ADC", "abs"), ("ROR", "abs"), ("RRA", "abs"),
-    # 0x70..0x7F
-    ("BVS", "rel"), ("ADC", "izy"), ("KIL", "imp"), ("RRA", "izy"),
-    ("NOP", "zpx"), ("ADC", "zpx"), ("ROR", "zpx"), ("RRA", "zpx"),
-    ("SEI", "imp"), ("ADC", "aby"), ("NOP", "imp"), ("RRA", "aby"),
-    ("NOP", "abx"), ("ADC", "abx"), ("ROR", "abx"), ("RRA", "abx"),
-    # 0x80..0x8F
-    ("NOP", "imm"), ("STA", "izx"), ("NOP", "imm"), ("SAX", "izx"),
-    ("STY", "zp"),  ("STA", "zp"),  ("STX", "zp"),  ("SAX", "zp"),
-    ("DEY", "imp"), ("NOP", "imm"), ("TXA", "imp"), ("ANE", "imm"),
-    ("STY", "abs"), ("STA", "abs"), ("STX", "abs"), ("SAX", "abs"),
-    # 0x90..0x9F
-    ("BCC", "rel"), ("STA", "izy"), ("KIL", "imp"), ("SHA", "izy"),
-    ("STY", "zpx"), ("STA", "zpx"), ("STX", "zpy"), ("SAX", "zpy"),
-    ("TYA", "imp"), ("STA", "aby"), ("TXS", "imp"), ("SHS", "aby"),
-    ("SHY", "abx"), ("STA", "abx"), ("SHX", "aby"), ("SHA", "aby"),
-    # 0xA0..0xAF
-    ("LDY", "imm"), ("LDA", "izx"), ("LDX", "imm"), ("LAX", "izx"),
-    ("LDY", "zp"),  ("LDA", "zp"),  ("LDX", "zp"),  ("LAX", "zp"),
-    ("TAY", "imp"), ("LDA", "imm"), ("TAX", "imp"), ("LXA", "imm"),
-    ("LDY", "abs"), ("LDA", "abs"), ("LDX", "abs"), ("LAX", "abs"),
-    # 0xB0..0xBF
-    ("BCS", "rel"), ("LDA", "izy"), ("KIL", "imp"), ("LAX", "izy"),
-    ("LDY", "zpx"), ("LDA", "zpx"), ("LDX", "zpy"), ("LAX", "zpy"),
-    ("CLV", "imp"), ("LDA", "aby"), ("TSX", "imp"), ("LAS", "aby"),
-    ("LDY", "abx"), ("LDA", "abx"), ("LDX", "aby"), ("LAX", "aby"),
-    # 0xC0..0xCF
-    ("CPY", "imm"), ("CMP", "izx"), ("NOP", "imm"), ("DCP", "izx"),
-    ("CPY", "zp"),  ("CMP", "zp"),  ("DEC", "zp"),  ("DCP", "zp"),
-    ("INY", "imp"), ("CMP", "imm"), ("DEX", "imp"), ("AXS", "imm"),
-    ("CPY", "abs"), ("CMP", "abs"), ("DEC", "abs"), ("DCP", "abs"),
-    # 0xD0..0xDF
-    ("BNE", "rel"), ("CMP", "izy"), ("KIL", "imp"), ("DCP", "izy"),
-    ("NOP", "zpx"), ("CMP", "zpx"), ("DEC", "zpx"), ("DCP", "zpx"),
-    ("CLD", "imp"), ("CMP", "aby"), ("NOP", "imp"), ("DCP", "aby"),
-    ("NOP", "abx"), ("CMP", "abx"), ("DEC", "abx"), ("DCP", "abx"),
-    # 0xE0..0xEF
-    ("CPX", "imm"), ("SBC", "izx"), ("NOP", "imm"), ("ISC", "izx"),
-    ("CPX", "zp"),  ("SBC", "zp"),  ("INC", "zp"),  ("ISC", "zp"),
-    ("INX", "imp"), ("SBC", "imm"), ("NOP", "imp"), ("SBC", "imm"),
-    ("CPX", "abs"), ("SBC", "abs"), ("INC", "abs"), ("ISC", "abs"),
-    # 0xF0..0xFF
-    ("BEQ", "rel"), ("SBC", "izy"), ("KIL", "imp"), ("ISC", "izy"),
-    ("NOP", "zpx"), ("SBC", "zpx"), ("INC", "zpx"), ("ISC", "zpx"),
-    ("SED", "imp"), ("SBC", "aby"), ("NOP", "imp"), ("ISC", "aby"),
-    ("NOP", "abx"), ("SBC", "abx"), ("INC", "abx"), ("ISC", "abx"),
-)
-
+# The names that this tool has for opcodes that others call JAM, SBX and TAS.
+_NAMES = {"JAM": "KIL", "SBX": "AXS", "TAS": "SHS"}
 OPCODES: Tuple[OpcodeInfo, ...] = tuple(
-    OpcodeInfo(
-        mnemonic=mnem,
-        mode=mode,
-        length=_MODE_LEN[mode],
-        reads=(mnem in _LOAD_READ and mode not in ("imp", "acc", "imm")) or (mnem in _RMW and mode != "acc"),
-        writes=(mnem in _STORE_WRITE) or (mnem in _RMW and mode != "acc"),
-        rmw=(mnem in _RMW and mode != "acc"),
-        is_branch=(mnem in _BRANCH),
-    )
-    for mnem, mode in _RAW
+    OpcodeInfo(_NAMES.get(op.name, op.name), op.mode, op.length, op.access in ("r", "m"), op.access in ("w", "m"), op.access == "m", op.mode == "rel")
+    for op in cpu.OPS
 )
 
 # Stack-pull instructions also read from the bus ($0100+SP).
@@ -149,41 +30,9 @@ STACK_PULL_OPS = {"PLA", "PLP", "RTS", "RTI"}
 def format_insn(ops: Tuple[int, ...], pc: int) -> str:
     if not ops:
         return "?"
-    info = OPCODES[ops[0]]
-    mnem = info.mnemonic
-    mode = info.mode
-    b1 = ops[1] if len(ops) > 1 else 0
-    b2 = ops[2] if len(ops) > 2 else 0
-    word = b1 | (b2 << 8)
-    if mode == "imp":
-        return mnem
-    if mode == "acc":
-        return f"{mnem} A"
-    if mode == "imm":
-        return f"{mnem} #${b1:02X}"
-    if mode == "zp":
-        return f"{mnem} ${b1:02X}"
-    if mode == "zpx":
-        return f"{mnem} ${b1:02X},X"
-    if mode == "zpy":
-        return f"{mnem} ${b1:02X},Y"
-    if mode == "abs":
-        return f"{mnem} ${word:04X}"
-    if mode == "abx":
-        return f"{mnem} ${word:04X},X"
-    if mode == "aby":
-        return f"{mnem} ${word:04X},Y"
-    if mode == "ind":
-        return f"{mnem} (${word:04X})"
-    if mode == "izx":
-        return f"{mnem} (${b1:02X},X)"
-    if mode == "izy":
-        return f"{mnem} (${b1:02X}),Y"
-    if mode == "rel":
-        off = b1 - 256 if b1 >= 128 else b1
-        target = (pc + 2 + off) & 0xFFFF
-        return f"{mnem} ${target:04X}"
-    return mnem
+    info, op = OPCODES[ops[0]], cpu.OPS[ops[0]]
+    rest = (tuple(ops[1:]) + (0, 0))[:2]
+    return cpu.text(info.mnemonic, op.mode, cpu.operand(op, pc, rest))
 
 
 def effective_addr(

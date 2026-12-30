@@ -14,36 +14,19 @@ Each block of instructions becomes a C function that ends by going on to the nex
 on the lists being complete or right: at a place that has no translation the interpreter goes on, and
 a block does what the interpreter does, to the cycle. tests/test_banked.py compares the two. The output
 is made from the program, so it must be treated like the ROM image: keep it out of the repository."""
-import argparse, re, sys
+import argparse, os, re, sys
 
-MODES = {}
-def _modes(mode, ops):
-    for o in ops.split(): MODES[int(o, 16)] = mode
-_modes('IMP', '08 18 28 38 48 58 68 78 88 8A 98 9A A8 AA B8 BA C8 CA D8 E8 EA F8 40 60')
-_modes('ACC', '0A 2A 4A 6A')
-_modes('IMM', '09 29 49 69 A0 A2 A9 C0 C9 E0 E9')
-_modes('ZP', '05 06 24 25 26 45 46 65 66 84 85 86 A4 A5 A6 C4 C5 C6 E4 E5 E6')
-_modes('ZX', '15 16 35 36 55 56 75 76 94 95 B4 B5 D5 D6 F5 F6')
-_modes('ZY', '96 B6')
-_modes('IX', '01 21 41 61 81 A1 C1 E1')
-_modes('IY', '11 31 51 71 91 B1 D1 F1')
-_modes('AB', '0D 0E 20 2C 2D 2E 4C 4D 4E 6D 6E 8C 8D 8E AC AD AE CC CD CE EC ED EE')
-_modes('AX', '1D 1E 3D 3E 5D 5E 7D 7E 9D BC BD DD DE FD FE')
-_modes('AY', '19 39 59 79 99 B9 BE D9 F9')
-_modes('REL', '10 30 50 70 90 B0 D0 F0')
-_modes('IND', '6C')
-LEN = dict(IMP=1, ACC=1, IMM=2, ZP=2, ZX=2, ZY=2, IX=2, IY=2, AB=3, AX=3, AY=3, REL=2, IND=3)
-CYC = [int(c) for c in (
-    '76000350322004602500046024000470' '66003350422044602500046024000470' '66000350322034602500046024000470' '66000350422054602500046024000470'
-    '06003330202044402600444025200500' '26203330222044402500444024204440' '26003350222044602500046024000470' '26003350222044602500046024000470')]
-STORES = {0x85: 'a', 0x95: 'a', 0x8D: 'a', 0x9D: 'a', 0x99: 'a', 0x81: 'a', 0x91: 'a', 0x86: 'x', 0x96: 'x', 0x8E: 'x', 0x84: 'y', 0x94: 'y', 0x8C: 'y'}
-LOADS = {}
-for name, ops in dict(ORA='09 05 15 0D 1D 19 01 11', AND='29 25 35 2D 3D 39 21 31', EOR='49 45 55 4D 5D 59 41 51', ADC='69 65 75 6D 7D 79 61 71', SBC='E9 E5 F5 ED FD F9 E1 F1',
-                      CMP='C9 C5 D5 CD DD D9 C1 D1', LDA='A9 A5 B5 AD BD B9 A1 B1', CPX='E0 E4 EC', CPY='C0 C4 CC', LDX='A2 A6 B6 AE BE', LDY='A0 A4 B4 AC BC', BIT='24 2C').items():
-    for o in ops.split(): LOADS[int(o, 16)] = name
-RMW = {}
-for name, ops in dict(ASL='06 16 0E 1E', ROL='26 36 2E 3E', LSR='46 56 4E 5E', ROR='66 76 6E 7E', DEC='C6 D6 CE DE', INC='E6 F6 EE FE').items():
-    for o in ops.split(): RMW[int(o, 16)] = name
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
+from tools.kit import cpu  # noqa: E402
+
+_SHORT = dict(imp='IMP', acc='ACC', imm='IMM', zp='ZP', zpx='ZX', zpy='ZY', izx='IX', izy='IY', abs='AB', abx='AX', aby='AY', rel='REL', ind='IND')
+_OFFICIAL = [o for o in cpu.OPS if o.official]
+MODES = {o.code: _SHORT[o.mode] for o in _OFFICIAL if o.name != 'BRK'}
+LEN = {_SHORT[mode]: n for mode, n in cpu.LENGTH.items()}
+CYC = [o.cycles if o.official else 0 for o in cpu.OPS]
+STORES = {o.code: o.name[-1].lower() for o in _OFFICIAL if o.access == 'w'}
+LOADS = {o.code: o.name for o in _OFFICIAL if o.access == 'r' or o.mode == 'imm'}
+RMW = {o.code: o.name for o in _OFFICIAL if o.access == 'm'}
 IMPLIED = {0xAA: 'x = a; NZ(x);', 0xA8: 'y = a; NZ(y);', 0x8A: 'a = x; NZ(a);', 0x98: 'a = y; NZ(a);', 0xBA: 'x = c->sp; NZ(x);', 0x9A: 'c->sp = (uint8_t)x; LOWEST;',
            0xE8: 'x = (x + 1u) & 0xFFu; NZ(x);', 0xC8: 'y = (y + 1u) & 0xFFu; NZ(y);', 0xCA: 'x = (x - 1u) & 0xFFu; NZ(x);', 0x88: 'y = (y - 1u) & 0xFFu; NZ(y);',
            0x18: 'cf = 0;', 0x38: 'cf = 1;', 0x58: 'c->pid &= (uint8_t)~I;', 0x78: 'c->pid |= I;', 0xB8: 'c->vf = 0;', 0xD8: 'c->pid &= (uint8_t)~D;', 0xF8: 'c->pid |= D;', 0xEA: '',

@@ -1,7 +1,7 @@
 -- A read-modify-write at $4015 echoes a status read before it
 -- writes the new byte. A silent DMC cannot be enabled by that echo.
 -- Only bit 5 floats. No precondition on the incoming bus is needed.
--- https://www.nesdev.org/wiki/APU#Status_($4015)
+-- https://www.nesdev.org/wiki/APU#Master_Control_/_Status_($4015)
 -- https://www.nesdev.org/wiki/APU_DMC
 from Prim.Native.Nat use ℕ, bit_and, bit_or, ◌+◌, ◌/◌, ◌%◌, ◌<◌, ◌≤◌
 from Rattle.apu.specs.Apu use apu_read_status

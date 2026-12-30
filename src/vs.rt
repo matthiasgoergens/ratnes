@@ -94,9 +94,16 @@ fn add_span(spans: &mut Vec<Span>, value: &str) -> bool {
 }
 
 /// A console with the cartridge that `rom` holds. `image` is the file, whose header may name a chip
-/// beside the mapper's.
+/// beside the mapper's. A DualSystem is refused: its two CPUs talk to each other, and one alone
+/// would only wait for the other.
+/// https://www.nesdev.org/wiki/Vs._System
 pub fn power_on(image: &[u8], rom: Rom, config: PowerOn) -> Result<Nes, CartError> {
     let board = cart::vs_board(image, rom.header.nes2);
+    if let Some(b) = board {
+        if b.hardware == 5 || b.hardware == 6 {
+            return Err(CartError::UnsupportedMapper(rom.header.mapper));
+        }
+    }
     let mut nes = Nes::power_on(cart::one_space(rom), config)?;
     match board {
         Some(b) => {
