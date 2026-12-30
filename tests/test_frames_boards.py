@@ -1,0 +1,374 @@
+"""Boards with their registers at odd moments. A frame that nobody watches runs in blocks, on maps of where the
+board puts its memory (crates/quick/src/pages.rt, look.rt) and past the board's own counter, for as long as that
+certainly leaves the interrupt line alone. A frame that is watched runs cycle by cycle. Both have to give the
+same pictures and the same sound, and leave the same console.
+
+One program goes with all the boards. It is in every bank of 8 KiB, at $FC00 while the bank is the last of the
+four, so that it doesn't matter which one is there. The rest of a bank is noise, and so is pattern memory: a page
+in the wrong place gives other numbers and another picture.
+https://www.nesdev.org/wiki/Mapper"""
+import os
+import random
+import tempfile
+import unittest
+
+from harness import ratnes
+
+BNE, BEQ, BPL = 0xD0, 0xF0, 0x10
+CODE = 0x1C00                             # where the program begins in a bank
+NUMBER = [0x20, 0x00, 0xFC]               # JSR $FC00: A = the next number
+ANYTHING = (0x00, 0xFF, 0x00)
+BANK_CALLS = 0x1BF0                       # there each bank has LDA #its number; RTS
+
+
+def skip(branch, code):
+    """The code, or the branch over it."""
+    assert len(code) < 128
+    return [branch, len(code)] + code
+
+
+def again(branch, code):
+    """The code, for as long as the branch goes back."""
+    assert len(code) < 126
+    return code + [branch, 0xFE - len(code)]
+
+
+def one_in(count, code):
+    """The code once in `count` times, a power of two."""
+    return NUMBER + [0x29, count - 1] + skip(BNE, code)   # AND #count-1
+
+
+def store(value, address):
+    return [0xA9, value, 0x8D, address & 0xFF, address >> 8]
+
+
+# A = A EOR $10; $10 = A, but never 0: what was read decides about everything after it.
+MIX = [0x45, 0x10] + skip(BNE, [0xA9, 0x5D]) + [0x85, 0x10]
+
+
+def number_code():
+    """Five steps of a shift register of 16 bits."""
+    return [
+        0xA0, 0x05,                          # LDY #5
+        0x46, 0x11, 0x66, 0x10,              # LSR $11; ROR $10
+        0x90, 0x06,                          # BCC
+        0xA5, 0x11, 0x49, 0xB4, 0x85, 0x11,  # $11 ^= $B4
+        0x88, 0xD0, 0xF1,                    # DEY; BNE
+        0xA5, 0x10, 0x60,                    # LDA $10; RTS
+    ]
+
+
+def start_code(loop):
+    fill = NUMBER + [0x9D, 0x00, 0x02]       # STA $0200,X
+    return (
+        [0x78, 0xD8, 0xA2, 0xFF, 0x9A]       # SEI; CLD; LDX #$FF; TXS
+        + [0xA9, 0x5D, 0x85, 0x10, 0xA9, 0xC3, 0x85, 0x11]        # the first number
+        + [0xA9, 0x00, 0x85, 0x13, 0x85, 0x14, 0x85, 0x15, 0x85, 0x16, 0x85, 0x02]
+        + store(0x40, 0x4017) + store(0x0F, 0x4015)               # no interrupts from the frame counter
+        + [0xA2, 0x00] + again(BNE, fill + [0xE8])                # page 2, for the sprites
+        # 12 KiB at $0000: pattern RAM if there is some, and tiles.
+        + [0xA9, 0x80, 0x85, 0x03, 0xA9, 0x00, 0x8D, 0x06, 0x20, 0x8D, 0x06, 0x20, 0xA8, 0xA2, 0x30]
+        + again(BNE, again(BNE, [0xB1, 0x02, 0x8D, 0x07, 0x20, 0xC8])   # LDA ($02),Y; STA $2007; INY
+            + [0xE6, 0x03] + [0xA5, 0x03, 0x09, 0x80, 0x85, 0x03, 0xCA])
+        + store(0x3F, 0x2006) + store(0x00, 0x2006) + [0xA2, 0x20]      # colours
+        + again(BNE, NUMBER + [0x8D, 0x07, 0x20, 0xCA])
+        + store(0x80, 0x2000) + store(0x1E, 0x2001)
+        + [0x58, 0x4C, loop & 0xFF, loop >> 8]                    # CLI; JMP
+    )
+
+
+def loop_code(loop, tables, jump):
+    def table(n, op):
+        at = tables + 32 * n
+        return [op, at & 0xFF, at >> 8]      # one of the five tables, by X
+    LDA, AND, ORA = 0xBD, 0x3D, 0x1D
+    wait = [0xE6, 0x12, 0xBD, 0x80, 0x03, 0xEA, 0x1E, 0x00, 0x04, 0xCA]
+    return (
+        # What came before counts too, or the numbers would soon come round again: INC $16, and with it and the
+        # number of frames into $10 and $11.
+        [0xE6, 0x16, 0xA5, 0x16] + MIX + [0xA5, 0x14, 0x45, 0x11, 0x85, 0x11]
+        # A register of the board, by one of 32 lines of the table: its address, which of the address's low
+        # bits are free, and which of the value's are, and the others.
+        + NUMBER + [0x29, 0x1F, 0xAA]          # TAX
+        + table(1, LDA) + [0x85, 0x01]
+        + NUMBER + table(2, AND) + table(0, ORA) + [0x85, 0x00]
+        + NUMBER + table(3, AND) + table(4, ORA)
+        + [0xA0, 0x00, 0x91, 0x00]           # LDY #0; STA ($00),Y
+        # A byte of the program's memory.
+        + NUMBER + [0x85, 0x02] + NUMBER + [0x09, 0x80, 0x85, 0x03, 0xA0, 0x00, 0xB1, 0x02] + MIX
+        # Code in one of the four banks.
+        + NUMBER + [0x29, 0x60, 0x09, 0x80 | BANK_CALLS >> 8, 0x85, 0x03, 0xA9, BANK_CALLS & 0xFF, 0x85, 0x02]
+        + [0x20, jump & 0xFF, jump >> 8] + MIX
+        # A byte at $6000 to $7FFF, and another one there.
+        + NUMBER + [0x85, 0x02] + NUMBER + [0x29, 0x1F, 0x09, 0x60, 0x85, 0x03, 0xA0, 0x00, 0xB1, 0x02] + MIX
+        + one_in(2, NUMBER + [0xA0, 0x00, 0x91, 0x02])
+        # A byte at $5000 to $5FFF.
+        + one_in(4, NUMBER + [0x29, 0x0F, 0x09, 0x50, 0x85, 0x03, 0xA0, 0x00, 0xB1, 0x02] + MIX)
+        # The picture: which tables, where from, and what is shown of it.
+        + one_in(4, NUMBER + [0x29, 0x3B, 0x09, 0x80, 0x8D, 0x00, 0x20])
+        + one_in(4, NUMBER + [0x8D, 0x05, 0x20] + NUMBER + [0x8D, 0x05, 0x20])
+        + [0xA9, 0x1E] + one_in(8, NUMBER + [0x29, 0x1E]) + [0x8D, 0x01, 0x20]
+        + one_in(16, NUMBER + [0x8D, 0x06, 0x20] + NUMBER + [0x8D, 0x06, 0x20])
+        + one_in(8, NUMBER + [0x8D, 0x07, 0x20])
+        + one_in(8, store(0x02, 0x4014))
+        + NUMBER + [0x29, 0x0F, 0xAA] + NUMBER + [0x9D, 0x00, 0x40]     # $4000-$400F
+        + NUMBER + [0x29, 0x7F, 0xAA] + again(BNE, wait)
+        + [0x4C, loop & 0xFF, loop >> 8]
+    )
+
+
+def interrupt_code(ends):
+    """It changes the next number by the place in the program and the register X that it finds, so that one
+    that comes an instruction late makes everything after it different. `ends` are the writes that end it."""
+    writes = []
+    for address, value in ends:
+        writes += store(value, address)
+    return (
+        [0x48, 0x8A, 0x48, 0x98, 0x48, 0xBA]      # PHA; TXA; PHA; TYA; PHA; TSX
+        + [0xBD, 0x05, 0x01, 0x5D, 0x02, 0x01]    # LDA $0105,X; EOR $0102,X
+        + MIX + [0xE6, 0x13] + skip(BNE, [0xE6, 0x15])
+        + writes
+        + [0x68, 0xA8, 0x68, 0xAA, 0x68, 0x40]    # PLA; TAY; PLA; TAX; PLA; RTI
+    )
+
+
+def noise(size, seed):
+    return random.Random(seed).getrandbits(8 * size).to_bytes(size, "little")
+
+
+def board_rom(mapper, submapper, prg_kib, chr_kib, registers, ends=()):
+    """`registers` are up to 32 of (address, free bits of it, free bits of the value, others of the value)."""
+    lines = [tuple(r) for r in registers]
+    assert 0 < len(lines) <= 32
+    lines = (lines * 32)[:32]
+    tables = bytes(line[0] & 0xFF for line in lines) + bytes(line[0] >> 8 for line in lines)
+    for part in (1, 2, 3):
+        tables += bytes(line[part] for line in lines)
+    code = bytearray(0x400)
+    parts = [number_code(), [0x6C, 0x02, 0x00], [0xE6, 0x14, 0x40], interrupt_code(ends)]   # JMP ($0002); INC $14
+    places, at = [], 0
+    for part in parts:
+        places.append(0xFC00 + at)
+        code[at:at + len(part)] = bytes(part)
+        at += len(part)
+    table_at, at = 0xFC00 + at, at + len(tables)
+    code[table_at - 0xFC00:at] = tables
+    loop = 0xFC00 + at
+    part = loop_code(loop, table_at, places[1])
+    code[at:at + len(part)] = bytes(part)
+    at += len(part)
+    start = 0xFC00 + at
+    part = start_code(loop)
+    code[at:at + len(part)] = bytes(part)
+    at += len(part)
+    assert len(code) == 0x400 and at <= 0x3FA, at
+    code[0x3FA:] = bytes(b for v in (places[2], start, places[3]) for b in (v & 0xFF, v >> 8))
+    prg = bytearray(noise(prg_kib * 1024, mapper))
+    for bank in range(prg_kib // 8):
+        prg[bank * 8192 + BANK_CALLS:bank * 8192 + BANK_CALLS + 3] = bytes([0xA9, bank & 0xFF, 0x60])
+        prg[bank * 8192 + CODE:(bank + 1) * 8192] = code
+    # NES 2.0, with 8 KiB of RAM for the program, and as much for the patterns if they have no ROM.
+    # https://www.nesdev.org/wiki/NES_2.0
+    header = bytes([
+        0x4E, 0x45, 0x53, 0x1A, prg_kib // 16, chr_kib // 8, (mapper & 0x0F) << 4, (mapper & 0xF0) | 0x08,
+        submapper << 4 | mapper >> 8, 0, 7, 0 if chr_kib else 7, 0, 0, 0, 0,
+    ])
+    return header + bytes(prg) + noise(chr_kib * 1024, mapper + 1)
+
+
+def anywhere(first=0x80, last=0xFF, step=0x10, free=0x07):
+    """Any value, to registers that are told apart by the address's upper bits and by the lowest."""
+    return [(page << 8, free, 0xFF, 0x00) for page in range(first, last + 1, step)]
+
+
+# Name: mapper, submapper, KiB of program, KiB of patterns, registers, writes that end an interrupt.
+SINGLE = {
+    "Irem 78, one screen": (78, 1, 128, 128, anywhere()),
+    "Irem 78, two screens": (78, 3, 128, 128, anywhere()),
+    "UNROM 180": (180, 0, 128, 0, anywhere()),
+}
+LATCHES = {f"mapper {mapper}": (mapper, 0, prg, chr_, registers) for mapper, prg, chr_, registers in (
+    (38, 128, 32, [(0x7000, 0xFF, 0xFF, 0)]),
+    (70, 256, 128, anywhere()),
+    (72, 256, 128, anywhere()),
+    (77, 128, 32, anywhere()),
+    (79, 64, 64, [(0x4100, 0xFF, 0xFF, 0), (0x6100, 0xFF, 0xFF, 0)]),
+    (86, 128, 64, [(0x6000, 0xFF, 0xFF, 0), (0x7000, 0xFF, 0xFF, 0)]),
+    (87, 32, 32, [(0x6000, 0xFF, 0xFF, 0)]),
+    (89, 128, 128, anywhere()),
+    (92, 256, 128, anywhere()),
+    (93, 128, 0, anywhere() + [(0x8000, 0xFF, 0xFE, 1)] * 8),
+    (94, 128, 0, anywhere()),
+    (96, 128, 0, anywhere()),
+    (97, 256, 0, anywhere()),
+    (101, 32, 128, [(0x6000, 0xFF, 0xFF, 0)]),
+    (107, 128, 64, anywhere()),
+    (113, 256, 128, [(0x4100, 0xFF, 0xFF, 0)]),
+    (133, 64, 32, [(0x4120, 0xDF, 0xFF, 0)]),
+    (140, 128, 128, [(0x6000, 0xFF, 0xFF, 0)]),
+    (144, 128, 128, anywhere()),
+    (145, 32, 16, [(0x4100, 0xFF, 0xFF, 0)]),
+    (148, 64, 64, anywhere()),
+    (149, 32, 16, anywhere()),
+    (152, 128, 128, anywhere()),
+    (184, 32, 32, [(0x6000, 0xFF, 0xFF, 0)]),
+    (185, 32, 8, anywhere()),
+    (232, 256, 0, anywhere()),
+    (240, 256, 128, [(0x4020, 0xDF, 0xFF, 0), (0x5000, 0xFF, 0xFF, 0)]),
+    (241, 256, 0, anywhere()),
+)}
+
+
+def konami(low, high):
+    """The registers of a VRC2 or VRC4 that has its two lines at the bits `low` and `high` of the address."""
+    either = low | high
+    return ([(0x8000, either, 0xFF, 0), (0x9000, 0, 0xFF, 0), (0x9000 | high, 0, 0x03, 0), (0xA000, either, 0xFF, 0)]
+            + [(page, either, 0xFF, 0) for page in (0xB000, 0xC000, 0xD000, 0xE000)] * 3
+            + [(0xF000, low, 0xFF, 0), (0xF000 | high, 0, 0x05, 0x02), (0xF000 | high, 0, 0x01, 0x02),
+               (0xF000 | either, 0, 0xFF, 0)])
+
+
+KONAMI = {name: (mapper, submapper, 256, 256, konami(low, high), [(0xF000 | low | high, 0)])
+          for name, mapper, submapper, low, high in (
+              ("VRC4, either wiring of mapper 21", 21, 0, 0x02, 0x04),
+              ("VRC4c", 21, 2, 0x40, 0x80),
+              ("VRC2a", 22, 0, 0x02, 0x01),
+              ("VRC2b", 23, 3, 0x01, 0x02),
+              ("VRC4e", 23, 2, 0x04, 0x08),
+              ("VRC4b", 25, 1, 0x02, 0x01),
+              ("VRC2c", 25, 3, 0x02, 0x01),
+          )}
+
+
+def bandai(page):
+    """The sixteen registers at `page`. The counter gets a high byte of 2 to 15, so an interrupt comes after
+    at most two fifths of a frame."""
+    return ([(page, 0x07, 0xFF, 0)] * 6 + [(page | 8, 0, 0xFF, 0), (page | 9, 0, 0xFF, 0), (page | 10, 0, 1, 1),
+            (page | 11, 0, 0xFF, 0), (page | 12, 0, 0x0D, 2), (page | 13, 0, 0xFF, 0), (page | 13, 0, 0xDF, 0x20)])
+
+
+# After an interrupt the next one comes in 768 cycles or more. The counter starts at 0, and a latch of 0 would
+# leave the program no time.
+LATCHED = [(0x800C, 3), (0x800A, 1)]
+BANDAI = {
+    "FCG-1 and FCG-2": (16, 4, 256, 256, bandai(0x6000), [(0x600C, 3), (0x600A, 1)]),
+    "LZ93D50": (16, 5, 256, 256, bandai(0x8000), LATCHED),
+    "FCG or LZ93D50": (16, 0, 256, 256, bandai(0x8000) + bandai(0x6000), LATCHED),
+    "LZ93D50 with RAM": (153, 0, 512, 0, bandai(0x8000), LATCHED),
+    "LZ93D50 with a reader": (157, 0, 256, 0, bandai(0x8000), LATCHED),
+    "LZ93D50 with a small EEPROM": (159, 0, 256, 256, bandai(0x8000), LATCHED),
+}
+TAITO_KEYS = [(0x7EF8, 1, 0, 0xA3)] * 3
+FILES = {f"mapper {mapper}, submapper {submapper}": (mapper, submapper, prg, chr_, *rest)
+         for mapper, submapper, prg, chr_, *rest in (
+    (18, 0, 256, 256, anywhere(free=3) + [(0x9002, 0, 3, 3), (0x9002, 0, 0, 1), (0xE003, 0, 0, 0), (0xF000, 0, 0xFF, 0),
+                                          (0xF001, 0, 0x0E, 1), (0xF001, 0, 0, 1)], [(0xF000, 0), (0xF001, 1)]),
+    (32, 0, 256, 128, anywhere()),
+    (32, 1, 128, 128, anywhere()),
+    (33, 0, 256, 256, anywhere(last=0xBF, free=3)),
+    (36, 0, 128, 128, [(0x4100, 3, 0xFF, 0), (0x4200, 0xFF, 0xFF, 0), (0x8000, 0xFF, 0xFF, 0)]),
+    (48, 0, 256, 256, anywhere(free=3), [(0xC001, 0), (0xC002, 0)]),
+    (65, 0, 256, 256, anywhere() + [(0x9003, 0, 0x7F, 0x80), (0x9004, 0, 0xFF, 0), (0x9005, 0, 0x0F, 1),
+                                    (0x9006, 0, 0xFF, 0)] * 3, [(0x9004, 0), (0x9003, 0x80)]),
+    (67, 0, 256, 128, [(page | 0x800, 0xFF, 0xFF, 0) for page in range(0x8000, 0x10000, 0x1000)]
+     + [(0xC800, 0, 0x1F, 0)] * 3 + [(0xD800, 0, 0xFF, 0x10)] * 2, [(0x8000, 0)]),
+    (73, 0, 128, 0, [(0x8000, 0, 0xFF, 0), (0x9000, 0, 3, 0), (0xA000, 0, 0xFF, 0), (0xD000, 0, 0xFF, 0)]
+     + [(0xF000, 0, 0xFF, 0), (0xB000, 0, 3, 0x0C)] * 2 + [(0xC000, 0, 5, 2)] + [(0xC000, 0, 1, 2)] * 3, [(0xD000, 0)]),
+    (75, 0, 128, 128, anywhere()),
+    (76, 0, 128, 128, anywhere(free=1)),
+    (80, 0, 256, 256, [(0x7EF0, 0x0F, 0xFF, 0)] * 4 + TAITO_KEYS),
+    (82, 0, 256, 256, [(0x7EF0, 0x0F, 0xFF, 0)] * 6 + [(0x7EF7, 0, 0, 0xCA), (0x7EF8, 0, 0, 0x69),
+                       (0x7EF9, 0, 0, 0x84), (0x7EFD, 0, 0x7F, 0x80), (0x7EFE, 0, 1, 2), (0x7EFE, 0, 0, 3)],
+     [(0x7EFD, 0x40), (0x7EFF, 0)]),
+    (88, 0, 128, 128, anywhere(free=1)),
+    (95, 0, 128, 64, anywhere(free=1)),
+    (112, 0, 128, 256, anywhere(free=1)),
+    (132, 0, 64, 32, [(0x4100, 3, 0xFF, 0), (0x8000, 0xFF, 0xFF, 0)]),
+    (136, 0, 64, 64, [(0x4100, 3, 0xFF, 0), (0x8000, 0xFF, 0xFF, 0)]),
+    (137, 0, 256, 32, [(0x4100, 1, 0xFF, 0), (0x6100, 1, 0xFF, 0)]),
+    (138, 0, 256, 128, [(0x4100, 1, 0xFF, 0)]),
+    (147, 0, 128, 128, [(0x4100, 3, 0xFF, 0), (0x8000, 0xFF, 0xFF, 0)]),
+    (150, 0, 128, 128, [(0x4100, 1, 0xFF, 0)]),
+    (154, 0, 128, 128, anywhere(free=1)),
+    (156, 0, 256, 256, anywhere(0xC0, 0xC0, free=0x1F)),
+    (172, 0, 32, 32, [(0x4100, 3, 0xFF, 0), (0x8000, 0xFF, 0xFF, 0)]),
+    (173, 0, 32, 32, [(0x4100, 3, 0xFF, 0), (0x8000, 0xFF, 0xFF, 0)]),
+    (190, 0, 256, 128, anywhere(free=3)),
+    (193, 0, 128, 256, [(0x6000, 7, 0xFF, 0)]),
+    (206, 0, 128, 64, anywhere(free=1)),
+    (206, 1, 32, 64, anywhere(free=1)),
+    (207, 0, 256, 128, [(0x7EF0, 0x0F, 0xFF, 0)] * 4 + TAITO_KEYS),
+    (210, 1, 256, 256, anywhere(step=8) + [(0xC000, 0, 0, 1)] * 4),
+    (210, 2, 256, 256, anywhere(step=8)),
+    (243, 0, 64, 128, [(0x4100, 1, 0xFF, 0)]),
+    (246, 0, 256, 128, [(0x6000, 7, 0xFF, 0)]),
+    (365, 0, 256, 256, anywhere()),
+    (64, 0, 256, 256, anywhere(free=1), [(0xE000, 0), (0xE001, 0)]),
+)}
+
+
+class Boards(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.folder = folder.name
+
+    def path(self, name):
+        return os.path.join(self.folder, name)
+
+    def run_it(self, name, *options):
+        files = [self.path(name + end) for end in (".wav", ".state")]
+        done = ratnes("run", self.path("board.nes"), "--hash-every", "1", "--wav", files[0],
+                      "--save-state", files[1], *options)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        read = []
+        for path in files:
+            with open(path, "rb") as f:
+                read.append(f.read())
+        return done.stdout, read[0], read[1]
+
+    def both(self, rom, *options):
+        frames = 90
+        with open(self.path("board.nes"), "wb") as f:
+            f.write(rom)
+        options = ("--frames", str(frames), *options)
+        blocks = self.run_it("blocks", *options)
+        cycles = self.run_it("cycles", "--coverage", self.path("coverage.txt"), *options)
+        self.assertEqual(blocks[2], cycles[2], "the console")
+        self.assertEqual(blocks[1], cycles[1], "the sound")
+        self.assertEqual(blocks[0], cycles[0], "the pictures")
+        # They are not all the same picture. Each line has the number of its frame too.
+        pictures = {part for part in blocks[0].split() if part.startswith(b"sha256=")}
+        self.assertGreater(len(pictures), frames // 2)
+
+    def each(self, boards, *options):
+        for name, board in boards.items():
+            with self.subTest(name):
+                self.both(board_rom(*board), *options)
+
+    def test_single_boards(self):
+        self.each(SINGLE)
+
+    def test_latches(self):
+        self.each(LATCHES)
+
+    def test_konami(self):
+        self.each(KONAMI)
+
+    def test_bandai(self):
+        self.each(BANDAI)
+
+    def test_register_files(self):
+        self.each(FILES)
+
+    def test_counters_on_pal(self):
+        """There the picture goes on by 3.2 dots a cycle, so a block ends elsewhere."""
+        counting = {name: KONAMI[name] for name in ("VRC4c", "VRC4e")}
+        counting["LZ93D50"] = BANDAI["LZ93D50"]
+        for mapper in (18, 65, 67, 73):
+            counting[f"mapper {mapper}"] = FILES[f"mapper {mapper}, submapper 0"]
+        self.each(counting, "--region", "pal")
+
+
+if __name__ == "__main__":
+    unittest.main()

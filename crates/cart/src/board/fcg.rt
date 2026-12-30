@@ -107,7 +107,7 @@ impl Fcg {
         self.regs[index]
     }
 
-    fn reg(&self, index: usize) -> usize
+    pub fn reg(&self, index: usize) -> usize
         requires inside { index < 16 }
         ensures small { result < 256 }
         ensures sem { result ≡ specs.fcg_reg self.now index }
@@ -136,7 +136,7 @@ impl Fcg {
     }
 
     /// Whether CHR is 8 KiB of RAM without banks.
-    fn plain_chr(&self) -> bool
+    pub fn plain_chr(&self) -> bool
         ensures sem { result ≡ specs.fcg_plain_chr self.now }
     {
         match self.kind {

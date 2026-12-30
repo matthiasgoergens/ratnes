@@ -7,7 +7,7 @@ use lift::batch::{self, Plan, prepare, check, conclude, free_shifts, observe};
 use lift::cert_v3::Location;
 use lift::parts::{self, Aid, Part};
 use lift::{CertError, GoalRec, VerifiedClaim};
-ghost { from Rattle.lift.specs.Batch use Valid, Lane, Both, Sound, Uniform, Survey };
+ghost { from Rattle.lift.specs.Batch use Valid, Lane, Both, Marked, Sound, Uniform, Survey };
 ghost { from Rattle.lift.specs.Parts use Fit, Shown };
 ghost { from Rattle.lift.specs.TypedBond use Sound as BooksSound };
 ghost { from native.List use get_elem? };
@@ -118,6 +118,60 @@ fn turns(parts: &[Part], workers: usize) -> Vec<usize> {
         out.push(t);
     }
     out
+}
+
+// So many rows of a certificate are one turn.
+const BLOCK: usize = 64;
+
+// One worker for the rows. The first block with a wrong row stops all that come
+// after it, so that link finds the same row wrong as without workers.
+fn block(prg: &[u8], data: &[u8], p: &Plan, delay: u32, hints: &[u8], board: &Board) -> Vec<bool>
+    requires inputs { Valid prg.now data.now p.now }
+    ensures marked { Marked prg.now data.now p.now result }
+{
+    let n = batch::size(p);
+    let mut marks: Vec<bool> = vec![false; n];
+    let mut from = board.turns.fetch_add(BLOCK, Ordering::Relaxed);
+    while from < n && from < board.wrong.load(Ordering::Relaxed) {
+        if !batch::ahead(prg, data, p, delay, from, from.saturating_add(BLOCK), hints, &mut marks) {
+            board.wrong.fetch_min(from, Ordering::Relaxed);
+        }
+        from = board.turns.fetch_add(BLOCK, Ordering::Relaxed);
+    }
+    marks
+}
+
+// So many workers for the rows, one of them on this thread.
+fn gang(
+    prg: &[u8], data: &[u8], p: &Plan, delay: u32, hints: &[u8], board: &Board, workers: usize,
+) -> Vec<bool>
+    requires inputs { Valid prg.now data.now p.now }
+    ensures marked { Marked prg.now data.now p.now result }
+{
+    if workers < 2 { return block(prg, data, p, delay, hints, board); }
+    let half = workers / 2;
+    let results = std::thread::join(
+        move ||
+            requires { Valid prg.now data.now p.now }
+            ensures { Marked prg.now data.now p.now result }
+        { gang(prg, data, p, delay, hints, board, half) },
+        move ||
+            requires { Valid prg.now data.now p.now }
+            ensures { Marked prg.now data.now p.now result }
+        { gang(prg, data, p, delay, hints, board, workers - half) },
+    );
+    either(&results.0, &results.1)
+}
+
+/// The rows of the certificate that the workers found right, for
+/// lift::ring::joined. One worker would be no faster than the check itself.
+pub fn rows(prg: &[u8], data: &[u8], p: &Plan, delay: u32, hints: &[u8], workers: usize) -> Vec<bool>
+    requires inputs { Valid prg.now data.now p.now }
+    ensures marked { Marked prg.now data.now p.now result }
+{
+    if workers < 2 { return Vec::new(); }
+    let board = Board { turns: AtomicUsize::new(0), wrong: AtomicUsize::new(usize::MAX) };
+    gang(prg, data, p, delay, hints, &board, workers)
 }
 
 // One worker. It takes turns until there are none, and leaves out what comes

@@ -121,7 +121,7 @@ pub ring-joined-returns-clause-chain : ring-joined-returns-clause-chain-goal
 ring-joined-returns-clause-chain k v ok checked d at =
     let a = k.args in
     let need = k.requires in
-    let p = k.in_ok-p.field-0 in
+    let p = a.p in
     let f = k.element-os.value.table in
     let e = k.element-ds.value in
     let actual : Via = record { before = p.cert.bound_t; flags = p.flags;
@@ -137,7 +137,7 @@ ring-joined-returns-clause-chain k v ok checked d at =
         grind_qf only (k.same_goals.ensures.same k.if-not-same_goals.is,
             k.deref.ensures.value, k.deref-2.ensures.value) in
     let here : Chain a.prg.now a.meta.now a.data.now e a.gs.now a.delay a.r a.any_shifts actual =
-        (p, f, k.prepare-p.ensures.ready p k.in_ok-p.is, tail, head.0, head.2, links, head.1, goals,
+        (p, f, need.header, tail, head.0, head.2, links, head.1, goals,
             refl, refl, refl, refl, refl) in
     subst (λ w. Chain a.prg.now a.meta.now a.data.now d a.gs.now a.delay a.r a.any_shifts w) equal
         (subst (λ x. Chain a.prg.now a.meta.now a.data.now x a.gs.now a.delay a.r a.any_shifts actual) bytes here)

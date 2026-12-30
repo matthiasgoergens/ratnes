@@ -93,7 +93,9 @@ pub fn keeps_pages(cart: &Cart, addr: u16, data: u8) -> bool
         | Board::Gxrom(_)
         | Board::ColorDreams(_)
         | Board::Camerica(_)
-        | Board::Mmc24(_) => addr < 0x8000,
+        | Board::Mmc24(_)
+        | Board::Irem78(_)
+        | Board::Unrom180(_) => addr < 0x8000,
         _ => false,
     }
 }

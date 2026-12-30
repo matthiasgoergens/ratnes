@@ -15,26 +15,50 @@
 -- - https://www.nesdev.org/wiki/MMC2#Banks
 -- - https://www.nesdev.org/wiki/MMC3#Banks
 -- - https://www.nesdev.org/wiki/MMC4#Banks
+-- - https://www.nesdev.org/wiki/INES_Mapper_078
+-- - https://www.nesdev.org/wiki/INES_Mapper_180
+-- - https://www.nesdev.org/wiki/INES_Mapper_246
+-- - https://www.nesdev.org/wiki/VRC2_and_VRC4
+-- - https://www.nesdev.org/wiki/Bandai_FCG_board
 -- - https://www.nesdev.org/wiki/Category:Discrete_logic_mappers
 
 from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≤◌
 from Rattle.cart.specs.Addressing use bank_offset, last_bank, read_prg_ram, second_last_bank, write_prg_ram
 from Rattle.cart.specs.Boards use
-    mmc1_a17_direct, mmc1_active_chr_bank, mmc1_prg_ram_enabled_for, mmc1_prg_ram_offset,
-    mmc2_prg_bank, mmc3_cpu_write_board, mmc3_is_mmc6, mmc3_prg_bank
+    latch_effective_write, latch_has_ram, latch_prg_bank, latch_selected, latch_store, mmc1_a17_direct,
+    mmc1_active_chr_bank, mmc1_prg_ram_enabled_for, mmc1_prg_ram_offset, mmc2_prg_bank,
+    mmc3_cpu_write_board, mmc3_is_mmc6, mmc3_prg_bank, paged_cpu_write_reg, paged_port, paged_prg_page,
+    paged_prg_page_at, paged_ram_addr, paged_ram_readable, paged_ram_window, paged_ram_writable,
+    paged_write_high, vrc24_is_vrc2, vrc24_prg_bank
 from Rattle.cart.specs.Cart use cart_cpu_read, cart_cpu_write, cart_is_snrom
+from Rattle.cart.specs.Fcg use fcg_prg_page, fcg_reg
 from Rattle.cart.specs.Iterate use either, if_false, if_true
-from Rattle.cart.specs.Sides use Like, bare, bare_through, chr_seen, worked
+from Rattle.cart.specs.Sides use Like, bare, bare_through, chr_seen, latch_sided, paged_sided, worked
 from Rattle.cart.types use
-    Board, Cart, Rom, board-mmc1-Mmc1 as Mmc1, board-mmc24-Mmc24 as Mmc24, board-mmc3-Mmc3 as Mmc3
+    Board, Cart, Rom, board-fcg-Fcg as Fcg, board-fcg-FcgKind as FcgKind, board-latch-Latch as Latch,
+    board-latch-LatchKind as LatchKind, board-mmc1-Mmc1 as Mmc1, board-mmc24-Mmc24 as Mmc24,
+    board-mmc3-Mmc3 as Mmc3, board-paged-Paged as Paged, board-paged-PagedKind as PagedKind,
+    board-vrc24-Vrc24 as Vrc24
 from RattleGenerated.Prelude use
-    Bool, List, None, bit_and, bit_or, cond, eqb, false, leb, length, ltb, not, refl, true, ◌&&◌,
-    ◌≡◌, ◌⊎◌, ◌||◌
+    Bool, List, None, Option, Some, bit_and, bit_or, cond, eqb, false, leb, length, ltb, not, refl, true,
+    ◌&&◌, ◌≡◌, ◌⊎◌, ◌||◌
 from native.Bits use bit_and-two-pow-sub-one
 from native.List use get_elem?, get_or, set
 from native.Nat use dvd_of_mod-eq-zero, mod-add-mod, mod-eq_of_lt, mod-lt, mod-mod_of_dvd
 from std.Logic use inl, inr
 from std.Path use ap, subst, sym, ◌∙◌
+
+-- Of the boards with a register file one has another bank around the vectors than in the rest of its page.
+-- https://www.nesdev.org/wiki/INES_Mapper_246
+abbrev pub paged_whole : PagedKind → Bool
+paged_whole kind = elim kind [ PagedKind.M246 ↦ false | other ↦ paged_sided other ]
+
+pub paged_whole_sided : (kind : PagedKind) → paged_whole kind ≡ true → paged_sided kind ≡ true
+paged_whole_sided kind w =
+    elim kind as (λ (k : PagedKind). paged_whole k ≡ true → paged_sided k ≡ true) [
+        PagedKind.M246 ↦ λ _. refl
+        | _ ↦ λ s. s
+    ] w
 
 -- The boards that this is about.
 abbrev pub rom_paged : Board → Bool
@@ -52,6 +76,12 @@ rom_paged b = elim b [
     | Board.Cprom _ ↦ true
     | Board.Camerica _ ↦ true
     | Board.Mmc24 _ ↦ true
+    | Board.Irem78 _ ↦ true
+    | Board.Unrom180 _ ↦ true
+    | Board.Latch u ↦ latch_sided u.kind
+    | Board.Paged u ↦ paged_whole u.kind
+    | Board.Vrc24 _ ↦ true
+    | Board.Fcg _ ↦ true
     | _ ↦ false
 ]
 
@@ -62,6 +92,11 @@ rom_paged b = elim b [
 -- A 16 KiB bank to choose at $8000, and the last one at $C000.
 abbrev pub upper_fixed : (len bank addr : ℕ) → ℕ
 upper_fixed len bank addr = bank_offset len 16384 (cond (ltb addr 49152) bank (last_bank len 16384)) addr
+
+-- The first one at $8000, and a 16 KiB bank to choose at $C000.
+-- https://www.nesdev.org/wiki/INES_Mapper_180
+abbrev pub lower_fixed : (len bank addr : ℕ) → ℕ
+lower_fixed len bank addr = bank_offset len 16384 (cond (ltb addr 49152) 0 bank) addr
 
 -- The MMC1A is told apart by its mapper number.
 -- https://www.nesdev.org/wiki/INES_Mapper_155
@@ -117,6 +152,12 @@ rom_place mmc1a b len addr = elim b [
     | Board.Gxrom u ↦ bank_offset len 32768 u.prg_bank addr
     | Board.ColorDreams u ↦ bank_offset len 32768 u.prg_bank addr
     | Board.Mmc24 u ↦ mmc24_place u len addr
+    | Board.Irem78 u ↦ upper_fixed len u.prg_bank addr
+    | Board.Unrom180 u ↦ lower_fixed len u.prg_bank addr
+    | Board.Latch u ↦ bank_offset len 16384 (latch_prg_bank u len addr) addr
+    | Board.Paged u ↦ bank_offset len 8192 (paged_prg_page u len (bit_and (addr / 8192) 3)) addr
+    | Board.Vrc24 u ↦ bank_offset len 8192 (vrc24_prg_bank u len addr) addr
+    | Board.Fcg u ↦ bank_offset len 16384 (fcg_prg_page u len (bit_and (addr / 16384) 1)) addr
     | _ ↦ (addr - 32768) % len
 ]
 
@@ -149,6 +190,28 @@ mmc24_reads c b a h0 h1 =
             | false ↦ refl
         ])
 
+paged_one : (b : Paged) (len a : ℕ) → paged_whole b.kind ≡ true
+    → paged_prg_page_at b len a ≡ paged_prg_page b len (bit_and (a / 8192) 3)
+paged_one b len a w =
+    elim b.kind as (λ (k : PagedKind). paged_whole k ≡ true
+        → paged_prg_page_at (record b { kind = k }) len a
+            ≡ paged_prg_page (record b { kind = k }) len (bit_and (a / 8192) 3)) [
+        PagedKind.M246 ↦ λ bad. absurd (cc only (bad))
+        | _ ↦ λ _. refl
+    ] w
+
+paged_reads :
+    (c : Cart) (b : Paged) (a : ℕ)
+    → paged_whole b.kind ≡ true
+    → leb 32768 a ≡ true
+    → eqb (length c.rom.prg) 0 ≡ false
+    → cart_cpu_read (record c { board = Board.Paged b }) a
+        ≡ get_elem? c.rom.prg (rom_place (has_mmc1a c) (Board.Paged b) (length c.rom.prg) a)
+paged_reads c b a w h0 h1 =
+    let len : ℕ = length c.rom.prg in
+    rw (h0, h1)
+        (ap (λ (page : ℕ). get_elem? c.rom.prg (bank_offset len 8192 page a)) (paged_one b len a w))
+
 pub rom_read :
     (c : Cart) (a : ℕ)
     → rom_paged c.board ≡ true
@@ -175,34 +238,116 @@ rom_read c a hb ha hl =
         | Board.Cprom _ ↦ λ _. rw (h0, h1) refl
         | Board.Camerica _ ↦ λ _. rw (h0, h1) refl
         | Board.Mmc24 b ↦ λ _. mmc24_reads c b a h0 h1
+        | Board.Irem78 _ ↦ λ _. rw (h0, h1) refl
+        | Board.Unrom180 _ ↦ λ _. rw (h0, h1) refl
+        | Board.Latch _ ↦ λ _. rw (h0, h1) refl
+        | Board.Paged b ↦ λ w. paged_reads c b a w h0 h1
+        | Board.Vrc24 _ ↦ λ _. rw (h0, h1) refl
+        | Board.Fcg _ ↦ λ _. rw (h0, h1) refl
         | _ ↦ λ bad. absurd (cc only (bad))
     ] hb
 
--- Nothing is below $6000.
+-- Registers that answer a read at $4020 to $7FFF: these have some.
+-- https://www.nesdev.org/wiki/INES_Mapper_132
+-- https://www.nesdev.org/wiki/INES_Mapper_150
+abbrev pub paged_mute : PagedKind → Bool
+paged_mute kind =
+    elim kind [
+        PagedKind.M150 ↦ false
+        | PagedKind.M243 ↦ false
+        | PagedKind.M36 ↦ false
+        | PagedKind.M132 ↦ false
+        | PagedKind.M173 ↦ false
+        | PagedKind.M136 ↦ false
+        | PagedKind.M147 ↦ false
+        | PagedKind.M172 ↦ false
+        | PagedKind.M82 ↦ false
+        | PagedKind.M552 ↦ false
+        | PagedKind.Vs126 ↦ false
+        | PagedKind.Vs127 ↦ false
+        | PagedKind.VsXevious ↦ false
+        | _ ↦ true
+    ]
+
+-- Whether nothing of the cartridge answers below $6000.
+abbrev pub hollow : Board → Bool
+hollow board = elim board [ Board.Paged u ↦ paged_mute u.kind | _ ↦ true ]
+
+mute_port : (b : Paged) (a : ℕ) → paged_mute b.kind ≡ true → paged_port b a ≡ None
+mute_port b a m =
+    elim b.kind as (λ (k : PagedKind). paged_mute k ≡ true → paged_port (record b { kind = k }) a ≡ None) [
+        PagedKind.M150 ↦ λ bad. absurd (cc only (bad))
+        | PagedKind.M243 ↦ λ bad. absurd (cc only (bad))
+        | PagedKind.M36 ↦ λ bad. absurd (cc only (bad))
+        | PagedKind.M132 ↦ λ bad. absurd (cc only (bad))
+        | PagedKind.M173 ↦ λ bad. absurd (cc only (bad))
+        | PagedKind.M136 ↦ λ bad. absurd (cc only (bad))
+        | PagedKind.M147 ↦ λ bad. absurd (cc only (bad))
+        | PagedKind.M172 ↦ λ bad. absurd (cc only (bad))
+        | PagedKind.M82 ↦ λ bad. absurd (cc only (bad))
+        | PagedKind.M552 ↦ λ bad. absurd (cc only (bad))
+        | PagedKind.Vs126 ↦ λ bad. absurd (cc only (bad))
+        | PagedKind.Vs127 ↦ λ bad. absurd (cc only (bad))
+        | PagedKind.VsXevious ↦ λ bad. absurd (cc only (bad))
+        | _ ↦ λ _. refl
+    ] m
+
+-- What a board with a register file answers, taken apart.
+abbrev paged_answer : Paged → Cart → (a : ℕ) → (high : Bool) → (port : Option ℕ) → (here : Bool) → (at : ℕ)
+    → Option ℕ
+paged_answer b c a high port here at =
+    let len = length c.rom.prg in
+    cond high
+        (cond (eqb len 0) None (get_elem? c.rom.prg (bank_offset len 8192 (paged_prg_page_at b len a) a)))
+        (elim port [
+            Some v ↦ Some v
+            | None ↦ cond here (read_prg_ram c.prg_ram at) None
+        ])
+
+paged_low :
+    (c : Cart) (b : Paged) (a : ℕ)
+    → paged_mute b.kind ≡ true
+    → leb 32768 a ≡ false
+    → leb 24576 a ≡ false
+    → cart_cpu_read (record c { board = Board.Paged b }) a ≡ None
+paged_low c b a m h0 h1 =
+    let port : paged_port b a ≡ None = mute_port b a m in
+    λ i. paged_answer b c a (h0 i) (port i)
+        (h1 i && paged_ram_readable b && paged_ram_window b a) (paged_ram_addr b a)
+
+-- Nothing is below $6000 then.
 pub low_read :
     (c : Cart) (b : Board) (a : ℕ)
     → rom_paged b ≡ true
+    → hollow b ≡ true
     → a < 24576
     → cart_cpu_read (record c { board = b }) a ≡ None
-low_read c b a hb hl =
+low_read c b a hb hh hl =
     let h0 : leb 32768 a ≡ false = grind (hl) in
     let h1 : leb 24576 a ≡ false = grind (hl) in
-    elim b as (λ k. rom_paged k ≡ true → cart_cpu_read (record c { board = k }) a ≡ None) [
-        Board.Nrom ↦ λ _. rw (h0, h1) refl
-        | Board.Mmc1 _ ↦ λ _. rw (h0, h1) refl
-        | Board.Uxrom _ ↦ λ _. rw (h0, h1) refl
-        | Board.Cnrom _ ↦ λ _. rw (h0, h1) refl
-        | Board.Mmc3 _ ↦ λ _. rw (h0, h1) refl
-        | Board.Axrom _ ↦ λ _. rw (h0, h1) refl
-        | Board.Bnrom _ ↦ λ _. rw (h0, h1) refl
-        | Board.Nina001 _ ↦ λ _. rw (h0, h1) refl
-        | Board.Gxrom _ ↦ λ _. rw (h0, h1) refl
-        | Board.ColorDreams _ ↦ λ _. rw (h0, h1) refl
-        | Board.Cprom _ ↦ λ _. rw (h0, h1) refl
-        | Board.Camerica _ ↦ λ _. rw (h0, h1) refl
-        | Board.Mmc24 _ ↦ λ _. rw (h0, h1) refl
-        | _ ↦ λ bad. absurd (cc only (bad))
-    ] hb
+    elim b as (λ k. rom_paged k ≡ true → hollow k ≡ true
+        → cart_cpu_read (record c { board = k }) a ≡ None) [
+        Board.Nrom ↦ λ _ _. rw (h0, h1) refl
+        | Board.Mmc1 _ ↦ λ _ _. rw (h0, h1) refl
+        | Board.Uxrom _ ↦ λ _ _. rw (h0, h1) refl
+        | Board.Cnrom _ ↦ λ _ _. rw (h0, h1) refl
+        | Board.Mmc3 _ ↦ λ _ _. rw (h0, h1) refl
+        | Board.Axrom _ ↦ λ _ _. rw (h0, h1) refl
+        | Board.Bnrom _ ↦ λ _ _. rw (h0, h1) refl
+        | Board.Nina001 _ ↦ λ _ _. rw (h0, h1) refl
+        | Board.Gxrom _ ↦ λ _ _. rw (h0, h1) refl
+        | Board.ColorDreams _ ↦ λ _ _. rw (h0, h1) refl
+        | Board.Cprom _ ↦ λ _ _. rw (h0, h1) refl
+        | Board.Camerica _ ↦ λ _ _. rw (h0, h1) refl
+        | Board.Mmc24 _ ↦ λ _ _. rw (h0, h1) refl
+        | Board.Irem78 _ ↦ λ _ _. rw (h0, h1) refl
+        | Board.Unrom180 _ ↦ λ _ _. rw (h0, h1) refl
+        | Board.Latch _ ↦ λ _ _. rw (h0, h1) refl
+        | Board.Paged u ↦ λ _ m. paged_low c u a m h0 h1
+        | Board.Vrc24 _ ↦ λ _ _. rw (h0, h1) refl
+        | Board.Fcg _ ↦ λ _ _. rw (h0, h1) refl
+        | _ ↦ λ bad _. absurd (cc only (bad))
+    ] hb hh
 
 -- ============================================================================
 -- Cartridge RAM
@@ -229,16 +374,55 @@ snrom_seen c =
 abbrev pub large_seen : Cart → Bool
 large_seen c = ltb 8192 (length c.rom.chr) || ltb 8192 (chr_seen c)
 
+-- The boards with a register file whose RAM fills all of $6000-$7FFF, with no register there.
+abbrev pub paged_roomy : PagedKind → Bool
+paged_roomy kind =
+    elim kind [
+        PagedKind.M80 ↦ false
+        | PagedKind.M207 ↦ false
+        | PagedKind.M246 ↦ false
+        | PagedKind.M137 ↦ false
+        | PagedKind.M138 ↦ false
+        | PagedKind.M139 ↦ false
+        | PagedKind.M141 ↦ false
+        | PagedKind.M193 ↦ false
+        | other ↦ paged_mute other
+    ]
+
+abbrev pub paged_ram_open : Paged → Bool
+paged_ram_open b = paged_roomy b.kind && paged_ram_readable b
+
+-- Of Bandai's boards one has RAM, and a register that lets the program at it.
+-- https://www.nesdev.org/wiki/INES_Mapper_153
+abbrev pub fcg_ram_open : Fcg → Bool
+fcg_ram_open b = elim b.kind [ FcgKind.Jump2 ↦ not (eqb (bit_and (fcg_reg b 13) 32) 0) | _ ↦ false ]
+
 -- Whether a read at $6000-$7FFF is one of cartridge RAM.
 abbrev pub opened : (snrom mmc1a : Bool) → Board → Bool
 opened snrom mmc1a board = elim board [
     Board.Mmc1 b ↦ mmc1_ram_open snrom mmc1a b
     | Board.Mmc3 b ↦ not (mmc3_is_mmc6 b) && b.prg_ram_enable
+    | Board.Latch b ↦ latch_has_ram b.kind
+    | Board.Paged b ↦ paged_ram_open b
+    | Board.Vrc24 b ↦ vrc24_is_vrc2 b.variant || b.prg_ram_enable
+    | Board.Fcg b ↦ fcg_ram_open b
     | _ ↦ true
 ]
 
 abbrev pub ram_open : Cart → Bool
 ram_open c = opened (snrom_seen c) (has_mmc1a c) c.board
+
+-- Boards that find their register by three of the address lines, on which it is told from RAM.
+-- https://www.nesdev.org/wiki/INES_Mapper_079
+abbrev pub latch_spread : LatchKind → Bool
+latch_spread kind =
+    elim kind [
+        LatchKind.M79 ↦ true
+        | LatchKind.M113 ↦ true
+        | LatchKind.M133 ↦ true
+        | LatchKind.M145 ↦ true
+        | _ ↦ false
+    ]
 
 -- Whether a write there does nothing but store the byte. NINA-001 has its registers there.
 -- https://www.nesdev.org/wiki/INES_Mapper_034
@@ -246,6 +430,8 @@ abbrev pub ram_writes : Board → Bool
 ram_writes board = elim board [
     Board.Mmc3 b ↦ not b.prg_ram_write_protect
     | Board.Nina001 _ ↦ false
+    | Board.Latch b ↦ not (latch_spread b.kind)
+    | Board.Paged b ↦ paged_ram_writable b
     | _ ↦ true
 ]
 
@@ -271,6 +457,91 @@ lets_in snrom mmc1a b h =
             let bank : mmc1_active_chr_bank b ≡ b.chr_bank1 = if_false b.chr_bank0 b.chr_bank1 f in
             grind only (h, bank, f)
     ]
+
+roomy_mute : (kind : PagedKind) → paged_roomy kind ≡ true → paged_mute kind ≡ true
+roomy_mute kind r =
+    elim kind as (λ (k : PagedKind). paged_roomy k ≡ true → paged_mute k ≡ true) [
+        PagedKind.M206 ↦ λ s. s
+        | _ ↦ λ s. cc only (s)
+    ] r
+
+roomy_window : (b : Paged) (a : ℕ) → paged_roomy b.kind ≡ true → paged_ram_window b a ≡ true
+roomy_window b a r =
+    elim b.kind as (λ (k : PagedKind). paged_roomy k ≡ true
+        → paged_ram_window (record b { kind = k }) a ≡ true) [
+        PagedKind.M80 ↦ λ bad. absurd (cc only (bad))
+        | PagedKind.M207 ↦ λ bad. absurd (cc only (bad))
+        | PagedKind.M82 ↦ λ bad. absurd (cc only (bad))
+        | PagedKind.M552 ↦ λ bad. absurd (cc only (bad))
+        | PagedKind.M246 ↦ λ bad. absurd (cc only (bad))
+        | _ ↦ λ _. refl
+    ] r
+
+roomy_addr : (b : Paged) (a : ℕ) → paged_roomy b.kind ≡ true → paged_ram_addr b a ≡ a
+roomy_addr b a r =
+    elim b.kind as (λ (k : PagedKind). paged_roomy k ≡ true → paged_ram_addr (record b { kind = k }) a ≡ a) [
+        PagedKind.M80 ↦ λ bad. absurd (cc only (bad))
+        | PagedKind.M207 ↦ λ bad. absurd (cc only (bad))
+        | PagedKind.M246 ↦ λ bad. absurd (cc only (bad))
+        | _ ↦ λ _. refl
+    ] r
+
+both_first : (p q : Bool) → (p && q) ≡ true → p ≡ true
+both_first true _ _ = refl
+both_first false _ h = h
+
+both_second : (p q : Bool) → (p && q) ≡ true → q ≡ true
+both_second true _ h = h
+both_second false _ h = absurd (cc only (h))
+
+paged_ram_read :
+    (c : Cart) (b : Paged) (a : ℕ)
+    → paged_ram_open b ≡ true
+    → leb 32768 a ≡ false
+    → leb 24576 a ≡ true
+    → eqb (length c.prg_ram) 0 ≡ false
+    → cart_cpu_read (record c { board = Board.Paged b }) a
+        ≡ get_elem? c.prg_ram ((a - 24576) % length c.prg_ram)
+paged_ram_read c b a o h0 h1 h2 =
+    let r : paged_roomy b.kind ≡ true = both_first (paged_roomy b.kind) (paged_ram_readable b) o in
+    let g : paged_ram_readable b ≡ true = both_second (paged_roomy b.kind) (paged_ram_readable b) o in
+    let port : paged_port b a ≡ None = mute_port b a (roomy_mute b.kind r) in
+    let window : paged_ram_window b a ≡ true = roomy_window b a r in
+    let at : paged_ram_addr b a ≡ a = roomy_addr b a r in
+    (λ i. paged_answer b c a (h0 i) (port i) (h1 i && g i && window i) (at i))
+    ∙ if_false None (get_elem? c.prg_ram ((a - 24576) % length c.prg_ram)) h2
+
+vrc24_ram_read :
+    (c : Cart) (b : Vrc24) (a : ℕ)
+    → (vrc24_is_vrc2 b.variant || b.prg_ram_enable) ≡ true
+    → leb 32768 a ≡ false
+    → leb 24576 a ≡ true
+    → eqb (length c.prg_ram) 0 ≡ false
+    → cart_cpu_read (record c { board = Board.Vrc24 b }) a
+        ≡ get_elem? c.prg_ram ((a - 24576) % length c.prg_ram)
+vrc24_ram_read c b a o h0 h1 h2 =
+    elim (either (vrc24_is_vrc2 b.variant)) [
+        inl two ↦ rw (h0, h1, two, h2) refl
+        | inr four ↦
+            let on : b.prg_ram_enable ≡ true = grind only (o, four) in
+            rw (h0, h1, four, on, h2) refl
+    ]
+
+fcg_ram_read :
+    (c : Cart) (b : Fcg) (a : ℕ)
+    → fcg_ram_open b ≡ true
+    → leb 32768 a ≡ false
+    → leb 24576 a ≡ true
+    → eqb (length c.prg_ram) 0 ≡ false
+    → cart_cpu_read (record c { board = Board.Fcg b }) a
+        ≡ get_elem? c.prg_ram ((a - 24576) % length c.prg_ram)
+fcg_ram_read c b a o h0 h1 h2 =
+    elim b.kind as (λ (k : FcgKind). fcg_ram_open (record b { kind = k }) ≡ true
+        → cart_cpu_read (record c { board = Board.Fcg (record b { kind = k }) }) a
+            ≡ get_elem? c.prg_ram ((a - 24576) % length c.prg_ram)) [
+        FcgKind.Jump2 ↦ λ on. rw (h0, h1, on, h2) refl
+        | _ ↦ λ bad. absurd (cc only (bad))
+    ] o
 
 pub ram_read :
     (c : Cart) (a : ℕ)
@@ -307,6 +578,12 @@ ram_read c a hb ho ha hl some =
         | Board.Cprom _ ↦ λ _ _. rw (h0, h1, h2) refl
         | Board.Camerica _ ↦ λ _ _. rw (h0, h1, h2) refl
         | Board.Mmc24 _ ↦ λ _ _. rw (h0, h1, h2) refl
+        | Board.Irem78 _ ↦ λ _ _. rw (h0, h1, h2) refl
+        | Board.Unrom180 _ ↦ λ _ _. rw (h0, h1, h2) refl
+        | Board.Latch _ ↦ λ _ o. rw (h0, h1, o, h2) refl
+        | Board.Paged b ↦ λ _ o. paged_ram_read c b a o h0 h1 h2
+        | Board.Vrc24 b ↦ λ _ o. vrc24_ram_read c b a o h0 h1 h2
+        | Board.Fcg b ↦ λ _ o. fcg_ram_read c b a o h0 h1 h2
         | _ ↦ λ bad _. absurd (cc only (bad))
     ] hb ho
 
@@ -327,6 +604,151 @@ mmc3_writes c b a v o w h0 h1 h2 h4 =
     let free : b.prg_ram_write_protect ≡ false = grind only (w) in
     rw (h0, h1, h2, six, on, free, h4) refl
 
+-- A latch is somewhere else than the RAM.
+both_off : (p q : Bool) → q ≡ false → (p && q) ≡ false
+both_off true _ h = h
+both_off false _ _ = refl
+
+unselected :
+    (kind : LatchKind) (a : ℕ)
+    → latch_has_ram kind ≡ true
+    → not (latch_spread kind) ≡ true
+    → leb 32768 a ≡ false
+    → ltb a 24576 ≡ false
+    → latch_selected kind a ≡ false
+unselected kind a o w h0 h1 =
+    elim kind as (λ (k : LatchKind). latch_has_ram k ≡ true → not (latch_spread k) ≡ true
+        → latch_selected k a ≡ false) [
+        LatchKind.M79 ↦ λ _ bad. absurd (cc only (bad))
+        | LatchKind.M113 ↦ λ _ bad. absurd (cc only (bad))
+        | LatchKind.M133 ↦ λ _ bad. absurd (cc only (bad))
+        | LatchKind.M145 ↦ λ _ bad. absurd (cc only (bad))
+        | LatchKind.M240 ↦ λ _ _. both_off (leb 16416 a) (ltb a 24576) h1
+        | LatchKind.M87 ↦ λ bad _. absurd (cc only (bad))
+        | LatchKind.M101 ↦ λ bad _. absurd (cc only (bad))
+        | LatchKind.M140 ↦ λ bad _. absurd (cc only (bad))
+        | LatchKind.M184 ↦ λ bad _. absurd (cc only (bad))
+        | LatchKind.M86 ↦ λ bad _. absurd (cc only (bad))
+        | LatchKind.M38 ↦ λ bad _. absurd (cc only (bad))
+        | LatchKind.M97 ↦ λ _ _. ap (λ (t : Bool). t && ltb a 49152) h0
+        | _ ↦ λ _ _. h0
+    ] o w
+
+latch_writes :
+    (c : Cart) (b : Latch) (a v : ℕ)
+    → latch_has_ram b.kind ≡ true
+    → not (latch_spread b.kind) ≡ true
+    → leb 32768 a ≡ false
+    → leb 24576 a ≡ true
+    → ltb a 32768 ≡ true
+    → ltb a 24576 ≡ false
+    → eqb (length c.prg_ram) 0 ≡ false
+    → cart_cpu_write (record c { board = Board.Latch b }) a v
+        ≡ record c { board = Board.Latch b; prg_ram = set c.prg_ram ((a - 24576) % length c.prg_ram) v }
+latch_writes c b a v o w h0 h1 h2 h3 h4 =
+    let away : latch_selected b.kind a ≡ false = unselected b.kind a o w h0 h3 in
+    let put : List ℕ = set c.prg_ram ((a - 24576) % length c.prg_ram) v in
+    λ i. record c {
+        board = Board.Latch (cond (away i)
+            (latch_store b a (latch_effective_write b c.rom.prg c.prg_ram a v))
+            b);
+        prg_ram = cond (not (away i) && h1 i && h2 i && o i) (cond (h4 i) c.prg_ram put) c.prg_ram;
+    }
+
+-- Below $8000 these have no register.
+roomy_registers :
+    (b : Paged) (a v : ℕ)
+    → paged_roomy b.kind ≡ true
+    → leb 32768 a ≡ false
+    → paged_cpu_write_reg b a v ≡ b
+roomy_registers b a v r h0 =
+    elim b.kind as (λ (k : PagedKind). paged_roomy k ≡ true
+        → paged_cpu_write_reg (record b { kind = k }) a v ≡ record b { kind = k }) [
+        PagedKind.M150 ↦ λ bad. absurd (cc only (bad))
+        | PagedKind.M243 ↦ λ bad. absurd (cc only (bad))
+        | PagedKind.M137 ↦ λ bad. absurd (cc only (bad))
+        | PagedKind.M138 ↦ λ bad. absurd (cc only (bad))
+        | PagedKind.M139 ↦ λ bad. absurd (cc only (bad))
+        | PagedKind.M141 ↦ λ bad. absurd (cc only (bad))
+        | PagedKind.M36 ↦ λ bad. absurd (cc only (bad))
+        | PagedKind.M132 ↦ λ bad. absurd (cc only (bad))
+        | PagedKind.M173 ↦ λ bad. absurd (cc only (bad))
+        | PagedKind.M136 ↦ λ bad. absurd (cc only (bad))
+        | PagedKind.M147 ↦ λ bad. absurd (cc only (bad))
+        | PagedKind.M172 ↦ λ bad. absurd (cc only (bad))
+        | PagedKind.M80 ↦ λ bad. absurd (cc only (bad))
+        | PagedKind.M207 ↦ λ bad. absurd (cc only (bad))
+        | PagedKind.M82 ↦ λ bad. absurd (cc only (bad))
+        | PagedKind.M552 ↦ λ bad. absurd (cc only (bad))
+        | PagedKind.M193 ↦ λ bad. absurd (cc only (bad))
+        | PagedKind.M246 ↦ λ bad. absurd (cc only (bad))
+        | PagedKind.VsXevious ↦ λ bad. absurd (cc only (bad))
+        | other ↦ λ _.
+            let u : Paged = record b { kind = other } in
+            if_false (paged_write_high u a v) u h0
+    ] r
+
+paged_writes :
+    (c : Cart) (b : Paged) (a v : ℕ)
+    → paged_ram_open b ≡ true
+    → paged_ram_writable b ≡ true
+    → leb 32768 a ≡ false
+    → leb 24576 a ≡ true
+    → ltb a 32768 ≡ true
+    → eqb (length c.prg_ram) 0 ≡ false
+    → cart_cpu_write (record c { board = Board.Paged b }) a v
+        ≡ record c { board = Board.Paged b; prg_ram = set c.prg_ram ((a - 24576) % length c.prg_ram) v }
+paged_writes c b a v o w h0 h1 h2 h4 =
+    let r : paged_roomy b.kind ≡ true = both_first (paged_roomy b.kind) (paged_ram_readable b) o in
+    let window : paged_ram_window b a ≡ true = roomy_window b a r in
+    let at : paged_ram_addr b a ≡ a = roomy_addr b a r in
+    let kept : paged_cpu_write_reg b a v ≡ b = roomy_registers b a v r h0 in
+    λ i. record c {
+        board = Board.Paged (kept i);
+        prg_ram = cond (h1 i && h2 i && w i && window i)
+            (cond (h4 i) c.prg_ram (set c.prg_ram ((at i - 24576) % length c.prg_ram) v))
+            c.prg_ram;
+    }
+
+vrc24_writes :
+    (c : Cart) (b : Vrc24) (a v : ℕ)
+    → (vrc24_is_vrc2 b.variant || b.prg_ram_enable) ≡ true
+    → leb 32768 a ≡ false
+    → leb 24576 a ≡ true
+    → ltb a 32768 ≡ true
+    → eqb (length c.prg_ram) 0 ≡ false
+    → cart_cpu_write (record c { board = Board.Vrc24 b }) a v
+        ≡ record c { board = Board.Vrc24 b; prg_ram = set c.prg_ram ((a - 24576) % length c.prg_ram) v }
+vrc24_writes c b a v o h0 h1 h2 h4 =
+    elim (either (vrc24_is_vrc2 b.variant)) [
+        inl two ↦ rw (h0, h1, h2, two, h4) refl
+        | inr four ↦
+            let on : b.prg_ram_enable ≡ true = grind only (o, four) in
+            rw (h0, h1, h2, four, on, h4) refl
+    ]
+
+fcg_writes :
+    (c : Cart) (b : Fcg) (a v : ℕ)
+    → fcg_ram_open b ≡ true
+    → leb 32768 a ≡ false
+    → leb 24576 a ≡ true
+    → ltb a 32768 ≡ true
+    → eqb (length c.prg_ram) 0 ≡ false
+    → cart_cpu_write (record c { board = Board.Fcg b }) a v
+        ≡ record c { board = Board.Fcg b; prg_ram = set c.prg_ram ((a - 24576) % length c.prg_ram) v }
+fcg_writes c b a v o h0 h1 h2 h4 =
+    elim b.kind as (λ (k : FcgKind). let u = record b { kind = k } in
+        fcg_ram_open u ≡ true
+        → cart_cpu_write (record c { board = Board.Fcg u }) a v
+            ≡ record c { board = Board.Fcg u; prg_ram = set c.prg_ram ((a - 24576) % length c.prg_ram) v }) [
+        FcgKind.Jump2 ↦ λ on. rw (h0, h1, h2, on, h4) (λ i. record c {
+            board = Board.Fcg (record b { kind = FcgKind.Jump2 });
+            prg_ram = set c.prg_ram ((a - 24576) % length c.prg_ram) v;
+            vram = cond (h0 i) c.vram c.vram;
+        })
+        | _ ↦ λ bad. absurd (cc only (bad))
+    ] o
+
 -- An MMC1 remembers the write.
 pub ram_write :
     (c : Cart) (a v : ℕ)
@@ -344,6 +766,7 @@ ram_write c a v hb ho hw ha hl some =
     let h3 : leb 49152 a ≡ false = grind (hl) in
     let h4 : eqb (length c.prg_ram) 0 ≡ false = grind (some) in
     let h5 : leb 40960 a ≡ false = grind (hl) in
+    let h6 : ltb a 24576 ≡ false = grind (ha) in
     let P : Board → Type 0 = λ k.
         cart_cpu_write (record c { board = k }) a v
             ≡ worked 2 (set c.prg_ram (cart_ram_place (record c { board = k }) a) v) (record c { board = k }) in
@@ -364,7 +787,13 @@ ram_write c a v hb ho hw ha hl some =
         | Board.Cprom _ ↦ λ _ _ _. rw (h0, h1, h2, h4) refl
         | Board.Camerica _ ↦ λ _ _ _. rw (h3, h0, h1, h2, h4) refl
         | Board.Mmc24 _ ↦ λ _ _ _. rw (h5, h1, h2, h4) refl
+        | Board.Irem78 _ ↦ λ _ _ _. rw (h0, h1, h2, h4) refl
+        | Board.Unrom180 _ ↦ λ _ _ _. rw (h0, h1, h2, h4) refl
         | Board.Nina001 _ ↦ λ _ _ bad. absurd (cc only (bad))
+        | Board.Latch b ↦ λ _ o w. latch_writes c b a v o w h0 h1 h2 h6 h4
+        | Board.Paged b ↦ λ _ o w. paged_writes c b a v o w h0 h1 h2 h4
+        | Board.Vrc24 b ↦ λ _ o _. vrc24_writes c b a v o h0 h1 h2 h4
+        | Board.Fcg b ↦ λ _ o _. fcg_writes c b a v o h0 h1 h2 h4
         | _ ↦ λ bad _ _. absurd (cc only (bad))
     ] hb ho hw
 
@@ -508,6 +937,13 @@ place_fixed len bank a hl hlen =
     ∙ ap (λ (s : Bool). bank_offset len 16384 (cond s bank (last_bank len 16384)) (page_of a) + a % 4096)
         (below 49152 a refl)
 
+place_first :
+    (len bank a : ℕ) → 0 < len → len % 4096 ≡ 0
+    → lower_fixed len bank a ≡ lower_fixed len bank (page_of a) + a % 4096
+place_first len bank a hl hlen =
+    place_16k len (cond (ltb a 49152) 0 bank) a hl hlen
+    ∙ ap (λ (s : Bool). bank_offset len 16384 (cond s 0 bank) (page_of a) + a % 4096) (below 49152 a refl)
+
 chosen_page : {x y z x1 y1 z1 : ℕ} (p q : Bool) (j : ℕ) → x ≡ x1 + j → y ≡ y1 + j → z ≡ z1 + j
     → cond p x (cond q y z) ≡ cond p x1 (cond q y1 z1) + j
 chosen_page true _ j hx _ _ = hx
@@ -556,6 +992,50 @@ mmc3_page b len a ha hl hlen =
                     (last_bank len 8192))) in
     place_8k len (mmc3_prg_bank b len a) a hl hlen
     ∙ ap (λ (s : ℕ). bank_offset len 8192 (bank_at s) (page_of a) + a % 4096) slot
+
+latch_page :
+    (b : Latch) (len a : ℕ) → 0 < len → len % 4096 ≡ 0
+    → bank_offset len 16384 (latch_prg_bank b len a) a
+        ≡ bank_offset len 16384 (latch_prg_bank b len (page_of a)) (page_of a) + a % 4096
+latch_page b len a hl hlen =
+    let side : leb 49152 a ≡ leb 49152 (page_of a) = above 49152 a refl in
+    let bank : latch_prg_bank b len a ≡ latch_prg_bank b len (page_of a) =
+        elim b.kind as (λ (k : LatchKind).
+            latch_prg_bank (record b { kind = k }) len a
+                ≡ latch_prg_bank (record b { kind = k }) len (page_of a)) [
+            LatchKind.M70 ↦ cc only (side)
+            | _ ↦ cc only (side)
+        ] in
+    place_16k len (latch_prg_bank b len a) a hl hlen
+    ∙ ap (λ (n : ℕ). bank_offset len 16384 n (page_of a) + a % 4096) bank
+
+paged_page :
+    (b : Paged) (len a : ℕ) → 0 < len → len % 4096 ≡ 0
+    → bank_offset len 8192 (paged_prg_page b len (bit_and (a / 8192) 3)) a
+        ≡ bank_offset len 8192 (paged_prg_page b len (bit_and (page_of a / 8192) 3)) (page_of a) + a % 4096
+paged_page b len a hl hlen =
+    let slot : a / 8192 ≡ page_of a / 8192 = omega in
+    place_8k len (paged_prg_page b len (bit_and (a / 8192) 3)) a hl hlen
+    ∙ ap (λ (s : ℕ). bank_offset len 8192 (paged_prg_page b len (bit_and s 3)) (page_of a) + a % 4096) slot
+
+vrc24_page :
+    (b : Vrc24) (len a : ℕ) → 32768 ≤ a → 0 < len → len % 4096 ≡ 0
+    → bank_offset len 8192 (vrc24_prg_bank b len a) a
+        ≡ bank_offset len 8192 (vrc24_prg_bank b len (page_of a)) (page_of a) + a % 4096
+vrc24_page b len a ha hl hlen =
+    let slot : (a - 32768) / 8192 ≡ (page_of a - 32768) / 8192 = omega (ha) in
+    let bank : vrc24_prg_bank b len a ≡ vrc24_prg_bank b len (page_of a) = cc only (slot) in
+    place_8k len (vrc24_prg_bank b len a) a hl hlen
+    ∙ ap (λ (n : ℕ). bank_offset len 8192 n (page_of a) + a % 4096) bank
+
+fcg_page :
+    (b : Fcg) (len a : ℕ) → 0 < len → len % 4096 ≡ 0
+    → bank_offset len 16384 (fcg_prg_page b len (bit_and (a / 16384) 1)) a
+        ≡ bank_offset len 16384 (fcg_prg_page b len (bit_and (page_of a / 16384) 1)) (page_of a) + a % 4096
+fcg_page b len a hl hlen =
+    let slot : a / 16384 ≡ page_of a / 16384 = omega in
+    place_16k len (fcg_prg_page b len (bit_and (a / 16384) 1)) a hl hlen
+    ∙ ap (λ (s : ℕ). bank_offset len 16384 (fcg_prg_page b len (bit_and s 1)) (page_of a) + a % 4096) slot
 
 mmc24_page :
     (b : Mmc24) (len a : ℕ) → 0 < len → len % 4096 ≡ 0
@@ -607,6 +1087,12 @@ rom_place_page mmc1a b len a ha hl hlen =
         | Board.Gxrom u ↦ place_32k len u.prg_bank a hl hlen
         | Board.ColorDreams u ↦ place_32k len u.prg_bank a hl hlen
         | Board.Mmc24 u ↦ mmc24_page u len a hl hlen
+        | Board.Irem78 u ↦ place_fixed len u.prg_bank a hl hlen
+        | Board.Unrom180 u ↦ place_first len u.prg_bank a hl hlen
+        | Board.Latch u ↦ latch_page u len a hl hlen
+        | Board.Paged u ↦ paged_page u len a hl hlen
+        | Board.Vrc24 u ↦ vrc24_page u len a ha hl hlen
+        | Board.Fcg u ↦ fcg_page u len a hl hlen
         | _ ↦ flat
     ]
 
@@ -670,6 +1156,12 @@ same_ram_open c k h =
             Board.Mmc1 _ ↦ refl
             | _ ↦ refl
         ])
+        k.board c.board h.0
+
+pub same_hollow : (c k : Cart) → Like c k → hollow k.board ≡ hollow c.board
+same_hollow c k h =
+    bare_through hollow
+        (λ b. elim b as (λ x. hollow (bare x) ≡ hollow x) [ Board.Mmc1 _ ↦ refl | _ ↦ refl ])
         k.board c.board h.0
 
 pub same_ram_writes : (c k : Cart) → Like c k → ram_writes k.board ≡ ram_writes c.board

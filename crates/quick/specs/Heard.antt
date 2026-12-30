@@ -1,6 +1,7 @@
 -- What a line of the picture leaves in the cartridge, and that it keeps on answering alike.
 --
--- Most boards take no notice of the picture chip's bus. An MMC1 remembers a line of the last address, and
+-- Most boards take no notice of the picture chip's bus (of the two families with a latch and with a
+-- register file, those of `latch_deaf` and `paged_deaf`). An MMC1 remembers a line of the last address, and
 -- the last reads of a line are of the nametables, where that line is low. So the cartridge after a line
 -- is known without the addresses in it (`line_heard`).
 --
@@ -9,16 +10,19 @@
 -- - https://www.nesdev.org/wiki/PPU_rendering#Cycles_337-340
 
 from Prim.Native.Nat use ℕ, ◌%◌, ◌+◌, ◌/◌, ◌<◌, ◌≤◌
+from Rattle.cart.specs.Boards use paged_ppu_read_step
 from Rattle.cart.specs.Cart use cart_ppu_read_state
-from Rattle.cart.specs.Tables use tabled
-from Rattle.cart.types use Board, Cart, board-mmc1-Mmc1 as Mmc1
+from Rattle.cart.specs.Sides use latch_deaf, latch_sided, paged_deaf, paged_sided, paged_unread
+from Rattle.cart.specs.Tables use latch_tables_sided, paged_tables_sided, tabled
+from Rattle.cart.types use
+    Board, Cart, board-latch-Latch as Latch, board-mmc1-Mmc1 as Mmc1, board-paged-Paged as Paged
 from Rattle.ppu.specs.Background use nt_addr
 from Rattle.ppu.specs.Board use asked, board_columns, board_sprites, columns_board, line_board, sprites_board
 from Rattle.ppu.specs.Carts use Mmc1Here, mmc1_here, mmc1_is_plain, unwatched, unwatched_is_unmoved
 from Rattle.ppu.specs.Columns use nt_addr_small
 from Rattle.ppu.specs.Evaluation use evaluated
 from Rattle.ppu.specs.Plain use
-    OnBus, PlainPicture, on_bus_columns, on_bus_sprites, plain_columns, plain_load, plain_take,
+    OnBus, PlainPicture, Unmoved, on_bus_columns, on_bus_sprites, plain_columns, plain_load, plain_take,
     unmoved_is_plain
 from Rattle.ppu.specs.Units use chip
 from Rattle.ppu.specs.Whole use loads_at
@@ -56,9 +60,8 @@ Calm c =
   (here : Cart → Type 0) × PlainPicture OnBus here × here c
   × ((x : Cart) (a : ℕ) → here x → a < 16384 → bit_and a 4096 ≡ 0 → asked a (asked a x) ≡ heard c)
 
-still : (c : Cart) → unwatched c ≡ true → heard c ≡ c → Calm c
-still c h same =
-  let u = unwatched_is_unmoved OnBus c h in
+unmoved_calm : (c : Cart) → Unmoved OnBus c → heard c ≡ c → Calm c
+unmoved_calm c u same =
   let stays : (a : ℕ) → a < 16384 → asked a c ≡ c = λ a ha.
     ap (λ (y : Cart). cart_ppu_read_state y a) (u.0 a ha) ∙ u.1 a ha in
   ( (λ d. d ≡ c)
@@ -67,6 +70,24 @@ still c h same =
   , λ x a e ha _.
       ap (λ (y : Cart). asked a (asked a y)) e ∙ ap (asked a) (stays a ha) ∙ stays a ha ∙ sym same
   )
+
+still : (c : Cart) → unwatched c ≡ true → heard c ≡ c → Calm c
+still c h same = unmoved_calm c (unwatched_is_unmoved OnBus c h) same
+
+latch_calm : (c : Cart) (b : Latch) → latch_sided b.kind ≡ true → Calm (record c { board = Board.Latch b })
+latch_calm c b s =
+  let to : Latch → Cart = λ x. record c { board = Board.Latch x } in
+  unmoved_calm (to b) ((λ a _. ap to (latch_deaf b a s)), (λ a _. ap to (latch_deaf b a s))) refl
+
+paged_calm : (c : Cart) (b : Paged) → paged_sided b.kind ≡ true → Calm (record c { board = Board.Paged b })
+paged_calm c b s =
+  let to : Paged → Cart = λ x. record c { board = Board.Paged x } in
+  unmoved_calm (to b)
+    ( (λ a _. ap to (paged_deaf b a s))
+    , (λ a _.
+        ap (λ (x : Paged). to (paged_ppu_read_step x a)) (paged_deaf b a s) ∙ ap to (paged_unread b a s))
+    )
+    refl
 
 calm-board : (c : Cart) (b : Board) → tabled b ≡ true → counts b ≡ false → Calm (record c { board = b })
 calm-board c Board.Nrom _ _ = still (record c { board = Board.Nrom }) refl refl
@@ -79,6 +100,12 @@ calm-board c (Board.Gxrom b) _ _ = still (record c { board = Board.Gxrom b }) re
 calm-board c (Board.ColorDreams b) _ _ = still (record c { board = Board.ColorDreams b }) refl refl
 calm-board c (Board.Cprom b) _ _ = still (record c { board = Board.Cprom b }) refl refl
 calm-board c (Board.Camerica b) _ _ = still (record c { board = Board.Camerica b }) refl refl
+calm-board c (Board.Irem78 b) _ _ = still (record c { board = Board.Irem78 b }) refl refl
+calm-board c (Board.Unrom180 b) _ _ = still (record c { board = Board.Unrom180 b }) refl refl
+calm-board c (Board.Latch b) h _ = latch_calm c b (latch_tables_sided b h)
+calm-board c (Board.Paged b) h _ = paged_calm c b (paged_tables_sided b.kind h)
+calm-board c (Board.Vrc24 b) _ _ = still (record c { board = Board.Vrc24 b }) refl refl
+calm-board c (Board.Fcg b) _ _ = still (record c { board = Board.Fcg b }) refl refl
 calm-board c (Board.Mmc1 b) _ _ =
   let k : Cart = record c { board = Board.Mmc1 b } in
   ( Mmc1Here k b

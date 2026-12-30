@@ -255,12 +255,14 @@ pub fn ready(
     header(&p, gs, delay, r, any_shifts)
 }
 
-/// The statement of batch::chain for the first table of a ring.
+/// The statement of batch::chain for the first table of a ring. The rows that
+/// marks has are not looked at again.
 pub fn joined(
-    prg: &[u8], meta: &[u8], data: &[u8], raw: bool, ds: &[Vec<u8>], os: &[Open], gs: &[GoalRec],
+    prg: &[u8], meta: &[u8], data: &[u8], p: Plan, marks: &[bool], ds: &[Vec<u8>], os: &[Open], gs: &[GoalRec],
     delay: u32, r: u32, any_shifts: bool, hints: &[u8], log: &mut Location,
 ) -> Result<Via, CertError>
-    requires same { raw ≡ true → data.now ≡ meta.now }
+    requires header { specs.batch.Ready prg.now meta.now data.now p }
+    requires marked { specs.batch.Marked prg.now data.now p marks.now }
     requires decoded { specs.ring.DecodedTo ds.now os.now (length os.now) }
     requires crossed { specs.ring.Crossed ds.now os.now (length os.now) }
     ensures chain {
@@ -271,11 +273,10 @@ pub fn joined(
     }
 {
     if ds.is_empty() || os.is_empty() { return Err(CertError::BadCount); }
-    let p = prepare(prg, meta, data, raw)?;
     header(&p, gs, delay, r, any_shifts)?;
     let f = &os[0].table;
     if !same_goals(&p.cert.goals, &f.cert.goals) { return Err(CertError::BadMask); }
-    link(prg, data, &p, &ds[0], f, delay, r, gs, hints, log)?;
+    link(prg, data, &p, marks, &ds[0], f, delay, r, gs, hints, log)?;
     Ok(Via {
         sampled: false,
         before: p.cert.bound_t,

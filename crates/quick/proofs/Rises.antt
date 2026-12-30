@@ -146,7 +146,7 @@ board-still nes n is fits sides some =
   let enough : 0 < cart_hush c = subst (λ (k : ℕ). 0 < k) is some in
   let quiet : Hush n n (cart_irq c) c =
     subst (λ (k : ℕ). Hush k k (cart_irq c) c) (sym is) (hush_holds c sides fits enough) in
-  hush_hushed n n (cart_irq c) nes sides some quiet
+  hush_hushed n n (cart_irq c) nes sides quiet
 
 pub quiet-line_cycles-returns-then-few-eq100000-clause-still {𝓁} :
   quiet-line_cycles-returns-then-few-eq100000-clause-still-goal {𝓁}

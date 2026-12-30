@@ -8,9 +8,9 @@
 from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌/◌, ◌<◌, ◌≤◌
 from Rattle.cart.specs.Cart use cart_cpu_read, cart_cpu_write
 from Rattle.cart.specs.Places use
-    cart_ram_place, cart_rom_place, has_mmc1a, large_seen, low_read, page_of, ram_open,
-    ram_place_page, ram_read, ram_write, ram_writes, rom_paged, rom_place_page, rom_read,
-    same_ram_open, same_ram_place, same_ram_writes, same_rom_paged, same_rom_place
+    cart_ram_place, cart_rom_place, has_mmc1a, hollow, large_seen, low_read, page_of, paged_whole_sided,
+    ram_open, ram_place_page, ram_read, ram_write, ram_writes, rom_paged, rom_place_page, rom_read,
+    same_hollow, same_ram_open, same_ram_place, same_ram_writes, same_rom_paged, same_rom_place
 from Rattle.cart.specs.Sides use Like, cooldown, two_sided, worked
 from Rattle.cart.types use Board, Cart, Rom
 from Rattle.cpu.specs.Block use Env, env, nowhere, paged, plain, put_wram, takes
@@ -20,8 +20,8 @@ from Rattle.cpu.specs.Plain use
 from Rattle.cpu.types use block-Map as Map
 from Rattle.nes.specs.Blocks use Fits
 from RattleGenerated.Prelude use
-    Bool, List, None, Option, Some, [], cond, eqb, false, length, ltb, refl, true, ◌&&◌, ◌∷◌, ◌≡◌,
-    ◌⊎◌
+    Bool, List, None, Option, Some, [], cond, eqb, false, leb, length, ltb, refl, true, ◌&&◌, ◌∷◌,
+    ◌≡◌, ◌⊎◌
 from native.List use get_elem?, get_elem?-eq-none, set
 from std.Logic use inl, inr
 from std.Option use none-ne-some
@@ -74,6 +74,7 @@ Table c m =
     ∷ [])
   × (m.wram ≡ ram_page c 24576 ∷ ram_page c 28672 ∷ [])
   × (m.wram_writes ≡ ram_writes c.board)
+  × (m.hollow ≡ hollow c.board)
 
 -- ============================================================================
 -- Reads
@@ -222,12 +223,22 @@ reads c m hc ht ram k a v hk ha hv =
       ]
   ]
 
+nowhere_hollow : (m : Map) (a : ℕ) → nowhere m a ≡ true → m.hollow ≡ true
+unfolding nowhere
+nowhere_hollow m a h =
+  let g : (m.hollow && leb 16416 a && ltb a 24576) ≡ true = h in
+  grind only (g)
+
 nothing :
-  (c : Cart) (m : Map) → Covered c
+  (c : Cart) (m : Map) → Covered c → Table c m
   → (k : Cart) (a : ℕ) → Like c k
   → nowhere m a ≡ true
   → cart_cpu_read k a ≡ None
-nothing c m hc k a hk h = low_read k k.board a (same_rom_paged c k hk ∙ hc.0) (nowhere_is m a h).1
+nothing c m hc ht k a hk h =
+  low_read k k.board a
+    (same_rom_paged c k hk ∙ hc.0)
+    (same_hollow c k hk ∙ sym ht.3 ∙ nowhere_hollow m a h)
+    (nowhere_is m a h).1
 
 -- ============================================================================
 -- Writes
@@ -272,11 +283,13 @@ writes c m hc ht k a v hk ha h =
 
 -- Plain memory on the pages that `find` finds is what the board gives.
 pub table_fits : (c : Cart) (m : Map) → Covered c → Table c m → Fits (env c.rom.prg m) c
-table_fits c m hc ht = (reads c m hc ht, nothing c m hc, writes c m hc ht)
+table_fits c m hc ht = (reads c m hc ht, nothing c m hc ht, writes c m hc ht)
 
 -- These boards keep the program and the picture chip apart.
 pub covered_sides : (c : Cart) → Covered c → two_sided c.board ≡ true
 covered_sides c h = elim c.board as (λ k. rom_paged k ≡ true → two_sided k ≡ true) [
     Board.Nrom ↦ λ s. cc only (s)
+    | Board.Latch _ ↦ λ s. s
+    | Board.Paged b ↦ λ s. paged_whole_sided b.kind s
     | _ ↦ λ s. cc only (s)
   ] h.0

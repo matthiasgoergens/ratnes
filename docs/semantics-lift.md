@@ -2032,7 +2032,10 @@ With several tables (`--also`) or gates (`--gates`, see below) the option is for
 of books: that of `--segment-joint`, those of `--also-joint` and those of `--gate-joint`.
 They are still read one after the other, so only one file is in memory at a time. What
 comes after a file, which is the rows of the gates that it serves and the members of the
-table, stays on one thread. A file of format 1, 2 or 3 is allowed there, and one thread
+table, stays on one thread. The members of the certificate itself are shared: each thread
+takes the next 64 and marks those that are right (`Marked` in
+[`Batch.antt`](../crates/lift/specs/Batch.antt)), and the last pass over all of them only looks at
+those without a mark. So the first wrong one is named as without the option. A file of format 1, 2 or 3 is allowed there, and one thread
 reads it. The option can't be used with `--via` and a single table.
 
 The program reads the file up to the rows and hops over the listings to find where each of
