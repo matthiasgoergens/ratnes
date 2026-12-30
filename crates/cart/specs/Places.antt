@@ -741,7 +741,11 @@ fcg_writes c b a v o h0 h1 h2 h4 =
         fcg_ram_open u ≡ true
         → cart_cpu_write (record c { board = Board.Fcg u }) a v
             ≡ record c { board = Board.Fcg u; prg_ram = set c.prg_ram ((a - 24576) % length c.prg_ram) v }) [
-        FcgKind.Jump2 ↦ λ on. rw (h0, h1, h2, on, h4) refl
+        FcgKind.Jump2 ↦ λ on. rw (h0, h1, h2, on, h4) (λ i. record c {
+            board = Board.Fcg (record b { kind = FcgKind.Jump2 });
+            prg_ram = set c.prg_ram ((a - 24576) % length c.prg_ram) v;
+            vram = cond (h0 i) c.vram c.vram;
+        })
         | _ ↦ λ bad. absurd (cc only (bad))
     ] o
 
