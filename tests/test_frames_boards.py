@@ -68,10 +68,12 @@ IN_RAM = 0x0500
 WAIT = again(BNE, [0xE6, 0x12, 0xBD, 0x80, 0x03, 0xEA, 0x1E, 0x00, 0x04, 0xCA])
 
 
-def start_code(loop, wait):
+def start_code(loop, wait, first=()):
+    """`first` is what a board needs before anything else."""
     fill = NUMBER + [0x9D, 0x00, 0x02]       # STA $0200,X
     return (
         [0x78, 0xD8, 0xA2, 0xFF, 0x9A]       # SEI; CLD; LDX #$FF; TXS
+        + list(first)
         + [0xA9, 0x5D, 0x85, 0x10, 0xA9, 0xC3, 0x85, 0x11]        # the first number
         + [0xA9, 0x00, 0x85, 0x13, 0x85, 0x14, 0x85, 0x15, 0x85, 0x16, 0x85, 0x02]
         + store(0x40, 0x4017) + store(0x0F, 0x4015)               # no interrupts from the frame counter
@@ -88,7 +90,9 @@ def start_code(loop, wait):
     )
 
 
-def loop_code(loop, tables, jump):
+def loop_code(loop, tables, jump, calls=(0x60, 0x80), more=()):
+    """`calls` are the free bits and the others of the page with the bank that code is run in. `more` is what
+    one board needs besides."""
     def table(n, op):
         at = tables + 32 * n
         return [op, at & 0xFF, at >> 8]      # one of the five tables, by X
@@ -107,7 +111,7 @@ def loop_code(loop, tables, jump):
         # A byte of the program's memory.
         + NUMBER + [0x85, 0x02] + NUMBER + [0x09, 0x80, 0x85, 0x03, 0xA0, 0x00, 0xB1, 0x02] + MIX
         # Code in one of the four banks.
-        + NUMBER + [0x29, 0x60, 0x09, 0x80 | BANK_CALLS >> 8, 0x85, 0x03, 0xA9, BANK_CALLS & 0xFF, 0x85, 0x02]
+        + NUMBER + [0x29, calls[0], 0x09, calls[1] | BANK_CALLS >> 8, 0x85, 0x03, 0xA9, BANK_CALLS & 0xFF, 0x85, 0x02]
         + [0x20, jump & 0xFF, jump >> 8] + MIX
         # A byte at $6000 to $7FFF, and another one there.
         + NUMBER + [0x85, 0x02] + NUMBER + [0x29, 0x1F, 0x09, 0x60, 0x85, 0x03, 0xA0, 0x00, 0xB1, 0x02] + MIX
@@ -116,6 +120,7 @@ def loop_code(loop, tables, jump):
         + one_in(4, NUMBER + [0x29, 0x0F, 0x09, 0x50, 0x85, 0x03, 0xA0, 0x00, 0xB1, 0x02] + MIX)
         # A byte at $4800 to $4FFF, $5000, $5800 or $6000, where the Namco 163 has a port that a read moves on.
         + one_in(4, NUMBER + [0x29, 0x18, 0x18, 0x69, 0x48, 0x85, 0x03, 0xA0, 0x00, 0xB1, 0x02] + MIX)
+        + list(more)
         # The picture: which tables, where from, and what is shown of it.
         + one_in(4, NUMBER + [0x29, 0x3B, 0x09, 0x80, 0x8D, 0x00, 0x20])
         + one_in(4, NUMBER + [0x8D, 0x05, 0x20] + NUMBER + [0x8D, 0x05, 0x20])
@@ -132,10 +137,11 @@ def loop_code(loop, tables, jump):
 
 def interrupt_code(ends):
     """It changes the next number by the place in the program and the register X that it finds, so that one
-    that comes an instruction late makes everything after it different. `ends` are the writes that end it."""
+    that comes an instruction late makes everything after it different. `ends` are the writes that end it, or
+    the reads, without a value."""
     writes = []
     for address, value in ends:
-        writes += store(value, address)
+        writes += [0xAD, address & 0xFF, address >> 8] + MIX if value is None else store(value, address)
     return (
         [0x48, 0x8A, 0x48, 0x98, 0x48, 0xBA]      # PHA; TXA; PHA; TYA; PHA; TSX
         + [0xBD, 0x05, 0x01, 0x5D, 0x02, 0x01]    # LDA $0105,X; EOR $0102,X
@@ -149,9 +155,10 @@ def noise(size, seed):
     return random.Random(seed).getrandbits(8 * size).to_bytes(size, "little")
 
 
-def board_rom(mapper, submapper, prg_kib, chr_kib, registers, ends=(), ram=7):
+def board_rom(mapper, submapper, prg_kib, chr_kib, registers, ends=(), ram=7, first=(), **other):
     """`registers` are up to 32 of (address, free bits of it, free bits of the value, others of the value). `ram`
-    is the header's number for the program's RAM: 7 for 8 KiB, 9 for 32."""
+    is the header's number for the program's RAM: 7 for 8 KiB, 9 for 32. `first` and the rest are for
+    `start_code` and `loop_code`."""
     lines = [tuple(r) for r in registers]
     assert 0 < len(lines) <= 32
     lines = (lines * 32)[:32]
@@ -169,11 +176,11 @@ def board_rom(mapper, submapper, prg_kib, chr_kib, registers, ends=(), ram=7):
     table_at, at = 0xFC00 + at, at + len(tables)
     code[table_at - 0xFC00:at] = tables
     loop = 0xFC00 + at
-    part = loop_code(loop, table_at, places[1])
+    part = loop_code(loop, table_at, places[1], **other)
     code[at:at + len(part)] = bytes(part)
     at += len(part)
     start = 0xFC00 + at
-    part = start_code(loop, places[4])
+    part = start_code(loop, places[4], first)
     code[at:at + len(part)] = bytes(part)
     at += len(part)
     assert len(code) == 0x400 and at <= 0x3FA, at
@@ -290,7 +297,7 @@ FILES = {f"mapper {mapper}, submapper {submapper}": (mapper, submapper, prg, chr
     (67, 0, 256, 128, [(page | 0x800, 0xFF, 0xFF, 0) for page in range(0x8000, 0x10000, 0x1000)]
      + [(0xC800, 0, 0x1F, 0)] * 3 + [(0xD800, 0, 0xFF, 0x10)] * 2, [(0x8000, 0)]),
     (68, 0, 256, 256, [(page, 0xFF, 0xFF, 0) for page in range(0x8000, 0xE000, 0x1000)]
-     + [(0xE000, 0xFF, 0xEF, 0)] * 3 + [(0xE000, 0xFF, 0xFF, 0)] + [(0xF000, 0xFF, 0xFF, 0)] * 2),
+     + [(0xE000, 0xFF, 0xEF, 0)] * 2 + [(0xE000, 0xFF, 0xFF, 0)] * 2 + [(0xF000, 0xFF, 0xFF, 0)] * 2),
     (73, 0, 128, 0, [(0x8000, 0, 0xFF, 0), (0x9000, 0, 3, 0), (0xA000, 0, 0xFF, 0), (0xD000, 0, 0xFF, 0)]
      + [(0xF000, 0, 0xFF, 0), (0xB000, 0, 3, 0x0C)] * 2 + [(0xC000, 0, 5, 2)] + [(0xC000, 0, 1, 2)] * 3, [(0xD000, 0)]),
     (75, 0, 128, 128, anywhere()),
@@ -328,9 +335,9 @@ FILES = {f"mapper {mapper}, submapper {submapper}": (mapper, submapper, prg, chr
 
 def six(one, two):
     """The registers of a VRC6 with its two lines at the bits `one` and `two` of the address. $B003 can put pattern
-    ROM in the nametables, which the maps leave out, so most writes there don't."""
+    ROM in the nametables."""
     return ([(page, 3, 0xFF, 0) for page in (0x8000, 0x9000, 0xA000, 0xC000)]
-            + [(0xB000, 3, 0xEF, 0), (0xB003, 0, 0xEF, 0), (0xB003, 0, 0x6F, 0x80), (0xB003, 0, 0xFF, 0)]
+            + [(0xB000, 3, 0xEF, 0), (0xB003, 0, 0xEF, 0), (0xB003, 0, 0x7F, 0x80), (0xB003, 0, 0xFF, 0)]
             + [(0xD000, 3, 0xFF, 0), (0xE000, 3, 0xFF, 0)] * 3
             + [(0xF000, 0, 0xFF, 0), (0xF000 | one, 0, 0x05, 0x02), (0xF000 | one, 0, 0x01, 0x02),
                (0xF000 | two, 0, 0xFF, 0)])
@@ -343,8 +350,8 @@ def seven(line):
                (0xF000 | line, 0, 0xFF, 0)])
 
 
-# A Namco 163. The maps leave out the console's own memory in the pattern tables and pattern ROM in the
-# nametables, so most writes there don't ask for these. $F800 is the port's address, and guards the RAM.
+# A Namco 163. The maps leave out the console's own memory in the pattern tables, so most writes there don't
+# ask for it. $F800 is the port's address, and guards the RAM.
 # https://www.nesdev.org/wiki/INES_Mapper_019
 # https://www.nesdev.org/wiki/Namco_163_audio
 NAMCO = ([(page, 0xFF, 0x7F, 0) for page in range(0x8000, 0xC000, 0x800)]
@@ -353,6 +360,11 @@ NAMCO = ([(page, 0xFF, 0x7F, 0) for page in range(0x8000, 0xC000, 0x800)]
          + [(0xE000, 0xFF, 0x3F, 0), (0xE000, 0xFF, 0x7F, 0), (0xE800, 0xFF, 0xFF, 0), (0xF000, 0xFF, 0xFF, 0)]
          + [(0xF800, 0xFF, 0, 0x40)] * 2 + [(0xF800, 0xFF, 0xFF, 0), (0xF800, 0xFF, 0x7F, 0x80)]
          + [(0x4800, 0xFF, 0xFF, 0)] * 4 + [(0x5000, 0xFF, 0xFF, 0), (0x5800, 0xFF, 0x03, 0xFC)] * 2)
+# Here each nametable is in the console's memory or in pattern ROM, and a register stays for a while.
+NAMCO_NAMES = ([(page, 0xFF, 0x7F, 0) for page in range(0x8000, 0xC000, 0x800)]
+               + [(page, 0xFF, 0xFF, 0) for page in range(0xC000, 0xE000, 0x800)]
+               + [(page, 0xFF, 0x1F, 0xE0) for page in range(0xC000, 0xE000, 0x800)]
+               + [(0xE000, 0xFF, 0x3F, 0), (0xE800, 0xFF, 0xFF, 0), (0xF000, 0xFF, 0xFF, 0)])
 # The console's memory comes and goes in the pattern tables here, and the nametables are always in it.
 NAMCO_TILES = ([(page, 0xFF, 0xFF, 0) for page in range(0x8000, 0xC000, 0x800)]
                + [(page, 0xFF, 0x1F, 0xE0) for page in range(0x8000, 0xE000, 0x800)]
@@ -372,6 +384,7 @@ CHIPS = {
     "FME-7 with the 5B's sound": (69, 0, 256, 256, SUNSOFT + [(0xC000, 0xFF, 0xFF, 0), (0xE000, 0xFF, 0xFF, 0)] * 4,
                                   [(0x8000, 13), (0xA000, 0x81)]),
     "Namco 163": (19, 0, 256, 256, NAMCO, [(0x5800, 0xF8)]),
+    "Namco 163, nametables in pattern ROM": (19, 0, 256, 256, NAMCO_NAMES),
     "Namco 163, tiles in the console's memory": (19, 0, 256, 256, NAMCO_TILES),
     "VRC6a": (24, 0, 256, 256, six(1, 2), [(0xF000, 0x20), (0xF002, 0)]),
     "VRC6b": (26, 0, 256, 256, six(2, 1), [(0xF000, 0x20), (0xF001, 0)]),
@@ -381,7 +394,9 @@ CHIPS = {
 }
 
 
-class Boards(unittest.TestCase):
+class Compared(unittest.TestCase):
+    """One image in blocks and cycle by cycle."""
+
     def setUp(self):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
@@ -418,6 +433,8 @@ class Boards(unittest.TestCase):
         pictures = {part for part in blocks[0].split() if part.startswith(b"sha256=")}
         self.assertGreater(len(pictures), frames // 2)
 
+
+class Boards(Compared):
     def each(self, boards, *options, listens=True):
         for name, board in boards.items():
             with self.subTest(name):

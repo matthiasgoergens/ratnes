@@ -31,7 +31,7 @@ from Rattle.ppu.specs.Units use shots_of
 from Rattle.ppu.types use Ppu, Video
 from Rattle.quick.specs.Draw use Painted
 from Rattle.quick.specs.Heard use Calm, Quiet, heard, line_heard, quiet_is_calm
-from Rattle.quick.specs.Look use Sees, name_place, pattern_place
+from Rattle.quick.specs.Look use Sees, away, name_place, pattern_place, tables_in
 from Rattle.quick.types use look-Look as Look
 from RattleGenerated.Prelude use
     Bool, List, bit_and, bit_or, bit_xor, cond, eqb, false, length, ltb, not, refl, true, ◌||◌, ◌≡◌
@@ -65,7 +65,11 @@ pub answers_bytes :
 answers_bytes l p c sees chr names a ha =
   elim (either (ltb a 8192)) [
     inl low ↦ omega (sees.2 a p.ciram ((ltb-eq-true_iff a 8192).0 low), chr (pattern_place l a))
-    | inr high ↦ omega (sees.4 a p.ciram ((ltb-eq-false_iff a 8192).0 high) ha, names (name_place l a))
+    | inr high ↦
+      let i : ℕ = name_place l a in
+      let small : get_or (tables_in l c p.ciram a) i 0 < 256 =
+        cond_holds (λ (xs : List ℕ). get_or xs i 0 < 256) (away l a) (pattern_memory c) p.ciram (chr i) (names i) in
+      omega (sees.4 a p.ciram ((ltb-eq-false_iff a 8192).0 high) ha, small)
   ]
 
 pub starts_takes :

@@ -114,7 +114,7 @@ fn note_chr_set(vram: &mut [u8], addr: u16)
 /// Whether PRG RAM of `len` bytes answers in `bank`. The chip has two chip selects, and bit 2 of the
 /// bank tells which one goes low; boards with one RAM of 8 or 32 KiB use only the first.
 /// https://www.nesdev.org/wiki/MMC5#PRG-RAM_configurations
-fn ram_answers(len: usize, bank: usize) -> bool
+pub fn ram_answers(len: usize, bank: usize) -> bool
     ensures sem { result ≡ specs.mmc5_ram_answers len bank }
 {
     if len == 0 {
@@ -129,7 +129,7 @@ fn ram_answers(len: usize, bank: usize) -> bool
 /// The 8 KiB page of PRG RAM that `bank` is: two chips of 8 KiB make 16 KiB, so there bit 2 counts;
 /// two of 32 KiB, or one of 128 KiB, have every page in order.
 /// https://www.nesdev.org/wiki/MMC5#PRG-RAM_configurations
-fn ram_page(len: usize, bank: usize) -> usize
+pub fn ram_page(len: usize, bank: usize) -> usize
     ensures sem { result ≡ specs.mmc5_ram_page len bank }
 {
     if len == 16384 {
@@ -352,7 +352,7 @@ impl Mmc5 {
 
     /// Maps a CPU address in `$8000-$FFFF` to `(is_ram, bank_8k)` according to `$5100`.
     /// https://www.nesdev.org/wiki/MMC5#PRG_mode_.28.245100.29
-    fn prg_slot_mapping(&self, addr: u16) -> (bool, usize)
+    pub fn prg_slot_mapping(&self, addr: u16) -> (bool, usize)
         requires in_range { 32768 ≤ addr }
         ensures sem { result ≡ specs.mmc5_prg_slot_mapping self.now addr }
     {
