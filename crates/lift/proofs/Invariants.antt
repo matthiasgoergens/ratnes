@@ -165,7 +165,7 @@ from Rattle.lift.crate.given use
     cert_v3-check_step_outs_v3-given,
     cert_v3-check_target_slice_v3_cost-given,
     cert_v3-count_loop_partners_v3-given,
-    cert_v3-find_subsuming_v3-given,
+    cert_v3-search_v3-given,
     cert_v3-next_slab_end_v3-given,
     cert_v3-parse_cert_v3_tables-given,
     cert_v3-parse_header_v3-given,
@@ -1257,8 +1257,8 @@ cert_v3-check_target_slice_v3_cost = record {
   loop-cur-measure = λ now. now.max_iter - now.iter;
 }
 
-abbrev pub cert_v3-find_subsuming_v3 {𝓁} : cert_v3-find_subsuming_v3-given {𝓁, _}
-cert_v3-find_subsuming_v3 = record {
+abbrev pub cert_v3-search_v3 {𝓁} : cert_v3-search_v3-given {𝓁, _}
+cert_v3-search_v3 = record {
   loop-j = λ now. now.spot + 32 ≤ 2048;
   loop-j-measure = λ now. now.j;
 }
