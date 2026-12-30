@@ -489,6 +489,37 @@ class CircleTests(JointCase):
                 self.refuses_member("entry outside the table", cert=make_cert(zeros=zeros))
 
 
+class OneBook:
+    """Tests of tests/test_lift_book.py with their book in a joined file. The checker has
+    other code for these, which goes through the facts of a row in one loop."""
+
+    def run_it(self, book=None, cert=None):
+        b = book or self.book
+        side = Side([Contract(**vars(k)) for k in b.contracts], set(range(2048)), set(range(len(b.pairs))))
+        joint = Joint([side], b.sets, b.relations, b.kinds, b.pairs, b.per, b.cell,
+                      bonds=[(m, [k], to) for m, k, to in b.links])
+        return run_files(self.rom, cert or self.cert, ("--joint", "joint"), joint=pack_joint(joint))
+
+    def refuses_row(self, contract, name, why, book=None):
+        k = (book or self.book).contracts[contract]
+        result = self.run_it(book)
+        self.assertEqual((result.returncode, result.stdout), (1, ""))
+        self.assertIn(f" table=0 row={contract} pc=${k.row(name).pc:04X} node={k.at(name)} target=", result.stderr)
+        self.assertIn(UNCOVERED, result.stderr)
+
+
+class OneBookCopyTests(OneBook, test_lift_book.CopyTests):
+    pass
+
+
+class OneBookCarryTests(OneBook, test_lift_book.CarryTests):
+    pass
+
+
+class OneBookOrderTests(OneBook, test_lift_book.OrderTests):
+    pass
+
+
 class StrayTests(JointCase):
     """The first book may leave the table, but only at an exit and for its price."""
 

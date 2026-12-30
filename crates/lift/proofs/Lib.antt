@@ -588,6 +588,7 @@ pub from Rattle.lift.crate.proofs.TypedRowProofs use
     typed_step-one_ok-returns-clause-sem,
     typed_step-two_ok-returns-clause-sem,
     typed_step-types_ok-loop-c-preserved,
+    typed_step-stood-returns-clause-sem,
     typed_step-twos_ok-loop-i-preserved,
     typed_step-twos_ok-returns-clause-sem,
     typed_step-ones_ok-returns-clause-sem
@@ -746,6 +747,7 @@ pub from Rattle.lift.crate.proofs.TypedDeepProofs use
     typed_sum-grounds-loop-i-preserved,
     typed_side-holds-returns-then-fits-clause-sem,
     typed_side-facts_ok-loop-i-preserved,
+    typed_side-facts_ok-loop-i-preserved-2,
     typed_side-deep-returns-then-k-len-clause-sem,
     typed_side-deep-returns-clause-sem,
     typed_side-fan-loop-v-preserved

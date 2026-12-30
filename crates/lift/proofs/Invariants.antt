@@ -14,7 +14,7 @@ from Rattle.lift.crate.given use
     typed_step-all_in-given, typed_step-all_tied-given, typed_step-lands-given,
     typed_step-each_in-given, typed_step-each_tied-given,
     typed_step-lands_tied-given, typed_step-has-given, typed_step-stays-given, typed_step-stays_tied-given,
-    typed_step-two_ok-given, typed_step-types_ok-given, typed_step-ones_ok-given, typed_step-twos_ok-given,
+    typed_step-seek-given, typed_step-two_ok-given, typed_step-types_ok-given, typed_step-ones_ok-given, typed_step-twos_ok-given,
     typed_line-among-given, typed_line-near-given, typed_line-inside-given, typed_line-case_ok-given,
     typed_line-copy_ones-given, typed_line-copy_twos-given, typed_line-first_bad-given,
     typed_line-call_ok-given, typed_line-index-given, typed_line-rows_ok-given,
@@ -24,7 +24,7 @@ from Rattle.lift.crate.given use
     typed_law-cells_kept-given, typed_law-ties_kept-given, typed_law-cell_torn-given, typed_law-tie_torn-given,
     typed_law-kinds_in-given, typed_law-ties_in-given, typed_law-whole-given,
     typed_effect-wide-given, typed_effect-blends-given, typed_effect-put_in-given, typed_effect-puts_in-given,
-    typed_effect-settles-given, typed_side-facts_ok-given,
+    typed_effect-settles-given, typed_side-facts_ok-given, typed_side-standing-given,
     typed_side-block_in-given, typed_side-covers-given, typed_side-among-given, typed_side-hunt-given,
     typed_side-astray-given, typed_side-each_ok-given, typed_side-first_bad-given, typed_side-call_ok-given,
     typed_side-rows_ok-given, typed_side-blame-given, typed_side-fan-given, typed_side-fan-size-type, typed_side-deep-size-type,
@@ -54,7 +54,7 @@ from Rattle.lift.crate.given use
 from Rattle.lift.specs.Typed use
     Below, Capped, Fits, Held, In, Meets, Ones, Tied, Twos, Typed, cell, total, total_to, weight
 from Rattle.lift.specs.TypedEdge use OnesIn, TwosIn, TypesIn
-from Rattle.lift.specs.TypedEffect use FactsTo, MarksTo, NarrowTo, WithinTo
+from Rattle.lift.specs.TypedEffect use FactsTo, MarksTo, NarrowTo, StandsTo, WithinTo
 from Rattle.lift.specs.TypedFast use Settles
 from Rattle.lift.specs.TypedPass use AllLeave, GoalsTo, SoundTo
 from Rattle.lift.specs.TypedDeep use Grounds, Strip, Twin
@@ -1610,6 +1610,12 @@ typed_step-ones_ok = record {
     loop-i-measure = λ now. length now.us - now.i;
 }
 
+abbrev pub typed_step-seek {𝓁} : typed_step-seek-given {𝓁, _}
+typed_step-seek = record {
+    loop-j = λ now. now.j ≤ now.j;
+    loop-j-measure = λ now. length now.ts - now.j;
+}
+
 abbrev pub typed_step-twos_ok {𝓁} : typed_step-twos_ok-given {𝓁, _}
 typed_step-twos_ok = record {
     loop-i = λ now. (now.i ≤ length now.ts.now)
@@ -1911,6 +1917,13 @@ typed_side-facts_ok = record {
         × FactsTo now.prg.now now.t.now now.a.now now.w.now now.d.now now.e.now now.how now.v.now now.us.now
             now.fs.now now.i;
     loop-i-measure = λ now. length now.fs - now.i;
+}
+
+abbrev pub typed_side-standing {𝓁} : typed_side-standing-given {𝓁, _}
+typed_side-standing = record {
+    loop-j = λ now. (now.i ≤ now.j) × (now.j ≤ length now.fs.now)
+        × StandsTo now.t.now now.a.now now.w.now now.fs.now now.i now.j;
+    loop-j-measure = λ now. length now.fs - now.j;
 }
 
 abbrev pub typed_side-block_in {𝓁} : typed_side-block_in-given {𝓁, _}
