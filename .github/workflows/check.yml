@@ -177,14 +177,15 @@ jobs:
           retention-days: 7
       - name: Collect all executables for the tests
         if: startsWith(github.ref, 'refs/heads/try/')
-        working-directory: ratnes/bazel-bin
-        run: tar czhf ../executables.tar.gz ratnes tools/{cpucheck/cpucheck,cartcheck/cartcheck,ppucheck/ppucheck,apucheck/apucheck,statecheck/statecheck,liftcheck/liftcheck}
+        working-directory: ratnes
+        run: tar czhf executables.tar.gz -C bazel-bin ratnes tools/{cpucheck/cpucheck,cartcheck/cartcheck,ppucheck/ppucheck,apucheck/apucheck,statecheck/statecheck,liftcheck/liftcheck}
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: startsWith(github.ref, 'refs/heads/try/')
         with:
           name: executables
           path: ratnes/executables.tar.gz
           retention-days: 1
+          if-no-files-found: error
       # Publish only after the main branch passes the whole suite.
       - name: Collect the proof results that are new
         if: github.ref == 'refs/heads/main'
@@ -258,6 +259,9 @@ jobs:
     if: startsWith(github.ref, 'refs/heads/try/')
     needs: prove
     runs-on: ubuntu-24.04
+    permissions:
+      actions: read
+      contents: read
     timeout-minutes: 45
     strategy:
       fail-fast: false
