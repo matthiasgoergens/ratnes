@@ -717,7 +717,7 @@ class RouteTests(unittest.TestCase):
             with open(self.path(name + ".txt"), "w") as f:
                 f.write(QUESTION.replace(">= 12", ">= 50") + "width = 60\nniche = learn\nignore = auto\n" + more)
             r = subprocess.run([sys.executable, "-B", os.path.join(ROUTE, "route.py"), "search", self.path(name + ".txt"), "--every", "10", "--threads", threads],
-                               env=dict(os.environ, ROUTE_CACHE=self.path("cache")), capture_output=True, text=True, timeout=600)
+                               env=dict(os.environ, ROUTE_CACHE=self.path("cache-" + name)), capture_output=True, text=True, timeout=600) # no answer is kept from the one to the other
             self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
             self.assertIn("checked on the whole game", r.stdout)
             texts.append(r.stdout + r.stderr)
@@ -727,10 +727,19 @@ class RouteTests(unittest.TestCase):
             self.assertIn("niche: learned: the score in steps of", one[1])
             found, picked = set(one[0].split(": ")[2].split()), one[1].split(": ")[-1].split()
             self.assertLess(set(picked), found)
-            self.assertIn("0012", picked) # the speed
+            self.assertFalse({"0010", "0011", "0012"} & set(picked), one) # the score reads the place and the speed
+            self.assertIn("0013", picked) # the air
         self.assertEqual(said[0], said[1])
         self.assertEqual(self.layers(texts[0]), self.layers(texts[1]))
         self.assertGreater(len(self.layers(texts[0])), 10)
+
+    def test_the_bytes_that_a_score_reads(self):
+        lets = {}
+        for name, text in (("x", "word(0x10, 0x11)"), ("y", "s8(ram[0x12]) if x < 5 else wram[0x6003]")):
+            lets[name] = route.formula(text, lets)
+        self.assertEqual(route.read_by(route.formula("y * 2 + ram[7]", lets), lets), {7, 0x10, 0x11, 0x12, 0x6003})
+        self.assertEqual(route.read_by(route.formula("x", lets), lets), {0x10, 0x11})
+        self.assertEqual(route.read_by("0", lets), set())
 
     def test_a_niche_from_a_search_that_tells_nothing(self):
         """The usual way is too short to learn from: `niche = learn` does what `auto` does."""

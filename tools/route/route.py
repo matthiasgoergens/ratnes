@@ -40,7 +40,7 @@ RUNS = 32 # so many random runs show a reduction what matters
 QUOTA = 3 # so many states of a niche go on, if the question doesn't say
 STALL = 200 # `niche = learn`: the narrow search that it learns from ends when the score hasn't risen for so many layers
 HOLDS = 50 # ... of what was held out, what it learned has to explain so many thousandths, or it doesn't count
-SHARE = 900 # ... the bytes that make up so many thousandths of what it explains make the niche
+SHARE = 900 # ... the bytes that make up so many thousandths of what it explains make the niche, but for those that the score reads
 STEPS = 4 # ... together with the score, in steps of so many layers' progress
 DECIDES = 80 # `niche = auto`: in so many of 1,000 tries a byte has to change the score to count
 NUMBERS = dict(width=10000, quota=None, hold=1, frames=1000, more=0, picture=0, seen=256, time=0, memory=4096)
@@ -144,6 +144,12 @@ def niche(text, names):
 def bytes_at(places):
     """These bytes of memory as formulas with commas."""
     return ', '.join(('ram[%d]' if a < 0x800 else 'wram[%d]') % a for a in places) + ','
+
+
+def read_by(text, lets):
+    """The bytes of memory at fixed places that a formula, as C, reads, also by the names in it."""
+    names = [lets[n] for n in re.findall(r'v_(\w+)\(s, pad\)', text)]
+    return {int(a) for a in re.findall(r'RAM_AT\(\(u32\)\((\d+)\)\)', text)}.union(*(read_by(t, lets) for t in names))
 
 
 # ---- movies
@@ -508,31 +514,38 @@ class Build:
         write_pads(start, self.q.start)
         put_ways(path, [(0, w) for w in ways])
         m = self.q.mask(2048, 0) + bytes(0x5800) + self.q.mask(self.game.wram, 0x6000)
-        r = subprocess.run([tool, self.image, self.hand or start, path, ','.join('%x' % p for p in self.q.pads), str(self.q.threads or os.cpu_count() or 4)],
-                           input=''.join('%x\n' % i for i, v in enumerate(m) if v), capture_output=True, text=True)
-        if r.returncode: raise Mistake('cannot find a niche: %s' % r.stderr.strip()[:300])
-        rows = [(int(a, 16), int(n), v == '1') for a, n, v in (line.split() for line in r.stdout.splitlines())]
+        given, inputs = ''.join('%x\n' % i for i, v in enumerate(m) if v), ','.join('%x' % p for p in self.q.pads)
+        kept = os.path.join(self.bin, 'sensed-' + digest(tool, self.image, self.hand or start, path, inputs, given)) # it takes long, and says the same each time
+        if os.path.exists(kept): os.utime(kept)
+        else:
+            r = subprocess.run([tool, self.image, self.hand or start, path, inputs, str(self.q.threads or os.cpu_count() or 4)], input=given, capture_output=True, text=True)
+            if r.returncode: raise Mistake('cannot find a niche: %s' % r.stderr.strip()[:300])
+            with open(kept + '.%d' % os.getpid(), 'w') as f: f.write(r.stdout)
+            os.replace(f.name, kept)
+        with open(kept) as f: rows = [(int(a, 16), int(n), v == '1') for a, n, v in (line.split() for line in f)]
         found = self.q.found = sorted((a for a, n, v in rows if v and n >= DECIDES), key=lambda a: -dict((x, n) for x, n, _ in rows)[a])[:32]
         self.q.text['niche'] = niche(bytes_at(found), {}) if found else '0'
         print('niche: %s' % ('the score hangs on %d bytes: %s' % (len(found), ' '.join('%04X' % a for a in found)) if found else 'no byte decides how the score comes out'), file=sys.stderr)
 
     def pick_niche(self, told):
         """Of the bytes that find_niche found, those that tell how a state of the narrow search did later on: learn.c. States that agree in
-        them, and in the score to some layers' progress, are in one niche. 0 if they tell nothing: then the niche stays as it is."""
-        found = self.q.found
+        them, and in the score to some layers' progress, are in one niche. The bytes that the score reads are left out: they would
+        make those steps fine again. False if there is nothing to pick: then the niche stays as it is."""
+        found, own = self.q.found, read_by(self.q.text['score'], self.q.lets)
         r = subprocess.run([self.compile('learn', 'learn.c', ['-ffp-contract=off']), told, str(len(found))], capture_output=True, text=True)
         if r.returncode: raise Mistake('cannot learn a niche: %s' % r.stderr.strip()[:300])
         (_, usual), (_, holds), *worth = ((a, int(b)) for a, b in (line.split() for line in r.stdout.splitlines()))
-        if holds < HOLDS:
-            print('niche: the narrow search tells nothing of it: %.1f %% of what was held out' % (holds / 10), file=sys.stderr)
-            return False
-        picked, sum_ = [], 0
+        most, sum_ = [], 0
         for k, part in worth:
             if sum_ >= SHARE: break
-            picked.append(found[int(k)])
+            most.append(found[int(k)])
             sum_ += part
+        picked = [a for a in most if a not in own]
+        if holds < HOLDS or not picked:
+            print('niche: the narrow search tells nothing of it: %.1f %% of what was held out, by %d bytes that the score does not read' % (holds / 10, len(picked)), file=sys.stderr)
+            return False
         self.q.text['niche'] = '(i32)(%s & 0xFFFFu)' % mixed(bytes_at(picked), {}, 'seek_mix(1u, over(seek_score(s, pad), %d))' % (STEPS * usual))
-        print('niche: learned: the score in steps of %d, and %d of the %d bytes, which explain %.0f %% of what was held out: %s' % (STEPS * usual, len(picked), len(found), holds / 10, ' '.join('%04X' % a for a in picked)), file=sys.stderr)
+        print('niche: learned: the score in steps of %d, and %d of the %d bytes; the trees explain %.0f %% of what was held out: %s' % (STEPS * usual, len(picked), len(found), holds / 10, ' '.join('%04X' % a for a in picked)), file=sys.stderr)
         return True
 
     def find_carried(self):
