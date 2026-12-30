@@ -31,7 +31,7 @@ except ImportError: fcntl = None
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
-import lift, translate
+import improve, lift, translate
 from tools.kit import image, pads
 
 BUTTONS = dict(A=1, B=2, SELECT=4, START=8, SEL=4, ST=8, S=4, T=8, UP=16, DOWN=32, LEFT=64, RIGHT=128, U=16, D=32, L=64, R=128)
@@ -326,7 +326,7 @@ class Build:
         self.image = os.path.join(self.dir, 'rom.bin')
         with open(self.image, 'wb') as f: f.write(self.game.image())
         self.plain = self.start = self.image # as it is in the file; as a reduction finds it
-        self.sources = [os.path.join(HERE, n) for n in ('machine.h', 'lifted.h', 'layer.h', 'beam.c', 'again.c', 'gpu.h', 'replay.c', 'reduce.c', 'sense.c', 'slice.h', 'plain.h', 'mmc3.h', 'choose.cl')]
+        self.sources = [os.path.join(HERE, n) for n in ('machine.h', 'lifted.h', 'layer.h', 'beam.c', 'mend.h', 'again.c', 'gpu.h', 'replay.c', 'reduce.c', 'sense.c', 'slice.h', 'plain.h', 'mmc3.h', 'choose.cl')]
         self.fast, self.translated, self.whole, self.lifted, self.hand = translated, False, None, False, None
         self.auto = 'auto' in q.text.get('ignore', '').split()
         self.own = q.lift if q.lift not in ('plain', 'no') else None
@@ -494,6 +494,7 @@ class Build:
         if r.returncode: raise Mistake('cannot find a niche: %s' % r.stderr.strip()[:300])
         rows = [(int(a, 16), int(n), v == '1') for a, n, v in (line.split() for line in r.stdout.splitlines())]
         found = sorted((a for a, n, v in rows if v and n >= DECIDES), key=lambda a: -dict((x, n) for x, n, _ in rows)[a])[:32]
+        self.q.sensed = found
         self.q.text['niche'] = niche(', '.join(('ram[%d]' if a < 0x800 else 'wram[%d]') % a for a in found) + ',', {}) if found else '0'
         print('niche: %s' % ('the score hangs on %d bytes: %s' % (len(found), ' '.join('%04X' % a for a in found)) if found else 'no byte decides how the score comes out'), file=sys.stderr)
 
@@ -584,25 +585,31 @@ def put_ways(path, ways, tests=()):
         for w in tests: f.write('test\n' + ''.join('%02x %02x\n' % p for p in w))
 
 
-def run(b, q, a, out, *more, patient=False):
-    """One search with what was built. Returns the status of beam.c. patient: a reduction may be wrong as often as it likes."""
-    beam = b.beam()
+def order(b, q, out, numbers):
+    """A call of beam.c with what was built."""
     start = os.path.join(b.goal(), 'start.pads')
     write_pads(start, q.start)
+    cmd = [b.beam(), b.image, start, out, '--pads', ','.join('%x' % p for p in q.pads)]
+    for k, v in numbers.items(): cmd += ['--' + k, str(v)]
+    if b.whole:
+        library = b.first.compile('again', 'again.c', ['-shared', '-fPIC', '-fvisibility=hidden'], b.first.goal())
+        cmd += ['--whole', b.whole, '--again', library, '--again-rom', b.first.image]
+    if b.hand: cmd += ['--hand', b.hand]
+    return cmd
+
+
+def run(b, q, a, out, *more, patient=False):
+    """One search with what was built. Returns the status of beam.c. patient: a reduction may be wrong as often as it likes."""
     for old in (out, out + '.ways'):
         if os.path.exists(old): os.remove(old)
-    cmd = [beam, b.image, start, out, '--pads', ','.join('%x' % p for p in q.pads)]
-    for k in ('width', 'quota', 'frames', 'more', 'seen'): cmd += ['--' + k, str(q.numbers[k])]
+    cmd = order(b, q, out, {k: q.numbers[k] for k in ('width', 'quota', 'frames', 'more', 'seen')})
     if a.threads: cmd += ['--threads', str(a.threads)]
     if a.gpu: cmd.append('--gpu')
     env = dict(os.environ)
-    if b.whole:
-        library = b.first.compile('again', 'again.c', ['-shared', '-fPIC', '-fvisibility=hidden'], b.first.goal())
-        cmd += ['--whole', b.whole, '--again', library, '--again-rom', b.first.image] + ['--patient'] * patient
+    if b.whole and patient: cmd.append('--patient')
     for x, end in ((b, ''), (b.first, '_WHOLE')) if a.gpu and b.whole else ((b, ''),) if a.gpu else ():
         env['ROUTE_KERNEL' + end] = x.kernels()
         if x.translated: env['ROUTE_CARD_ROM' + end] = os.path.join(x.card, 'lifted.bin')
-    if b.hand: cmd += ['--hand', b.hand]
     sys.stdout.flush()
     return subprocess.run(cmd + list(more), env=env).returncode
 
@@ -652,21 +659,51 @@ def reaches(judge, b, path):
     return not subprocess.run([judge, b.plain, start, path, '--pads', '0', '--check']).returncode
 
 
-def search(a):
+def ready(a):
+    """The question, and the programs for it."""
     q = Question(a.question)
     for k in NUMBERS:
         if getattr(a, k, None) is not None: q.numbers[k] = getattr(a, k)
     if q.numbers['quota'] is None: q.numbers['quota'] = QUOTA if 'niche' in q.text else 0
     more = {}
     while True:
-        try: first = b = Build(q, not a.interpret, **more); break
+        try: return q, Build(q, not a.interpret, **more)
         except Needs as e:
             if str(e) in more: raise
             more[str(e)] = True
             print({'sound': 'the program hears of the sound chip: its counters and interrupts are played too',
                    'ram_code': 'the program also runs from RAM',
                    'wram': 'the program uses the RAM on the cartridge'}[str(e)], file=sys.stderr)
-    judge = b.judge(b.goal())
+
+
+def better(a):
+    """Makes a run shorter that somebody has already."""
+    q, first = ready(a)
+    b, judge = first, first.judge(first.goal())
+    movie = read_pads(a.movie)
+    if movie[:len(q.start)] != q.start: raise Mistake('%s does not begin with the inputs of the start' % a.movie)
+    rest = movie[len(q.start):]
+    if q.sense:
+        b.find_niche([rest] + b.learned())
+    if q.reduce != 'no':
+        q.ways.append((0, rest)); q.tests.append(rest)
+        b = first.reduced(q)
+    m = improve.Mender(order(b, q, 'OUT', {'frames': 1 << 20}), os.path.join(b.dir, 'mend'), rest, q.sensed, a.threads or os.cpu_count() or 4)
+    if not m.arrives: raise Mistake('the run does not reach the goal')
+    print('the run reaches the goal after %d inputs' % len(m.run))
+    best = len(m.run)
+    for i in range(int(os.environ.get('BATCHES', '10'))):
+        if not m.round(int(os.environ.get('WIDTH', '100'))) or len(m.run) >= best: continue
+        path = b.write('found.better', ''.join('%02X %02X\n' % p for p in q.start + m.run))
+        if reaches(judge, first, path): best = keep(a, q, q.start + m.run) - len(q.start)
+    print('goal after %d inputs' % best)
+    print('0 layers, %d frames' % m.frames)
+    return 0
+
+
+def search(a):
+    q, first = ready(a)
+    b, judge = first, first.judge(first.goal())
     began, best, last, stale = time.time(), None, 0, q.reduce != 'no'
     if q.sense: b.find_niche(b.walks(16, 240) + b.learned())
     if q.reduce != 'no' or q.sense:
@@ -714,16 +751,18 @@ def search(a):
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = p.add_subparsers(dest='what', required=True)
-    s = sub.add_parser('search')
-    s.add_argument('question')
-    s.add_argument('-o', '--out')
-    s.add_argument('--gpu', action='store_true')
-    s.add_argument('--interpret', action='store_true', help='do not translate the game first')
-    s.add_argument('--threads', type=int)
-    s.add_argument('--every', type=int)
-    for k in NUMBERS: s.add_argument('--' + k, type=int)
+    for what in 'search', 'improve':
+        s = sub.add_parser(what)
+        s.add_argument('question')
+        if what == 'improve': s.add_argument('movie')
+        s.add_argument('-o', '--out')
+        s.add_argument('--gpu', action='store_true')
+        s.add_argument('--interpret', action='store_true', help='do not translate the game first')
+        s.add_argument('--threads', type=int)
+        s.add_argument('--every', type=int)
+        for k in NUMBERS: s.add_argument('--' + k, type=int)
     a = p.parse_args()
-    try: return dict(search=search)[a.what](a)
+    try: return dict(search=search, improve=better)[a.what](a)
     except (Mistake, lift.Refused) as e: print('route: %s' % e, file=sys.stderr); return 2
 
 

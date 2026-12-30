@@ -33,6 +33,20 @@ enum { CHILD_DROP = 1 << 16, CHILD_GOAL = 1 << 17, CHILD_SAME = 1 << 18 /* as th
 #define GONE 255u /* ... or this: the search doesn't go on from it */
 #include "goal.h"
 
+/* The niche of a state. For a processor other memory can be given at run time: bytes, each without its lowest bits. */
+#ifdef __OPENCL_VERSION__
+#define niche_of seek_niche
+#else
+enum { LENS_BYTES = 8 };
+static struct { u32 n, at[LENS_BYTES], less[LENS_BYTES]; } lens;
+FN u32 niche_of(const RtState *s, u32 pad) {
+    if (!lens.n) return seek_niche(s, pad);
+    u32 h = 1;
+    for (u32 i = 0; i < lens.n; i++) h = seek_mix(h, (i32)((lens.at[i] < 0x800u ? RAM_AT(lens.at[i]) : WRAM_AT(lens.at[i])) >> lens.less[i]));
+    return h;
+}
+#endif
+
 FN u32 mixed(u32 h) { h ^= h >> 16; h *= 0x85EBCA6Bu; h ^= h >> 13; h *= 0xC2B2AE35u; return h ^ h >> 16; }
 
 /* 64 bits of the memory that the search looks at, of the board and of the picture's settings. Each 8 bytes are
@@ -101,7 +115,7 @@ FN u32 came_out(RtState *s, u32 pad, FROM Child *said) {
     if (STAGE(s) == GONE) return CAME_STOPPED;
     if (seek_dead(s, pad)) { STAGE(s) = GONE; return CAME_OTHER | CAME_DEAD; }
     const u32 goal = seek_goal(s, pad) ? CHILD_GOAL : 0u;
-    return (goal ? CAME_GOAL : 0u) | (seek_score(s, pad) != said->score || ((seek_niche(s, pad) & 0xFFFFu) | goal) != (said->info & (0xFFFFu | CHILD_GOAL)) ? CAME_OTHER : 0u);
+    return (goal ? CAME_GOAL : 0u) | (seek_score(s, pad) != said->score || ((niche_of(s, pad) & 0xFFFFu) | goal) != (said->info & (0xFFFFu | CHILD_GOAL)) ? CAME_OTHER : 0u);
 }
 
 /* The children of a state that is gone. */
@@ -117,7 +131,7 @@ FN void judge(const RtState *s, u32 pad, u32 e, INTO Child *out) {
     if (!e && !seek_dead(s, pad)) {
         key_of(s, v.key);
         v.score = seek_score(s, pad);
-        v.info = (seek_niche(s, pad) & 0xFFFFu) | (seek_goal(s, pad) ? CHILD_GOAL : 0u);
+        v.info = (niche_of(s, pad) & 0xFFFFu) | (seek_goal(s, pad) ? CHILD_GOAL : 0u);
     }
     *out = v;
 }
