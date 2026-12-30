@@ -42,7 +42,7 @@ Formulas have Python's grammar and 32-bit whole numbers. They know `ram[a]`, `wr
 | `score` | The states with the highest score go on. It decides what the search finds: see below |
 | `goal`, `dead` | When the search has arrived, and which states are given up |
 | `stage` | A place to come by before the goal. There may be up to 30 such lines, and their order counts: see below |
-| `niche`, `quota` | At most `quota` states of a layer are in the same niche. A niche is a number below 65,536, or several things with commas, which must all agree |
+| `niche`, `quota` | At most `quota` states (3) of a layer are in the same niche, as long as other niches have some. A niche is a number below 65,536, or several things with commas, which must all agree, or `auto`: see below |
 | `ignore` | Memory in which two states may differ and still count as the same: addresses and ranges, and `auto` |
 | `lift` | `no`, `plain`, or the name of a C file: how a frame is played, below |
 | `reduce` | `no`, `safe` or `bold`: leave out calls of the game that the question doesn't need, below |
@@ -63,6 +63,22 @@ Those from `width` on can also be given as options, for example `--width 100000`
 timer that differs. They push out the others. On a whole level of a platform game, width 1,000 with at most three states
 for each place, speed and height found a run of 1,262 inputs. Without that limit the best was 1,322 inputs, and at width
 3,000 still 1,315.
+
+**`niche = auto` finds the niche.** It stops at 128 places on the way, makes one byte of memory 1 larger or smaller, plays
+random inputs for 24 frames and looks whether the score comes out differently. It does so with every byte that `ignore` leaves.
+Those that change the score in at least 8 % of the tries make the niche. First the places come from random inputs, then from a
+narrow search. On that level it finds the place, the speed and the height, each with its fraction, and a few more, 14 bytes in all.
+
+Frames played in World 1-1 of *Super Mario Bros.* until the search had the same 1,262 inputs:
+
+| | Width | Frames |
+|---|---:|---:|
+| no niche | 10,000 | 138 million |
+| a niche written by hand | 300 | 4.2 million |
+| `niche = auto` | 300 | 4.2 million |
+
+At width 300 that hangs on luck: with a limit of 5 or 10 % instead of 8 the result was 1,314 and 1,289 inputs. From width 1,000 on
+both niches found 1,262.
 
 **The score has to look ahead.** Place alone rewards a jump into a wall. Place plus some frames' worth of speed is a
 good beginning.

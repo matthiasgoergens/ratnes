@@ -681,6 +681,16 @@ class RouteTests(unittest.TestCase):
         text = self.search("width = 60\nniche = x // 64, ram[0x12] // 8, ram[0x13]\nquota = 2\nignore = 0x04 0x1A 0x70-0x7F 0x100-0x1FF\n")
         self.assertIn("checked on the whole game", text)
 
+    def test_a_niche_that_is_found(self):
+        """`niche = auto`: the score hangs on the place, the speed and the air, on no byte that the sound or the pad leaves."""
+        for more in ("", "lift = plain\nreduce = bold\n"):
+            text = self.search("width = 60\nniche = auto\nignore = auto\n" + more)
+            found = [set(l.split(": ")[2].split()) for l in text.splitlines() if l.startswith("niche: the score hangs on")]
+            self.assertEqual(len(found), 2, text) # once on random inputs, once along a way that a narrow search found
+            for one in found:
+                self.assertLessEqual({"0010", "0012", "0013"}, one)
+                self.assertLessEqual(one, {"0010", "0011", "0012", "0013", "001A", "0020"}) # $1A: the slope is there until LATE
+
     def test_the_movie_plays_on_ratnes(self):
         """The file that a search writes, from a start in another phase of the console, as `ratnes run --movie` plays it."""
         self.write("")
