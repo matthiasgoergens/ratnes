@@ -159,35 +159,32 @@ a GeForce RTX 5090 and a Ryzen 7 9850X3D (8 cores, 16 threads) and did nothing e
 
 | Machine | PC, graphics card | Width | PC, processor | Width |
 |---|---:|---:|---:|---:|
-| whole machine, every cycle | 7.6 million | 300,000 | 4.9 million | 60,000 |
-| `lift = plain` | 18.8 million | 1,000,000 | not measured | |
-| `lift = plain`, `reduce = bold` | 37.0 million | 1,000,000 | 15.8 million | 200,000 |
+| whole machine, every cycle | 11.6 million | 300,000 | 4.9 million | 60,000 |
+| `lift = plain` | 40.4 million | 1,000,000 | not measured | |
+| `lift = plain`, `reduce = bold` | 88.1 million | 1,000,000 | 15.8 million | 200,000 |
 
 The whole level, 1,262 inputs to the flagpole, with `lift = plain` and `reduce = bold`:
 
 | Width | PC, graphics card | PC, processor |
 |---:|---:|---:|
-| 20,000 | 276 million frames in 12 seconds | 21 seconds |
+| 20,000 | 276 million frames in 10 seconds | 21 seconds |
 | 100,000 | not measured | 1.38 billion frames in 104 seconds |
-| 1,000,000 | 13.8 billion frames in 384 seconds | not measured |
+| 1,000,000 | 13.8 billion frames in 175 seconds | not measured |
 
-All of these find the flagpole after the same 1,262 inputs. Every layer was compared between the card and the processor, at width
-60,000 for the pipe and 20,000 for the level: the same number of states, of equal children and the same best score.
+All of these find the flagpole after the same 1,262 inputs. On the way to the pipe every layer was compared between the card and the
+processor, at width 20,011, for the whole machine and for the reduced one: the same number of states, of equal children and the
+same best score in all 179. The test suite has no graphics card, so such a comparison is worth repeating after a change to the card's code.
 
 A Mac mini (Apple M6, 8 threads) with other work at the same time reaches 1.3 to 1.8 million frames a second for the whole machine,
 2.5 to 2.8 million with `lift = plain` and 2.8 to 4.5 million with `reduce = bold` as well; its graphics card up to 6.9 million.
 
-Against [mochiOnSpeed](https://github.com/supermochi64/mochiOnSpeed), which has no version for a graphics card, on one hosted
-runner with 4 threads (EPYC 9V74), with that planner's own demo question. Both find its goal at frame 110:
+A hosted runner with 4 threads (EPYC 9V74), on a question whose goal lies at frame 110:
 
-| Planner | Frames per second |
+| Machine | Frames per second |
 |---|---:|
-| mochiOnSpeed | 1.8 to 1.9 million |
-| this one, whole machine | 2.0 million |
-| this one, `lift = plain` | 5.9 to 6.5 million |
-| this one, `lift = plain`, `reduce = bold` | 6.8 to 7.6 million |
-
-So on the same processor it is about four times as fast. The two were not measured on the same PC with the graphics card.
+| whole machine | 2.0 million |
+| `lift = plain` | 5.9 to 6.5 million |
+| `lift = plain`, `reduce = bold` | 6.8 to 7.6 million |
 
 A search begins with work of its own: the game is translated and compiled, and `reduce` tries its calls. The card's compiler
 takes the longest, about half a minute for a long search. All of that is kept for the next search with the same files.
@@ -226,6 +223,10 @@ many sprites.
 - **Choosing on the card.** Equal children are found with a table that many lanes fill at once, and the edge of the beam with
   histograms of the score. Children with equal scores at the edge go out together, so the result doesn't depend on the order
   of the work, on the number of threads, or on whether a processor or a card did it.
+- **Keeping the card busy.** It gets as many states at once as its number of compute units asks for, always a multiple of 256 but
+  for a small rest: with a prime number of them it ran ten times slower. Its lanes meet again where the pads are latched. Between
+  siblings only those lines of RAM are put back that a child has written. Siblings stay side by side in the next layer; in the
+  order of their inputs instead, the whole machine took 1.6 times as long.
 - **Waiting loops** are skipped after a check at run time that a turn changes nothing.
 
 The ideas come from the literature on beam search and on emulators for graphics cards:
@@ -233,7 +234,6 @@ The ideas come from the literature on beam search and on emulators for graphics 
 [rectangle search](https://arxiv.org/pdf/2312.12554),
 [monotonic beam search](https://ar5iv.labs.arxiv.org/html/2204.02929),
 [CuLE](https://arxiv.org/abs/1907.08467) and [NeSLE](https://github.com/hbofz/NeSLE).
-[mochiOnSpeed](https://github.com/supermochi64/mochiOnSpeed), another planner for the NES, translates games too.
 
 ## Tests
 

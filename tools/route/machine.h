@@ -237,6 +237,9 @@ typedef struct {
     u16 late_at[8];
     u8 late_old[8];
 #endif
+#ifdef __OPENCL_VERSION__
+    u32 dirty[2]; /* see MARK */
+#endif
 #ifdef RT_COUNT
     u64 instrs, inside; /* instructions, and how many of them ran in translated blocks */
 #endif
@@ -259,7 +262,13 @@ typedef struct {
 #define SET(ad) c->wrote[RT_BYTE(ad)] = c->now
 #else
 #define SAW(ad) (void)0
+#ifdef __OPENCL_VERSION__
+/* Which lines of 32 bytes of the RAM have been written: layer.h puts back only those. The stack's always count as such. */
+#define SET(ad) do { if ((ad) < 0x2000u) MARK(c->dirty[0], c->dirty[1], ad) } while (0)
+#define MARK(low, high, ad) { const u32 ad_l = (ad), bit_l = 1u << (ad_l >> 5 & 31u); if (ad_l & 0x400u) high |= bit_l; else low |= bit_l; }
+#else
 #define SET(ad) (void)0
+#endif
 #endif
 
 FN void rt_fail(Ctx *c, u32 e, u32 at) { if (!c->err) { c->err = e; c->err_at = at; } }
@@ -1809,6 +1818,9 @@ FN u32 rt_go(Ctx *c) {
 FN void rt_context(Ctx *c, ROMQ RtRom *rom, RtState *s, u32 pad1, u32 pad2) {
     c->rom = rom; c->s = s; c->pad[0] = (u8)pad1; c->pad[1] = (u8)pad2;
     c->err = 0; c->err_at = 0; c->fork = 0;
+#ifdef __OPENCL_VERSION__
+    c->dirty[0] = c->dirty[1] = 0;
+#endif
 #if !RT_PLAIN
     c->over_at = -1;
 #endif
