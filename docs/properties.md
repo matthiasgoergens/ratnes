@@ -69,8 +69,8 @@ checks it on every push, and `tests/test_rules.py` keeps a crate from quietly lo
 | `crates/apu` | `clock`, `write`, `read_status`, `irq`, the DMC's request and supply, `levels`, reset, the codec | 135 | 0 |
 | `crates/cart` | The iNES and NES 2.0 parser for every byte string; every board's reads, writes, clock and IRQ | 2767 | 0 |
 | `crates/movie` | The `.rnm` and FM2 parsers for every input; SHA-256, MD5, base64; the time arithmetic | 104 | 0 |
-| `crates/ppu` | `tick`, the eight registers' reads and writes, `nmi`, reset, the codec: for every PPU state and cartridge | 227 | 0 |
-| `crates/nes` | `cycle`, `run_frame`, `power_on`, the bus, DMA, the controller ports, `save`, `load`, `restore`, `key`: for every console state, cartridge and input | 147 | 0 |
+| `crates/ppu` | `tick`, the eight registers' reads and writes, `nmi`, reset, the codec: for every PPU state and cartridge | 234 | 0 |
+| `crates/nes` | `cycle`, `run_frame`, `power_on`, the bus, DMA, the controller ports, `save`, `load`, `restore`, `key`: for every console state, cartridge and input | 150 | 0 |
 | `crates/quick` | `run_frame` by whole blocks of instructions: for every console state, cartridge and input | 175 | 0 |
 | `crates/search` | The 128-bit hash, the table of seen states, the search tree, the beam's heap | 31 | 0 |
 | `crates/exact` | Exact breadth-first search, prefix replay, and its edge-replaying certificate checker | 93 | 0 |
@@ -161,11 +161,11 @@ except the last, which says so.
 | Per-cycle CPU traces (SingleStepTests `nes6502`) | Every bus access of all 256 opcodes: address, data, read or write | **all 2,560,000 cases pass** (`tests/test_cpu.py`) |
 | `nestest` | Official and unofficial opcodes, flags, cycle counts, reset length, three dots per cycle | **all 8,991 lines match the golden log** (`tests/test_nestest.py`) |
 | blargg `instr_test-v5`, `instr_test-v3`, `nes_instr_test`, `instr_misc`, `instr_timing` | Instruction behaviour and timing through a whole console | **all 54 ROMs pass** |
-| blargg `cpu_reset`, `cpu_dummy_writes`, `cpu_dummy_reads`, `cpu_exec_space`, `branch_timing_tests` | Reset, dummy accesses, running code from every address, branch timing | **all 10 pass** |
+| blargg `cpu_reset`, `cpu_dummy_writes`, `cpu_dummy_reads`, `cpu_exec_space`, `branch_timing_tests` | Reset, dummy accesses, running code from every address, branch timing | **9 of 10 pass**; the other, `cpu_dummy_writes_oam`, [fails on a console too](test-roms.md#two-tests-that-consoles-fail) |
 | blargg `cpu_interrupts_v2` | Interrupt polling, hijacking, the branch quirk, interrupts during DMA | **all 6 pass** |
 | blargg `apu_test`, `apu_reset`, `apu_mixer`, `blargg_apu_2005.07.30` | APU counters, frame counter timing, reset, the DMC, channel output | **all 30 pass** |
 | blargg `sprdma_and_dmc_dma` | The cycles that sprite DMA and DMC DMA steal | **both pass** |
-| blargg `ppu_vbl_nmi`, `vbl_nmi_timing`, `ppu_open_bus`, `ppu_read_buffer`, `oam_read`, `oam_stress` | Vblank and NMI to the dot, open bus, the read buffer, sprite memory | **all 22 pass** |
+| blargg `ppu_vbl_nmi`, `vbl_nmi_timing`, `ppu_open_bus`, `ppu_read_buffer`, `oam_read`, `oam_stress` | Vblank and NMI to the dot, open bus, the read buffer, sprite memory | **21 of 22 pass**; the other, `test_ppu_read_buffer`, [fails on consoles too](test-roms.md#two-tests-that-consoles-fail) |
 | blargg `sprite_hit_tests`, `sprite_overflow_tests` | Sprite 0 hit and sprite overflow, their timing and the overflow bug | **all 16 pass** |
 | blargg `blargg_ppu_tests` | Palette RAM, sprite RAM, VRAM access, vblank clear time, power-up palette | **all 5 pass** (`power_up_palette` runs with `--power-on-palette blargg-nes`, a [chance parameter](nondeterminism.md)) |
 | blargg `mmc3_test`, `mmc3_test_2`, `mmc3_irq_tests` | MMC3 banking and its scanline counter | **all 18 pass** (three alternate-revision ROMs run with `--board-revision alt`) |
@@ -177,7 +177,7 @@ except the last, which says so.
 | A published tool-assisted run of Super Mario Bros. (TASVideos 1715, 17,868 frames of frame-perfect input made on FCEUX) | Everything a game depends on at once, over five minutes | **replays from power-on to the ending**, with the one-frame offset that FCEUX's power-on needs ([movie format](movie-format.md)). Not run by the hosted job: it needs the game |
 
 The rows from blargg's on are a summary of [`tests/expected/blargg.txt`](../tests/expected/blargg.txt)
-(verdicts that a ROM leaves in memory: 114 of 115 pass, 0 unsupported, 1 unreadable),
+(verdicts that a ROM leaves in memory: 112 of 115 pass, 0 unsupported, 1 unreadable),
 [`tests/expected/onscreen.txt`](../tests/expected/onscreen.txt) (verdicts read off the screen: 72
 of 72 pass, including `dmc_dma_during_read4/double_2007_read.nes`), and
 [`tests/expected/pictures.txt`](../tests/expected/pictures.txt) (pixel checks: 15 of 15 pass,

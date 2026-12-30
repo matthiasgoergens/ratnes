@@ -107,7 +107,8 @@ pub from Registers use
     reg_shown,
     reg_spoil_rows, reg_store, reg_tick_decay, reg_turn_again, reg_write, reg_write_addr,
     reg_write_ctrl, reg_write_data, reg_write_data_body, reg_write_mask, reg_write_oam_addr, reg_write_oam_data, reg_write_scroll,
-    reg_write_with_bus, some_moment, with_column, with_line, with_names
+    reg_write_with_bus, some_moment, with_column, with_line, with_names,
+    reg_read_after, reg_replaced, reg_steps_only, reg_store_late, reg_take_back, reg_write_after
 pub from Pixel use
     is_border_pixel, pixel_advance, pixel_background, pixel_capture, pixel_choose, pixel_colored,
     pixel_held, pixel_new, pixel_own_address, pixel_palette_color,
@@ -142,7 +143,7 @@ pub from Facts use
     ntsc_prerender_step_valid, ppu_nmi_semantics, ppu_read_keeps_board,
     ppu_tick_frame_fits, ppu_tick_indep_video, ppu_tick_keeps_board, ppu_tick_keeps_region,
     ppu_tick_keeps_rom, ppu_tick_preserves_beam_valid, ppu_tick_step as ppu_tick_step_proof,
-    ppu_write_keeps_board, ppu_write_with_bus_keeps_board, reg_read_keeps_beam,
+    ppu_write_after_keeps_board, ppu_write_keeps_board, ppu_write_with_bus_keeps_board, reg_read_keeps_beam,
     reg_read_keeps_frame, reg_read_keeps_nmi_false, reg_read_keeps_region, reg_read_keeps_rom,
     reg_read_keeps_vblank_false, reg_read_keeps_warming, reg_write_ctrl_or_warmup,
     reg_write_keeps_beam, reg_write_keeps_frame, reg_write_keeps_frame_and_region,

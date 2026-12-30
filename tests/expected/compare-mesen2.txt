@@ -49,7 +49,7 @@ nes-test-roms/branch_timing_tests/1.Branch_Basics.nes	600f	ratnes=pass	mesen2=pa
 nes-test-roms/branch_timing_tests/2.Backward_Branch.nes	600f	ratnes=pass	mesen2=pass	src=vram:nesNametableRam	region=ntsc
 nes-test-roms/branch_timing_tests/3.Forward_Branch.nes	600f	ratnes=pass	mesen2=pass	src=vram:nesNametableRam	region=ntsc
 nes-test-roms/cpu_dummy_reads/cpu_dummy_reads.nes	600f	ratnes=pass	mesen2=pass	src=vram:nesNametableRam	region=ntsc
-nes-test-roms/cpu_dummy_writes/cpu_dummy_writes_oam.nes	600f	ratnes=pass	mesen2=pass	src=wram:nesDebug	region=ntsc
+nes-test-roms/cpu_dummy_writes/cpu_dummy_writes_oam.nes	600f	ratnes=fail	mesen2=pass	src=wram:nesDebug	region=ntsc
 nes-test-roms/cpu_dummy_writes/cpu_dummy_writes_ppumem.nes	600f	ratnes=pass	mesen2=pass	src=wram:nesDebug	region=ntsc
 nes-test-roms/cpu_exec_space/test_cpu_exec_space_apu.nes	600f	ratnes=pass	mesen2=pass	src=wram:nesDebug	region=ntsc
 nes-test-roms/cpu_exec_space/test_cpu_exec_space_ppuio.nes	600f	ratnes=pass	mesen2=pass	src=wram:nesDebug	region=ntsc
@@ -210,7 +210,7 @@ nes-test-roms/pal_apu_tests/08.irq_timing.nes	600f	ratnes=pass	mesen2=fail APU F
 nes-test-roms/pal_apu_tests/10.len_halt_timing.nes	600f	ratnes=pass	mesen2=fail APU LENGTH HALT TIMING | FAILED: #2	src=vram:nesNametableRam	region=ntsc
 nes-test-roms/pal_apu_tests/11.len_reload_timing.nes	600f	ratnes=pass	mesen2=fail APU LENGTH RELOAD TIMING | FAILED: #2	src=vram:nesNametableRam	region=ntsc
 nes-test-roms/ppu_open_bus/ppu_open_bus.nes	600f	ratnes=pass	mesen2=pass	src=wram:nesDebug	region=ntsc
-nes-test-roms/ppu_read_buffer/test_ppu_read_buffer.nes	1500f	ratnes=pass	mesen2=pass	src=wram:nesDebug	region=ntsc
+nes-test-roms/ppu_read_buffer/test_ppu_read_buffer.nes	1500f	ratnes=fail	mesen2=pass	src=wram:nesDebug	region=ntsc
 nes-test-roms/ppu_vbl_nmi/ppu_vbl_nmi.nes	1800f	ratnes=pass	mesen2=pass	src=wram:nesDebug	region=ntsc
 nes-test-roms/ppu_vbl_nmi/rom_singles/01-vbl_basics.nes	600f	ratnes=pass	mesen2=pass	src=wram:nesDebug	region=ntsc
 nes-test-roms/ppu_vbl_nmi/rom_singles/02-vbl_set_time.nes	600f	ratnes=pass	mesen2=pass	src=wram:nesDebug	region=ntsc

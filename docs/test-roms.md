@@ -160,6 +160,34 @@ All other MMC3 test ROMs (`1-clocking`, `2-details`, `3-A12_clocking`,
 `4-scanline_timing`, `5-MMC3`, `6.MMC3_rev_B`, etc.) run under the default
 `sharp-b` revision (Sharp MMC3B/C).
 
+## Two tests that consoles fail
+
+`cpu_dummy_writes_oam.nes` checks the two writes of opcodes like `INC` through `$2004`. It expects the first write to put the old value back
+into `OAM[0]`. Its readme says that a console fails, and gives unreliable reads of OAM as the cause. But on
+2 April 2012 infiniteneslives [reported](https://forums.nesdev.org/viewtopic.php?t=8738&start=30) runs on a console in which the
+test's own check of OAM reads passed ("OK"), and then all 42 opcodes failed, with the final error 5. That is what the PPU's late
+store gives ([semantics-ppu.md](semantics-ppu.md), under "`$2004`, written with rendering off"): the first write
+already stores the new value. ratnes shows the same: "OK", 42 failed opcodes, error 5. Emulators that store at once pass the test.
+
+`test_ppu_read_buffer.nes`, by the same author, has among its 79 tests one that fills OAM with a sprite DMA from the PPU's own registers
+(`$4014` <- `$20`). It expects each byte that the DMA reads at its place in OAM. Its author named it among those most likely to fail on a
+console. In April 2012 two people [ran the ROM](https://forums.nesdev.org/viewtopic.php?t=8847) on their consoles, many times each, and
+this test failed every time that it ran. It is number 67, which the program's status byte gives as `43` in hexadecimal. It is the late
+store again: each byte is stored when the DMA already reads the next one. infiniteneslives, with the console of the other ROM, got
+
+- "Failed tests: 67" or
+- "Failed tests: 67 63",
+
+and nothing else in about 20 resets. ratnes with `--oam-addr-copies on` gives these two lists and no other one in all 24 positions that the
+clocks can have at power-on. Test 63 pokes a sprite into OAM through `$2003` and `$2004`, and in one of four positions the last write to
+`$2003` copies another row over it. On the other ROM it gives that console's two results as well: OAM reads that fail with error 2, or
+"OK", 42 failed opcodes and error 5. `tests/test_oam_store.py` holds ratnes to all this.
+
+tepples got the same two lists on another console, and a third, "Failed tests: 67 52 51 50 7". The tests that it adds read and write the
+palette. We don't know why they fail there, and ratnes doesn't show it.
+
+We count both ROMs as failures in all figures, since that is the programs' verdict.
+
 ## Suites in `nes-test-roms`
 
 | Suite | What it checks | How it reports | ROMs | Pass | Fail | Unsupp. | Unjudged |
@@ -176,7 +204,7 @@ All other MMC3 test ROMs (`1-clocking`, `2-details`, `3-A12_clocking`,
 | `blargg_ppu_tests_2005.09.15b` | Legacy PPU palette, OAM, VBL, VRAM tests | `--screen` hex code (`$01` = pass; `power_up_palette` with `--power-on-palette blargg-nes`) | 5 | 5 | 0 | 0 | 0 |
 | `branch_timing_tests` | Branch timing and page crossing | `--screen` text verdict | 3 | 3 | 0 | 0 | 0 |
 | `cpu_dummy_reads` | 6502 dummy reads | `--screen` text verdict | 1 | 1 | 0 | 0 | 0 |
-| `cpu_dummy_writes` | 6502 dummy writes | `$6000` RAM protocol | 2 | 2 | 0 | 0 | 0 |
+| `cpu_dummy_writes` | 6502 dummy writes | `$6000` RAM protocol; the OAM version [fails here as it does on a console](#two-tests-that-consoles-fail) | 2 | 1 | 1 | 0 | 0 |
 | `cpu_exec_space` | Executing code from PPU/APU space | `$6000` RAM protocol | 2 | 2 | 0 | 0 | 0 |
 | `cpu_interrupts_v2` | NMI, IRQ, BRK, CLI latency & overlap | `$6000` RAM protocol | 6 | 6 | 0 | 0 | 0 |
 | `cpu_reset` | CPU state & RAM after reset | `$6000` RAM protocol | 2 | 2 | 0 | 0 | 0 |
@@ -206,7 +234,7 @@ All other MMC3 test ROMs (`1-clocking`, `2-details`, `3-A12_clocking`,
 | `other` | `nestest.nes` + misc demos/utilities (`LINUSMUS.NES` unreadable) | Movie on both pages for `nestest`; rest unjudged (`screen.txt`) | 63 | 1 | 0 | 1 | 61 |
 | `pal_apu_tests` | PAL APU length & frame IRQ timing | `--screen` text verdict (`--region pal`) | 10 | 10 | 0 | 0 | 0 |
 | `ppu_open_bus` | PPU open-bus decay/latch | `$6000` RAM protocol | 1 | 1 | 0 | 0 | 0 |
-| `ppu_read_buffer` | PPU `$2007` read buffer | `$6000` RAM protocol | 1 | 1 | 0 | 0 | 0 |
+| `ppu_read_buffer` | PPU `$2007` read buffer | `$6000` RAM protocol; one of its 79 tests [fails here as it does on consoles](#two-tests-that-consoles-fail) | 1 | 0 | 1 | 0 | 0 |
 | `ppu_vbl_nmi` | VBL flag, NMI timing & suppression | `$6000` RAM protocol | 11 | 11 | 0 | 0 | 0 |
 | `read_joy3` | DMC-safe joypad reading & button test | `--screen` text / `.rnm` button sequence | 4 | 4 | 0 | 0 | 0 |
 | `scanline` | Mid-scanline `$2001`/`$2000`/`$2005`/`$2006` | `--png` error star column, frames 120 & 121 | 1 | 1 | 0 | 0 | 0 |

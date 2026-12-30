@@ -162,6 +162,7 @@ pub mod R1PortTail
 pub mod R1PortRoute
 pub mod R1PortCheck
 pub mod R1PortProfile
+pub mod R1LateStore
 pub mod R1Latency
 pub mod R1Location
 pub mod R1Paused
