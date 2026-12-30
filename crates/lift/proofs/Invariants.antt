@@ -101,7 +101,7 @@ from Rattle.lift.crate.given use
     typed_serve-doors-given, typed_serve-all_leave-given,
     ring_gate-rows-given, ring_gate-entrances-given, ring_gate-read-given, ring_gate-serve_all-given,
     ring_gate-has-given, ring_gate-all_rows-given, ring_gate-complete-given, ring_gate-entrance-given, ring_gate-all_hold-given,
-    ring_gate-ahead-given
+    ring_gate-ahead-given, ring_gate-guests-given, ring_gate-others-given
 from Rattle.lift.specs.TypedGate use
     AllCells, AllServed, LeaveTo, Obeys, OpenAt, RowAt, Small, Suits, counted, counted_to, gathered
 from Rattle.lift.specs.TypedLaw use Lawful
@@ -2658,10 +2658,23 @@ ring_gate-entrance = record {
     loop-k-measure = λ now. length now.gs.enters - now.k;
 }
 
+abbrev pub ring_gate-guests {𝓁} : ring_gate-guests-given {𝓁, _}
+ring_gate-guests = record {
+    loop-k = λ now. now.k ≤ length now.gs.now.enters;
+    loop-k-measure = λ now. length now.gs.enters - now.k;
+}
+
+abbrev pub ring_gate-others {𝓁} : ring_gate-others-given {𝓁, _}
+ring_gate-others = record {
+    loop-i = λ now. now.i ≤ now.o.now.end;
+    loop-i-measure = λ now. now.o.end - now.i;
+}
+
 abbrev pub ring_gate-all_hold {𝓁} : ring_gate-all_hold-given {𝓁, _}
 ring_gate-all_hold = record {
     loop-i = λ now. (now.i ≤ now.o.now.end)
         × (AllServed now.prg.now (whole now.d.now now.o.now) now.o.now.table.pots now.gs.now.gates →
+            MembersHeld now.prg.now now.d.now now.o.now now.marks.now →
             (j : ℕ) → j < now.i → MemberOkV3 now.prg.now (whole now.d.now now.o.now) now.o.now.table.pots j)
         × Booked now.prg.now now.o.now.table.cert.goals now.cache;
     loop-i-measure = λ now. now.o.end - now.i;

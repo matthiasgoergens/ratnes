@@ -1,0 +1,404 @@
+from RattleGenerated.Prelude use ThisTarget
+mod Reads ⦃this_target : ThisTarget⦄ where
+
+-- `src/reads.rt`: a whole line of the picture from the board's own answers.
+
+from Prim.Native.Nat use suc, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌
+from Rattle.cart.specs.ManyParts use cart_beside
+from Rattle.cart.types use Cart
+from Rattle.ppu.specs.Background use nt_addr
+from Rattle.ppu.specs.Columns use Column, column_colors, fetched
+from Rattle.ppu.specs.Line use fetches_done, picture_done
+from Rattle.ppu.specs.Many use iter_tick_zero
+from Rattle.ppu.specs.Tiles use Wide, right_of, settled_shows
+from Rattle.ppu.specs.Varied use
+    Brought, GivenRow, Real, column_from, columns_cart, columns_cart_none, dot_by, given_shape,
+    given_shapes, given_tile, hits_by, misses_by, sight, sprites_cart, sprites_cart_none, tile_given,
+    value_by
+from Rattle.ppu.specs.ZeroHit use meets, shape_of, zero_bits, zero_tile
+from Rattle.ppu.types use Ppu, Video
+from Rattle.quick.crate.needs use
+    reads-after-loop-i-init-goal, reads-after-loop-i-preserved-goal, reads-after-returns-clause-sem-goal,
+    reads-after-returns-clause-sprites-goal, reads-column-returns-clause-sem-goal,
+    reads-columns-loop-i-init-goal, reads-columns-loop-i-preserved-goal,
+    reads-columns-returns-clause-brings-goal, reads-columns-returns-clause-filled-goal,
+    reads-columns-returns-clause-heard-goal, reads-counted-returns-clause-sem-goal,
+    reads-fetch-returns-clause-sem-goal, reads-front-line-requires-clause-small-goal,
+    reads-front-returns-clause-sem-goal, reads-in_frame-returns-clause-framed-goal,
+    reads-plain-returns-clause-sem-goal, reads-plain-returns-then-not-starts-clause-sem-goal,
+    reads-read-returns-clause-sem-goal, reads-shape-returns-clause-sem-goal,
+    reads-shape-returns-then-k-lt2-clause-sem-goal, reads-sprite-returns-clause-sem-goal,
+    reads-strikes-returns-clause-sem-goal,
+    reads-strikes-returns-then-bits-eq0-clause-sem-goal
+from Rattle.quick.crate.proofs.Draw use blank_row
+from Rattle.quick.crate.proofs.Lines use or_false
+from Rattle.quick.crate.proofs.Look use bytes_in, element
+from Rattle.quick.specs.Clocks use before, past, past_after
+from Rattle.quick.specs.Columns use bytes_of
+from Rattle.quick.specs.Draw use Laid, at, code_small, fine, painted_same, shown, shown_by
+from Rattle.quick.specs.Gather use
+    FirstColumns, FirstSprites, both, both_real, column_got, columns_more, columns_none, listed_new,
+    listed_old, listed_real, listed_with, loads_made, read_got, sprite_got, sprites_more, sprites_none
+from Rattle.quick.specs.Line use Starts
+from Rattle.quick.specs.Reads use Sizes, brought, laid_first, laid_more, plain_line, reads_line
+from Rattle.quick.types use clocks-Beat as Beat, draw-Row as Row, reads-Bytes as Bytes
+from RattleGenerated.Prelude use Bool, List, bit_and, bit_or, false, length, ◌||◌
+from native.Bits use bit_and-le_right
+from native.List use get_or, replicate, set
+from std.Path use ap, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- An MMC5 in its frame ----
+
+pub reads-in_frame-returns-clause-framed {𝓁} : reads-in_frame-returns-clause-framed-goal {𝓁}
+reads-in_frame-returns-clause-framed known _ =
+  let own = known.ranges.b-invariant in
+  ( ( sym known.vram_flag-begun.ensures.sem ∙ known.if-not-begun.is
+    , sym known.vram_flag-shown.ensures.sem ∙ known.if-not-shown.is
+    )
+  , own.nt_match_count_ok
+  , omega (known.if-scanline_counter-ge237.is)
+  , ( known.ranges.b-ext, known.ranges.b-fill_tile, own.fill_color_ok
+    , bytes_in known.args.vram.now known.ranges.vram-items
+    )
+  )
+
+-- ---- One read, and the four of a column ----
+
+pub reads-read-returns-clause-sem {𝓁} : reads-read-returns-clause-sem-goal {𝓁}
+reads-read-returns-clause-sem known =
+  read_got known.args.addr known.ppu_read.result known.args.ciram.now known.args.cart.old known.borrow-ppu_addr.new
+    known.args.cart.new known.requires.on_bus known.ppu_addr.ensures.sem known.ppu_read.ensures.sem_val
+    known.ppu_read.ensures.sem_state
+
+pub reads-fetch-returns-clause-sem {𝓁} : reads-fetch-returns-clause-sem-goal {𝓁}
+reads-fetch-returns-clause-sem known =
+  let v : ℕ = known.args.v in
+  let ctrl : ℕ = known.args.ctrl in
+  let ciram : List ℕ = known.args.ciram.now in
+  let c : Cart = known.args.cart.old in
+  let name : ℕ = known.read-name.result in
+  let from : (a b : ℕ) → a ≡ b → (k : Cart) → fetched a ciram k ≡ fetched b ciram k = λ a b e k.
+    ap (λ (x : ℕ). fetched x ciram k) e in
+  column_got v ctrl ciram c _ _ _ known.args.cart.new name known.read-attr.result known.at.result
+    known.read-lo.result known.read-hi.result
+    (known.read-name.ensures.sem ∙ from _ _ known.nt_addr.ensures.sem c)
+    (known.read-attr.ensures.sem ∙ from _ _ known.at_addr.ensures.sem _)
+    (known.at.is
+      ∙ ap (λ (t : ℕ). bit_or (bit_or t ((name * 16) % 65536)) (bit_and (v / 4096) 7)) known.table.ensures.sem)
+    known.read-lo.ensures.sem
+    (known.read-hi.ensures.sem
+      ∙ from _ _ (ap (λ (x : ℕ). bit_and x 16383) known.wrapping_add.ensures.value) _)
+
+-- The bytes of a column that has been fetched.
+pub reads-column-returns-clause-sem {𝓁} : reads-column-returns-clause-sem-goal {𝓁}
+reads-column-returns-clause-sem known =
+  let b : Bytes = known.args.bytes.now in
+  let k : ℕ = known.args.k in
+  let name = element b.name k known.element-bytes-name.value known.element-bytes-name.is in
+  let attr = element b.attr k known.element-bytes-attr.value known.element-bytes-attr.is in
+  let lo = element b.lo k known.element-bytes-lo.value known.element-bytes-lo.is in
+  let hi = element b.hi k known.element-bytes-hi.value known.element-bytes-hi.is in
+  λ i. (sym name i, sym attr i, sym lo i, sym hi i)
+
+-- ---- The columns ----
+
+pub reads-columns-loop-i-init {𝓁} : reads-columns-loop-i-init-goal {𝓁}
+reads-columns-loop-i-init known =
+  let p : Ppu = known.args.ppu.now in
+  let c : Cart = known.args.cart.old in
+  let zeros : List ℕ = replicate 32 0 in
+  let zero_byte : (i : ℕ) → get_or zeros i 0 < 256 = λ i. omega (blank_row 32 i) in
+  ( omega
+  , columns_none _ p c
+  , sym (columns_cart_none p.v p.ctrl_out p.ciram c)
+  , (λ i. (zero_byte i, zero_byte i))
+  , laid_first p c _ known.args.row.old.codes known.requires.before
+  )
+
+pub reads-columns-loop-i-preserved {𝓁} : reads-columns-loop-i-preserved-goal {𝓁}
+reads-columns-loop-i-preserved known =
+  let p : Ppu = known.args.ppu.now in
+  let c : Cart = known.args.cart.old in
+  let n : ℕ = known.loop-i.i in
+  let b : Bytes =
+    record {
+      name = known.loop-i.bytes-name;
+      attr = known.loop-i.bytes-attr;
+      lo = known.loop-i.bytes-lo;
+      hi = known.loop-i.bytes-hi;
+    } in
+  let inv = known.loop-i.invariant in
+  let few : n < 32 = known.loop-i-test.is in
+  let k : Column = bytes_of known.fetch-c.result in
+  let w : ℕ = right_of p.v n in
+  let ks : Brought = brought b in
+  let us : Brought = listed_with n b.name b.attr b.lo b.hi k in
+  let sizes = known.ranges-loop-i in
+  let in_name : n < length b.name = omega (few, sizes.bytes-name-length) in
+  let in_attr : n < length b.attr = omega (few, sizes.bytes-attr-length) in
+  let in_lo : n < length b.lo = omega (few, sizes.bytes-lo-length) in
+  let in_hi : n < length b.hi = omega (few, sizes.bytes-hi-length) in
+  let small : n % 2 ^ 16 ≡ n = omega (few) in
+  let there : known.right-v.result ≡ w = known.right-v.ensures.sem ∙ ap (right_of p.v) small in
+  let old : (i : ℕ) → i < n → ks i ≡ us i = λ i h. listed_old n i b.name b.attr b.lo b.hi k h in
+  let new : us n ≡ k = listed_new n b.name b.attr b.lo b.hi k in_name in_attr in_lo in_hi in
+  let more =
+    columns_more n p c known.loop-i.cart _ ks us k inv.1 inv.2
+      (known.fetch-c.ensures.sem
+        ∙ ap (λ (u : ℕ). column_from u p.ctrl_out p.ciram known.loop-i.cart) there)
+      old new in
+  let real : Real us =
+    listed_real n b.name b.attr b.lo b.hi k in_lo in_hi known.fetch-c.ensures.real.0 known.fetch-c.ensures.real.1
+      inv.3 in
+  let laid : Laid (given_tile p us) (suc n) known.borrow-put.new.codes =
+    laid_more p c ks us n k known.colors.result known.loop-i.row.codes known.borrow-put.new.codes inv.4 old new
+      (known.colors.ensures.sem ∙ (λ i. column_colors k.1 (there i) (there i))) known.put.ensures.sem in
+  let next : suc n ≡ known.i.result = omega (known.i.is) in
+  ( omega (known.i.is, few)
+  , subst (λ (m : ℕ). FirstColumns m us p c) next more.0
+  , more.1 ∙ ap (λ (m : ℕ). columns_cart p.v p.ctrl_out p.ciram m c) next
+  , real
+  , subst (λ (m : ℕ). Laid (given_tile p us) m known.borrow-put.new.codes) next laid
+  )
+
+pub reads-columns-returns-clause-brings {𝓁} : reads-columns-returns-clause-brings-goal {𝓁}
+reads-columns-returns-clause-brings known i hi =
+  known.loop-i.invariant.1 i (omega (hi, known.loop-i-test.is))
+
+pub reads-columns-returns-clause-heard {𝓁} : reads-columns-returns-clause-heard-goal {𝓁}
+reads-columns-returns-clause-heard known =
+  let p : Ppu = known.args.ppu.now in
+  let all : known.loop-i.i ≡ 32 = omega (known.loop-i.invariant.0, known.loop-i-test.is) in
+  known.end-cart
+  ∙ known.loop-i.invariant.2
+  ∙ ap (λ (n : ℕ). columns_cart p.v p.ctrl_out p.ciram n known.args.cart.old) all
+
+pub reads-columns-returns-clause-filled {𝓁} : reads-columns-returns-clause-filled-goal {𝓁}
+reads-columns-returns-clause-filled known j hj =
+  ap (λ (r : Row). at r.codes j) known.end-row
+  ∙ known.loop-i.invariant.4 j (omega (hj, known.loop-i-test.is))
+
+-- ---- Sprite 0 ----
+
+pub reads-shape-returns-then-k-lt2-clause-sem {𝓁} : reads-shape-returns-then-k-lt2-clause-sem-goal {𝓁}
+reads-shape-returns-then-k-lt2-clause-sem known =
+  let p : Ppu = known.args.ppu.now in
+  let wide : Wide p =
+    (known.ranges.ppu-bg-shift_pat_lo, known.ranges.ppu-bg-shift_pat_hi,
+     known.ranges.ppu-bg-shift_at_lo, known.ranges.ppu-bg-shift_at_hi) in
+  known.held_shape.ensures.sem ∙ given_shape p (brought known.args.bytes.now) known.args.k wide known.if-k-lt2.is
+
+pub reads-shape-returns-clause-sem {𝓁} : reads-shape-returns-clause-sem-goal {𝓁}
+reads-shape-returns-clause-sem known =
+  let p : Ppu = known.args.ppu.now in
+  let b : Bytes = known.args.bytes.now in
+  let ks : Brought = brought b in
+  let i : ℕ = known.i.result in
+  let lo : ℕ = known.element-bytes-lo.value in
+  let hi : ℕ = known.element-bytes-hi.value in
+  let here : suc (suc i) ≡ known.args.k = omega (known.i.is, known.if-k-lt2.is) in
+  let e1 : get_or b.lo i 0 ≡ lo = element b.lo i lo known.element-bytes-lo.is in
+  let e2 : get_or b.hi i 0 ≡ hi = element b.hi i hi known.element-bytes-hi.is in
+  (λ j. bit_or (sym e1 j) (sym e2 j))
+  ∙ ap shape_of (sym (tile_given p ks i))
+  ∙ ap (λ (k : ℕ). shape_of (given_tile p ks k)) here
+
+pub reads-strikes-returns-then-bits-eq0-clause-sem {𝓁} : reads-strikes-returns-then-bits-eq0-clause-sem-goal {𝓁}
+reads-strikes-returns-then-bits-eq0-clause-sem known =
+  let p : Ppu = known.args.ppu.now in
+  or_false p.sprite0_hit
+  ∙ misses_by p (given_tile p (brought known.args.bytes.now)) known.requires.starts.5
+      (sym known.zero_bits-bits.ensures.sem ∙ known.if-bits-eq0.is)
+
+pub reads-strikes-returns-clause-sem {𝓁} : reads-strikes-returns-clause-sem-goal {𝓁}
+reads-strikes-returns-clause-sem known =
+  let p : Ppu = known.args.ppu.now in
+  let starts : Starts p = known.requires.starts in
+  let ks : Brought = brought known.args.bytes.now in
+  let ts = given_tile p ks in
+  let wide : Wide p =
+    (known.ranges.ppu-bg-shift_pat_lo, known.ranges.ppu-bg-shift_pat_hi,
+     known.ranges.ppu-bg-shift_at_lo, known.ranges.ppu-bg-shift_at_hi) in
+  let row : GivenRow p ks = (known.requires.real, wide, starts.3, settled_shows p starts.4) in
+  let k = known.zero_tile-k.ensures.sem in
+  let left : known.shape.result ≡ shape_of (ts (zero_tile p)) =
+    known.shape.ensures.sem ∙ ap (λ (n : ℕ). shape_of (ts n)) k in
+  let right : known.shape-2.result ≡ shape_of (ts (zero_tile p + 1)) =
+    known.shape-2.ensures.sem ∙ ap (λ (n : ℕ). shape_of (ts (n + 1))) k in
+  let met : known.meets.result ≡ meets p (zero_bits p) (shape_of (ts (zero_tile p))) (shape_of (ts (zero_tile p + 1))) =
+    known.meets.ensures.sem ∙ (λ i. meets p (known.zero_bits-bits.ensures.sem i) (left i) (right i)) in
+  ap (λ (b : Bool). p.sprite0_hit || b) met ∙ hits_by p ts starts.5 (given_shapes p ks row)
+
+-- ---- Dots 0 to 256 ----
+
+pub reads-front-line-requires-clause-small {𝓁} : reads-front-line-requires-clause-small-goal {𝓁}
+reads-front-line-requires-clause-small known x hx =
+  let p : Ppu = known.args.ppu.old in
+  let j : ℕ = x + fine p in
+  let inside : j < 8 * 32 + 16 = omega (hx, bit_and-le_right p.pixel.fine_x 7) in
+  let is = known.columns-bytes.ensures.filled j inside in
+  omega (is, code_small (given_tile p (brought known.columns-bytes.result) (j / 8)) (j % 8))
+
+pub reads-front-returns-clause-sem {𝓁} : reads-front-returns-clause-sem-goal {𝓁}
+reads-front-returns-clause-sem known =
+  let p : Ppu = known.args.ppu.old in
+  let ks : Brought = brought known.columns-bytes.result in
+  let ts = given_tile p ks in
+  let codes : List ℕ = known.borrow-columns.new.codes in
+  let made = known.columns-bytes.ensures in
+  let hit : Bool = known.strikes-hit.result in
+  let laid : Laid ts 31 codes = λ j hj. made.filled j (omega (hj)) in
+  let picture : known.args.ppu.new ≡ picture_done hit (ks 29) (ks 30) (ks 31) p =
+    known.picture.ensures.sem
+    ∙ (λ i.
+        picture_done hit (known.column.ensures.sem i) (known.column-2.ensures.sem i) (known.column-3.ensures.sem i) p) in
+  ( ks
+  , (hit, made.brings, made.heard, made.real, known.strikes-hit.ensures.sem, picture)
+  , painted_same p.scanline (shown p codes) (value_by p (dot_by p ts)) known.args.video.old known.args.video.new
+      (λ x hx. shown_by p ts codes x laid hx) known.line.ensures.sem
+  )
+
+-- ---- Dots 257 to 340 ----
+
+pub reads-sprite-returns-clause-sem {𝓁} : reads-sprite-returns-clause-sem-goal {𝓁}
+reads-sprite-returns-clause-sem known =
+  let q : Ppu = known.args.ppu.now in
+  sprite_got known.args.v known.args.i q known.args.cart.old known.borrow-ppu_addr.new known.borrow-ppu_read.new _ _
+    known.args.cart.new known.nt_addr-shown.result known.nt_addr-name.result known.first.result
+    known.sprite_address-at.result known.read.result known.read-lo.result known.read-hi.result
+    (known.nt_addr-shown.ensures.sem ∙ ap nt_addr known.held_v.ensures.sem)
+    known.nt_addr-name.ensures.sem known.ppu_addr.ensures.sem known.first.is known.ppu_read.ensures.sem_state
+    known.read.ensures.sem known.sprite_address-at.ensures.sem known.read-lo.ensures.sem known.read-hi.ensures.sem
+
+pub reads-after-loop-i-init {𝓁} : reads-after-loop-i-init-goal {𝓁}
+reads-after-loop-i-init known =
+  let q : Ppu = known.args.ppu.old in
+  let c : Cart = known.args.cart.old in
+  (omega, sprites_none _ _ _ q c, sym (sprites_cart_none _ q.v (sight q) c))
+
+pub reads-after-loop-i-preserved {𝓁} : reads-after-loop-i-preserved-goal {𝓁}
+reads-after-loop-i-preserved known =
+  let q : Ppu = known.args.ppu.old in
+  let c : Cart = known.args.cart.old in
+  let v : ℕ = known.next_start-v.result in
+  let n : ℕ = known.loop-i.i in
+  let lo : List ℕ = known.loop-i.lo in
+  let hi : List ℕ = known.loop-i.hi in
+  let inv = known.loop-i.invariant in
+  let few : n < 8 = known.loop-i-test.is in
+  let got = known.sprite-row.ensures in
+  let more =
+    sprites_more n lo hi known.sprite-row.result.lo known.sprite-row.result.hi v q c known.loop-i.cart _
+      (omega (few, known.ranges-loop-i.lo-length)) (omega (few, known.ranges-loop-i.hi-length)) inv.1 inv.2
+      got.sem in
+  let next : suc n ≡ known.i.result = omega (known.i.is) in
+  ( omega (known.i.is, few)
+  , subst (λ (m : ℕ).
+      FirstSprites m (set lo n known.sprite-row.result.lo) (set hi n known.sprite-row.result.hi) v q c) next more.0
+  , more.1 ∙ ap (λ (m : ℕ). sprites_cart v q.v (sight q) m c) next
+  )
+
+pub reads-after-returns-clause-sprites {𝓁} : reads-after-returns-clause-sprites-goal {𝓁}
+reads-after-returns-clause-sprites known =
+  bytes_in known.args.ppu.old.spr.secondary_oam known.ranges.ppu-spr-secondary_oam-items
+
+pub reads-after-returns-clause-sem {𝓁} : reads-after-returns-clause-sem-goal {𝓁}
+reads-after-returns-clause-sem known =
+  let q : Ppu = known.args.ppu.old in
+  let c : Cart = known.args.cart.old in
+  let v : ℕ = known.next_start-v.result in
+  let lo : List ℕ = known.loop-i.lo in
+  let hi : List ℕ = known.loop-i.hi in
+  let a : Column = bytes_of known.fetch-a.result in
+  let b : Column = bytes_of known.fetch-b.result in
+  let first : ℕ = known.read-first.result in
+  let second : ℕ = known.read-second.result in
+  let start = known.next_start-v.ensures in
+  let all : known.loop-i.i ≡ 8 = omega (known.loop-i.invariant.0, known.loop-i-test.is) in
+  let sprites : FirstSprites 8 lo hi v q c =
+    subst (λ (n : ℕ). FirstSprites n lo hi v q c) all known.loop-i.invariant.1 in
+  let there : known.loop-i.cart ≡ sprites_cart v q.v (sight q) 8 c =
+    known.loop-i.invariant.2 ∙ ap (λ (n : ℕ). sprites_cart v q.v (sight q) n c) all in
+  let end : known.nt_addr-end.result ≡ nt_addr (right_of v 2) =
+    known.nt_addr-end.ensures.sem ∙ ap nt_addr known.right-2.ensures.sem in
+  let from : (x y : ℕ) → x ≡ y → (k : Cart) → fetched x q.ciram k ≡ fetched y q.ciram k = λ x y e k.
+    ap (λ (u : ℕ). fetched u q.ciram k) e in
+  let loads =
+    loads_made v q c known.loop-i.cart _ _ _ known.args.cart.new lo hi a b first second start.sem start.small sprites
+      there known.fetch-a.ensures.sem
+      (known.fetch-b.ensures.sem
+        ∙ ap (λ (u : ℕ). column_from u q.ctrl_out q.ciram known.borrow-fetch.new) known.right.ensures.sem)
+      (known.read-first.ensures.sem ∙ from _ _ end _)
+      (known.read-second.ensures.sem ∙ from _ _ end _) in
+  let real : Real (both a b) =
+    both_real a b (known.fetch-a.ensures.real.0, known.fetch-a.ensures.real.1)
+      (known.fetch-b.ensures.real.0, known.fetch-b.ensures.real.1) in
+  let last : known.args.ppu.new ≡ record (fetches_done false lo hi a b first q) { bus_data = second } =
+    known.end-ppu ∙ ap (λ (x : Ppu). record x { bus_data = second }) known.fetches.ensures.sem in
+  (lo, hi, both a b, first, second, loads, real, last)
+
+-- ---- The line ----
+
+pub reads-counted-returns-clause-sem {𝓁} : reads-counted-returns-clause-sem-goal {𝓁}
+reads-counted-returns-clause-sem known =
+  let p : Ppu = known.args.ppu.old in
+  let c : Cart = known.args.cart.old in
+  let b : Beat = known.args.beat.now in
+  let old : Video = known.args.video.old in
+  let q : Ppu = known.borrow-front-2.new in
+  let c1 : Cart = known.borrow-front-3.new in
+  let new : Video = known.borrow-front.new in
+  let last : Ppu = known.borrow-after-2.new in
+  let over : Cart = known.borrow-after-3.new in
+  let from : b.from ≡ 0 = known.requires.from in
+  let starts : Starts p = known.requires.starts in
+  let sizes : Sizes p =
+    ( ( known.ranges.ppu-bg-shift_pat_lo, known.ranges.ppu-bg-shift_pat_hi
+      , known.ranges.ppu-bg-shift_at_lo, known.ranges.ppu-bg-shift_at_hi
+      )
+    , known.ranges.ppu-spr-secondary_oam-length, known.ranges.ppu-pixel-out-length
+    , ( known.ranges.ppu-spr-x-length, known.ranges.ppu-spr-active-length
+      , known.ranges.ppu-spr-pat_lo-length, known.ranges.ppu-spr-pat_hi-length
+      )
+    ) in
+  let gone : known.before-2.result ≡ past b 341 =
+    known.before-2.ensures.sem
+    ∙ ap (λ (n : ℕ). before b (340 - n)) (sym from)
+    ∙ sym (past_after b 340 (omega (from))) in
+  let rest : known.args.cart.new ≡ cart_beside (known.args.over - past b 341) over =
+    known.beside.ensures.sem ∙ ap (λ (n : ℕ). cart_beside (known.args.over - n) over) gone in
+  (λ i. (known.args.ppu.new, rest i, known.after.ensures.screen i))
+  ∙ reads_line b known.requires.regular from p q last known.args.ppu.new c c1 over old new known.args.over
+      known.requires.frame (bytes_in p.ciram known.ranges.ppu-ciram-items) known.after.ensures.sprites starts
+      known.requires.first sizes known.front.ensures.sem known.after.ensures.sem known.ranges.video-pixels-length
+      known.ranges-returned-video.video-pixels-length known.decay.ensures.sem
+
+-- ---- The same without a cycle in it ----
+
+pub reads-plain-returns-then-not-starts-clause-sem {𝓁} : reads-plain-returns-then-not-starts-clause-sem-goal {𝓁}
+reads-plain-returns-then-not-starts-clause-sem known =
+  (λ i. (known.end-ppu i, known.end-cart i, known.end-video i))
+  ∙ sym (iter_tick_zero known.args.ppu.old known.args.cart.old known.args.video.old)
+
+pub reads-plain-returns-clause-sem {𝓁} : reads-plain-returns-clause-sem-goal {𝓁}
+reads-plain-returns-clause-sem known =
+  let p : Ppu = known.args.ppu.old in
+  let c : Cart = known.args.cart.old in
+  let old : Video = known.args.video.old in
+  let new : Video = known.borrow-front.new in
+  let sizes : Sizes p =
+    ( ( known.ranges.ppu-bg-shift_pat_lo, known.ranges.ppu-bg-shift_pat_hi
+      , known.ranges.ppu-bg-shift_at_lo, known.ranges.ppu-bg-shift_at_hi
+      )
+    , known.ranges.ppu-spr-secondary_oam-length, known.ranges.ppu-pixel-out-length
+    , ( known.ranges.ppu-spr-x-length, known.ranges.ppu-spr-active-length
+      , known.ranges.ppu-spr-pat_lo-length, known.ranges.ppu-spr-pat_hi-length
+      )
+    ) in
+  let board = sym known.latched.ensures.sem ∙ known.if-not-latched.is in
+  let starts : Starts p = known.starts.ensures.sem known.if-not-starts.is in
+  (λ i. (known.args.ppu.new, known.args.cart.new, known.after.ensures.screen i))
+  ∙ plain_line p known.borrow-front-2.new known.borrow-after-2.new known.args.ppu.new c known.borrow-front-3.new
+      known.args.cart.new old new board starts (omega (known.if-dot-ne0.is)) sizes known.front.ensures.sem
+      known.after.ensures.sem known.ranges.video-pixels-length known.ranges-returned-video.video-pixels-length
+      known.decay.ensures.sem

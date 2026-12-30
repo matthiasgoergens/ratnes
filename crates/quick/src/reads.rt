@@ -1,0 +1,293 @@
+//! Whole lines of the picture on a board that hears every read of the picture chip.
+//!
+//! An MMC5 finds out by the reads on the bus where a line starts and which tile a byte belongs to, so
+//! what it answers depends on all that came before. Here it gets the line's 170 reads as the chip would
+//! make them, in their order, and then the picture is drawn from the bytes in one piece. Of the
+//! processor's cycles between them it only counts those since the last read, and three of them end a
+//! frame. There are never as many within a line, so they can come at the line's end.
+//! https://www.nesdev.org/wiki/MMC5#Scanline_Detection_and_Scanline_IRQ
+//!
+//! An MMC2 or an MMC4 changes its pattern banks by the tiles that are fetched, and gets its lines the same
+//! way (`plain`). No cycle of the processor does anything to it.
+//! https://www.nesdev.org/wiki/MMC2#CHR_banking
+#![dialect(Rust)]
+
+use cart::board::mmc5::{vram_flag, Mmc5, VRAM_IN_FRAME, VRAM_RENDERING};
+use cart::{many, Board, Cart};
+use ppu::background::{at_addr, nt_addr};
+use ppu::line::{self, Column};
+use ppu::{Ppu, Video};
+use crate::clocks::{self, Beat};
+use crate::draw::{self, Row};
+use crate::line::starts;
+
+/// What the fetches of a line's 32 columns have brought.
+/// https://www.nesdev.org/wiki/PPU_rendering#Cycles_1-256
+struct Bytes {
+    name: [u8; 32],
+    attr: [u8; 32],
+    lo: [u8; 32],
+    hi: [u8; 32],
+}
+
+/// The two bytes of a sprite's row in the pattern.
+struct Pattern {
+    lo: u8,
+    hi: u8,
+}
+
+/// Whether the board is an MMC5 for which a line of the picture can be taken in one piece: it knows that
+/// a frame is being drawn, no more than one cycle is over since the last read, and the lines that can
+/// begin in one line don't end the frame.
+/// https://www.nesdev.org/wiki/MMC5#Scanline_Detection_and_Scanline_IRQ
+pub fn follows(cart: &Cart) -> bool
+    ensures sem { result ≡ true → specs.InFrame cart.now }
+{
+    match &cart.board {
+        Board::Mmc5(b) => in_frame(b, &cart.vram),
+        _ => false,
+    }
+}
+
+/// The same for the MMC5's own registers and the flags that it keeps in its memory.
+/// https://www.nesdev.org/wiki/MMC5#Scanline_IRQ_Status_.28.245204.2C_read.2Fwrite.29
+fn in_frame(b: &Mmc5, vram: &[u8]) -> bool
+    ensures framed { result ≡ true → specs.Framed 3 3 b.now vram.now }
+    ensures idle { result ≡ true → b.now.m2_idle ≤ 1 }
+{
+    let shown = vram_flag(vram, VRAM_RENDERING);
+    let begun = vram_flag(vram, VRAM_IN_FRAME);
+    if !shown || !begun || b.scanline_counter >= 237 {
+        return false;
+    }
+    b.m2_idle <= 1
+}
+
+/// A line of the picture with rendering on, from its dot 0 on. `beat` says how the processor's cycles
+/// lie in it, and `over` of them are over at its end.
+/// https://www.nesdev.org/wiki/PPU_rendering#Line-by-line_timing
+pub fn counted(ppu: &mut Ppu, cart: &mut Cart, beat: &Beat, over: u32, video: &mut Video)
+    requires starts { specs.Starts ppu.old }
+    requires frame { specs.InFrame cart.old }
+    requires regular { specs.Regular beat.now }
+    requires first { ppu.old.dot ≡ 0 }
+    requires from { beat.now.from ≡ 0 }
+    requires enough { specs.past beat.now 341 ≤ over }
+    ensures sem {
+        (ppu.new, cart.new, video.new) ≡ specs.after_line beat.now over (ppu.old, cart.old, video.old)
+    }
+{
+    front(ppu, cart, video);
+    after(ppu, cart, video);
+    many::beside(cart, over - clocks::before(beat, 340));
+    ppu::many::decay(ppu, 341);
+}
+
+/// Whether the board's banks follow what the chip reads: an MMC2 or an MMC4 changes them when certain
+/// tiles have been fetched, so no table says at a line's start where its patterns are.
+/// https://www.nesdev.org/wiki/MMC2#CHR_banking
+fn latched(board: &Board) -> bool
+    ensures sem { result ≡ specs.latched board.now }
+{
+    match board {
+        Board::Mmc24(_) => true,
+        _ => false,
+    }
+}
+
+/// One line of the picture on such a board, from its dot 0 on, if `left` dots are enough for it. No cycle
+/// of the processor changes the board. Returns how many dots that were: none where no line begins, or on
+/// another board.
+/// https://www.nesdev.org/wiki/PPU_rendering#Line-by-line_timing
+pub fn plain(ppu: &mut Ppu, cart: &mut Cart, video: &mut Video, left: u64) -> u64
+    ensures within { result ≤ left }
+    ensures sem { (ppu.new, cart.new, video.new) ≡ specs.iter_tick result ppu.old cart.old video.old }
+{
+    if left < 341 || ppu.dot != 0 || !latched(&cart.board) || !starts(ppu) {
+        return 0;
+    }
+    front(ppu, cart, video);
+    after(ppu, cart, video);
+    ppu::many::decay(ppu, 341);
+    341
+}
+
+/// Dots 1 to 256: the line on the screen, and what of it is left in the chip.
+/// https://www.nesdev.org/wiki/PPU_rendering#Cycles_1-256
+fn front(ppu: &mut Ppu, cart: &mut Cart, video: &mut Video)
+    requires starts { specs.Starts ppu.old }
+    ensures sem { specs.Drawn ppu.old cart.old video.old ppu.new cart.new video.new }
+{
+    let mut row = Row::new(ppu);
+    let bytes = columns(ppu, cart, &mut row);
+    draw::line(ppu, &mut row, video);
+    let hit = strikes(ppu, &bytes);
+    line::picture(ppu, hit, &column(&bytes, 29), &column(&bytes, 30), &column(&bytes, 31));
+}
+
+/// The fetches of the line's 32 columns. They go into `row` behind the two that are there.
+/// https://www.nesdev.org/wiki/PPU_scrolling#Tile_and_attribute_fetching
+fn columns(ppu: &Ppu, cart: &mut Cart, row: &mut Row) -> Bytes
+    requires small { ppu.now.v < 32768 }
+    requires before { specs.Started ppu.now row.old.codes }
+    ensures brings { specs.BringsPicture ppu.now cart.old (specs.brought result) }
+    ensures heard {
+        cart.new ≡ specs.columns_cart ppu.now.v ppu.now.ctrl_out ppu.now.ciram 32 cart.old
+    }
+    ensures real { specs.Real (specs.brought result) }
+    ensures filled { specs.Laid (specs.given_tile ppu.now (specs.brought result)) 32 row.new.codes }
+{
+    let mut bytes = Bytes { name: [0; 32], attr: [0; 32], lo: [0; 32], hi: [0; 32] };
+    let mut i: usize = 0;
+    while i < 32 {
+        let v = line::right(ppu.v, i as u16);
+        let c = fetch(cart, &ppu.ciram, ppu.ctrl_out, v);
+        row.put(i, c.lo, c.hi, colors(c.attr, v));
+        bytes.name[i] = c.name;
+        bytes.attr[i] = c.attr;
+        bytes.lo[i] = c.lo;
+        bytes.hi[i] = c.hi;
+        i += 1;
+    }
+    bytes
+}
+
+/// The number of the palette that `attr` has for the tile at `v`.
+/// https://www.nesdev.org/wiki/PPU_attribute_tables
+#[inline(always)]
+fn colors(attr: u8, v: u16) -> u8
+    ensures few { result < 4 }
+    ensures sem { result ≡ specs.column_colors attr v v }
+{
+    (attr >> ((v >> 4) & 4 | v & 2)) & 3
+}
+
+/// One fetch: the address, and then the read.
+/// https://www.nesdev.org/wiki/PPU_rendering
+#[inline(always)]
+fn read(cart: &mut Cart, ciram: &[u8; 2048], addr: u16) -> u8
+    requires on_bus { addr < 16384 }
+    ensures sem { (result, cart.new) ≡ specs.fetched addr ciram.now cart.old }
+{
+    cart.ppu_addr(addr);
+    cart.ppu_read(addr, ciram)
+}
+
+/// The half of the pattern tables that the background has while `$2000` is `ctrl`.
+/// https://www.nesdev.org/wiki/PPU_registers#PPUCTRL
+#[inline(always)]
+fn table(ctrl: u8) -> u16
+    ensures sem { result ≡ specs.table_of ctrl }
+{
+    if ctrl & 0x10 != 0 { 0x1000 } else { 0 }
+}
+
+/// The four fetches of the column at `v`, while `$2000` is `ctrl`.
+/// https://www.nesdev.org/wiki/PPU_rendering#Cycles_1-256
+#[inline(always)]
+fn fetch(cart: &mut Cart, ciram: &[u8; 2048], ctrl: u8, v: u16) -> Column
+    ensures real { (result.lo < 256) × (result.hi < 256) }
+    ensures sem { (specs.bytes_of result, cart.new) ≡ specs.column_from v ctrl ciram.now cart.old }
+{
+    let name = read(cart, ciram, nt_addr(v));
+    let attr = read(cart, ciram, at_addr(v));
+    let at = table(ctrl) | (name as u16) << 4 | (v >> 12) & 7;
+    let lo = read(cart, ciram, at & 0x3FFF);
+    let hi = read(cart, ciram, at.wrapping_add(8) & 0x3FFF);
+    Column { name, attr, lo, hi }
+}
+
+/// The bytes of column `k`.
+fn column(bytes: &Bytes, k: usize) -> Column
+    requires inside { k < 32 }
+    ensures sem { specs.bytes_of result ≡ specs.brought bytes.now k }
+{
+    Column { name: bytes.name[k], attr: bytes.attr[k], lo: bytes.lo[k], hi: bytes.hi[k] }
+}
+
+/// Whether sprite 0 meets the background on this line.
+/// https://www.nesdev.org/wiki/PPU_OAM#Sprite_zero_hits
+fn strikes(ppu: &Ppu, bytes: &Bytes) -> bool
+    requires starts { specs.Starts ppu.now }
+    requires real { specs.Real (specs.brought bytes.now) }
+    ensures sem { specs.StruckBy ppu.now (specs.brought bytes.now) result }
+{
+    let bits = line::zero_bits(ppu);
+    if bits == 0 {
+        return false;
+    }
+    let k = line::zero_tile(ppu);
+    line::meets(ppu, bits, shape(ppu, bytes, k), shape(ppu, bytes, k + 1))
+}
+
+/// The opaque pixels of tile `k` of the line.
+fn shape(ppu: &Ppu, bytes: &Bytes, k: u16) -> u8
+    requires near { k < 34 }
+    ensures sem { result ≡ specs.shape_of (specs.given_tile ppu.now (specs.brought bytes.now) k) }
+{
+    if k < 2 {
+        return line::held_shape(ppu, k);
+    }
+    let i = k as usize - 2;
+    bytes.lo[i] | bytes.hi[i]
+}
+
+/// Dots 257 to 340 of a line of the picture: the next line's sprites, its first two columns, and two
+/// names that nothing uses.
+/// https://www.nesdev.org/wiki/PPU_rendering#Cycles_257-320
+fn after(ppu: &mut Ppu, cart: &mut Cart, video: &mut Video)
+    requires inside { ppu.old.scanline < 240 }
+    ensures sem { specs.Loaded ppu.old cart.old ppu.new cart.new }
+    ensures sprites { specs.ByteList ppu.old.spr.secondary_oam }
+    ensures screen { video.new ≡ video.old }
+{
+    let v = line::next_start(ppu, false);
+    let mut lo = [0u8; 8];
+    let mut hi = [0u8; 8];
+    let mut i: usize = 0;
+    while i < 8 {
+        let row = sprite(ppu, cart, v, i);
+        lo[i] = row.lo;
+        hi[i] = row.hi;
+        i += 1;
+    }
+    let a = fetch(cart, &ppu.ciram, ppu.ctrl_out, v);
+    let b = fetch(cart, &ppu.ciram, ppu.ctrl_out, line::right(v, 1));
+    let end = nt_addr(line::right(v, 2));
+    let first = read(cart, &ppu.ciram, end);
+    let second = read(cart, &ppu.ciram, end);
+    line::fetches(ppu, video, false, &lo, &hi, &a, &b, first);
+    ppu.bus_data = second;
+}
+
+/// The fetches of sprite `i`: two names that nothing uses, and its row in the pattern. `v` is that of the
+/// next line. The first address still has the column that `v` had before.
+/// https://www.nesdev.org/wiki/PPU_scrolling#At_dot_257_of_each_scanline
+fn sprite(ppu: &Ppu, cart: &mut Cart, v: u16, i: usize) -> Pattern
+    requires slot { i < 8 }
+    ensures sem {
+        (result.lo ≡ (specs.sprite_fetch v ppu.now.v (specs.sight ppu.now) i cart.old).0.1)
+        × (result.hi ≡ (specs.sprite_fetch v ppu.now.v (specs.sight ppu.now) i cart.old).0.2)
+        × (cart.new ≡ (specs.sprite_fetch v ppu.now.v (specs.sight ppu.now) i cart.old).1)
+    }
+{
+    let shown = nt_addr(held_v(ppu.v, v, i));
+    let name = nt_addr(v);
+    cart.ppu_addr(shown);
+    let first = name & 0x3F00 | shown & 0xFF;
+    cart.ppu_read(first, &ppu.ciram);
+    read(cart, &ppu.ciram, name);
+    let at = line::sprite_address(ppu, i);
+    let lo = read(cart, &ppu.ciram, at & 0x3FFF);
+    let hi = read(cart, &ppu.ciram, (at + 8) & 0x3FFF);
+    Pattern { lo, hi }
+}
+
+/// `v` as the first address of sprite `i` has it.
+/// https://www.nesdev.org/wiki/PPU_scrolling#At_dot_257_of_each_scanline
+#[inline(always)]
+fn held_v(old: u16, v: u16, i: usize) -> u16
+    ensures sem { result ≡ specs.held_v old v i }
+{
+    if i == 0 { old } else { v }
+}

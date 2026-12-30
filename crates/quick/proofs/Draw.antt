@@ -90,7 +90,7 @@ over_before : (first : ℕ) (f u : ℕ → ℕ) (j : ℕ) → j < first → over
 over_before first f u j h =
   λ i. cond (leb_no first j h i && ltb j (first + 8)) (f (j - first)) (u j)
 
-blank_row : (n i : ℕ) → at (replicate n 0) i ≡ 0
+pub blank_row : (n i : ℕ) → at (replicate n 0) i ≡ 0
 blank_row n i =
   let zeros : List ℕ = replicate n 0 in
   let size : length zeros ≡ n = length-replicate n 0 in

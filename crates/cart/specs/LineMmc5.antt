@@ -1,0 +1,497 @@
+-- An MMC5 beside a picture chip that renders.
+--
+-- While the MMC5 is in its frame, a cycle of the processor only makes its count of cycles without a read
+-- one larger, up to the third, and each read sets the count back to 0. So it is all the same where between
+-- two reads the cycles lie (`beside_waits`, `state_waits`). It stays in the frame as long as its counter of
+-- lines doesn't come to 240, and that goes up only with a read that follows three of one nametable address.
+-- A read of a pattern starts those three again (`step_starts`, `step_rests`). What it answers are bytes
+-- (`names_small`).
+--
+-- Sources:
+-- - https://www.nesdev.org/wiki/MMC5#Scanline_Detection_and_Scanline_IRQ
+-- - https://www.nesdev.org/wiki/MMC5#PPU_Data_Substitution_Enable_.28.242001_.3D_PPUMASK.29
+
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.cart.specs.Boards use mmc5_set_vram_flag, mmc5_vram_byte, mmc5_vram_flag
+from Rattle.cart.specs.Cart use cart_ppu_addr, cart_ppu_read_chr, cart_ppu_read_state, cart_ppu_read_val
+from Rattle.cart.specs.Iterate use either, if_false, if_true
+from Rattle.cart.specs.ManyMmc5 use
+    clocked, flagged, mmc5_clocks, mmc5_clocks_none, mmc5_clocks_some, mmc5_own_clock, own_is
+from Rattle.cart.specs.ManyParts use cart_beside
+from Rattle.cart.specs.ManySound use put_is_set
+from Rattle.cart.specs.Mmc5 use
+    mmc5_colour_byte, mmc5_count_read, mmc5_end_line, mmc5_end_read, mmc5_exram_byte, mmc5_fetch_now, mmc5_idle,
+    mmc5_keep_ext, mmc5_match_read, mmc5_nt_source, mmc5_own_byte, mmc5_ppu_read_nt, mmc5_ppu_read_step_board,
+    mmc5_ppu_read_step_vram, mmc5_rendering, mmc5_split_address, mmc5_split_now, mmc5_start_line,
+    mmc5_start_line_vram, mmc5_started_vram, mmc5_starting, mmc5_table_byte
+from Rattle.cart.specs.Range use ByteList, byte_list_set
+from Rattle.cart.types use Board, Cart, board-mmc5-Mmc5 as Mmc5
+from RattleGenerated.Prelude use
+    Bool, List, bit_and, cond, eqb, false, leb, ltb, not, refl, true, ◌%◌, ◌&&◌, ◌*◌, ◌/◌, ◌≡◌, ◌≢◌, ◌⊎◌,
+    ◌||◌
+from native.Bits use bit_and-le_right
+from native.List use get_or-set-ne, set
+from std.Logic use inl, inr
+from std.Path use ap, subst, sym, ◌∙◌
+
+-- ============================================================================
+-- The processor's cycles between two reads
+-- ============================================================================
+
+-- The chip is in its frame, and `$2001` has the rendering on.
+abbrev pub Rendered : List ℕ → Type 0
+Rendered v = (mmc5_vram_flag v 1027 ≡ true) × (mmc5_vram_flag v 1026 ≡ true)
+
+-- It has counted `count` cycles since the last read.
+abbrev pub waited : Mmc5 → (count : ℕ) → Mmc5
+waited b count = record b { m2_idle = count }
+
+one_waits : (b : Mmc5) (count : ℕ) (v : List ℕ) → count ≤ 1 → Rendered v
+    → mmc5_own_clock (waited b count, v) ≡ (waited b (count + 1), v)
+one_waits b count v few h =
+    let less : ltb count 3 ≡ true = grind only (few) in
+    let next : mmc5_idle (waited b count) ≡ count + 1 = if_true (count + 1) count less in
+    let within : leb 3 (count + 1) ≡ false = grind only (few) in
+    let over : leb 3 (mmc5_idle (waited b count)) ≡ false = ap (leb 3) next ∙ within in
+    own_is (waited b count) v
+    ∙ (λ i. ( clocked (waited b count) (next i) (over i) (cond (over i) false (h.0 i)) (h.1 i)
+            , flagged v (over i) (h.0 i) (mmc5_starting b)
+            ))
+
+some_wait : (n : ℕ) (b : Mmc5) (count : ℕ) (v : List ℕ) → count + n ≤ 2 → Rendered v
+    → mmc5_clocks n (waited b count, v) ≡ (waited b (count + n), v)
+some_wait n b count v few h =
+    elim (either (eqb n 0)) [
+        inl none ↦
+            let zero_now : n ≡ 0 = grind only (none) in
+            let same : count ≡ count + n = omega (zero_now) in
+            ap (λ (k : ℕ). mmc5_clocks k (waited b count, v)) zero_now
+            ∙ mmc5_clocks_none (waited b count, v)
+            ∙ ap (λ (k : ℕ). (waited b k, v)) same
+        | inr some ↦
+            let more : 0 < n = grind only (some) in
+            let before : ℕ = count + (n - 1) in
+            let small : before ≤ 1 = omega (few, more) in
+            let short : ltb 3 before ≡ false = grind only (small) in
+            let last : before + 1 ≡ count + n = omega (more) in
+            let low : count ≤ 3 = omega (few) in
+            mmc5_clocks_some n (waited b count) v more low
+            ∙ ap (λ (k : ℕ). mmc5_own_clock (waited b k, v)) (if_false 3 before short)
+            ∙ one_waits b before v small h
+            ∙ ap (λ (k : ℕ). (waited b k, v)) last
+    ]
+
+-- The cartridge `c` with the chip `b`, which has counted `count` cycles.
+abbrev pub waiting : Cart → Mmc5 → (count : ℕ) → Cart
+waiting c b count = record c { board = Board.Mmc5 (waited b count) }
+
+pub beside_waits : (n count : ℕ) (c : Cart) (b : Mmc5) → count + n ≤ 2 → Rendered c.vram
+    → cart_beside n (waiting c b count) ≡ waiting c b (count + n)
+beside_waits n count c b few h =
+    let all : mmc5_clocks n (waited b count, c.vram) ≡ (waited b (count + n), c.vram) =
+        some_wait n b count c.vram few h in
+    λ i. record c { board = Board.Mmc5 (all i).0; vram = (all i).1 }
+
+-- No read can tell the count, and none leaves anything of it. To an address without a read the chip does
+-- nothing.
+pub state_waits : (c : Cart) (b : Mmc5) (count addr : ℕ)
+    → cart_ppu_read_state (waiting c b count) addr ≡ cart_ppu_read_state (record c { board = Board.Mmc5 b }) addr
+state_waits c b count addr = refl
+
+pub value_waits : (c : Cart) (b : Mmc5) (count addr : ℕ) (ciram : List ℕ)
+    → cart_ppu_read_val (waiting c b count) addr ciram
+        ≡ cart_ppu_read_val (record c { board = Board.Mmc5 b }) addr ciram
+value_waits c b count addr ciram = refl
+
+pub address_waits : (c : Cart) (b : Mmc5) (addr : ℕ)
+    → cart_ppu_addr (record c { board = Board.Mmc5 b }) addr ≡ record c { board = Board.Mmc5 b }
+address_waits c b addr = refl
+
+-- ============================================================================
+-- The lines that the reads count
+-- ============================================================================
+
+-- Some of the registers, and the same with the count of equal addresses.
+abbrev Rest : Type 0
+Rest = ℕ × ℕ × ℕ × ℕ × ℕ
+
+abbrev rest : Mmc5 → Rest
+rest b = (b.ext, b.scanline_counter, b.m2_idle, b.fill_tile, b.fill_color)
+
+abbrev Held : Type 0
+Held = ℕ × ℕ × ℕ × ℕ × ℕ × ℕ
+
+abbrev held : Mmc5 → Held
+held b = (b.nt_match_count, b.ext, b.scanline_counter, b.m2_idle, b.fill_tile, b.fill_color)
+
+held_if : (t : Bool) (x y b : Mmc5) → held x ≡ held b → held y ≡ held b → held (cond t x y) ≡ held b
+held_if true x y b hx hy = hx
+held_if false x y b hx hy = hy
+
+held_counted : (b : Mmc5) (rendering : Bool) → held (mmc5_count_read b rendering) ≡ held b
+held_counted b rendering =
+    let b1 : Mmc5 = record b {
+        fetch = (b.fetch + 1) % 256;
+        counting = cond (eqb b.fetch 9) false b.counting;
+    } in
+    let shows : Mmc5 = record b1 { background = false } in
+    let inside : Mmc5 = cond (eqb (bit_and b.fetch 151) 135) shows b1 in
+    held_if (eqb (bit_and b.fetch 167) 167) (mmc5_end_line b1 rendering) inside b
+        refl
+        (held_if (eqb (bit_and b.fetch 151) 135) shows b1 b refl refl)
+
+held_ended : (b : Mmc5) (rendering split : Bool) → held (mmc5_end_read b rendering split) ≡ held b
+held_ended b rendering split =
+    let b1 : Mmc5 = record b {
+        shown = cond rendering (bit_and b.shown 3 * 2 + cond b.background 1 0) 0;
+        split_pipe = cond rendering (bit_and b.split_pipe 1 * 2 + cond split 1 0) 0;
+        split_reached = cond (eqb (b.fetch / 4) (bit_and b.split_mode 31)) true b.split_reached;
+    } in
+    held_if b.counting (mmc5_count_read b1 rendering) b1 b (held_counted b1 rendering) refl
+
+-- The chip before the read is compared with the ones before it.
+abbrev begun : Mmc5 → (addr : ℕ) → List ℕ → Mmc5
+begun b addr v =
+    let b1 : Mmc5 = mmc5_keep_ext b addr v in
+    cond (mmc5_starting b) (mmc5_start_line b1 v) b1
+
+abbrev ended : Mmc5 → (addr : ℕ) → List ℕ → Mmc5
+ended b addr v =
+    let b2 : Mmc5 = begun b addr v in
+    cond (mmc5_vram_flag (mmc5_started_vram b v) 1027)
+        (mmc5_end_read b2 (mmc5_rendering b v) (mmc5_split_now b v)) b2
+
+held_step : (b : Mmc5) (addr : ℕ) (v : List ℕ) → held (ended b addr v) ≡ held (begun b addr v)
+held_step b addr v =
+    let b2 : Mmc5 = begun b addr v in
+    held_if (mmc5_vram_flag (mmc5_started_vram b v) 1027)
+        (mmc5_end_read b2 (mmc5_rendering b v) (mmc5_split_now b v)) b2 b2
+        (held_ended b2 (mmc5_rendering b v) (mmc5_split_now b v)) refl
+
+-- ---- The comparison ----
+
+rest_if : (t : Bool) (x y b : Mmc5) → rest x ≡ rest b → rest y ≡ rest b → rest (cond t x y) ≡ rest b
+rest_if true x y b hx hy = hx
+rest_if false x y b hx hy = hy
+
+abbrev none_same : Mmc5 → Mmc5
+none_same b = record b { nt_match_count = 0; last_nt_addr = 0 }
+
+abbrev first_same : Mmc5 → (addr : ℕ) → Mmc5
+first_same b addr = record b { nt_match_count = 1; last_nt_addr = addr }
+
+abbrev one_more_same : Mmc5 → Mmc5
+one_more_same b = record b { nt_match_count = b.nt_match_count + 1 }
+
+rest_matched : (b : Mmc5) (addr : ℕ) → rest (mmc5_match_read b addr) ≡ rest b
+rest_matched b addr =
+    let more : Mmc5 = cond (ltb b.nt_match_count 3) (one_more_same b) b in
+    let other : Bool = eqb b.nt_match_count 0 || not (eqb addr b.last_nt_addr) in
+    rest_if (ltb addr 8192 || leb 12288 addr) (none_same b) (cond other (first_same b addr) more) b
+        refl
+        (rest_if other (first_same b addr) more b
+            refl
+            (rest_if (ltb b.nt_match_count 3) (one_more_same b) b b refl refl))
+
+count_if : (t : Bool) (x y : Mmc5) (most : ℕ) → x.nt_match_count ≤ most → y.nt_match_count ≤ most
+    → (let z : Mmc5 = cond t x y in z.nt_match_count) ≤ most
+count_if true x y most hx hy = hx
+count_if false x y most hx hy = hy
+
+-- A name makes them one more at most, and never more than three.
+count_named : (b : Mmc5) (addr most : ℕ) → b.nt_match_count ≤ most
+    → (mmc5_match_read b addr).nt_match_count ≤ most + 1
+count_named b addr most h =
+    let more : Mmc5 = cond (ltb b.nt_match_count 3) (one_more_same b) b in
+    let other : Bool = eqb b.nt_match_count 0 || not (eqb addr b.last_nt_addr) in
+    count_if (ltb addr 8192 || leb 12288 addr) (none_same b) (cond other (first_same b addr) more) (most + 1)
+        omega
+        (count_if other (first_same b addr) more (most + 1)
+            omega
+            (count_if (ltb b.nt_match_count 3) (one_more_same b) b (most + 1) (omega (h)) (omega (h))))
+
+count_capped : (b : Mmc5) (addr : ℕ) → b.nt_match_count ≤ 3 → (mmc5_match_read b addr).nt_match_count ≤ 3
+count_capped b addr h =
+    let more : Mmc5 = cond (ltb b.nt_match_count 3) (one_more_same b) b in
+    let other : Bool = eqb b.nt_match_count 0 || not (eqb addr b.last_nt_addr) in
+    count_if (ltb addr 8192 || leb 12288 addr) (none_same b) (cond other (first_same b addr) more) 3
+        omega
+        (count_if other (first_same b addr) more 3 omega (last (either (ltb b.nt_match_count 3))))
+  where
+    last : (ltb b.nt_match_count 3 ≡ true) ⊎ (ltb b.nt_match_count 3 ≡ false)
+        → (let z : Mmc5 = cond (ltb b.nt_match_count 3) (one_more_same b) b in z.nt_match_count) ≤ 3
+    last (inl less) =
+        let few : b.nt_match_count + 1 ≤ 3 = grind only (less) in
+        subst (λ (z : Mmc5). z.nt_match_count ≤ 3) (sym (if_true (one_more_same b) b less)) few
+    last (inr full) = subst (λ (z : Mmc5). z.nt_match_count ≤ 3) (sym (if_false (one_more_same b) b full)) h
+
+-- A pattern starts them again.
+count_pattern : (b : Mmc5) (addr : ℕ) → addr < 8192 → (mmc5_match_read b addr).nt_match_count ≡ 0
+count_pattern b addr low =
+    let below : ltb addr 8192 ≡ true = grind only (low) in
+    ap (λ (t : Bool). (let z : Mmc5 = cond (t || leb 12288 addr) (none_same b) (cond
+            (eqb b.nt_match_count 0 || not (eqb addr b.last_nt_addr)) (first_same b addr)
+            (cond (ltb b.nt_match_count 3) (one_more_same b) b)) in z.nt_match_count)) below
+
+-- ============================================================================
+-- What a read leaves
+-- ============================================================================
+
+-- What the chip answers with: its own registers and memory hold bytes.
+abbrev pub Holding : Mmc5 → List ℕ → Type 0
+Holding b v = (b.ext < 256) × (b.fill_tile < 256) × (b.fill_color ≤ 3) × ByteList v
+
+abbrev small : ℕ → Type 0
+small x = x < 256
+
+small_of : (t : Bool) (x y : ℕ) → small x → small y → small (cond t x y)
+small_of true x y hx hy = hx
+small_of false x y hx hy = hy
+
+-- At most `same` reads in a row had one nametable address, and `lines` more lines can begin before the frame
+-- ends.
+abbrev pub Framed : (same lines : ℕ) → Mmc5 → List ℕ → Type 0
+Framed same lines b v =
+    Rendered v × (b.nt_match_count ≤ same) × (b.scanline_counter + lines < 240) × Holding b v
+
+exram_small : (b : Mmc5) (v : List ℕ) (addr : ℕ) (split : Bool) → ByteList v → mmc5_exram_byte b v addr split < 256
+exram_small b v addr split bytes =
+    let at : ℕ = mmc5_split_address b (mmc5_fetch_now b) in
+    let there : ℕ = bit_and addr 1023 in
+    small_of (leb 2 b.exram_mode) 0 (cond split (mmc5_vram_byte v at) (mmc5_vram_byte v there)) omega
+        (small_of split (mmc5_vram_byte v at) (mmc5_vram_byte v there) (bytes at) (bytes there))
+
+ext_small : (b : Mmc5) (addr : ℕ) (v : List ℕ) → Holding b v → (mmc5_keep_ext b addr v).ext < 256
+ext_small b addr v h =
+    pick (eqb (bit_and (mmc5_fetch_now b) 3) 2 && leb 8192 addr)
+  where
+    pick : (t : Bool) → cond t (mmc5_exram_byte b v addr (mmc5_split_now b v)) b.ext < 256
+    pick true = exram_small b v addr (mmc5_split_now b v) h.3
+    pick false = h.0
+
+-- What a step leaves, from what it leaves before the comparison.
+left_step : (b : Mmc5) (addr : ℕ) (v : List ℕ) → rest (mmc5_ppu_read_step_board b addr v) ≡ rest (begun b addr v)
+left_step b addr v =
+    let all : held (ended b addr v) ≡ held (begun b addr v) = held_step b addr v in
+    rest_matched (ended b addr v) addr ∙ (λ i. let x : Held = all i in (x.1, x.2, x.3, x.4, x.5))
+
+abbrev left : Mmc5 → (addr : ℕ) → List ℕ → (counter : ℕ) → Rest
+left b addr v counter = ((mmc5_keep_ext b addr v).ext, counter, 0, b.fill_tile, b.fill_color)
+
+-- ---- With no line ----
+
+calm : (b : Mmc5) → b.nt_match_count ≤ 2 → mmc5_starting b ≡ false
+calm b h = grind only (h)
+
+calm_vram : (b : Mmc5) (addr : ℕ) (v : List ℕ) → mmc5_starting b ≡ false → Rendered v
+    → mmc5_ppu_read_step_vram b addr v ≡ v
+calm_vram b addr v quiet h =
+    let started : mmc5_started_vram b v ≡ v = if_false (mmc5_start_line_vram b v) v quiet in
+    let again : Bool = mmc5_starting (mmc5_ppu_read_step_board b addr v) in
+    let drops : List ℕ → Bool → List ℕ = λ u frame. cond (not frame && again) (mmc5_set_vram_flag u 1024 0) u in
+    let frame : mmc5_vram_flag (mmc5_started_vram b v) 1027 ≡ true =
+        ap (λ (u : List ℕ). mmc5_vram_flag u 1027) started ∙ h.0 in
+    λ i. drops (started i) (frame i)
+
+calm_begun : (b : Mmc5) (addr : ℕ) (v : List ℕ) → mmc5_starting b ≡ false → begun b addr v ≡ mmc5_keep_ext b addr v
+calm_begun b addr v quiet =
+    let b1 : Mmc5 = mmc5_keep_ext b addr v in if_false (mmc5_start_line b1 v) b1 quiet
+
+calm_left : (b : Mmc5) (addr : ℕ) (v : List ℕ) → mmc5_starting b ≡ false
+    → rest (mmc5_ppu_read_step_board b addr v) ≡ left b addr v b.scanline_counter
+calm_left b addr v quiet = left_step b addr v ∙ ap rest (calm_begun b addr v quiet)
+
+calm_count : (b : Mmc5) (addr : ℕ) (v : List ℕ) → mmc5_starting b ≡ false
+    → (ended b addr v).nt_match_count ≡ b.nt_match_count
+calm_count b addr v quiet =
+    ap (λ (x : Held). x.0) (held_step b addr v)
+    ∙ ap (λ (x : Mmc5). x.nt_match_count) (calm_begun b addr v quiet)
+
+-- A read that follows less than three equal ones: the counter of lines stays, and a nametable address can be
+-- one more of them.
+pub step_rests : (b : Mmc5) (addr : ℕ) (v : List ℕ) (same lines : ℕ) → same ≤ 2 → Framed same lines b v
+    → (let b1 : Mmc5 = mmc5_ppu_read_step_board b addr v in
+       let v1 : List ℕ = mmc5_ppu_read_step_vram b addr v in
+       (b1.m2_idle ≡ 0) × Framed (same + 1) lines b1 v1 × (addr < 8192 → Framed 0 lines b1 v1))
+step_rests b addr v same lines few h =
+    let b1 : Mmc5 = mmc5_ppu_read_step_board b addr v in
+    let v1 : List ℕ = mmc5_ppu_read_step_vram b addr v in
+    let quiet : mmc5_starting b ≡ false = calm b (omega (few, h.1)) in
+    let after = calm_left b addr v quiet in
+    let bytes : v ≡ v1 = sym (calm_vram b addr v quiet h.0) in
+    let ext : b1.ext < 256 = subst (λ (x : ℕ). x < 256) (λ i. (sym after i).0) (ext_small b addr v h.3) in
+    let tile : b1.fill_tile < 256 = subst (λ (x : ℕ). x < 256) (λ i. (sym after i).3) h.3.1 in
+    let color : b1.fill_color ≤ 3 = subst (λ (x : ℕ). x ≤ 3) (λ i. (sym after i).4) h.3.2 in
+    let counter : b1.scanline_counter + lines < 240 =
+        subst (λ (x : ℕ). x + lines < 240) (λ i. (sym after i).1) h.2 in
+    let holding : Holding b1 v1 = (ext, tile, color, subst ByteList bytes h.3.3) in
+    let shows : Rendered v1 = subst Rendered bytes h.0 in
+    let was : (ended b addr v).nt_match_count ≤ same =
+        subst (λ (x : ℕ). x ≤ same) (sym (calm_count b addr v quiet)) h.1 in
+    let named : b1.nt_match_count ≤ same + 1 = count_named (ended b addr v) addr same was in
+    ( (λ i. (after i).2)
+    , (shows, named, counter, holding)
+    , λ low.
+        let none : b1.nt_match_count ≡ 0 = count_pattern (ended b addr v) addr low in
+        (shows, omega (none), counter, holding)
+    )
+
+-- ---- With a line ----
+
+flag_put : (v : List ℕ) (i j x : ℕ) → i ≢ j → mmc5_vram_flag (mmc5_set_vram_flag v i x) j ≡ mmc5_vram_flag v j
+flag_put v i j x other =
+    ap (λ (u : List ℕ). mmc5_vram_flag u j) (put_is_set v i x)
+    ∙ ap (λ (y : ℕ). not (eqb y 0)) (get_or-set-ne v i j x 0 other)
+
+-- The bytes when a line begins, if it isn't the 240th: the interrupt may wait from then on.
+abbrev matched : Mmc5 → List ℕ → List ℕ
+matched b v = cond (eqb ((b.scanline_counter + 1) % 256) b.irq_scanline) (mmc5_set_vram_flag v 1024 1) v
+
+matched_keeps : (b : Mmc5) (v : List ℕ) → Rendered v → ByteList v → Rendered (matched b v) × ByteList (matched b v)
+matched_keeps b v h bytes = pick (eqb ((b.scanline_counter + 1) % 256) b.irq_scanline)
+  where
+    pick : (t : Bool)
+        → (let u : List ℕ = cond t (mmc5_set_vram_flag v 1024 1) v in Rendered u × ByteList u)
+    pick true =
+        let raised : ByteList (set v 1024 1) = byte_list_set v 1024 1 bytes omega in
+        ( (flag_put v 1024 1027 1 (λ e. omega only (e)) ∙ h.0, flag_put v 1024 1026 1 (λ e. omega only (e)) ∙ h.1)
+        , subst ByteList (sym (put_is_set v 1024 1)) raised
+        )
+    pick false = (h, bytes)
+
+begins_vram : (b : Mmc5) (addr : ℕ) (v : List ℕ) → mmc5_starting b ≡ true → b.scanline_counter + 1 < 240 → Rendered v
+    → ByteList v → mmc5_ppu_read_step_vram b addr v ≡ matched b v
+begins_vram b addr v starts low h bytes =
+    let u : List ℕ = matched b v in
+    let line : ℕ = (b.scanline_counter + 1) % 256 in
+    let few : line < 240 = omega (low) in
+    let inside : leb 240 line ≡ false = grind only (few) in
+    let entered : List ℕ = mmc5_set_vram_flag (mmc5_set_vram_flag v 1024 0) 1027 1 in
+    let goes : mmc5_started_vram b v ≡ u =
+        if_true (mmc5_start_line_vram b v) v starts
+        ∙ if_true (cond (leb 240 line) (mmc5_set_vram_flag u 1027 0) u) entered h.0
+        ∙ if_false (mmc5_set_vram_flag u 1027 0) u inside in
+    let again : Bool = mmc5_starting (mmc5_ppu_read_step_board b addr v) in
+    let drops : List ℕ → Bool → List ℕ = λ w frame. cond (not frame && again) (mmc5_set_vram_flag w 1024 0) w in
+    let frame : mmc5_vram_flag (mmc5_started_vram b v) 1027 ≡ true =
+        ap (λ (w : List ℕ). mmc5_vram_flag w 1027) goes ∙ (matched_keeps b v h bytes).0.0 in
+    λ i. drops (goes i) (frame i)
+
+begins_begun : (b : Mmc5) (addr : ℕ) (v : List ℕ) → mmc5_starting b ≡ true
+    → begun b addr v ≡ mmc5_start_line (mmc5_keep_ext b addr v) v
+begins_begun b addr v starts =
+    let b1 : Mmc5 = mmc5_keep_ext b addr v in if_true (mmc5_start_line b1 v) b1 starts
+
+begins_left : (b : Mmc5) (addr : ℕ) (v : List ℕ) → mmc5_starting b ≡ true → b.scanline_counter + 1 < 240 → Rendered v
+    → rest (mmc5_ppu_read_step_board b addr v) ≡ left b addr v (b.scanline_counter + 1)
+begins_left b addr v starts low h =
+    let next : (b.scanline_counter + 1) % 256 ≡ b.scanline_counter + 1 = omega (low) in
+    let counter : cond (mmc5_vram_flag v 1027) ((b.scanline_counter + 1) % 256) 0 ≡ b.scanline_counter + 1 =
+        if_true ((b.scanline_counter + 1) % 256) 0 h.0 ∙ next in
+    left_step b addr v ∙ ap rest (begins_begun b addr v starts) ∙ (λ i. left b addr v (counter i))
+
+begins_count : (b : Mmc5) (addr : ℕ) (v : List ℕ) → mmc5_starting b ≡ true
+    → (ended b addr v).nt_match_count ≡ b.nt_match_count
+begins_count b addr v starts =
+    ap (λ (x : Held). x.0) (held_step b addr v)
+    ∙ ap (λ (x : Mmc5). x.nt_match_count) (begins_begun b addr v starts)
+
+step_begins : (b : Mmc5) (addr : ℕ) (v : List ℕ) (lines : ℕ) → mmc5_starting b ≡ true → Framed 3 (lines + 1) b v
+    → (let b1 : Mmc5 = mmc5_ppu_read_step_board b addr v in
+       let v1 : List ℕ = mmc5_ppu_read_step_vram b addr v in
+       (b1.m2_idle ≡ 0) × Framed 3 lines b1 v1 × (addr < 8192 → Framed 0 lines b1 v1))
+step_begins b addr v lines starts h =
+    let b1 : Mmc5 = mmc5_ppu_read_step_board b addr v in
+    let v1 : List ℕ = mmc5_ppu_read_step_vram b addr v in
+    let low : b.scanline_counter + 1 < 240 = omega (h.2) in
+    let after = begins_left b addr v starts low h.0 in
+    let bytes : matched b v ≡ v1 = sym (begins_vram b addr v starts low h.0 h.3.3) in
+    let kept = matched_keeps b v h.0 h.3.3 in
+    let ext : b1.ext < 256 = subst (λ (x : ℕ). x < 256) (λ i. (sym after i).0) (ext_small b addr v h.3) in
+    let tile : b1.fill_tile < 256 = subst (λ (x : ℕ). x < 256) (λ i. (sym after i).3) h.3.1 in
+    let color : b1.fill_color ≤ 3 = subst (λ (x : ℕ). x ≤ 3) (λ i. (sym after i).4) h.3.2 in
+    let next : b.scanline_counter + 1 + lines < 240 = omega (h.2) in
+    let counter : b1.scanline_counter + lines < 240 =
+        subst (λ (x : ℕ). x + lines < 240) (λ i. (sym after i).1) next in
+    let holding : Holding b1 v1 = (ext, tile, color, subst ByteList bytes kept.1) in
+    let shows : Rendered v1 = subst Rendered bytes kept.0 in
+    let was : (ended b addr v).nt_match_count ≤ 3 =
+        subst (λ (x : ℕ). x ≤ 3) (sym (begins_count b addr v starts)) h.1 in
+    let capped : b1.nt_match_count ≤ 3 = count_capped (ended b addr v) addr was in
+    ( (λ i. (after i).2)
+    , (shows, capped, counter, holding)
+    , λ pattern.
+        let none : b1.nt_match_count ≡ 0 = count_pattern (ended b addr v) addr pattern in
+        (shows, omega (none), counter, holding)
+    )
+
+-- A read that a line may begin with.
+pub step_starts : (b : Mmc5) (addr : ℕ) (v : List ℕ) (lines : ℕ) → Framed 3 (lines + 1) b v
+    → (let b1 : Mmc5 = mmc5_ppu_read_step_board b addr v in
+       let v1 : List ℕ = mmc5_ppu_read_step_vram b addr v in
+       (b1.m2_idle ≡ 0) × Framed 3 lines b1 v1 × (addr < 8192 → Framed 0 lines b1 v1))
+step_starts b addr v lines h =
+    elim (either (mmc5_starting b)) [
+        inl starts ↦ step_begins b addr v lines starts h
+        | inr quiet ↦
+            let few : b.nt_match_count ≤ 2 = few_same b.nt_match_count h.1 quiet in
+            let two : 2 ≤ 2 = omega in
+            step_rests b addr v 2 lines two (h.0, few, omega (h.2), h.3)
+    ]
+  where
+    few_same : (count : ℕ) → count ≤ 3 → eqb count 3 ≡ false → count ≤ 2
+    few_same count most other = grind only (most, other)
+
+-- ============================================================================
+-- Its answers
+-- ============================================================================
+
+colour_small : (b : Mmc5) (byte : ℕ) (split : Bool) → b.ext < 256 → small (mmc5_colour_byte b byte split)
+colour_small b byte split h =
+    let place : ℕ = bit_and (b.split_line / 16) 1 * 4 + bit_and (mmc5_fetch_now b / 8) 1 * 2 in
+    pick split (bit_and (byte / (2 ^ place)) 3) (b.ext / 64) (bit_and-le_right (byte / (2 ^ place)) 3) (omega (h))
+  where
+    pick : (t : Bool) (x y : ℕ) → x ≤ 3 → y ≤ 3 → small (cond t x y * 85)
+    pick true x y hx hy = omega (hx)
+    pick false x y hx hy = omega (hy)
+
+own_small : (b : Mmc5) (v : List ℕ) (addr : ℕ) (split extended : Bool) → Holding b v
+    → small (mmc5_own_byte b v addr split extended)
+own_small b v addr split extended h =
+    let colour : Bool = eqb (bit_and addr 960) 960 in
+    let byte : ℕ = mmc5_exram_byte b v addr split in
+    let source : ℕ = mmc5_nt_source b addr in
+    let fill : ℕ = cond colour (b.fill_color * 85) b.fill_tile in
+    let table : small byte = exram_small b v addr split h.3 in
+    small_of (colour && (split || extended)) (mmc5_colour_byte b byte split)
+        (cond (split || eqb source 2) byte (cond (eqb source 3) fill 0))
+        (colour_small b byte split h.0)
+        (small_of (split || eqb source 2) byte (cond (eqb source 3) fill 0) table
+            (small_of (eqb source 3) fill 0
+                (small_of colour (b.fill_color * 85) b.fill_tile (omega (h.2)) h.1)
+                omega))
+
+nametable_small : (b : Mmc5) (addr : ℕ) (ciram v : List ℕ) → Holding b v → ByteList ciram
+    → small (mmc5_ppu_read_nt b addr ciram v)
+nametable_small b addr ciram v h names =
+    let source : ℕ = mmc5_nt_source b addr in
+    let split : Bool = mmc5_split_now b v in
+    let extended : Bool = eqb b.exram_mode 1 && mmc5_rendering b v in
+    let table : ℕ = mmc5_table_byte ciram (source * 1024 + bit_and addr 1023) in
+    let own : ℕ = mmc5_own_byte b v addr split extended in
+    let open_bus : bit_and addr 255 ≤ 255 = bit_and-le_right addr 255 in
+    small_of (leb 12288 addr) (bit_and addr 255)
+        (cond (ltb source 2 && not split && not (extended && eqb (bit_and (mmc5_fetch_now b) 3) 3)) table own)
+        (omega (open_bus))
+        (small_of (ltb source 2 && not split && not (extended && eqb (bit_and (mmc5_fetch_now b) 3) 3)) table own
+            (names (source * 1024 + bit_and addr 1023)) (own_small b v addr split extended h))
+
+-- A byte from the nametables.
+pub names_small : (c : Cart) (b : Mmc5) (addr : ℕ) (ciram : List ℕ) → 8192 ≤ bit_and addr 16383 → Holding b c.vram
+    → ByteList ciram → cart_ppu_read_val (record c { board = Board.Mmc5 b }) addr ciram < 256
+names_small c b addr ciram high h names =
+    let masked : ℕ = bit_and addr 16383 in
+    let above : ltb masked 8192 ≡ false = grind only (high) in
+    let pattern : ℕ = cart_ppu_read_chr (Board.Mmc5 b) c.rom.chr c.chr_ram c.vram masked in
+    subst small (sym (if_false pattern (mmc5_ppu_read_nt b masked ciram c.vram) above))
+        (nametable_small b masked ciram c.vram h names)

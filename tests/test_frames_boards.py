@@ -155,10 +155,10 @@ def noise(size, seed):
     return random.Random(seed).getrandbits(8 * size).to_bytes(size, "little")
 
 
-def board_rom(mapper, submapper, prg_kib, chr_kib, registers, ends=(), ram=7, first=(), **other):
+def board_rom(mapper, submapper, prg_kib, chr_kib, registers, ends=(), ram=7, first=(), program=loop_code, **other):
     """`registers` are up to 32 of (address, free bits of it, free bits of the value, others of the value). `ram`
-    is the header's number for the program's RAM: 7 for 8 KiB, 9 for 32. `first` and the rest are for
-    `start_code` and `loop_code`."""
+    is the header's number for the program's RAM: 7 for 8 KiB, 9 for 32. `first` is for `start_code`, and the
+    rest for `program`, which goes round and round."""
     lines = [tuple(r) for r in registers]
     assert 0 < len(lines) <= 32
     lines = (lines * 32)[:32]
@@ -176,7 +176,7 @@ def board_rom(mapper, submapper, prg_kib, chr_kib, registers, ends=(), ram=7, fi
     table_at, at = 0xFC00 + at, at + len(tables)
     code[table_at - 0xFC00:at] = tables
     loop = 0xFC00 + at
-    part = loop_code(loop, table_at, places[1], **other)
+    part = program(loop, table_at, places[1], **other)
     code[at:at + len(part)] = bytes(part)
     at += len(part)
     start = 0xFC00 + at

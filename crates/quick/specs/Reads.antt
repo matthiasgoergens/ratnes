@@ -1,0 +1,216 @@
+-- A line of the picture that is drawn from the reads that the board has really had (`src/reads.rt`).
+--
+-- `WaitsMmc5.antt` has the line's theorem for an MMC5 (`mmc5_ticks`). Here it gets the screen as `draw::line`
+-- leaves it and the processor's cycles as `clocks::Beat` gives them (`reads_line`). `Known` and `Asked` say
+-- what `lag::counted` has to know of a board before a line: where its memories lie, or that it is an MMC5 in
+-- its frame. `plain_line` is the same line on a board that no cycle of the processor changes.
+--
+-- References:
+-- - https://www.nesdev.org/wiki/MMC5#Scanline_Detection_and_Scanline_IRQ
+-- - https://www.nesdev.org/wiki/PPU_rendering#Line-by-line_timing
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≤◌
+from Rattle.cart.specs.Cart use cart_ppu_addr
+from Rattle.cart.specs.ManyParts use cart_beside
+from Rattle.cart.specs.Range use ByteList
+from Rattle.cart.types use Board, Cart
+from Rattle.ppu.specs.Background use pt_addr
+from Rattle.ppu.specs.Columns use Column, column_colors
+from Rattle.ppu.specs.Commute use settled_is_idle, ticks_are_dots
+from Rattle.ppu.specs.Dark use show_dots
+from Rattle.ppu.specs.Front use Sized
+from Rattle.ppu.specs.Line use fetches_done, picture_done
+from Rattle.ppu.specs.Many use decay_dots, decay_dots_zero, iter_tick
+from Rattle.ppu.specs.Shown use line_shown
+from Rattle.ppu.specs.Tiles use
+    Tile, Wide, fetched_palette, right_of, settled_shows, tile_of, tile_palette
+from Rattle.ppu.specs.Units use shots_of
+from Rattle.ppu.specs.Varied use
+    BringsLoads, BringsPicture, Brought, GivenRow, TakesGiven, columns_cart, dot_by, given_held, given_tile,
+    line_read, tile_given, value_by
+from Rattle.ppu.specs.Woven use woven_tick
+from Rattle.ppu.types use Ppu, Video
+from Rattle.quick.specs.Clocks use Regular, past, past_first, past_grows, past_next, past_slow, steps
+from Rattle.quick.specs.Columns use laid_next
+from Rattle.quick.specs.Counting use Counted, after_line
+from Rattle.quick.specs.Draw use Each, Laid, Painted, Started, at, code, column_code, over, two_bits, visible
+from Rattle.quick.specs.Gather use listed
+from Rattle.quick.specs.Line use Scene, Starts
+from Rattle.quick.specs.Look use Sees
+from Rattle.quick.specs.WaitsMmc5 use Fetches, InFrame, Loaded, Slow, mmc5_ticks
+from Rattle.quick.types use clocks-Beat as Beat, look-Look as Look, reads-Bytes as Bytes
+from RattleGenerated.Prelude use Bool, List, None, Option, Some, bit_and, false, length, refl, true
+from std.Bool use true≢false
+from std.Path use ap, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- What the code keeps ----
+
+-- What the columns have brought, by their number.
+abbrev pub brought : Bytes → Brought
+brought b = listed b.name b.attr b.lo b.hi
+
+-- That `q` is the chip at dot 257 of the line that `p` starts, `c1` the cartridge then, and that `new` has the
+-- line on it.
+abbrev pub Drawn : Ppu → Cart → Video → Ppu → Cart → Video → Type 0
+Drawn p c vid q c1 new =
+  (ks : Brought) × Fetches p c ks q c1
+  × Painted p.scanline (value_by p (dot_by p (given_tile p ks))) vid new
+
+-- What `lag::counted` knows of the board: with `look`, that its memories lie there and that it counts as
+-- `line::counted` follows it.
+abbrev pub Known : Option Look → Cart → Type 0
+Known look c = (l : Look) → look ≡ Some l → Sees l c × Counted c
+
+some_of : Look → Option Look → Look
+some_of l None = l
+some_of _ (Some l) = l
+
+pub known_found : (l : Look) (c : Cart) → Sees l c → Counted c → Known (Some l) c
+unfolding some_of
+known_found l c sees board m is =
+  let same : l ≡ m = ap (some_of l) is in
+  (subst (λ (x : Look). Sees x c) same sees, board)
+
+-- Without, the board has to be one that `reads::counted` can ask, and the line has to begin with dot 0.
+abbrev pub Asked : Option Look → Ppu → Cart → Type 0
+Asked look p c = look ≡ None → (p.dot ≡ 0) × InFrame c
+
+-- ---- The row of tiles ----
+
+-- Columns that bring the same make the same tiles.
+pub given_same :
+  (p : Ppu) (c : Cart) (ks us : Brought) (n : ℕ) → ((i : ℕ) → i < n → ks i ≡ us i) →
+  (k : ℕ) → k < n + 2 → given_tile p ks k ≡ given_tile p us k
+given_same p c ks us n same zero _ = sym (given_held p ks c 0 omega) ∙ given_held p us c 0 omega
+given_same p c ks us n same (suc zero) _ = sym (given_held p ks c 1 omega) ∙ given_held p us c 1 omega
+given_same p c ks us n same (suc (suc i)) h =
+  tile_given p ks i ∙ ap (λ (k : Column). tile_of k (right_of p.v i)) (same i (omega (h))) ∙ sym (tile_given p us i)
+
+-- Before the first column the row has the two tiles of the shift registers.
+pub laid_first :
+  (p : Ppu) (c : Cart) (ks : Brought) (codes : List ℕ) → Started p codes → Laid (given_tile p ks) 0 codes
+laid_first p c ks codes h j hj =
+  h c j hj ∙ ap (λ (t : Tile). code t (j % 8)) (given_held p ks c (j / 8) (omega (hj)))
+
+-- One more column goes behind them.
+pub laid_more :
+  (p : Ppu) (c : Cart) (ks us : Brought) (n : ℕ) (k : Column) (colors : ℕ) (old new : List ℕ) →
+  Laid (given_tile p ks) n old → ((i : ℕ) → i < n → ks i ≡ us i) → us n ≡ k →
+  colors ≡ column_colors k.1 (right_of p.v n) (right_of p.v n) →
+  Each new (over (8 * n + 16) (column_code k.2 k.3 colors) (at old)) →
+  Laid (given_tile p us) (suc n) new
+laid_more p c ks us n k colors old new laid same last palette put =
+  let w = right_of p.v n in
+  let is : (i : ℕ) → column_code k.2 k.3 colors i ≡ code (given_tile p us (suc (suc n))) i = λ i.
+    let shade : colors * 4 ≡ tile_palette (tile_of k w) i =
+      ap (λ (y : ℕ). y * 4) palette ∙ sym (fetched_palette k w i) in
+    let tile : tile_of k w ≡ given_tile p us (suc (suc n)) =
+      ap (λ (x : Column). tile_of x w) (sym last) ∙ sym (tile_given p us n) in
+    ap (visible (two_bits k.2 k.3 i)) shade ∙ ap (λ (t : Tile). code t i) tile in
+  laid_next (given_tile p ks) (given_tile p us) n old new (column_code k.2 k.3 colors) laid
+    (given_same p c ks us n same) put is
+
+-- ---- The processor's cycles ----
+
+-- No three of them end in two dots.
+slow_past : (b : Beat) → Regular b → Slow (past b)
+slow_past b h =
+  ( past_next b h
+  , λ d some.
+      let there : d - 1 + 1 ≡ d = omega (some) in
+      let less : d + 2 ≤ d - 1 + 5 = omega (some) in
+      omega (past_grows b h (d + 2) (d - 1 + 5) less, past_slow b h (d - 1), ap (past b) there)
+  )
+
+-- ---- The line ----
+
+-- What the sizes of the chip's own registers give the line's theorem.
+abbrev pub Sizes : Ppu → Type 0
+Sizes p = Wide p × (length p.spr.secondary_oam ≡ 32) × (length p.pixel.out ≡ 2) × Sized (shots_of p)
+
+pub reads_line :
+  (b : Beat) → Regular b → b.from ≡ 0 →
+  (p q last faded : Ppu) (c c1 over : Cart) (vid new : Video) (cycles : ℕ) →
+  InFrame c → ByteList p.ciram → ByteList q.spr.secondary_oam → Starts p → p.dot ≡ 0 → Sizes p →
+  Drawn p c vid q c1 new → Loaded q c1 last over →
+  length vid.pixels ≡ 61440 → length new.pixels ≡ 61440 → faded ≡ decay_dots 341 last →
+  (faded, cart_beside (cycles - past b 341) over, new) ≡ after_line b cycles (p, c, vid)
+reads_line b regular from p q last faded c c1 over vid new cycles frame names sprites starts dot sizes drawn loaded
+    h1 h2 decayed =
+  let ks = drawn.0 in
+  let value : ℕ → ℕ = value_by p (dot_by p (given_tile p ks)) in
+  let painted = drawn.2 in
+  let image : show_dots 260 1 p.scanline value vid ≡ new =
+    line_shown p.scanline value vid new.pixels starts.1 h1 h2 painted.0 painted.1
+    ∙ (λ i. record vid { pixels = new.pixels; frames = sym painted.2 i }) in
+  let row : GivenRow p ks = (drawn.1.3, sizes.0, starts.3, settled_shows p starts.4) in
+  let takes : TakesGiven p ks = (starts.4, starts.2, starts.5, row, sizes.1, sizes.2, sizes.3) in
+  let ticks =
+    mmc5_ticks (past b) (slow_past b regular) (past_first b regular from) p q last faded c c1 over vid new ks frame
+      names sprites drawn.1 loaded takes starts.1 dot image decayed in
+  let count : 341 - b.from ≡ 341 = omega (from) in
+  let place : (k : ℕ) → b.from + k ≡ k = λ k. omega (from) in
+  let ends : Scene → Scene = λ x. (x.0, cart_beside (cycles - past b 341) x.1, x.2) in
+  let all : woven_tick (λ k. steps b (b.from + k)) (341 - b.from) p c vid ≡ (faded, over, new) =
+    (λ i. woven_tick (λ k. steps b (place k i)) (count i) p c vid) ∙ ticks in
+  sym (ap ends all)
+
+-- ---- A board that no cycle of the processor changes ----
+
+-- An MMC2 or an MMC4. Their banks follow what the chip has read.
+-- https://www.nesdev.org/wiki/MMC2#CHR_banking
+abbrev pub latched : Board → Bool
+latched k = elim k [
+    Board.Mmc24 _ ↦ true
+    | _ ↦ false
+  ]
+
+-- An address without a read does nothing to them.
+latched_still : (c : Cart) (a : ℕ) → latched c.board ≡ true → cart_ppu_addr c a ≡ c
+latched_still c a h =
+  elim c.board as (λ (k : Board). latched k ≡ true
+      → cart_ppu_addr (record c { board = k }) a ≡ record c { board = k }) [
+    Board.Mmc24 _ ↦ λ _. refl
+    | _ ↦ λ e. absurd (true≢false (sym e))
+  ] h
+
+-- The line of `reads_line` without a cycle in it.
+pub plain_line :
+  (p q last faded : Ppu) (c c1 over : Cart) (vid new : Video) →
+  latched c.board ≡ true → Starts p → p.dot ≡ 0 → Sizes p →
+  Drawn p c vid q c1 new → Loaded q c1 last over →
+  length vid.pixels ≡ 61440 → length new.pixels ≡ 61440 → faded ≡ decay_dots 341 last →
+  (faded, over, new) ≡ iter_tick 341 p c vid
+plain_line p q last faded c c1 over vid new board starts dot sizes drawn g h1 h2 decayed =
+  let ks = drawn.0 in
+  let f = drawn.1 in
+  let painted = drawn.2 in
+  let value : ℕ → ℕ = value_by p (dot_by p (given_tile p ks)) in
+  let image : show_dots 260 1 p.scanline value vid ≡ new =
+    line_shown p.scanline value vid new.pixels starts.1 h1 h2 painted.0 painted.1
+    ∙ (λ i. record vid { pixels = new.pixels; frames = sym painted.2 i }) in
+  let row : GivenRow p ks = (f.3, sizes.0, starts.3, settled_shows p starts.4) in
+  let takes : TakesGiven p ks = (starts.4, starts.2, starts.5, row, sizes.1, sizes.2, sizes.3) in
+  let a = bit_and (pt_addr p) 16383 in
+  let c0 = cart_ppu_addr c a in
+  let still : c0 ≡ c = latched_still c a board in
+  let columns : Cart → Cart = λ x. columns_cart p.v p.ctrl_out p.ciram 32 x in
+  let q1 = picture_done f.0 (ks 29) (ks 30) (ks 31) p in
+  let brings : BringsPicture p c0 ks = subst (λ (x : Cart). BringsPicture p x ks) (sym still) f.1 in
+  let there : c1 ≡ columns c0 = f.2 ∙ ap columns (sym still) in
+  let loads : BringsLoads q1 (columns c0) g.0 g.1 g.2 g.3 g.4 over =
+    subst (λ (x : Ppu × Cart). BringsLoads x.0 x.1 g.0 g.1 g.2 g.3 g.4 over) (λ i. (f.5 i, there i)) g.5 in
+  let line =
+    line_read p ks g.2 c over vid f.0 g.0 g.1 g.3 g.4 brings loads g.6 takes starts.1 dot f.4 in
+  let ends : Ppu → Ppu = λ x.
+    record (fetches_done false g.0 g.1 (g.2 0) (g.2 1) g.3 x) { bus_data = g.4 } in
+  let made : last ≡ ends q1 = g.7 ∙ ap ends f.5 in
+  let fades : Scene → Scene = λ x. (decay_dots (0 + 341) x.0, x.1, x.2) in
+  let all : 0 + 341 ≡ 341 = omega in
+  let ticks : iter_tick 341 p c vid ≡ (faded, over, new) =
+    ap (λ (x : Ppu). iter_tick 341 x c vid) (sym (decay_dots_zero p))
+    ∙ ticks_are_dots 341 0 p c vid (settled_is_idle p takes.0)
+    ∙ ap fades line
+    ∙ (λ i. (decay_dots (all i) (sym made i), over, image i))
+    ∙ (λ i. (sym decayed i, over, new)) in
+  sym ticks
