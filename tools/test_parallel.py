@@ -7,7 +7,7 @@ It runs what `python3 -m unittest discover -s tests` runs, and hands it every
 other OPTION (`-v`, `-k NAME`, `-f`, `-b`, ..). `make test` passes TESTFLAGS here.
 
 A file's tests run in one process, in their usual order, except for the classes
-that SLOW names: each of those has a process of its own. This process loads all
+and tests that SLOW names: each of those has a process of its own. This process loads all
 the files too, and then checks that each test it found has run in one of the
 others, so none can get lost: a run fails if a test fails, if a process crashes,
 if a file has no test, or if a test was neither run nor skipped.
@@ -33,35 +33,55 @@ RESULT = "RATNES_TEST_RESULT"
 # prints at its end. Only the order in which the tests start and how they are
 # divided depend on it, so it needn't be exact, and a new test needn't be here.
 SLOW = {
-    "test_host.HolyMapperelMatrix": 74,
-    "test_suites": 151,
-    "test_host.OnscreenMatrix": 39,
-    "test_lift_threads.DamagedTests": 122,
-    "test_lift_threads": 41,
-    "test_sentar_sync": 55,
-    "test_banked": 29,
-    "test_clock_positions": 26,
-    "test_blargg": 32,
-    "test_suites_dma": 141,
-    "test_clock_edges": 79,
-    "test_suites_audio": 67,
-    "test_lift_gate_threads": 52,
-    "test_lift_compact": 60,
-    "test_speedrun": 64,
-    "test_host": 22,
-    "test_lift_vsa": 44,
-    "test_board_menu": 33,
-    "test_lift_gate": 26,
-    "test_board_mmc3multi": 26,
-    "test_accuracycoin": 25,
-    "test_cpu": 25,
-    "test_ppuctrl_257": 24,
-    "test_board_mmc3ext": 22,
-    "test_board_rambo": 22,
-    "test_lift_abs": 21,
-    "test_vs_panel": 21,
-    "test_board_exp": 20,
-    "test_board_sound": 20,
+    "test_suites": 148,
+    "test_sentar_sync": 139,
+    "test_route": 137,
+    "test_lift_threads.DamagedTests": 127,
+    "test_suites_audio": 112,
+    "test_speedrun": 101,
+    "test_clock_edges": 85,
+    "test_lift_vsa": 79,
+    "test_frames_boards": 74,
+    "test_lift_gate_threads": 70,
+    "test_liftcheck_round9": 69,
+    "test_banked": 52,
+    "test_route.RouteTests.test_the_board_s_interrupts_are_those_of_ratnes": 50,
+    "test_lift_compact": 45,
+    "test_liftcheck_round7": 41,
+    "test_kit_lift": 40,
+    "test_frames_mmc3": 38,
+    "test_liftcheck_round8": 37,
+    "test_lift_threads": 35,
+    "test_board_sound": 35,
+    "test_route.RouteTests.test_reads_where_nothing_answers_are_those_of_ratnes": 35,
+    "test_host.HolyMapperelMatrix": 32,
+    "test_host": 29,
+    "test_cpu": 29,
+    "test_route.RouteTests.test_the_sound_chip_s_counters_are_those_of_ratnes": 29,
+    "test_blargg": 28,
+    "test_batch": 27,
+    "test_board_mmc3ext": 27,
+    "test_kit": 26,
+    "test_clocked": 26,
+    "test_host.OnscreenMatrix": 26,
+    "test_lift_gate": 22,
+    "test_sentar": 21,
+    "test_board_rambo": 21,
+    "test_lift_abs": 20,
+    "test_lift_batch": 19,
+    "test_board_exp_mmc3": 18,
+    "test_route.RouteTests.test_a_reduction_that_was_wrong": 18,
+    "test_clock_positions": 17,
+    "test_route.RouteTests.test_the_picture_is_that_of_ratnes": 17,
+    "test_lift_screen": 16,
+    "test_board_mmc3multi": 15,
+    "test_board_menu": 14,
+    "test_rules": 14,
+    "test_board_fds": 14,
+    "test_lift": 13,
+    "test_slow_rise": 13,
+    "test_board_exp_host": 12,
+    "test_vs_panel": 10,
 }
 
 
@@ -76,6 +96,11 @@ def tests_of(suite):
 def class_of(test):
     kind = type(test)
     return "%s.%s" % (kind.__module__, kind.__qualname__)
+
+
+def place_of(test, alone):
+    """Which of the names in alone stands for the test: its own, that of its class, or none."""
+    return next((name for name in (test.id(), class_of(test)) if name in alone), "")
 
 
 def discover(name, options, runner):
@@ -103,14 +128,13 @@ class Record(unittest.TextTestResult):
         self.seconds.append((time.monotonic() - self.since, test.id()))
 
 
-def work(name, only, others, options):
-    """Runs the file's tests of the class `only`, or else all but those of the classes `others`."""
+def work(name, only, alone, options):
+    """Runs the file's tests that `only` stands for, or else those for which no name in `alone` does."""
     class Runner(unittest.TextTestRunner):
         resultclass = Record
 
         def run(self, suite):
-            wanted = [test for test in tests_of(suite)
-                      if (class_of(test) == only if only else class_of(test) not in others)]
+            wanted = [test for test in tests_of(suite) if place_of(test, alone) == only]
             result = super().run(unittest.defaultTestLoader.suiteClass(wanted))
             Runner.result = result
             return result
@@ -138,7 +162,7 @@ class Unit:
     def __init__(self, file, only=None):
         self.file, self.only = file, only
         self.name = only or file
-        self.others = []                      # the file's classes that have units of their own
+        self.alone = []                       # the file's classes and tests that have units of their own
         self.tests = collections.Counter()    # the ids of its tests
         self.classes = {}                     # and the class of each
         self.order = SLOW.get(self.name, 0)
@@ -157,11 +181,12 @@ def divide(files, options):
         discover(file, options, Collect)      # A file that cannot be loaded gives one test, which fails.
         rest, alone = Unit(file), {}
         for test in Collect.found:
-            kind = class_of(test)
-            unit = alone.setdefault(kind, Unit(file, kind)) if kind in SLOW else rest
+            name = place_of(test, SLOW)
+            unit = alone.setdefault(name, Unit(file, name)) if name else rest
             unit.tests[test.id()] += 1
-            unit.classes[test.id()] = kind
-        rest.others = sorted(alone)
+            unit.classes[test.id()] = class_of(test)
+        for unit in [rest, *alone.values()]:
+            unit.alone = sorted(alone)
         if not Collect.found and not any(option.startswith("-k") for option in options):
             problems.append(("ERROR: %s.py has no test" % file, ""))
         units += [unit for unit in [rest, *alone.values()] if unit.tests]
@@ -209,7 +234,7 @@ class Pool:
     def start(self, unit):
         stem = os.path.join(self.folder, unit.name)
         command = [sys.executable, "-B", os.path.abspath(__file__), "--worker", unit.file, unit.only or "",
-                   ",".join(unit.others), *self.options]
+                   ",".join(unit.alone), *self.options]
         with open(stem + ".txt", "wb") as out:
             process = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT,
                                        env={**os.environ, RESULT: stem + ".json"})
