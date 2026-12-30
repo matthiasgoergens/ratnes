@@ -403,7 +403,7 @@ int main(int argc, char **argv) {
     size_t width = 10000, frames = 1000, every = 10, more = 0, seen_mb = 256, watched = 64;
     const char *whole = 0, *hand = 0;
     FILE *samples = 0;
-    u32 check = 0, quota = 0, dot = 0, get = 0, use_gpu = 0;
+    u32 check = 0, quota = 0, dot = RT_DOT_OFFSET, get = RT_GET_FIRST, use_gpu = 0;
     if (argc < 4) die("usage: beam ROM.bin START.pads OUT.pads --pads 82,83 [options]; see beam.c");
     threads = (u32)sysconf(_SC_NPROCESSORS_ONLN);
     for (int i = 4; i < argc; i++) {

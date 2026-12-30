@@ -182,7 +182,7 @@ int main(int argc, char **argv) {
     (void)c; (void)a; (void)b;
 #else
     memset(&c, 0, sizeof c); /* no counters yet */
-    if (rt_init(&c, &rom, &begin, 0, 0, 0)) return 2;
+    if (rt_init(&c, &rom, &begin, 0, RT_DOT_OFFSET, RT_GET_FIRST)) return 2;
     for (int first = 1; fscanf(f, "%x %x", &a, &b) == 2; first = 0) if (!first) { rt_context(&c, &rom, &begin, a, b); if (rt_frame(&c)) { fprintf(stderr, "reduce: the start stops\n"); return 2; } }
 #endif
     while (calls_n < CALLS_ && scanf("%u", &calls[calls_n]) == 1) if (calls[calls_n] + 3u <= RT_PRG && rom.prg[calls[calls_n]] == 0x20u) calls_n++;

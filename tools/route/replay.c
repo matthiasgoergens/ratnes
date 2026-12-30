@@ -146,7 +146,7 @@ static double now(void) { struct timespec t; clock_gettime(CLOCK_PROCESS_CPUTIME
 int main(int argc, char **argv) {
     const char *trace = 0, *compare = 0, *cov = 0, *then = 0, *hand = 0;
     const char *ways = 0;
-    unsigned dot = 0, get = 0, repeat = 1, show = 12, forks = 0;
+    unsigned dot = RT_DOT_OFFSET, get = RT_GET_FIRST, repeat = 1, show = 12, forks = 0;
     if (argc < 3) { fprintf(stderr, "usage: replay ROM.bin PADS [options]; see replay.c\n"); return 2; }
     for (int i = 3; i + 1 < argc; i += 2) {
         if (!strcmp(argv[i], "--dot-offset")) dot = (unsigned)atoi(argv[i + 1]);

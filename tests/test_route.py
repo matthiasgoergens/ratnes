@@ -28,6 +28,7 @@ sys.path.insert(0, ROUTE)
 import lift
 import route
 import translate
+from tools.kit import pads as kit
 
 START = 12
 PIT, SLOPE, END, AIR, FAST = 8, 10, 12, 12, 0x3C
@@ -124,17 +125,17 @@ class RouteTests(unittest.TestCase):
     def path(self, name):
         return os.path.join(self.dir.name, name)
 
-    def theirs(self, rom, pads):
+    def theirs(self, rom, pads, phase=(0, 0)):
         """RAM at the start of every vertical blank, from `ratnes`."""
         cmds = "".join("step_n 1 %02x %02x\npeek 0000 2048\n" % p for p in pads) + "quit\n"
-        res = subprocess.run([harness.RATNES, "pipe", rom, "--power-on-dot-offset", "0", "--power-on-get-first", "0"], input=cmds.encode(), capture_output=True, timeout=300)
+        res = subprocess.run([harness.RATNES, "pipe", rom, "--power-on-dot-offset", str(phase[0]), "--power-on-get-first", str(phase[1])], input=cmds.encode(), capture_output=True, timeout=300)
         lines = [l for l in res.stdout.decode().splitlines() if l.startswith("ok peek")]
         self.assertEqual(len(lines), len(pads), res.stdout[-300:])
         return b"".join(bytes.fromhex(l.split()[3]) for l in lines)
 
     # -- the machine
 
-    def machine(self, image, seed):
+    def machine(self, image, seed, phase=(0, 0)):
         """replay.c for one image, once with the interpreter and once with translated code, against `ratnes`."""
         d = self.path("m%d" % len(os.listdir(self.dir.name)))
         os.mkdir(d)
@@ -145,8 +146,8 @@ class RouteTests(unittest.TestCase):
         with open(at("g.pads"), "w") as f:
             f.write("".join("%02X %02X\n" % p for p in given))
         with open(at("g.ram"), "wb") as f:
-            f.write(self.theirs(at("g.nes"), given))
-        g = lift.Game(at("g.nes"), ram_code=True)
+            f.write(self.theirs(at("g.nes"), given, phase))
+        g = lift.Game(at("g.nes"), ram_code=True, phase=phase)
         with open(at("spec.h"), "w") as f:
             f.write(g.spec())
         with open(at("rom.bin"), "wb") as f:
@@ -167,11 +168,11 @@ class RouteTests(unittest.TestCase):
 
     def test_the_clock_is_that_of_ratnes(self):
         for seed in range(4):
-            self.machine(game(seed), seed)
+            self.machine(game(seed), seed, (seed % 3, seed // 2 % 2))
 
     def test_the_picture_is_that_of_ratnes(self):
         for seed in range(4):
-            self.machine(split_game(seed), seed)
+            self.machine(split_game(seed), seed, (seed % 3, seed // 2 % 2))
 
     # -- searches
 
@@ -193,11 +194,7 @@ class RouteTests(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertIn("goal after %d inputs" % self.best, r.stdout)
         # the run on `ratnes`: it gets there in its last frame and not before
-        pads = []
-        with open(out) as f:
-            for line in f:
-                if line.startswith("|"):
-                    pads.append((sum(1 << (7 - i) for i, c in enumerate(line.split("|")[2]) if c != "."), 0))
+        pads = route.read_pads(out)
         self.assertEqual(len(pads), START + self.best)
         ram = self.theirs(self.path("walker.nes"), pads)
         there = [f for f in range(len(pads)) if ram[f * 2048 + 0x11] >= END]
@@ -247,12 +244,42 @@ class RouteTests(unittest.TestCase):
         self.assertEqual(len(seen), 1)
         self.assertIn("reduced: 2 of 3 calls can be left out", err.getvalue())
         self.assertIn("round 2", err.getvalue())
-        self.assertEqual(len(route.read_movie(self.path("q.fm2"))), START + self.best)
+        self.assertEqual(len(route.read_pads(self.path("q.fm2"))), START + self.best)
 
     def test_states_of_one_kind(self):
         """A niche of several things, and at most two states in each: a narrow search keeps its variety."""
         text = self.search("width = 60\nniche = x // 64, ram[0x12] // 8, ram[0x13]\nquota = 2\nignore = 0x04 0x1A 0x70-0x7F 0x100-0x1FF\n")
         self.assertIn("checked on the whole game", text)
+
+    def test_the_movie_plays_on_ratnes(self):
+        """The file that a search writes, from a start in another phase of the console, as `ratnes run --movie` plays it."""
+        self.write("")
+        head = {"power-on.dot-offset": "2", "power-on.get-first": "1"}
+        for form in (".rnm", ".fm2"):
+            start, out = self.path("start" + form), self.path("found" + form)
+            kit.write(start, kit.Movie([(0, 0)] * START, head=head))
+            with open(self.path("p.txt"), "w") as f:
+                f.write(QUESTION.replace("start.pads", "start" + form) + "width = 300\nignore = 0x04 0x1A 0x70-0x7F 0x100-0x1FF\n")
+            r = subprocess.run([sys.executable, "-B", os.path.join(ROUTE, "route.py"), "search", self.path("p.txt"), "-o", out],
+                               env=dict(os.environ, ROUTE_CACHE=self.path("cache")), capture_output=True, text=True, timeout=600)
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            pads = route.read_pads(out)
+            self.assertEqual(len(pads), START + self.best)
+            last = self.theirs(self.path("walker.nes"), pads, (2, 1))[-2048:]
+            self.assertGreaterEqual(last[0x11], END)
+            at = (0x04, 0x10, 0x11, 0x12, 0x13, 0x1A)
+            r = subprocess.run([harness.RATNES, "run", self.path("walker.nes"), "--movie", out, "--peek", ",".join("%04X" % a for a in at)],
+                               capture_output=True, text=True, timeout=300)
+            self.assertEqual([l for l in r.stdout.splitlines() if l.startswith("peek")], ["peek %04X=%02X" % (a, last[a]) for a in at], r.stdout[-500:] + r.stderr[-500:])
+
+    def test_a_start_that_cannot_be_kept(self):
+        self.write("")
+        for head, flags in (({"power-on.ram": "fill:FF"}, {}), ({"region": "pal"}, {}), ({}, {3: "r"})):
+            kit.write(self.path("odd.rnm"), kit.Movie([(0, 0)] * START, flags, head))
+            with open(self.path("p.txt"), "w") as f:
+                f.write(QUESTION.replace("start.pads", "odd.rnm"))
+            with self.assertRaises(route.Mistake):
+                route.Question(self.path("p.txt"))
 
     def test_a_step_of_ones_own(self):
         image = walker()

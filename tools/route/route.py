@@ -23,11 +23,15 @@ A question is a text file of "name = value" lines:
 
 Whatever the search finds is played again from power-on before it is written. The files it makes from the
 game are kept in a private folder ($ROUTE_CACHE, else ~/.cache/ratnes-route), because they contain the game."""
-import argparse, ast, copy, hashlib, os, re, shutil, subprocess, sys
+import argparse, ast, copy, hashlib, os, re, shutil, subprocess, sys, time
+
+try: import fcntl
+except ImportError: fcntl = None
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import lift, translate
+from tools.kit import image, pads
 
 BUTTONS = dict(A=1, B=2, SELECT=4, START=8, SEL=4, ST=8, S=4, T=8, UP=16, DOWN=32, LEFT=64, RIGHT=128, U=16, D=32, L=64, R=128)
 NUMBERS = dict(width=10000, quota=0, hold=1, frames=1000, more=0, picture=0, seen=256)
@@ -129,30 +133,29 @@ def one_pad(text):
 
 
 def read_movie(path):
-    """[(pad 1, pad 2)] from .fm2, .rnm or a text of two hex numbers a line."""
-    out = []
-    for line in open(path, encoding='utf-8', errors='replace'):
-        line = line.strip()
-        if line.startswith('|'):
-            f = line.split('|')
-            out.append(tuple(sum(1 << (7 - i) for i, c in enumerate(p[:8]) if c not in '. ') for p in (f[2], f[3] if len(f) > 3 else '')))
-        elif re.fullmatch(r'[0-9a-fA-F]{1,2} [0-9a-fA-F]{1,2}', line): out.append(tuple(int(x, 16) for x in line.split()))
-    if not out: raise Mistake('%s has no inputs' % path)
-    return out
+    """The movie in a file. tools/kit/pads.py has the forms; what has another name is two hexadecimal numbers a line."""
+    form = os.path.splitext(path)[1].lower()
+    try: m = pads.read(path, form if form in pads.READ else '.pads')
+    except (pads.PadError, OSError) as e: raise Mistake('%s: %s' % (path, e))
+    if m.flags or m.events: raise Mistake('%s: resets, and inputs that change within a frame, are not supported' % path)
+    if not m.pads: raise Mistake('%s has no inputs' % path)
+    return m
 
 
-def write_pads(path, movie):
-    with open(path, 'w') as f: f.write(''.join('%02x %02x\n' % m for m in movie))
+def read_pads(path): return read_movie(path).pads
 
 
-def write_fm2(path, movie, rom):
-    import base64
-    data = open(rom, 'rb').read()
-    letters = lambda p: ''.join(c if p >> (7 - i) & 1 else '.' for i, c in enumerate('RLDUTSBA'))
-    with open(path, 'w') as f:
-        f.write('version 3\nemuVersion 22020\nrerecordCount 0\npalFlag 0\nromFilename %s\nromChecksum base64:%s\nguid 00000000-0000-0000-0000-000000000000\nfourscore 0\nport0 1\nport1 1\nport2 0\n'
-                % (os.path.splitext(os.path.basename(rom))[0], base64.b64encode(hashlib.md5(data[16:]).digest()).decode()))
-        for i, (a, b) in enumerate(movie): f.write('|%d|%s|%s||\n' % (1 if i == 0 else 0, letters(a), letters(b)))
+def phase(movie, path):
+    """(dot-offset, get-first): the console's phase at power-on, as docs/nondeterminism.md has it."""
+    head = dict(pads.START, **{'power-on.dot-offset': '0', 'power-on.get-first': '0'})
+    head.update((k, v) for k, v in movie.head.items() if k == 'region' or k.startswith('power-on.') and k != 'power-on.palette')
+    dot, get = int(head.pop('power-on.dot-offset')) % 3, int(head.pop('power-on.get-first'))
+    other = ['%s %s' % kv for kv in head.items() if kv not in pads.START.items()]
+    if other: raise Mistake('%s: a start with %s is not supported' % (path, ', '.join(other)))
+    return dot, get
+
+
+def write_pads(path, movie): pads.write(path, movie, form='.pads')
 
 
 # ---- questions
@@ -188,7 +191,8 @@ class Question:
             except (Mistake, ValueError) as e: raise Mistake('%s, line %d: %s' % (path, n, e))
         for need in ('rom', 'start', 'inputs', 'score', 'goal'):
             if need not in self.text: raise Mistake('%s doesn\'t say its %s' % (path, need))
-        self.rom, self.start = self.file(self.text['rom']), read_movie(self.file(self.text['start']))
+        self.rom, self.movie = self.file(self.text['rom']), read_movie(self.file(self.text['start']))
+        self.start, self.phase = self.movie.pads, phase(self.movie, self.file(self.text['start']))
         self.pads = []
         for t in self.text['inputs'].split():
             two = t.split('/')
@@ -258,10 +262,20 @@ def inlined(path, dirs, done=None):
 class Build:
     """The programs for one question. A reduced one is made of another, by `reduced`."""
     def __init__(self, q, translated=True):
-        self.q, self.game = q, lift.Game(q.rom)
-        self.dir = os.path.join(cache(), self.game.sha[:16])
-        self.bin = os.path.join(self.dir, 'bin')
-        os.makedirs(self.bin, exist_ok=True)
+        self.q, self.game = q, lift.Game(q.rom, phase=q.phase)
+        home = os.path.join(cache(), self.game.sha[:16])
+        # a folder for each question, so that two searches in one game don't meet; what is compiled they share
+        self.dir = os.path.join(home, digest(str((q.text, q.lift, q.reduce, q.numbers, q.start, q.phase, translated))))
+        self.bin = os.path.join(home, 'bin')
+        for d in (self.dir, self.bin): os.makedirs(d, exist_ok=True)
+        self.alone()
+        for d in (self.bin, home): # what nobody has used for a month goes
+            for n in os.listdir(d):
+                f = os.path.join(d, n)
+                last = os.path.join(f, 'lock') if d == home else f
+                if n == 'bin' or not os.path.exists(last) or time.time() - os.path.getmtime(last) < 30 * 86400: continue
+                if d == home: shutil.rmtree(f, ignore_errors=True)
+                else: os.remove(f)
         self.cc = os.environ.get('CC') or next((c for c in ('clang', 'cc', 'gcc') if shutil.which(c)), 'cc')
         self.write('spec.h', self.game.spec())
         self.image = os.path.join(self.dir, 'rom.bin')
@@ -280,11 +294,20 @@ class Build:
     def reduced(self, q):
         """The programs for the same question, without the calls that make no difference to it. q.ways has what to learn from."""
         b = copy.copy(self)
-        b.q, b.game, b.image, b.translated = q, lift.Game(q.rom), self.plain, False
+        b.q, b.game, b.image, b.translated = q, lift.Game(q.rom, phase=q.phase), self.plain, False
         b.leave_out()
         if b.auto: b.find_carried()
         if b.fast: b.translate()
         return b
+
+    def alone(self):
+        """Waits for a search with the same question. The lock ends with this program."""
+        if not fcntl: return
+        self.lock = open(os.path.join(self.dir, 'lock'), 'w')
+        try: fcntl.flock(self.lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            print('another search has the same question: waiting for its end', file=sys.stderr)
+            fcntl.flock(self.lock, fcntl.LOCK_EX)
 
     def write(self, name, text):
         p = os.path.join(self.dir, name)
@@ -299,9 +322,10 @@ class Build:
         exe = os.path.join(self.bin, '%s-%s' % (name, key))
         if os.path.exists(exe): os.utime(exe)
         else:
-            r = subprocess.run([self.cc] + flags + ['-I' + where, '-I' + self.dir, '-I' + HERE] + ['-o', exe + '.new', os.path.join(HERE, source), '-lm', '-ldl', '-lpthread'], capture_output=True, text=True)
+            fresh = '%s.%d' % (exe, os.getpid())
+            r = subprocess.run([self.cc] + flags + ['-I' + where, '-I' + self.dir, '-I' + HERE] + ['-o', fresh, os.path.join(HERE, source), '-lm', '-ldl', '-lpthread'], capture_output=True, text=True)
             if r.returncode: raise Mistake('%s failed:\n%s' % (self.cc, r.stderr[:3000]))
-            os.replace(exe + '.new', exe)
+            os.replace(fresh, exe)
         return exe
 
     def translate(self):
@@ -399,7 +423,7 @@ class Build:
         if subprocess.run(how, capture_output=True).returncode: raise Mistake('cannot see what the program runs')
         with open(out, 'rb') as f: return f.read()
 
-    def learned(self): return [read_movie(m)[len(self.q.start):] for m in self.q.learn]
+    def learned(self): return [read_pads(m)[len(self.q.start):] for m in self.q.learn]
 
     def find_carried(self):
         """The memory in which one frame leaves something for a later one. States that only differ elsewhere are the same."""
@@ -461,8 +485,11 @@ class Build:
 
     def beam(self):
         where = self.goal()
-        kernel = os.path.join(where, 'kernel.cl')
-        with open(kernel, 'w') as f: f.write(('#define RT_LIFTED\n' if self.translated else '') + ('#define RT_PLAIN 1\n' + ('#define RT_OWN 1\n' if self.own else '') if self.lifted else '') + inlined(os.path.join(HERE, 'layer.cl'), [where] + ([self.card] if self.translated else []) + [self.dir, HERE]))
+        text = ('#define RT_LIFTED\n' if self.translated else '') + ('#define RT_PLAIN 1\n' + ('#define RT_OWN 1\n' if self.own else '') if self.lifted else '')
+        text += inlined(os.path.join(HERE, 'layer.cl'), [where] + ([self.card] if self.translated else []) + [self.dir, HERE])
+        kernel = os.path.join(self.bin, 'kernel-%s.cl' % digest(text)) # gpu.h keeps what the card's compiler makes of it beside it
+        with open(kernel + '.%d' % os.getpid(), 'w') as f: f.write(text)
+        os.replace(f.name, kernel)
         self.kernel = kernel
         return self.compile('beam', 'beam.c', [], where)
 
@@ -512,7 +539,7 @@ def scout(b, q, a):
     ways, tests = read_ways(out + '.sample')
     q.ways += ways
     q.tests += tests
-    if os.path.exists(out): q.tests.append(read_movie(out)[len(q.start):])
+    if os.path.exists(out): q.tests.append(read_pads(out)[len(q.start):])
 
 
 def search(a):
@@ -538,14 +565,14 @@ def search(a):
         if r or not os.path.exists(out): return r or 1
         # what was found counts only if the whole game, instruction by instruction, agrees
         if subprocess.run([judge, first.plain, os.path.join(work, 'start.pads'), out, '--pads', '0', '--check']).returncode:
-            way = (0, read_movie(out)[len(q.start):])
+            way = (0, read_pads(out)[len(q.start):])
             if not b.whole or way in q.ways: raise Mistake('the found inputs do not reach the goal in the whole game: leave out lift or reduce')
             q.ways.append(way)
             print('the found inputs do not reach the goal in the whole game; round %d learns from them' % (round_ + 1), file=sys.stderr)
             continue
-        movie = read_movie(out)
+        movie = read_pads(out)
         path = a.out or os.path.splitext(a.question)[0] + '.fm2'
-        write_fm2(path, movie, q.rom)
+        pads.write(path, q.movie._replace(pads=movie), image.read(q.rom), None if os.path.splitext(path)[1].lower() in pads.WRITE else '.fm2')
         print('%s: %d frames, checked on the whole game' % (path, len(movie)))
         return 0
     raise Mistake('the reduction was still wrong after 40 rounds: use reduce = safe or no')
