@@ -9,6 +9,7 @@ from Rattle.cart.specs.Mmc1laws use
 from Rattle.cart.specs.Theorems use Access, CpuClock, CpuWrite, PpuAddr, PpuWrite, step_access
 from Rattle.cart.types use Board, Cart, Rom, board-mmc1-Mmc1 as Mmc1
 from Rattle.cpu.types use Pins
+from Rattle.lift.crate.proofs.R1LateStore use ppu-read-from, ppu-write-from
 from Rattle.lift.crate.proofs.R1Clock use cases-bit
 from Rattle.lift.crate.proofs.R1Slice use
     access, actor, finish, first, instant, last, late, lines, moment, retaken, second, updated
@@ -58,7 +59,7 @@ external : (b : Mmc1) (rom : Rom) (a : Nes) (x : ℕ) → Held b rom a.cart →
 external b rom a x h = elim (cases-bit (ltb x 8192)) [
     inl ram ↦ rw ram h
   | inr r ↦ elim (cases-bit (ltb x 16384)) [
-      inl ppu ↦ rw (r, ppu) (read-reg-cart (Held b rom) (on-bus b rom) a.ppu (bit_and x 7)
+      inl ppu ↦ rw (r, ppu) (read-reg-cart (Held b rom) (on-bus b rom) (ppu-read-from a) (bit_and x 7)
           (ppu_moment a.region a.clock) a.cart h)
     | inr p ↦ elim (cases-bit (ltb x 16416)) [
         inl open-bus ↦ rw (r, p, open-bus) h
@@ -78,7 +79,7 @@ read b rom a x i h = elim (cases-bit (eqb x 16405)) [
       | inr q ↦ elim (cases-bit (ltb x 8192)) [
           inl ram ↦ rw (s, p, q, ram) h
         | inr r ↦ elim (cases-bit (ltb x 16384)) [
-            inl ppu ↦ rw (s, p, q, r, ppu) (read-reg-cart (Held b rom) (on-bus b rom) a.ppu
+            inl ppu ↦ rw (s, p, q, r, ppu) (read-reg-cart (Held b rom) (on-bus b rom) (ppu-read-from a)
                 (bit_and x 7) (ppu_moment a.region a.clock) a.cart h)
           | inr d ↦ elim (cases-bit (ltb x 16416)) [
               inl open-bus ↦ rw (s, p, q, r, d, open-bus) h
@@ -96,7 +97,7 @@ write : (b : Mmc1) (rom : Rom) (a : Nes) (x v : ℕ) (i : Input) → x < 32768 �
 write b rom a x v i low h = elim (cases-bit (ltb x 8192)) [
     inl ram ↦ rw ram h
   | inr r ↦ elim (cases-bit (ltb x 16384)) [
-      inl ppu ↦ rw (r, ppu) (write-reg-cart (Held b rom) (on-bus b rom) a.ppu (bit_and x 7) v a.bus
+      inl ppu ↦ rw (r, ppu) (write-reg-cart (Held b rom) (on-bus b rom) (ppu-write-from a v) (bit_and x 7) v a.bus
           (ppu_moment a.region a.clock) a.cart h)
     | inr p ↦ elim (cases-bit (eqb x 16404)) [
         inl oam ↦ rw (r, p, oam) h

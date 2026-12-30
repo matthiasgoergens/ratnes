@@ -16,7 +16,7 @@ from Rattle.quick.crate.given use
     reads-after-given, reads-columns-given, rises-one_half-given, run_frame-given
 from Rattle.quick.specs.Behind use Ahead, Reached, real, to_go, told
 from Rattle.quick.specs.Clocks use begun, flags, past, steps
-from Rattle.quick.specs.Copy use byte_of, filled
+from Rattle.quick.specs.Copy use byte_of, filled, replaced
 from Rattle.quick.specs.Counting use Halves
 from Rattle.quick.specs.Draw use Each, Filled, Laid, Part, border_value, paint_value
 from Rattle.quick.specs.Gather use FirstColumns, FirstSprites
@@ -242,7 +242,8 @@ copy-fill = record {
         oam = filled now.ram.now now.from now.n now.args.ppu.old.oam_addr now.args.ppu.old.oam;
         oam_addr = (now.args.ppu.old.oam_addr + now.n) % 256;
       })
-    × ((now.n ≡ 0) ⊎ (now.last ≡ byte_of now.ram.now (now.from + (now.n - 1))));
+    × ((now.n ≡ 0) ⊎ (now.last ≡ byte_of now.ram.now (now.from + (now.n - 1))))
+    × (now.before ≡ replaced now.ram.now now.from now.n now.args.ppu.old.oam_addr now.args.ppu.old.oam);
   loop-n-measure = λ now. now.count - now.n;
 }
 

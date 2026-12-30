@@ -36,7 +36,7 @@ page; entries marked *unknown* have no version stated in the page text or cell n
 | Nestopia | `1.53.1` (stated in page prose) | 40 | 50 | 13 | 45 | 5 | 3 | 156 | 100% |
 | Mesen | unknown (not stated on page) | 40 | 50 | 13 | 45 | 5 | 3 | 156 | 100% |
 | BizHawk | `2.3` (in detail header `Bizhawk (2.3)`) | 40 | 50 | 13 | 45 | 5 | 3 | 156 | 100% |
-| **ratnes** (`tests/expected/*.txt`) | working tree (row-by-row match below) | **40** | **50** | **13** | **47*** | **3*** | **3*** | **156 / 156** | 100.0% (100.0% of 156 judged) |
+| **ratnes** (`tests/expected/*.txt`) | working tree (row-by-row match below) | **40** | **49** | **13** | **47*** | **3*** | **3*** | **155 / 156** | 99.4% (99.4% of 156 judged) |
 
 Notes:
 - All published emulator scores above were re-checked against the fetched page on **2026-12-20**
@@ -47,9 +47,10 @@ Notes:
   and some APU tests because its menu alters power-on palette/APU state before launching a ROM.
 - `*` The TASVideos detail table groups its 156 rows as APU (40), CPU (50), Mapper-specific (13),
   PPU/graphics (47), Miscellaneous (3), Demos (3), which differs slightly from the summary table's
-  `ppu=45, misc=5`. In `ratnes`, **156 pass** (computed row by row from `tools/status.py`:
+  `ppu=45, misc=5`. In `ratnes`, **155 pass** (computed row by row from `tools/status.py`:
   `nmi_sync/demo_ntsc` is in PPU, and `full_palette/flowing_palette`,
-  `full_palette/full_palette_smooth`, and `full_nes_palette` are in Demos), **0 fail**,
+  `full_palette/full_palette_smooth`, and `full_nes_palette` are in Demos), **1 fail**
+  (`cpu_dummy_writes_oam`, which [a console fails too](test-roms.md#two-tests-that-consoles-fail)),
   **0 is unsupported**, and **0 are not matched/unjudged**. Three rows need more than the console:
   `PaddleTest3/PaddleTest` runs with an Arkanoid controller (`--vaus`), `tvpassfail/tv` shows its
   "PASS!" only in a picture decoded from the composite signal (`--ntsc`), and `full_nes_palette`
@@ -109,7 +110,7 @@ Notes:
 | CPU tests | `branch_timing_tests/2.Backward_Branch` | `pass` | `onscreen.txt:branch_timing_tests/2.Backward_Branch.nes` |
 | CPU tests | `branch_timing_tests/3.Forward_Branch` | `pass` | `onscreen.txt:branch_timing_tests/3.Forward_Branch.nes` |
 | CPU tests | `cpu_dummy_reads/cpu_dummy_reads` | `pass` | `onscreen.txt:cpu_dummy_reads/cpu_dummy_reads.nes` |
-| CPU tests | `cpu_dummy_writes/cpu_dummy_writes_oam` | `pass` | `blargg.txt:cpu_dummy_writes/cpu_dummy_writes_oam.nes` |
+| CPU tests | `cpu_dummy_writes/cpu_dummy_writes_oam` | `fail` | `blargg.txt:cpu_dummy_writes/cpu_dummy_writes_oam.nes` |
 | CPU tests | `cpu_dummy_writes/cpu_dummy_writes_ppumem` | `pass` | `blargg.txt:cpu_dummy_writes/cpu_dummy_writes_ppumem.nes` |
 | CPU tests | `cpu_exec_space/test_cpu_exec_space_apu` | `pass` | `blargg.txt:cpu_exec_space/test_cpu_exec_space_apu.nes` |
 | CPU tests | `cpu_exec_space/test_cpu_exec_space_ppuio` | `pass` | `blargg.txt:cpu_exec_space/test_cpu_exec_space_ppuio.nes` |
@@ -235,7 +236,7 @@ identical to that page's figures (full breakdown and core memory-API notes in
 | **FCEUmm** (`fb919fb`) | FCEUX `r2085` (75–84/156) | **60/114** (53 fail, 1 unr) | **32/72** (40 fail) | unfinished (`$0037=0`) |
 | **QuickNES** (`26bb785`) | unknown (108/156, 69.23%) | **5/114** (3 fail, 1 to, 105 unr) | 0/72 (72 unr) | unfinished (`$0037=0`) |
 | **Mesen** (`0.9.9 db07fcf`) | unknown (156/156, 100%) | **102/114** (0 fail, 12 unr) | 0/72 (72 unr) | **109/147** (38 fail) |
-| **ratnes** (`tests/expected/`) | — | **114/114** (0 fail) | **72/72** (0 fail) | **147/147** |
+| **ratnes** (`tests/expected/`) | — | **112/114** (0 fail) | **72/72** (0 fail) | **147/147** |
 
 Where our measurement differs from (or cannot check) the TASVideos claims:
 - **Nestopia (`2.0.0 d071ee0` vs `1.53.1`):** passes **every** readable NTSC

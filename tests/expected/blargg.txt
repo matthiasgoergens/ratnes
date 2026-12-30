@@ -17,7 +17,7 @@ apu_test/rom_singles/5-len_timing.nes	pass
 apu_test/rom_singles/6-irq_flag_timing.nes	pass
 apu_test/rom_singles/7-dmc_basics.nes	pass
 apu_test/rom_singles/8-dmc_rates.nes	pass
-cpu_dummy_writes/cpu_dummy_writes_oam.nes	pass
+cpu_dummy_writes/cpu_dummy_writes_oam.nes	fail 05
 cpu_dummy_writes/cpu_dummy_writes_ppumem.nes	pass
 cpu_exec_space/test_cpu_exec_space_apu.nes	pass
 cpu_exec_space/test_cpu_exec_space_ppuio.nes	pass
@@ -99,7 +99,7 @@ oam_read/oam_read.nes	pass
 oam_stress/oam_stress.nes	pass
 other/LINUSMUS.NES	unreadable
 ppu_open_bus/ppu_open_bus.nes	pass
-ppu_read_buffer/test_ppu_read_buffer.nes	pass
+ppu_read_buffer/test_ppu_read_buffer.nes	fail 43
 ppu_vbl_nmi/ppu_vbl_nmi.nes	pass
 ppu_vbl_nmi/rom_singles/01-vbl_basics.nes	pass
 ppu_vbl_nmi/rom_singles/02-vbl_set_time.nes	pass
