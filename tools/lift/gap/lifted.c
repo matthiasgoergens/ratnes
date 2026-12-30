@@ -12,87 +12,34 @@
  */
 
 #include "lifted.h"
+#include "../../kit/ines.h"
 
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
 int gap_load_rom_mem(const uint8_t *buf, size_t len, GapRom *rom, char *err, size_t errlen) {
-    if (!buf || !rom || len < 16) {
-        if (err) snprintf(err, errlen, "ROM too small (%zu bytes)", len);
-        return -1;
-    }
-    if (buf[0] != 'N' || buf[1] != 'E' || buf[2] != 'S' || buf[3] != 0x1A) {
-        if (err) snprintf(err, errlen, "bad iNES magic");
-        return -1;
-    }
-    uint8_t prg_banks = buf[4];
-    uint8_t chr_banks = buf[5];
-    uint8_t f6 = buf[6], f7 = buf[7];
-    uint8_t mapper = (uint8_t)((f6 >> 4) | (f7 & 0xF0u));
-    if ((f7 & 0x0Cu) == 0x08u && (buf[8] & 0x0Fu) != 0) {
-        if (err) snprintf(err, errlen, "unsupported NES 2.0 mapper");
-        return -1;
-    }
-    if (mapper != 0) {
-        if (err) snprintf(err, errlen, "mapper %u not supported (NROM only)", mapper);
-        return -1;
-    }
-    if (prg_banks != 1 && prg_banks != 2) {
-        if (err) snprintf(err, errlen, "invalid PRG bank count %u", prg_banks);
-        return -1;
-    }
-    size_t trainer = (f6 & 0x04u) ? 512u : 0u;
-    size_t prg_sz = (size_t)prg_banks * 16384u;
-    if (len < 16u + trainer + prg_sz) {
-        if (err) snprintf(err, errlen, "truncated iNES image");
-        return -1;
-    }
+    KitImage im;
     memset(rom, 0, sizeof(*rom));
-    rom->prg_banks = prg_banks;
-    rom->chr_banks = chr_banks;
-    rom->mapper = mapper;
-    const uint8_t *p = buf + 16u + trainer;
-    if (prg_banks == 1) {
-        memcpy(rom->prg, p, 16384u);
-        memcpy(rom->prg + 16384u, p, 16384u);
-    } else {
-        memcpy(rom->prg, p, 32768u);
+    const char *why = kit_nrom(buf, len, &im, rom->prg, rom->chr);
+    if (why) {
+        if (err) snprintf(err, errlen, "%s", why);
+        return -1;
     }
-    if (chr_banks >= 1 && len >= 16u + trainer + prg_sz + GAP_CHR_SIZE) {
-        memcpy(rom->chr, p + prg_sz, GAP_CHR_SIZE);
-    }
+    rom->prg_banks = (uint8_t)(im.prg_len / 16384u);
+    rom->chr_banks = (uint8_t)(im.chr_len / 8192u);
     return 0;
 }
 
 int gap_load_rom(const char *path, GapRom *rom, char *err, size_t errlen) {
-    FILE *f = fopen(path, "rb");
-    if (!f) {
-        if (err) snprintf(err, errlen, "cannot open '%s'", path);
-        return -1;
-    }
-    fseek(f, 0, SEEK_END);
-    long sz = ftell(f);
-    if (sz < 16 || sz > 4 * 1024 * 1024) {
-        fclose(f);
-        if (err) snprintf(err, errlen, "bad ROM size %ld", sz);
-        return -1;
-    }
-    rewind(f);
-    uint8_t *buf = (uint8_t *)malloc((size_t)sz);
+    KitImage im;
+    const char *why;
+    uint8_t *buf = kit_load(path, &im, &why);
     if (!buf) {
-        fclose(f);
-        if (err) snprintf(err, errlen, "out of memory");
+        if (err) snprintf(err, errlen, "%s: %s", path, why);
         return -1;
     }
-    size_t got = fread(buf, 1, (size_t)sz, f);
-    fclose(f);
-    if (got != (size_t)sz) {
-        free(buf);
-        if (err) snprintf(err, errlen, "short read");
-        return -1;
-    }
-    int rc = gap_load_rom_mem(buf, (size_t)sz, rom, err, errlen);
+    int rc = gap_load_rom_mem(buf, im.chr_at + im.chr_len, rom, err, errlen);
     free(buf);
     return rc;
 }

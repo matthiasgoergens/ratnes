@@ -4,7 +4,7 @@ OUT ?= .
 
 all: $(OUT)/ckrun
 
-$(OUT)/ckrun: ckrun.c clocked.c clocked.h
+$(OUT)/ckrun: ckrun.c clocked.c clocked.h ../kit/ines.h ../kit/known.h
 	@mkdir -p $(OUT)
 	$(CC) $(CFLAGS) -DCK_PICTURE -o $@ ckrun.c clocked.c
 

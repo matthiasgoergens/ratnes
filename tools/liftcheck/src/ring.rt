@@ -19,7 +19,7 @@ use crate::receipts::Receipts;
 ghost { from Rattle.lift.specs.Batch use Chain };
 ghost { from Rattle.lift.specs.Parts use Vouched };
 ghost { from Rattle.lift.specs.Ring use CheckedTo, DecodedTo };
-ghost { from Rattle.lift.types use batch-Via as Via };
+ghost { from Rattle.lift.types use batch-Via as Handed };
 ghost { from native.List use get_elem? };
 ghost { from std.Option use some };
 
@@ -108,7 +108,7 @@ pub fn verify_with(
 ) -> Result<Via, Fault>
     requires same { raw ≡ true → data.now ≡ meta.now }
     ensures chain {
-        (v : Via) → result ≡ Ok v → Vouched prg.now taken.new →
+        (v : Handed) → result ≡ Ok v → Vouched prg.now taken.new →
         (d : List ℕ) → get_elem? ds.now 0 ≡ some d →
         Chain prg.now meta.now data.now d gs.now delay r any_shifts v
     }
@@ -133,7 +133,7 @@ pub fn verify(
 ) -> Result<Via, Fault>
     requires same { raw ≡ true → data.now ≡ meta.now }
     ensures chain {
-        (v : Via) → result ≡ Ok v → (d : List ℕ) → get_elem? ds.now 0 ≡ some d →
+        (v : Handed) → result ≡ Ok v → (d : List ℕ) → get_elem? ds.now 0 ≡ some d →
         Chain prg.now meta.now data.now d gs.now delay r any_shifts v
     }
 {

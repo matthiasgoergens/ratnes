@@ -4,13 +4,13 @@ LDFLAGS ?= -lpthread
 OUT ?= ../../../build/lift-abs
 EXACT_DIR ?= ../exact
 
-ABS_HDRS = domain.h decode.h rom.h state.h step.h cert.h cert_gen.h
+ABS_HDRS = domain.h decode.h ../../kit/cpu6502.h rom.h state.h step.h cert.h cert_gen.h
 
 .PHONY: all clean
 
 all: $(OUT)/lift_abs $(OUT)/lift_abs_check
 
-$(OUT)/rom.o: rom.c rom.h
+$(OUT)/rom.o: rom.c rom.h ../../kit/ines.h ../../kit/known.h
 	@mkdir -p $(OUT)
 	$(CC) $(CFLAGS) -c -o $@ rom.c
 

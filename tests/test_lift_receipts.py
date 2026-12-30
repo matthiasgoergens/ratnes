@@ -101,13 +101,12 @@ class UseTests(ReceiptCase):
         books = self.packed()
         plain = self.run_gates(self.gates, books)
         other = self.receipts([pack_compact(gate.section(1, 3))])
-        for text in ("", other):
-            with self.subTest(text=text):
-                self.assertEqual(answer(self.with_receipts(books, text)), answer(plain))
+        self.assertEqual(answer(self.with_receipts(books, other)), answer(plain))
 
     def test_no_receipts_file(self):
         books = self.packed()
         text = self.receipts(books)
+        self.rejects(self.with_receipts(books, ""), "receipts r is empty; leave --receipts out for the full check")
         self.rejects(self.with_receipts(books, text[:-1]), "the last line of the receipts r is cut off")
         self.rejects(self.with_receipts(books, text[:-9] + "\n"), "receipts r: line 3 is no receipt")
         self.rejects(self.with_receipts(books, "\n" + text), "receipts r: line 1 is no receipt")

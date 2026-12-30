@@ -529,8 +529,8 @@ ParseNes2Sizes =
       let byte9 = get_or image 9 0 in
       let byte10 = get_or image 10 0 in
       (nes2_rom_size byte4 (bit_and byte9 15) 16384 ≡ Ok prg_len)
-      × (nes2_ram_size (bit_and byte10 15) ≡ Ok h.prg_ram)
-      × (nes2_ram_size (byte10 / 16) ≡ Ok h.prg_nvram)
+      × (nes2_ram_size (bit_and byte10 15) ≡ h.prg_ram)
+      × (nes2_ram_size (byte10 / 16) ≡ h.prg_nvram)
       × (0 < byte4 → 0 < prg_len)
 
 abbrev pub ParseRomInesSizes : Type 0
@@ -564,8 +564,8 @@ ParseRomNes2Sizes =
       let byte9 = get_or image 9 0 in
       let byte10 = get_or image 10 0 in
       (nes2_rom_size byte4 (bit_and byte9 15) 16384 ≡ Ok (length rom.prg))
-      × (nes2_ram_size (bit_and byte10 15) ≡ Ok rom.header.prg_ram)
-      × (nes2_ram_size (byte10 / 16) ≡ Ok rom.header.prg_nvram)
+      × (nes2_ram_size (bit_and byte10 15) ≡ rom.header.prg_ram)
+      × (nes2_ram_size (byte10 / 16) ≡ rom.header.prg_nvram)
       × (0 < length rom.prg)
       × (0 < byte4 → 0 < length rom.prg)
 
@@ -636,8 +636,8 @@ The scratch block was then removed so `crates/nes/proofs/Theorems.antt` is byte-
   `ParseInesSizes` / `ParseRomInesSizes` / `CartNewInesPrgRamGe8192`.
 - **Item 2 (submappers 3 `MC-ACC` and 5 `T9552`):** Done. `MC-ACC` is an `Mmc3Revision`; `T9552` is a
   kind of `mmc3clone`, which `build_mmc3` chooses.
-- **Item 4 (NES 2.0 RAM shift 15):** Conflicts with `test_refusals` in `tests/test_cart.py`,
-  which explicitly asserts shift count 15 is rejected with `"shift count 15"`.
+- **Item 4 (NES 2.0 RAM shift 15):** Done. The wiki reserves no count, so 15 is 2 MiB
+  (`test_every_ram_shift_count_is_a_size` in `tests/test_cart.py`). Two tests had asserted a refusal.
 - **Item 5 (NES 2.0 region value 2, multiple-region):** Requires extending `Region` (or
   adding a `Header` field), which affects `crates/exact/src/compare.rt`, `crates/nes`,
   `crates/ppu`, `crates/movie`, `crates/lift`, and `src/`.

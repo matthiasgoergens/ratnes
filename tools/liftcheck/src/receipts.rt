@@ -24,8 +24,9 @@ pub struct Receipts {
     pub used: Vec<String>,
 }
 
-// How a receipt begins. The number goes up when the check of a book changes in
-// what it means, so that older receipts count for nothing.
+// How a receipt begins. The number has to go up when the check of a book changes
+// in what it means, and also whenever a fault in it is repaired: otherwise old
+// receipts would keep a wrong book alive.
 const FORM: &str = "books form=1 sha256=";
 
 // What was checked: the bytes of the file, for these goals in this program.
@@ -46,7 +47,10 @@ impl Receipts {
                 Ok(t) => t,
                 Err(e) => return Err(format!("cannot read receipts {}: {}", name, e)),
             };
-            if !text.is_empty() && !text.ends_with("\n") {
+            if text.is_empty() {
+                return Err(format!("receipts {} is empty; leave --receipts out for the full check", name));
+            }
+            if !text.ends_with("\n") {
                 return Err(format!("the last line of the receipts {} is cut off", name));
             }
             for l in text.lines() {

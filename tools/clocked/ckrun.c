@@ -2,7 +2,7 @@
  * ckrun: replays a file of controller inputs on the machine of clocked.c.
  *
  *   ckrun ROM PADS [--dot-offset N] [--get-first 0|1] [--trace OUT] [--compare TRACE] [--save FRAME FILE] [--show N] [--ram-code]
- *         [--unofficial] [--open-bus] [--watch LO-HI] [--reach B:AAAA[,B:AAAA]..]
+ *         [--unofficial] [--open-bus] [--watch LO-HI] [--reach B:AAAA[,B:AAAA]..] [--cover FILE]
  *
  * PADS has one line a frame, "p1 p2" in hex, A in bit 0 to Right in bit 7. A trace has 2,048 bytes of
  * RAM a frame, as `ratnes` has them at the start of each vertical blank (tools/compare/run.py).
@@ -10,7 +10,8 @@
  * With --open-bus it may also run code at 4020 to 7FFF, where these boards have nothing.
  * With --compare it ends with status 1 at the first frame that differs, and says where.
  * --watch prints every write that changes a byte of this part of RAM: frame, bank and address of the instruction, address, old and new
- * value. --reach prints the first frame in which the instruction at each of these places is run.
+ * value. --reach prints the first frame in which the instruction at each of these places is run. --cover writes every place
+ * where one has run, for `python3 -m tools.kit list`.
  */
 #include "clocked.h"
 
@@ -33,12 +34,23 @@ static void changed(void *user, const CkState *s, uint16_t pc, uint16_t addr, ui
 /* The offset in PRG ROM of B:AAAA. Banks have the size that the board switches; its fixed part is written as the last bank. */
 static long offset(const CkRom *r, unsigned bank, unsigned addr) {
     uint32_t size = r->mapper == 2 ? 0x4000u : 0x8000u;
-    if (r->mapper == 0) return addr < 0x8000u ? -1 : (long)((addr - 0x8000u) % r->prg_len);
+    if (r->mapper == 0 || r->mapper == 3) return addr < 0x8000u ? -1 : (long)((addr - 0x8000u) % r->prg_len);
     return addr < 0x8000u || (bank + 1u) * size > r->prg_len ? -1 : (long)(bank * size + (addr & (size - 1u)));
 }
 
+/* Writes each place in ROM where an instruction has run, and how often, as tools/banked does. */
+static int covered(const char *path) {
+    FILE *f = path ? fopen(path, "w") : 0;
+    if (!f) { if (path) fprintf(stderr, "cannot write %s\n", path); return !path; }
+    uint32_t unit = rom.mapper == 7 ? 0x8000u : 0x4000u;
+    for (uint32_t p = 0; p < rom.prg_len; p++) {
+        if (ran[p]) fprintf(f, "%02X:%04X %u\n", p / unit, (unsigned)((unit == 0x4000u && p + unit >= rom.prg_len ? 0xC000u : 0x8000u) + p % unit), ran[p]);
+    }
+    return !fclose(f);
+}
+
 int main(int argc, char **argv) {
-    const char *trace = 0, *compare = 0, *save = 0, *reach = 0;
+    const char *trace = 0, *compare = 0, *save = 0, *reach = 0, *cover = 0;
     struct { unsigned bank, addr; long at; } place[PLACES];
     int places = 0;
     long save_at = -1, show = 12;
@@ -56,6 +68,7 @@ int main(int argc, char **argv) {
         else if (!strcmp(argv[i], "--unofficial")) run.unofficial = 1;
         else if (!strcmp(argv[i], "--open-bus")) run.open_bus = 1;
         else if (!strcmp(argv[i], "--reach") && more) reach = argv[++i];
+        else if (!strcmp(argv[i], "--cover") && more) cover = argv[++i];
         else if (!strcmp(argv[i], "--watch") && more) {
             unsigned lo, hi;
             if (sscanf(argv[++i], "%x-%x", &lo, &hi) != 2 || lo > hi || hi >= CK_RAM) { fprintf(stderr, "bad range\n"); return 2; }
@@ -71,7 +84,7 @@ int main(int argc, char **argv) {
             || (place[places].at = offset(&rom, place[places].bank, place[places].addr)) < 0) { fprintf(stderr, "bad place\n"); return 2; }
         places++;
     }
-    if (places) run.exec = ran;
+    if (places || cover) run.exec = ran;
     FILE *pads = fopen(argv[2], "r"), *out = trace ? fopen(trace, "wb") : 0, *ref = compare ? fopen(compare, "rb") : 0;
     if (!pads || (trace && !out) || (compare && !ref)) { fprintf(stderr, "cannot open a file\n"); return 2; }
     static CkState s;
@@ -81,7 +94,10 @@ int main(int argc, char **argv) {
     clock_t began = clock();
     while (!bad && fscanf(pads, "%x %x", &p1, &p2) == 2) {
         CkError e = frame ? ck_frame(&rom, &run, &s, (uint8_t)p1, (uint8_t)p2) : ck_init(&rom, &run, &s, phase, 0);
-        if (e) { printf("frame %ld: %s at %04X (%04X)\n", frame, ck_error(e), run.err_pc, run.err_addr); return 3; }
+        if (e) {
+            printf("frame %ld: %s at %04X (%04X)\n", frame, ck_error(e), run.err_pc, run.err_addr);
+            return covered(cover) ? 3 : 2;
+        }
         for (int i = 0; i < places; i++) {
             if (place[i].at < 0 || !ran[place[i].at]) continue;
             printf("frame %ld runs %X:%04X\n", frame, place[i].bank, place[i].addr);
@@ -109,5 +125,5 @@ int main(int argc, char **argv) {
     if (run.opened) printf(", %llu of them where nothing is connected", (unsigned long long)run.opened);
     if (ref) printf(", %ld frames equal", same);
     printf("\n");
-    return bad;
+    return covered(cover) ? bad : 2;
 }
