@@ -578,7 +578,7 @@ class RouteTests(unittest.TestCase):
             whole, less = self.search(more), self.search(more + "reduce = bold\n")
         finally:
             self.best = best
-        self.assertIn("for the children", less, less)
+        self.assertIn("single instructions can be left out too", less)
         self.assertGreater(len(self.layers(whole)), 3)
         self.assertEqual(self.layers(whole), self.layers(less)[-len(self.layers(whole)):])
 
@@ -600,25 +600,20 @@ class RouteTests(unittest.TestCase):
             self.assertRegex(err.getvalue(), r"\d\d single instructions can be left out too", "seed %d" % seed)
 
     def test_a_reduction_that_was_wrong(self):
-        """Without the narrow search before it, a reduction doesn't know of the slope. The whole program, which plays the
-        winners, puts that right, or if there is no patience with it, the reduction learns of it."""
-        for patience in ("50", "5"):
-            with self.subTest(patience=patience), unittest.mock.patch.dict(os.environ, ROUTE_PATIENCE=patience): self.wrong_reduction(patience == "5")
-
-    def wrong_reduction(self, learns):
+        """Without the narrow search before it, a reduction doesn't know of the slope. The search itself notices."""
         was, seen = route.scout, []
         route.scout = lambda b, q, a: seen.append(q)
         try:
             self.write("width = 300\nreduce = bold\nignore = 0x04 0x1A 0x70-0x7F 0x100-0x1FF\n")
             err = io.StringIO()
-            with contextlib.redirect_stderr(err), unittest.mock.patch.dict(os.environ, ROUTE_CACHE=self.path("cache-%d" % learns)), \
+            with contextlib.redirect_stderr(err), unittest.mock.patch.dict(os.environ, ROUTE_CACHE=self.path("cache")), \
                     unittest.mock.patch.object(sys, "argv", ["route.py", "search", self.path("q.txt"), "--every", "10"]):
                 self.assertEqual(route.main(), 0)
         finally:
             route.scout = was
         self.assertEqual(len(seen), 1)
         self.assertIn("reduced: 2 of 3 calls can be left out", err.getvalue())
-        self.assertEqual("round 2" in err.getvalue(), learns)
+        self.assertIn("round 2", err.getvalue())
         self.assertEqual(len(route.read_pads(self.path("q.fm2"))), START + self.best)
 
     def test_work_that_does_not_fit_into_a_frame(self):

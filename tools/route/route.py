@@ -324,7 +324,6 @@ class Build:
         self.plain = self.image
         self.sources = [os.path.join(HERE, n) for n in ('machine.h', 'lifted.h', 'layer.h', 'beam.c', 'again.c', 'gpu.h', 'replay.c', 'reduce.c', 'slice.h', 'plain.h', 'mmc3.h', 'choose.cl')]
         self.fast, self.translated, self.whole, self.lifted, self.hand = translated, False, None, False, None
-        self.children = None # the program that is only right for one input from a right state
         self.auto = 'auto' in q.text.get('ignore', '').split()
         self.own = q.lift if q.lift not in ('plain', 'no') else None
         if not self.game.sound or not self.game.ram_code or self.game.left_out: self.tries(self.dir, '--cover') # raises Needs if it lacks one
@@ -341,9 +340,6 @@ class Build:
         b.leave_out()
         b.first = self # it plays the winners
         if b.auto: b.find_carried()
-        if b.children: # what tells states from each other is known now, so what follows only has to be right for one input
-            b.game.reduce(b.children, True)
-            with open(b.image, 'wb') as f: f.write(b.game.image())
         if b.fast: b.translate()
         return b
 
@@ -463,16 +459,15 @@ class Build:
         self.translated = fast
         pads, ways, out = (os.path.join(folder, 'tries.' + n) for n in ('pads', 'ways', 'out'))
         write_pads(pads, [] if self.lifted else self.q.start)
-        put_ways(ways, [(0, w) for w in self.walks(16, 240)] + self.q.ways + [(0, m) for m in self.learned()] + [(0, w) for w in self.q.tests if self.children])
+        put_ways(ways, [(0, w) for w in self.walks(16, 240)] + self.q.ways + [(0, m) for m in self.learned()])
         how = [tool, self.image if self.lifted or not self.whole else self.whole, pads, '--ways', ways, extra, out]
         if self.lifted: how += ['--hand', self.hand]
         elif self.whole: how += ['--then', self.image]
-        if self.children and extra == '--cover': how += ['--beside', self.whole]
         r = subprocess.run(how, capture_output=True, text=True)
         if not self.game.sound and re.search('(ends|error 4) at (....)?(4010|4015|4017)', r.stdout): raise Needs('sound')
         if not self.game.ram_code and re.search('(ends|error 2) at (0000)?[01]...(?![0-9A-F])', r.stdout): raise Needs('ram_code')
         if self.game.left_out and re.search('(ends|error [24]) at (....)?[67]...(?![0-9A-F])', r.stdout): raise Needs('wram')
-        if r.returncode: raise Mistake('cannot see what the program runs: %s' % (r.stdout + r.stderr).strip())
+        if r.returncode: raise Mistake('cannot see what the program runs: %s' % r.stdout.strip())
         with open(out, 'rb') as f: return f.read()
 
     def learned(self): return [read_pads(m)[len(self.q.start):] for m in self.q.learn]
@@ -496,22 +491,20 @@ class Build:
         order = sorted(calls, key=lambda p: (-calls[p], p))
         # the calls that matter most first: those from the frame's main line, each once a frame
         order.sort(key=lambda p: -self.weight(p, seen))
+        order = [p for p in order if p not in self.q.needed] # as earlier rounds have found
         tool = self.compile('reduce', 'reduce.c', [], where)
         ways = os.path.join(where, 'known.ways')
         put_ways(ways, self.q.ways + [(0, m) for m in self.learned()], self.q.tests)
         r = subprocess.run([tool, self.image, self.hand or pads, '32', '240', '1', ','.join('%x' % p for p in self.q.pads), self.q.reduce, str(os.cpu_count() or 4), ways],
-                           input=''.join('%d %d\n' % (p, p in self.q.needed) for p in order), capture_output=True, text=True)
+                           input=''.join('%d\n' % p for p in order), capture_output=True, text=True)
         if r.returncode: raise Mistake('the reduction failed: %s' % r.stderr[:300])
         print('reduced: ' + r.stderr.strip(), file=sys.stderr)
-        prg, children = bytearray(self.game.prg), {}
+        prg = bytearray(self.game.prg)
         for line in r.stdout.splitlines():
             w = line.split()
             if w[0] == '=': prg[int(w[1])] = int(w[2])
-            elif w[0] == '~': children[int(w[1])] = int(w[2])
             elif w[1] == '0': self.q.needed.add(int(w[0]))
         self.game.reduce(bytes(prg), 'single instructions' in r.stderr)
-        for p, v in children.items(): prg[p] = v
-        self.children = bytes(prg) if children else None
         self.dir, image = os.path.join(where, 'reduced-%s%s' % (self.q.reduce, '-plain' if self.lifted else '')), open(self.image, 'rb').read()
         os.makedirs(self.dir, exist_ok=True)
         self.write('spec.h', self.game.spec())
@@ -566,8 +559,8 @@ def put_ways(path, ways, tests=()):
         for w in tests: f.write('test\n' + ''.join('%02x %02x\n' % p for p in w))
 
 
-def run(b, q, a, out, *more, patience=50):
-    """One search with what was built. Returns the status of beam.c. patience: how many in 100 winners a reduction may have wrong."""
+def run(b, q, a, out, *more, patient=False):
+    """One search with what was built. Returns the status of beam.c. patient: a reduction may be wrong as often as it likes."""
     beam = b.beam()
     start = os.path.join(b.goal(), 'start.pads')
     write_pads(start, q.start)
@@ -580,7 +573,7 @@ def run(b, q, a, out, *more, patience=50):
     env = dict(os.environ)
     if b.whole:
         library = b.first.compile('again', 'again.c', ['-shared', '-fPIC', '-fvisibility=hidden'], b.first.goal())
-        cmd += ['--whole', b.whole, '--again', library, '--again-rom', b.first.image, '--patience', str(patience)]
+        cmd += ['--whole', b.whole, '--again', library, '--again-rom', b.first.image] + ['--patient'] * patient
     for x, end in ((b, ''), (b.first, '_WHOLE')) if a.gpu and b.whole else ((b, ''),) if a.gpu else ():
         env['ROUTE_KERNEL' + end] = x.kernels()
         if x.translated: env['ROUTE_CARD_ROM' + end] = os.path.join(x.card, 'lifted.bin')
@@ -653,7 +646,7 @@ def search(a):
         work = b.goal()
         out = os.path.join(work, 'found.pads')
         t = time.time()
-        r = run(b, q, a, out, *(['--every', str(a.every)] if a.every is not None else []), patience=100 if round_ > 8 else int(os.environ.get('ROUTE_PATIENCE', '50')))
+        r = run(b, q, a, out, *(['--every', str(a.every)] if a.every is not None else []), patient=round_ > 8)
         last = time.time() - t
         if r == 3 and b.whole:
             wrong = [w for w in read_ways(out + '.ways')[0] if w not in q.ways]

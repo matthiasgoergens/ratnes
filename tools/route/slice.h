@@ -130,7 +130,6 @@ static u8 *stays, *must, *ran, *as_data, *ended; /* [place]: stays in; stays if 
 static RtState **kept;                   /* [run][part] */
 static u32 *parts_of;                    /* [run]: how many parts it has */
 static u32 tsx;
-static u8 lives_on[65536];               /* memory from which a later frame takes something that the question needs */
 
 static u32 op_len(u32 op) { return RT_INFO[op] >> 18 & 3u; }
 static int is_push(u32 p) { return p != NONE_ && (rom.prg[p] == 0x48u || rom.prg[p] == 0x08u || rom.prg[p] == 0x20u); }
@@ -237,7 +236,6 @@ static void *back(void *arg) {
         if (r >= runs) break;
         u32 live = 0;
         memset(need, 0, 65536);
-        if (children_only) needs_of_children(need);
         for (size_t k = parts_of[r]; k-- > 0; ) {
             Ctx c;
             memset(&c, 0, sizeof c);
@@ -247,7 +245,6 @@ static void *back(void *arg) {
                 const Step l = t.step[i];
                 const u32 p = l.place, sp = l.sp, info = RT_INFO[l.op], what = info >> 7 & 63u, mode = info >> 3 & 15u;
 #define SLOT(n) need[0x100u | ((sp + (n)) & 255u)]
-                if (l.kind == BEGINS) for (u32 q = 0; q < 0x8000u; q++) if (need[q] && !lives_on[q]) lives_on[q] = 1;
                 if (l.kind == LOOKS) need[l.ad] = 1;
                 if (l.kind == BEGINS) need[0x2002] = 0;
                 if (l.kind == PUSHED) {
@@ -445,7 +442,6 @@ static u32 slice(void) {
         kept = calloc(RUNS_, sizeof *kept); parts_of = calloc(RUNS_, 4);
         if (!stays || !must || !ran || !as_data || !ended || !kept || !parts_of) exit(2);
     }
-    memset(lives_on, 0, sizeof lives_on);
     memset(stays, 0, RT_PRG); memset(must, 0, RT_PRG); memset(ran, 0, RT_PRG); memset(as_data, 0, RT_PRG); memset(ended, 0, RT_PRG);
     empty(&edges); empty(&sites); empty(&pairs);
     tsx = 0;

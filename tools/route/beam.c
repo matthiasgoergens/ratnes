@@ -3,7 +3,7 @@
  * question (spec.h, goal.h, blocks.inc). Its answers don't depend on threads or on where it runs.
  *
  *   beam ROM.bin START.pads OUT.pads --pads 82,83,80 [--width N] [--frames N] [--quota N] [--threads N]
- *        [--whole ROM.bin --again LIBRARY --again-rom ROM.bin] [--patience N] [--sample FILE] [--check] [--hand FILE] [--seen MB] [--more N] [--gpu] [--every N] [--dot-offset N] [--get-first 0|1]
+ *        [--whole ROM.bin --again LIBRARY --again-rom ROM.bin] [--patient] [--sample FILE] [--check] [--hand FILE] [--seen MB] [--more N] [--gpu] [--every N] [--dot-offset N] [--get-first 0|1]
  *
  * --check only plays OUT.pads, on the whole program, and ends with status 0 if its last frame reaches the goal. START.pads is
  * its beginning, before the search.
@@ -11,7 +11,7 @@
  * --whole: ROM.bin is a reduced program (reduce.c), and this the whole one. The reduced one only says which children are worth
  * keeping. The whole one, in the library that again.c makes, plays the start, the winners and the goal, so every state that is kept
  * is right. The ways to some of the children that came out otherwise go to OUT.pads.ways. If they are many, beam ends with
- * status 3: route.py then reduces less. Many: more than --patience of 100 (50) in the last layers.
+ * status 3, unless it is --patient: route.py then reduces less.
  * --sample: writes some of the states' ways to FILE every 64 layers, for a reduction to learn from, and more of them,
  * each with 100 random frames at its end, to test it on.
  *
@@ -377,7 +377,6 @@ static void put_other(Pick p) {
     free(way);
 }
 static size_t stopped, others, played_again; /* winners that are gone; that came out otherwise; all */
-static double late_others, late_all;         /* the same, the last layers above all */
 /* Counts what became of the winners that `go_on` played. The place of one that is at the goal, or `picked`. */
 static size_t look_again(const Layer *l) {
     size_t goal = l->picked;
@@ -400,7 +399,7 @@ static size_t refill(Layer *l, Gpu *g, Choice *q, u64 **keys, size_t goal) {
     for (;;) {
         size_t gone = 0, k = 0;
         for (size_t i = 0; i < picked; i++) gone += (!known || !known[i]) && (l->came[i] & (CAME_STOPPED | CAME_DEAD));
-        if (!gone || (gone * 64 < picked && !known)) break; /* a few empty places do no harm */
+        if (!gone) break;
         if (!known && (!(known = malloc(picked)) || !(more = malloc((picked + 1) * sizeof(Pick))))) die("not enough memory");
         for (size_t i = 0; i < picked; i++) known[i] = !(l->came[i] & (CAME_STOPPED | CAME_DEAD));
         if (g) gpu_used(g, l); else for (size_t i = 0; i < picked; i++) l->child[(size_t)pick[i].parent * inputs + pick[i].input].info |= CHILD_DROP;
@@ -471,7 +470,7 @@ static void write_path(const char *path, const u8 (*start)[2], size_t before, u3
 int main(int argc, char **argv) {
     size_t width = 10000, frames = 1000, every = 10, more = 0, seen_mb = 256;
     const char *whole = 0, *again = 0, *again_rom = 0, *hand = 0;
-    double patience = 50;
+    int patient = 0;
     FILE *samples = 0;
     u32 check = 0, quota = 0, dot = RT_DOT_OFFSET, get = RT_GET_FIRST, use_gpu = 0;
     if (argc < 4) die("usage: beam ROM.bin START.pads OUT.pads --pads 82,83 [options]; see beam.c");
@@ -480,6 +479,7 @@ int main(int argc, char **argv) {
         const char *o = argv[i];
         if (!strcmp(o, "--gpu")) { use_gpu = 1; continue; }
         if (!strcmp(o, "--check")) { check = 1; continue; }
+        if (!strcmp(o, "--patient")) { patient = 1; continue; }
         if (i + 1 >= argc) die("an option without its value");
         char *v = argv[++i];
         if (!strcmp(o, "--pads")) for (char *t = strtok(v, ","); t; t = strtok(0, ",")) { if (inputs == 256) die("more than 256 inputs"); pads[inputs++] = (u16)strtoul(t, 0, 16); }
@@ -493,7 +493,6 @@ int main(int argc, char **argv) {
         else if (!strcmp(o, "--sample")) { if (!(samples = fopen(v, "w"))) die("cannot write the --sample file"); }
         else if (!strcmp(o, "--again")) again = v;
         else if (!strcmp(o, "--again-rom")) again_rom = v;
-        else if (!strcmp(o, "--patience")) patience = atof(v);
         else if (!strcmp(o, "--more")) more = strtoull(v, 0, 0);
         else if (!strcmp(o, "--every")) every = strtoull(v, 0, 0);
         else if (!strcmp(o, "--dot-offset")) dot = (u32)atoi(v);
@@ -611,7 +610,6 @@ int main(int argc, char **argv) {
         const size_t m = l.picked;
         if (facts.lost || facts.errors) exact = 0; /* somebody was left out */
         t_choose += now() - t; t = now();
-        const size_t others_ = others, all_ = played_again;
         go_on(&l, g);
         if (whole) {
             const size_t late = refill(&l, g, &q, &keys, look_again(&l)); /* a goal that the reduced program didn't see */
@@ -621,9 +619,8 @@ int main(int argc, char **argv) {
                 printf("goal after %zu inputs, frame %zu from power-on, seen only by the whole program\n", answer, before + answer * SEEK_HOLD);
                 fflush(stdout);
             }
-            late_others = late_others * 0.75 + (double)(others - others_); late_all = late_all * 0.75 + (double)(played_again - all_);
-            if (late_others > 64 + late_all * patience / 100) {
-                printf("the reduced program differs from the whole one: %.0f of %.0f winners up to frame %zu\n", late_others, late_all, before + (depth + 1) * SEEK_HOLD);
+            if (!patient && others > 64u + played_again / 256u) {
+                printf("the reduced program differs from the whole one: %zu of %zu winners by frame %zu\n", others, played_again, before + (depth + 1) * SEEK_HOLD);
                 return 3;
             }
         }

@@ -2,7 +2,7 @@
  * replay: plays a file of controller inputs on machine.h. The way to compare it with `ratnes`.
  *
  *   replay ROM.bin PADS [--dot-offset N] [--get-first 0|1] [--trace OUT] [--compare TRACE] [--cover OUT] [--repeat N] [--show N]
- *          [--forks N] [--hand FILE] [--carried OUT] [--ways FILE [--then ROM.bin | --beside ROM.bin]]
+ *          [--forks N] [--hand FILE] [--carried OUT] [--ways FILE [--then ROM.bin]]
  *
  * ROM.bin is lift.py's; PADS has one line a frame, "p1 p2" in hex, A in bit 0 to Right in bit 7. A trace
  * has 2,048 bytes of RAM a frame, as `ratnes` has them at the start of each vertical blank. --compare ends
@@ -11,8 +11,7 @@
  * With RT_PLAIN the run begins after the frames of a --hand file (beam.c), not at power-on.
  * --carried: a byte for each place from 0 to 7FFF, 1 if a frame has read there what an earlier one wrote.
  * --ways: from the end of PADS, or from --hand, plays every way in FILE ("way", then two hex numbers for each frame), on
- * the program --then if that is given. With --beside that program plays the ways, and in each frame ROM.bin one input from its
- * state, for --cover. --cover and --carried then speak of these ways alone. --cover adds up how often
+ * the program --then if that is given. --cover and --carried then speak of these ways alone. --cover adds up how often
  * each place of the program ran.
  */
 #define RT_LATE
@@ -29,8 +28,7 @@
 #include <time.h>
 #include <unistd.h>
 
-static RtRom rom, beside;
-static int is_beside;
+static RtRom rom;
 static u32 cover[4u * RT_PRG]; /* by the 8 KiB slot it was seen in, then by place */
 
 static void sample(const Ctx *c, u8 out[2048]) {
@@ -90,24 +88,21 @@ static void *play_some(void *arg) {
     u8 *carried_ = calloc(0x8000, 1);
     if (!cover_ || !wrote_ || !carried_) exit(2);
     for (size_t k; (k = __atomic_fetch_add(&next_way, 1, __ATOMIC_RELAXED)) < ways_n; ) {
-        RtState s = *ways_from, one;
-        Ctx c, d;
-        memset(&c, 0, sizeof c); memset(&d, 0, sizeof d);
+        RtState s = *ways_from;
+        Ctx c;
+        memset(&c, 0, sizeof c);
         memset(wrote_, 0, 4 * 0x8000);
 #ifdef COVER
         c.cover = cover_;
         c.wrote = wrote_;
         c.carried = carried_;
-        d = c;
-        d.cover = 0;
 #endif
         for (size_t i = way_at[k]; i < way_at[k + 1]; i++) {
 #ifdef COVER
-            c.now = d.now = (u32)(i - way_at[k]) + 1u;
+            c.now = (u32)(i - way_at[k]) + 1u;
 #endif
-            if (is_beside) { one = s; rt_context(&c, &rom, &one, way[i][0], way[i][1]); rt_frame(&c); }
-            rt_context(is_beside ? &d : &c, is_beside ? &beside : &rom, &s, way[i][0], way[i][1]);
-            const u32 e = rt_frame(is_beside ? &d : &c);
+            rt_context(&c, &rom, &s, way[i][0], way[i][1]);
+            const u32 e = rt_frame(&c);
             if (e == RT_UNMODELLED || e == RT_PC_OPEN) __atomic_store_n(&unmodelled, c.err_at | 1u << 31, __ATOMIC_RELAXED);
             if (e) break;
         }
@@ -165,12 +160,6 @@ int main(int argc, char **argv) {
         else if (!strcmp(argv[i], "--cover")) cov = argv[i + 1];
         else if (!strcmp(argv[i], "--repeat")) repeat = (unsigned)atoi(argv[i + 1]);
         else if (!strcmp(argv[i], "--then")) then = argv[i + 1];
-        else if (!strcmp(argv[i], "--beside")) {
-            FILE *b = fopen(argv[i + 1], "rb");
-            if (!b || fread(&beside, sizeof beside, 1, b) != 1) { fprintf(stderr, "cannot read %s\n", argv[i + 1]); return 2; }
-            fclose(b);
-            is_beside = 1;
-        }
         else if (!strcmp(argv[i], "--carried")) carried_to = argv[i + 1];
         else if (!strcmp(argv[i], "--hand")) hand = argv[i + 1];
         else if (!strcmp(argv[i], "--ways")) ways = argv[i + 1];
