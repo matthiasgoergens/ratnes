@@ -3,6 +3,8 @@ import bisect, concurrent.futures, os, random, re, subprocess
 
 BATCH = 12   # searches at a time: always as many, so that what comes out doesn't depend on the number of threads
 SPAN = 32
+FAR, AGAIN = 0.7, 0.9
+HOLDS = 1, 2, 4, 8, 16
 
 
 class Lead:
@@ -58,11 +60,11 @@ class Mender:
         self.lost = [max(0.0, 1 - p / best) for p in pace] + [0.0] * (n + 1 - len(pace))
         self.after = [0.0] * (n + 2) # so much is lost from here on
         for i in range(n, -1, -1): self.after[i] = self.after[i + 1] + self.lost[i]
-        self.next = [n] * (n + 2) # from here the next layer is lost by there
+        self.next = [n] * (n + 2) # from here the next layer is lost by there; a run that doesn't arrive loses all at its end
         k = n
         for i in range(n, -1, -1):
             while k > i and self.after[i] - self.after[k] >= 1: k -= 1
-            self.next[i] = k if self.after[i] >= 1 else i
+            self.next[i] = k if self.after[i] >= 1 else i if self.arrives else n
         for l in self.leads: l.by = self.ahead(l.score, len(l.way))
         self.leads = [l for l in self.leads if l.by > 0]
 
@@ -70,9 +72,9 @@ class Mender:
 
     def window(self, job):
         """One search: (value, run) if it finds a better one, and the leads that it has found."""
-        n, lead, at, size, width, lens, quota = job
+        n, lead, at, size, width, lens, quota, hold = job
         way = lead.way if lead else self.run
-        text, (arrived, *ahead) = self.call('w%d' % n, lead and way, '--from', str(at), '--window', str(size), *(['--lens', lens] if lens else []), '--quota', str(quota), '--width', str(width))
+        text, (arrived, *ahead) = self.call('w%d' % n, lead and way, '--from', str(at), '--window', str(size), *(['--lens', lens] if lens else []), '--quota', str(quota), '--hold', str(hold), '--width', str(width))
         if arrived:
             m = re.search(r'mended: (\d+) inputs, score (-?\d+)', text)
             return ((0, int(m.group(1)), -int(m.group(2))) if m else (0, at + len(arrived), 0), way[:at] + arrived), []
@@ -90,10 +92,9 @@ class Mender:
         were lost from here on, less for a place far before the next loss, and less with every search that was there."""
         i = min(at + by, len(self.run))
         saved = by + self.after[i] if self.arrives else by + 2 * SPAN
-        far = (self.next[i] if self.arrives else len(self.run)) - i
-        return saved * 0.9 ** (max(far, 0) / SPAN) * 0.8 ** self.tries.get(cell, 0)
+        return saved * FAR ** ((self.next[i] - i) / SPAN) * AGAIN ** self.tries.get(cell, 0)
 
-    def plan(self, lead, at, width):
+    def plan(self, by, lead, at, width):
         """What one search does. Much of it is chance: where it begins, a little before the place, how wide it is, and niches
         by a few of the bytes, some without their lowest bits, so that each search keeps states of another kind."""
         r = self.random
@@ -101,7 +102,9 @@ class Mender:
         lens = ','.join('%x:%d' % (a, r.randrange(6)) for a in r.sample(self.memory, min(len(self.memory), r.randint(2, 5))))
         back = min(int(2 ** r.uniform(3, 7)), at)
         widths = [width, width * 2, width * 4]
-        return self.jobs, lead, at - back, back + r.choice((32, 64, 96)), r.choices(widths, [1 / w for w in widths])[0], lens, r.choice((1, 3))
+        i = min(at + by, len(self.run)) # a loss that the run has can only show behind it
+        size = back + r.choice((32, 64)) + (self.next[i] - i + SPAN if self.next[i] > i else 0)
+        return self.jobs, lead, at - back, size, r.choices(widths, [1 / w for w in widths])[0], lens, r.choice((1, 3)), r.choices(HOLDS, [h / (h + 8) for h in HOLDS])[0]
 
     def round(self, width):
         """A batch of searches, from states of the run and from others that are ahead of it. Did the run get better?"""
@@ -114,7 +117,7 @@ class Mender:
         for i in range(BATCH):
             c = max(cells, key=lambda c: (self.promise(cells[c][2], cells[c][0], c), c))
             self.tries[c] = self.tries.get(c, 0) + 1
-            jobs.append(self.plan(*cells[c][1:], width))
+            jobs.append(self.plan(*cells[c], width))
         with concurrent.futures.ThreadPoolExecutor(self.threads) as pool: found = list(pool.map(self.window, jobs))
         better = sorted((b for b, _ in found if b and b[0] < self.value), key=lambda b: b[0])
         best = next((b for b in better if b[0][0] or self.agrees(b[1])), None)

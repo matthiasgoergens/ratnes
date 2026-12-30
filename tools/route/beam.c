@@ -80,6 +80,7 @@ typedef struct {
     u32 (*again)(const RtRom *, RtState *, u32, const Child *); /* the whole program's step, if `rom` is a reduced one */
     u32 *came;  /* what it said of each winner */
     u8 *known;  /* winners that were played already, or 0 */
+    const Pick *held; /* in this layer each state keeps its input: how it was reached, or 0 */
 } Layer;
 typedef struct { u64 frames, errors, goals, goal_at, twins, old, lost; i32 top; } Facts; /* about a layer's children */
 
@@ -87,8 +88,12 @@ enum { CHUNK = 256 };
 static void cpu_expand_part(size_t k, void *arg) {
     Layer *l = arg;
     static _Thread_local RtState mid, s;
-    for (size_t i = k * CHUNK; i < l->n && i < (k + 1) * CHUNK; i++)
-        expand(&rom, &l->states[i], &mid, &s, pads, inputs, &l->child[i * inputs], 0);
+    for (size_t i = k * CHUNK; i < l->n && i < (k + 1) * CHUNK; i++) {
+        Child *out = &l->child[i * inputs];
+        const u32 one = l->held ? l->held[i].input : 0;
+        if (l->held) no_children(inputs, out);
+        expand(&rom, &l->states[i], &mid, &s, &pads[one], l->held ? 1 : inputs, &out[one], 0);
+    }
 }
 static void cpu_follow_part(size_t k, void *arg) {
     Layer *l = arg;
@@ -596,6 +601,7 @@ int main(int argc, char **argv) {
         else if (!strcmp(o, "--far")) far = v;
         else if (!strcmp(o, "--way")) way = v;
         else if (!strcmp(o, "--windows")) road.windows = strtoull(v, 0, 0);
+        else if (!strcmp(o, "--hold")) road.hold = strtoull(v, 0, 0);
         else if (!strcmp(o, "--from")) road.from = strtoull(v, 0, 0);
         else if (!strcmp(o, "--window")) road.window = strtoull(v, 0, 0);
         else if (!strcmp(o, "--again-rom")) again_rom = v;
@@ -689,6 +695,7 @@ int main(int argc, char **argv) {
         if (g || !l.states) die("--run is for the processor");
         other.ways = 64; /* nobody learns from these */
         road.n = read_way(run, &road.pad);
+        if (!road.hold) die("bad --hold");
         if (way && read_way(way, &other_way) < road.from) die("--from is behind the end of --way");
         play_known(&l, &first, other_way);
         printf("run: %zu inputs, score %d, %s\n", road.n, road.arrives ? road.ends : road.top[road.n], road.arrives ? "arrives" : "doesn't arrive");
@@ -710,6 +717,7 @@ int main(int argc, char **argv) {
     int exact = !whole && !run;
     for (depth = 0; depth < frames && l.n; ) {
         double t = now();
+        l.held = run && depth % road.hold ? past[depth - 1].p : 0;
         if (g) gpu_expand(g, &l); else each((l.n + CHUNK - 1) / CHUNK, cpu_expand_part, &l);
         t_expand += now() - t; t = now();
         Facts facts;

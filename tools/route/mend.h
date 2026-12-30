@@ -19,12 +19,12 @@ enum { TRIED_STATES = 16, BEHIND = 32 /* a rest that is behind the run for so ma
 static struct {
     u16 *pad;
     i32 *top;          /* the highest score after so many inputs or fewer */
-    size_t n, from, window, windows;
+    size_t n, from, window, windows, hold;
     int arrives, niches; /* do they tell states apart? */
     u64 frames;        /* played here */
     size_t until, left_out, length; /* the answer: where the old run goes on, and how long the new one is */
     i32 ends;          /* its score at the goal */
-} road = {.windows = 1};
+} road = {.windows = 1, .hold = 1};
 
 static size_t read_way(const char *path, u16 **way) {
     FILE *f = fopen(path, "r");
