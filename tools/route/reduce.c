@@ -14,13 +14,29 @@
  *
  * A call matters only to the runs that come past it, so only those are played again.
  *
- * Prints the places it has tried, each with 1 if the call can go and 0 if it has to stay, and on stderr the instructions a frame before and after.
+ * With RT_PLAIN and `bold` slice.h then looks for single instructions that can go. Its result is played on the runs
+ * and the tests in the same way.
+ *
+ * Prints the places it has tried, each with 1 if the call can go and 0 if it has to stay, then "= PLACE BYTE" for each
+ * byte of the program that is another now, and on stderr the instructions a frame before and after.
  *
  * That is a test and no proof. Whatever a search finds with a reduced program is played on the whole one.
  */
 #define RT_COUNT
 #define RT_COVER
+#if RT_PLAIN
+#define RT_SLICE
+#endif
 #include "machine.h"
+#if RT_PLAIN /* slice.h wants to know what the question looks at */
+static u32 slice_saw(u32 at);
+#define RAM_AT(a) s->ram[slice_saw((a) & 0x7FFu)]
+#if RT_WRAM
+#define WRAM_AT(a) s->wram[slice_saw(0x6000u | ((a) & (RT_WRAM - 1u))) & (RT_WRAM - 1u)]
+#else
+#define WRAM_AT(a) 0u
+#endif
+#endif
 #include "layer.h"
 
 #include <pthread.h>
@@ -62,6 +78,8 @@ static u64 seen(const RtState *s, u32 pad, u32 e) {
     return ((u64)key[1] << 32 | key[0]) | 1u;
 }
 
+/* A run ends before a frame that the whole program gives up, for example because its work doesn't fit into a frame. A
+ * shorter program may well finish it. The search takes out such ways itself. */
 static void *play(void *arg) {
     const int learn = arg != 0;
     u32 *cover = calloc(4u * RT_PRG, 4);
@@ -80,9 +98,14 @@ static void *play(void *arg) {
             const u32 pad = way[f];
             rt_context(&c, &rom, &s, pad & 255u, pad >> 8);
             const u32 e = rt_frame(&c);
+            seek_on(&s, pad);
             const u64 v = seen(&s, pad, e);
             if (learn) want[f] = v;
-            else if (v != want[f]) { __atomic_store_n(&failed, 1, __ATOMIC_RELAXED); break; }
+            if (learn && v == 2) {
+                run[r].n = f - run[r].at; want[f] = 0;
+                if (f <= first) { run[r].before = 0; run[r].from = begin; started = 0; }
+                break;
+            } else if (v != want[f]) { __atomic_store_n(&failed, 1, __ATOMIC_RELAXED); break; }
             if (!v || v == 2) break;
         }
         run[r].takes = c.instrs - started;
@@ -110,9 +133,11 @@ static void *check(void *arg) {
             rt_context(&c, &entire, &s, pad & 255u, pad >> 8);
             rt_context(&d, &rom, &t, pad & 255u, pad >> 8);
             const u32 e = rt_frame(&c), g = rt_frame(&d);
+            seek_on(&s, pad); seek_on(&t, pad);
             const u64 v = seen(&s, pad, e);
+            if (v == 2) break;
             if (v != seen(&t, pad, g)) { test[r].takes = f; break; }
-            if (!v || v == 2) break;
+            if (!v) break;
         }
     }
 }
@@ -162,6 +187,10 @@ static void try_without(u32 k, u32 from) {
     if (ok && takes <= took) { how[k] = OUT; keep(); }
     else { how[k] = NEEDED; put_back(calls[k]); }
 }
+
+#if RT_PLAIN
+#include "slice.h"
+#endif
 
 int main(int argc, char **argv) {
     if (argc != 10) { fprintf(stderr, "usage: see reduce.c\n"); return 2; }
@@ -216,6 +245,11 @@ int main(int argc, char **argv) {
     entire = rom;
     past = calloc(RUNS_, CALLS_); passes = calloc(RUNS_, CALLS_);
     if (!want || !past || !passes) return 2;
+#if RT_PLAIN
+    static RtRom unsliced;
+    u32 left_out = 0;
+    u64 sliced = 0;
+#endif
     u32 round_ = 0, known = 0; /* the runs before `known` are right with the calls that are out now */
     for (;; round_++) {
         for (u32 r = known; r < runs; r++) if (run[r].before >= run[r].n) run[r].before = 0;
@@ -237,6 +271,16 @@ int main(int argc, char **argv) {
         /* A call that came back may lead to others, which nobody has tried. */
         for (u32 k = 0; k < calls_n; k++) if (how[k] == HIDDEN) try_without(k, 0);
         known = runs;
+#if RT_PLAIN
+        if (bold && !RT_RAM_CODE && !getenv("ROUTE_NO_SLICE")) {
+            unsliced = rom;
+            left_out = slice();
+            for (u32 r = 0; r < runs; r++) run[r].now = 1;
+            if (!same(0, 0)) { fprintf(stderr, "reduce: single instructions can't be left out here\n"); if (getenv("ROUTE_SLICE_WRONG")) where_wrong(&unsliced); rom = unsliced; left_out = 0; }
+            sliced = 0;
+            for (u32 r = 0; r < runs; r++) sliced += run[r].takes;
+        }
+#endif
         if (!tests || round_ >= ROUNDS_ || !learn_more()) break;
     }
     u64 before = 0;
@@ -246,5 +290,9 @@ int main(int argc, char **argv) {
     for (u32 k = 0; k < calls_n; k++) if (how[k] != HIDDEN) { printf("%u %d\n", calls[k], how[k] == OUT); tried++; out += how[k] == OUT; }
     fprintf(stderr, "%u of %u calls can be left out: %.0f instructions a frame instead of %.0f, over %zu frames of %u runs and %u tests, in %u rounds\n",
             out, tried, (double)all() / (double)played, (double)before / (double)played, played, runs, tests, round_ + 1u);
+#if RT_PLAIN
+    if (left_out) fprintf(stderr, "%u single instructions can be left out too: %.0f instructions a frame\n", left_out, (double)sliced / (double)played);
+#endif
+    for (u32 p = 0; p < RT_PRG; p++) if (rom.prg[p] != entire.prg[p]) printf("= %u %u\n", p, rom.prg[p]);
     return 0;
 }
