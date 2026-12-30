@@ -2,7 +2,8 @@
 """Pass the proof results of single crates from main's hosted runs to other branches' runs.
 
     python3 tools/proof_cache.py keys CRATE..
-        prints a line CRATE=KEY for each, for $GITHUB_OUTPUT
+        prints two lines for each, for $GITHUB_OUTPUT: CRATE=KEY, and CRATE_like=START, with
+        which the keys of all its other states under the same settings start
     python3 tools/proof_cache.py publish CACHE FOLDER CRATE..
         links what the build put in Bazel's disk cache CACHE for crates/CRATE to FOLDER/CRATE
     python3 tools/proof_cache.py take FOLDER CACHE
@@ -13,9 +14,13 @@
 .github/workflows/check.yml runs these, after the build of Rattle's library and from the
 top of the checkout. Main only publishes: there every proof is checked again in every run,
 and only a run that passed the whole suite publishes. A branch takes the results of a crate
-if main published some under the same key.
+that main published under the same key, or else the newest that main published for that crate
+under the same settings. Of those, Bazel uses the ones whose inputs are still the same: after
+an edit in a function of crates/nes, say, crates/lift's proofs needn't be checked again, since
+they read only the contracts of crates/nes.
 
-Two things have to agree before a result stands in for a proof:
+Two things have to agree before a result stands in for a proof: point 2 always, and of
+point 1 at least the settings, the tools and the system.
 
 1. The key. It names all that a crate's proof reads, so that one that differs in anything
    finds nothing:
@@ -37,8 +42,8 @@ Two things have to agree before a result stands in for a proof:
    GitHub's updates of that image don't change it.
 2. Bazel's own key. What is passed on are entries of its disk cache, and it uses one only
    for an action with the same command line, environment and contents of all its inputs.
-   So even a key that missed something would not let an old result stand for a new proof:
-   the entry would lie there unused.
+   So an old result can't stand for a new proof: the entry lies there unused. This is what
+   decides for a crate that differs from the published one, so main never relies on it.
 
 The theorems of the programs and their verdicts, which put the crates' theorems together,
 are never passed on: every run checks those.
@@ -51,7 +56,7 @@ import sys
 from pathlib import Path
 
 # Part of each key: change it when what is published changes its form.
-FORM = "v3"
+FORM = "v4"
 SETTINGS = [
     ".bazelversion", ".bazelrc", ".bazelignore", "BUILD.bazel", "MODULE.bazel", "MODULE.bazel.lock", "REPO.bazel",
     "WORKSPACE", "WORKSPACE.bazel", ".github/workflows/check.yml", "tools/proof_cache.py",
@@ -81,14 +86,20 @@ def packages(crate):
 
 
 def key(crate):
+    """The crate's key, and the start that it shares with the crate's other states under these settings."""
     paths = packages(crate)
     tree = output("git", "ls-tree", "-r", "--full-tree", "HEAD", "--", *SETTINGS, *paths)
     links = [line for line in tree.splitlines() if not line.startswith("100")]
     if links:
         sys.exit("proof_cache.py: the key of %s can't cover what these lead to:\n%s" % (crate, "\n".join(links)))
     print("%s: %d files of %s, on %s" % (crate, len(tree.splitlines()), " ".join(paths), system()), file=sys.stderr)
-    text = "\n".join([FORM, crate, system(), tree])
-    return "ratnes-proof-%s-%s-%s" % (FORM, crate, hashlib.sha256(text.encode()).hexdigest())
+    settings = output("git", "ls-tree", "-r", "--full-tree", "HEAD", "--", *SETTINGS)
+    start = "ratnes-proof-%s-%s-%s-" % (FORM, crate, short([FORM, crate, system(), settings]))
+    return start + short([FORM, crate, system(), tree]), start
+
+
+def short(parts):
+    return hashlib.sha256("\n".join(parts).encode()).hexdigest()
 
 
 # --- Bazel's disk cache ---
@@ -207,7 +218,7 @@ def main():
     command, rest = sys.argv[1] if len(sys.argv) > 1 else "", sys.argv[2:]
     if command == "keys" and rest:
         for crate in rest:
-            print("%s=%s" % (crate, key(crate)), flush=True)
+            print("%s=%s\n%s_like=%s" % (crate, key(crate)[0], crate, key(crate)[1]), flush=True)
     elif command == "publish" and len(rest) >= 2:
         publish(Path(rest[0]), Path(rest[1]), rest[2:])
     elif command == "take" and len(rest) == 2:
