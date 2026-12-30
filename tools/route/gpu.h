@@ -11,7 +11,7 @@ typedef struct _cl_program *cl_program;
 typedef struct _cl_kernel *cl_kernel;
 typedef struct _cl_mem *cl_mem;
 typedef struct _cl_event *cl_event;
-enum { CL_GPU = 4, CL_NAME = 0x102B, CL_LITTLE = 0x1026, CL_LOG = 0x1183, CL_DRIVER = 0x102D, CL_SIZES = 0x1165, CL_BINARIES = 0x1166, CL_RW = 1, CL_RO = 4, CL_WAIT = 1 };
+enum { CL_GPU = 4, CL_NAME = 0x102B, CL_LITTLE = 0x1026, CL_UNITS = 0x1002, CL_LOG = 0x1183, CL_DRIVER = 0x102D, CL_SIZES = 0x1165, CL_BINARIES = 0x1166, CL_RW = 1, CL_RO = 4, CL_WAIT = 1 };
 
 #define CL_FUNCTIONS(F) \
     F(int, GetPlatformIDs, (unsigned, cl_platform_id *, unsigned *)) \
@@ -60,6 +60,8 @@ static cl_mem gpu_buffer(Gpu *g, cl_context ctx, u64 how, size_t bytes, const vo
 }
 
 /* Runs a kernel for each of n places. how: a letter for each argument, m a buffer and u a number. */
+/* A driver puts lanes together only if their number divides well: a prime number of them ran ten times slower. */
+enum { EVEN = 256 };
 static void gpu_run(Gpu *g, cl_kernel k, size_t n, const char *how, ...) {
     va_list a;
     int e = 0;
@@ -70,7 +72,9 @@ static void gpu_run(Gpu *g, cl_kernel k, size_t n, const char *how, ...) {
     }
     va_end(a);
     cl_ok(e, "take arguments");
-    if (n) cl_ok(g->EnqueueNDRangeKernel(g->queue, k, 1, 0, &n, 0, 0, 0, 0), "choose");
+    const size_t rest = n % EVEN, most = n - rest;
+    if (most) cl_ok(g->EnqueueNDRangeKernel(g->queue, k, 1, 0, &most, 0, 0, 0, 0), "choose");
+    if (rest) cl_ok(g->EnqueueNDRangeKernel(g->queue, k, 1, &most, &rest, 0, 0, 0, 0), "choose");
 }
 
 static cl_program gpu_kept(Gpu *g, cl_context ctx, cl_device_id dev, const char *path) {
@@ -176,8 +180,12 @@ static Gpu *gpu_open(size_t width, u32 quota, size_t seen_slots, int whole) {
 #undef F
     fprintf(stderr, "beam: %s, kernels ready after %.1f s (built in %.1f s)\n", name, now() - t, built - t);
     g->width = width;
+    /* As many states at once as keep the whole card busy: every call ends with a wait for its slowest lanes. */
     const char *chunk = getenv("ROUTE_CHUNK");
-    g->chunk = chunk ? strtoull(chunk, 0, 0) : 32768;
+    u32 units = 1;
+    g->GetDeviceInfo(dev, CL_UNITS, sizeof units, &units, 0);
+    for (g->chunk = 32768; g->chunk < 4096 * (size_t)units && g->chunk < 1048576; ) g->chunk *= 2;
+    if (chunk) g->chunk = strtoull(chunk, 0, 0);
     g->rom = gpu_rom(g, ctx, &rom, "ROUTE_CARD_ROM");
     g->whole_rom = whole ? gpu_rom(g, ctx, &entire, "ROUTE_CARD_ROM_WHOLE") : g->rom;
     g->pads = gpu_buffer(g, ctx, CL_RO, sizeof pads, pads);
@@ -208,9 +216,9 @@ static void gpu_put(Gpu *g, const RtState *s) { cl_ok(g->EnqueueWriteBuffer(g->q
 /* The children of n states; or n winners again (1), on the whole program if there are two (2). */
 static void gpu_play(Gpu *g, size_t n, u32 again) {
     const cl_kernel k = again == 2u ? g->whole : g->play;
-    gpu_run(g, k, 0, "mmmumummm", again == 2u ? g->whole_rom : g->rom, g->states, g->pads, inputs, g->child, again, g->pick, g->next, g->came);
+    gpu_run(g, k, 0, "mmmumummmu", again == 2u ? g->whole_rom : g->rom, g->states, g->pads, inputs, g->child, again, g->pick, g->next, g->came, (u32)n);
     for (size_t at = 0; at < n; at += g->chunk) {
-        const size_t some = n - at < g->chunk ? n - at : g->chunk;
+        const size_t some = n - at < g->chunk ? (n - at + EVEN - 1) / EVEN * EVEN : g->chunk; /* the lanes past n return at once */
         cl_ok(g->EnqueueNDRangeKernel(g->queue, k, 1, &at, &some, 0, 0, 0, 0), "play states on");
         cl_ok(g->Finish(g->queue), "finish");
     }
