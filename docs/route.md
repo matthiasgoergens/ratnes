@@ -237,6 +237,9 @@ read `$2007` in the middle of the picture only to move the chip's address, and d
   card run the same source and find the same layers.
 - **Translated code.** [`translate.py`](../tools/route/translate.py) turns the places that the game runs into C, with
   the cycle counts of a whole block added up. What it hasn't seen is interpreted. A bank switch or an interrupt leaves the block.
+- **A game is compiled once.** Its code is by far the largest part and doesn't depend on the question. So it becomes object files
+  of its own ([`engine.c`](../tools/route/engine.c)), made by up to nine compilers side by side. Another score, a niche or another
+  goal in the same game compiles only the search itself again.
 - **Forks.** The pads don't matter until the program reads them. The machine runs up to that point once and goes on
   from there for each input.
 - **Two passes.** A layer first gives 16 bytes for each child: a hash, the score, the niche. The best are chosen, and only
