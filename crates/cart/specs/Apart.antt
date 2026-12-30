@@ -40,7 +40,7 @@ from Rattle.cart.specs.ManyParts use cart_beside, cart_beside_append
 from Rattle.cart.specs.Sides use
     Kept, addr_unheard, cart_beside_none, chr_seen, in_patterns, kept_addr, kept_beside, kept_none,
     kept_on, kept_read_state, kept_two_sided, kept_write_cart, maps_tables, mmc3_unheard, own_tables,
-    pattern_seen, read_leaves, read_stays, seen_through, taken_then, to_patterns, two_sided, uncounted, unheard, unmapped,
+    pattern_seen, read_leaves, read_rests, seen_through, taken_then, to_patterns, two_sided, uncounted, unheard, unmapped,
     with_pattern, with_table, write_is
 from Rattle.cart.types use
     Board, Cart, Mirroring, Rom, board-Arrangement as Arrangement, board-action53-Action53 as Action53,
@@ -774,9 +774,9 @@ write_swaps (OnClocks n) c addr byte t = swap_clocks n c addr byte t
 -- ============================================================================
 
 -- None of them has the Namco 163's port.
-pub apart_stays : (c : Cart) (addr : ℕ) → cart_read_apart c addr ≡ true → read_stays c.board addr ≡ true
+pub apart_stays : (c : Cart) (addr : ℕ) → cart_read_apart c addr ≡ true → read_rests c.board addr ≡ true
 apart_stays c addr t =
-    elim c.board as (λ (k : Board). board_read_apart k addr ≡ true → read_stays k addr ≡ true) [
+    elim c.board as (λ (k : Board). board_read_apart k addr ≡ true → read_rests k addr ≡ true) [
         Board.Ntbank _ ↦ λ bad. absurd (cc only (bad))
         | _ ↦ λ _. refl
     ] t

@@ -42,7 +42,7 @@ from Rattle.cart.specs.Ntbank use
     ntbank_cpu_write_reg, ntbank_cpu_write_vram, ntbank_prg_page, ntbank_ram_readable, ntbank_ram_writable,
     ntbank_reg
 from Rattle.cart.specs.Sides use
-    Like, bare, bare_through, chr_seen, latch_sided, ntbank_sided, paged_sided, read_stays, worked
+    Like, bare, bare_through, chr_seen, latch_sided, ntbank_sided, paged_sided, read_rests, worked
 from Rattle.cart.types use
     Board, Cart, Rom, board-fcg-Fcg as Fcg, board-fcg-FcgKind as FcgKind, board-fme7-Fme7 as Fme7,
     board-latch-Latch as Latch, board-latch-LatchKind as LatchKind, board-mmc1-Mmc1 as Mmc1,
@@ -318,11 +318,11 @@ abbrev pub hollow : Board → Bool
 hollow board = elim board [ Board.Paged u ↦ paged_mute u.kind | Board.Ntbank u ↦ ntbank_mute u.kind | _ ↦ true ]
 
 -- A board on which nothing answers takes no notice of a read either.
-pub hollow_stays : (b : Board) (a : ℕ) → hollow b ≡ true → read_stays b a ≡ true
+pub hollow_stays : (b : Board) (a : ℕ) → hollow b ≡ true → read_rests b a ≡ true
 hollow_stays b a h =
-    elim b as (λ (k : Board). hollow k ≡ true → read_stays k a ≡ true) [
+    elim b as (λ (k : Board). hollow k ≡ true → read_rests k a ≡ true) [
         Board.Ntbank u ↦ λ m. elim u.kind as (λ (k : NtbankKind). ntbank_mute k ≡ true
-            → read_stays (Board.Ntbank (record u { kind = k })) a ≡ true) [
+            → read_rests (Board.Ntbank (record u { kind = k })) a ≡ true) [
             NtbankKind.N163 ↦ λ bad. absurd (cc only (bad))
             | _ ↦ λ _. refl
         ] m

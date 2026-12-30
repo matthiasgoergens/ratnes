@@ -35,7 +35,7 @@ from Rattle.cart.specs.ManyParts use
 from Rattle.cart.specs.Sides use
     Kept, Like, after_first, after_like, after_next, after_two_sided, cart_after, cart_next,
     clock_parts, cooldown, high_stays, kept_addr, kept_beside, kept_cooldown, kept_like, kept_none, kept_on,
-    kept_read_state, kept_two_sided, kept_worked, kept_write_cart, like_on, own_clock, read_leaves, read_stays,
+    kept_read_state, kept_two_sided, kept_worked, kept_write_cart, like_on, own_clock, read_leaves, read_rests,
     sided_split, snoop_leaves, two_sided, worked, worked_addr, worked_beside, worked_irq, worked_none,
     worked_read_state, worked_read_val, worked_two_sided, worked_write_cart, worked_write_ciram
 from Rattle.cart.types use Board, Cart
@@ -119,7 +119,7 @@ Fits env c =
     → plain env ram k.prg_ram a ≡ Some v
     → cart_cpu_read k a ≡ Some v)
   × ((k : Cart) (a : ℕ) → Like c k → nowhere env.map a ≡ true
-    → (cart_cpu_read k a ≡ None) × (read_stays k.board a ≡ true))
+    → (cart_cpu_read k a ≡ None) × (read_rests k.board a ≡ true))
   × ((k : Cart) (a v : ℕ) → Like c k → 8192 ≤ a
     → takes env.map k.prg_ram a ≡ true
     → cart_cpu_write k a v ≡ worked 2 (put_wram env.map k.prg_ram a v) k)
@@ -144,7 +144,7 @@ plain-stays :
   (env : Env) (ram wram : List ℕ) (a v : ℕ) (b : Board)
   → ltb a 8192 ≡ false
   → plain env ram wram a ≡ Some v
-  → read_stays b a ≡ true
+  → read_rests b a ≡ true
 plain-stays env ram wram a v b h0 h =
   elim (cond_split (ltb a 24576)) [
     inl h1 ↦ absurd (none-ne-some v (sym (plain_hole env ram wram a h0 h1) ∙ h))
@@ -274,7 +274,7 @@ went-read env nmi t x last polled d wrote pins hsides hfits hram hw hd ha =
         elim (cond_split (ltb a 8192)) [
           inl h0 ↦ (cond_at (ltb a 8192) k (cart_cpu_read_ack k a d)).0 h0
           | inr h0 ↦
-            let stays : read_stays k.board a ≡ true =
+            let stays : read_rests k.board a ≡ true =
               elim (cond_split (nowhere env.map a)) [
                 inl h ↦ (hfits.1 k a (kept_like x.cart k hk) h).1
                 | inr h ↦ plain-stays env x.ram x.cart.prg_ram a d k.board h0 (sym (which.1 h) ∙ hd)

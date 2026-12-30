@@ -199,13 +199,13 @@ paged_unwatching b n s = if_false (rambo_clocks n b) b (paged_plain b s)
 abbrev pub ntbank_stays : NtbankKind → ℕ → Bool
 ntbank_stays kind a = elim kind [ NtbankKind.N163 ↦ leb 24576 a && ltb a 65536 | _ ↦ true ]
 
-abbrev pub read_stays : Board → ℕ → Bool
-read_stays board a = elim board [ Board.Ntbank b ↦ ntbank_stays b.kind a | _ ↦ true ]
+abbrev pub read_rests : Board → ℕ → Bool
+read_rests board a = elim board [ Board.Ntbank b ↦ ntbank_stays b.kind a | _ ↦ true ]
 
-pub high_stays : (b : Board) (a : ℕ) → 24576 ≤ a → a < 65536 → read_stays b a ≡ true
+pub high_stays : (b : Board) (a : ℕ) → 24576 ≤ a → a < 65536 → read_rests b a ≡ true
 high_stays b a low high =
     let both : (leb 24576 a && ltb a 65536) ≡ true = grind (low, high) in
-    elim b as (λ (k : Board). read_stays k a ≡ true) [
+    elim b as (λ (k : Board). read_rests k a ≡ true) [
         Board.Ntbank u ↦ elim u.kind as (λ (k : NtbankKind). ntbank_stays k a ≡ true) [
             NtbankKind.N163 ↦ both
             | _ ↦ refl
@@ -379,10 +379,10 @@ worked_irq x work c =
     ]
 
 -- A read does nothing to these boards, nor does what the program writes elsewhere.
-pub read_leaves : (c : Cart) (a v : ℕ) → two_sided c.board ≡ true → read_stays c.board a ≡ true
+pub read_leaves : (c : Cart) (a v : ℕ) → two_sided c.board ≡ true → read_rests c.board a ≡ true
     → cart_cpu_read_ack c a v ≡ c
 read_leaves c a v t stays =
-    elim c.board as (λ (k : Board). two_sided k ≡ true → read_stays k a ≡ true
+    elim c.board as (λ (k : Board). two_sided k ≡ true → read_rests k a ≡ true
         → cart_cpu_read_ack (record c { board = k }) a v ≡ record c { board = k }) [
         Board.Paged b ↦ λ s _. ap (λ (x : Paged). record c { board = Board.Paged x }) (paged_unmoved b a s)
         | Board.Fme7 _ ↦ λ _ _. refl
