@@ -159,20 +159,21 @@ a GeForce RTX 5090 and a Ryzen 7 9850X3D (8 cores, 16 threads) and did nothing e
 
 | Machine | PC, graphics card | Width | PC, processor | Width |
 |---|---:|---:|---:|---:|
-| whole machine, every cycle | 7.6 million | 300,000 | 4.9 million | 60,000 |
-| `lift = plain` | 18.8 million | 1,000,000 | not measured | |
-| `lift = plain`, `reduce = bold` | 37.0 million | 1,000,000 | 15.8 million | 200,000 |
+| whole machine, every cycle | 11.6 million | 300,000 | 4.9 million | 60,000 |
+| `lift = plain` | 40.4 million | 1,000,000 | not measured | |
+| `lift = plain`, `reduce = bold` | 88.1 million | 1,000,000 | 15.8 million | 200,000 |
 
 The whole level, 1,262 inputs to the flagpole, with `lift = plain` and `reduce = bold`:
 
 | Width | PC, graphics card | PC, processor |
 |---:|---:|---:|
-| 20,000 | 276 million frames in 12 seconds | 21 seconds |
+| 20,000 | 276 million frames in 10 seconds | 21 seconds |
 | 100,000 | not measured | 1.38 billion frames in 104 seconds |
-| 1,000,000 | 13.8 billion frames in 384 seconds | not measured |
+| 1,000,000 | 13.8 billion frames in 175 seconds | not measured |
 
-All of these find the flagpole after the same 1,262 inputs. Every layer was compared between the card and the processor, at width
-60,000 for the pipe and 20,000 for the level: the same number of states, of equal children and the same best score.
+All of these find the flagpole after the same 1,262 inputs. On the way to the pipe every layer was compared between the card and the
+processor, at width 20,011, for the whole machine and for the reduced one: the same number of states, of equal children and the
+same best score in all 179. The test suite has no graphics card, so such a comparison is worth repeating after a change to the card's code.
 
 A Mac mini (Apple M6, 8 threads) with other work at the same time reaches 1.3 to 1.8 million frames a second for the whole machine,
 2.5 to 2.8 million with `lift = plain` and 2.8 to 4.5 million with `reduce = bold` as well; its graphics card up to 6.9 million.
@@ -222,6 +223,10 @@ many sprites.
 - **Choosing on the card.** Equal children are found with a table that many lanes fill at once, and the edge of the beam with
   histograms of the score. Children with equal scores at the edge go out together, so the result doesn't depend on the order
   of the work, on the number of threads, or on whether a processor or a card did it.
+- **Keeping the card busy.** It gets as many states at once as its number of compute units asks for, always a multiple of 256 but
+  for a small rest: with a prime number of them it ran ten times slower. Its lanes meet again where the pads are latched. Between
+  siblings only those lines of RAM are put back that a child has written. Siblings stay side by side in the next layer; in the
+  order of their inputs instead, the whole machine took 1.6 times as long.
 - **Waiting loops** are skipped after a check at run time that a turn changes nothing.
 
 The ideas come from the literature on beam search and on emulators for graphics cards:
