@@ -55,6 +55,10 @@ typedef uint64_t u64;
 #ifndef RT_PLAIN
 #define RT_PLAIN 0 /* 1: the program alone, plain.h */
 #endif
+#ifndef RT_SOUND
+#define RT_SOUND 0 /* 1: the program hears of the sound chip's counters, by $4015 or by their interrupts */
+#endif
+#define RT_IRQ (RT_SOUND && !RT_PLAIN) /* 1: something can pull the interrupt line */
 
 #define RT_NEVER 0xFFFFFFFFu
 #define RT_HAND (2048u + RT_WRAM + 21u) /* bytes that rt_hand_out writes */
@@ -119,6 +123,16 @@ typedef struct {
     u8 quiet;    /* bit 6 of the last write to $4017: no frame interrupt */
     u8 b[8];     /* the board's registers, see the boards below */
     u8 pad_[15];
+#if RT_SOUND
+    i32 beat;      /* frame counter: the cycle at whose end its sequence began */
+    u32 heard;     /* ... its clocks at the ends of all cycles before this one are done */
+    u32 frame_irq; /* the first cycle in which its flag is seen, or RT_NEVER */
+    u32 dmc_irq;   /* ... and the sample channel's */
+    u8 len[4], on, halt, five, last; /* length counters; bit for bit: switched on, halted; $4017's bit 7; Dmc::last_byte */
+#endif
+#if RT_IRQ
+    u32 ack_from, ack_to; /* the line was low from here to before there, and then let go */
+#endif
 } RtState;
 #endif
 
@@ -480,6 +494,92 @@ FN u32 nmi_seen(const Ctx *c) { return c->nmi_at != RT_NEVER ? c->nmi_at : c->on
 
 TABLE u16 RT_RATE[16] = {428, 380, 340, 320, 286, 254, 226, 214, 190, 160, 142, 128, 106, 84, 72, 54};
 
+#if RT_IRQ
+/* The flag that had been seen since cycle *flag is cleared, and the line is still seen low before cycle `to`. */
+FN void let_go(RtState *s, u32 *flag, u32 to) {
+    if (*flag < to) { s->ack_from = *flag; s->ack_to = to; }
+    *flag = RT_NEVER;
+}
+#endif
+
+#if RT_SOUND
+/* ---- the frame counter and the length counters, as far as a program can see them
+ * https://www.nesdev.org/wiki/APU_Frame_Counter and https://www.nesdev.org/wiki/APU_Length_Counter
+ * Their clocks come at the end of a cycle: in the sequence that began at the end of cycle `beat`, the length
+ * counters' at beat + 14913 and one before its last, and the flag is seen from beat + 29829 on. */
+TABLE u8 RT_LENGTH[32] = {10, 254, 20, 2, 40, 4, 80, 6, 160, 8, 60, 10, 14, 12, 26, 14, 12, 16, 24, 18, 48, 20, 96, 22, 192, 24, 72, 26, 16, 28, 32, 30};
+#define FLAG_AT 29829
+
+FN void count_lengths(RtState *s) { for (u32 i = 0; i < 4u; i++) if (s->len[i] && !(s->halt >> i & 1u)) s->len[i]--; }
+
+/* What happens at the ends of the cycles before `t`. 1 if the length counters are clocked at the end of the last. */
+SLOW u32 sound_to(RtState *s, u32 t) {
+    u32 last = 0;
+    while (s->heard < t) {
+        const i32 whole = s->five ? 37282 : 29830, at = (i32)s->heard - s->beat;
+        const i32 next = at <= 14913 ? 14913 : at < whole ? whole - 1 : whole;
+        const u32 when = (u32)(s->beat + next);
+        if (when >= t) { s->heard = t; break; }
+        s->heard = when + 1u;
+        if (next != whole) { count_lengths(s); last = when + 1u == t; continue; }
+        if (!s->five) { if (s->quiet) s->frame_irq = RT_NEVER; else if (s->frame_irq == RT_NEVER) s->frame_irq = (u32)(s->beat + FLAG_AT); }
+        s->beat += whole;
+    }
+    return last;
+}
+
+/* Until the counter starts again, 3 or 4 cycles after the write, the old sequence goes on. No program can look sooner. */
+FN void write_4017(RtState *s, u32 cyc, u32 v) {
+    const u32 then = cyc + (is_get(cyc) ? 3u : 2u);
+    sound_to(s, cyc);
+    s->quiet = v >> 6 & 1u;
+    if (s->quiet) let_go(s, &s->frame_irq, cyc);
+    if (!sound_to(s, then) && (v & 0x80u)) count_lengths(s);
+    sound_to(s, then + 1u);
+    if (s->frame_irq < cyc) s->frame_irq = cyc; /* its flag was up, and the line only now follows it */
+    s->beat = (i32)then;
+    s->five = v >> 7 & 1u;
+}
+
+/* $4000 to $400F: a halt counts from the next cycle on, and so does a new length, unless the old one is just clocked. */
+FN void write_channel(RtState *s, u32 a, u32 v, u32 cyc) {
+    const u32 i = a >> 2 & 3u;
+    if ((a & 3u) == 0u) {
+        sound_to(s, cyc + 1u);
+        s->halt = (u8)((s->halt & ~(1u << i)) | (v >> (i == 2u ? 7u : 5u) & 1u) << i);
+    } else if ((a & 3u) == 3u) {
+        sound_to(s, cyc);
+        const u32 was = s->len[i], clocked = sound_to(s, cyc + 1u);
+        if ((s->on >> i & 1u) && !(clocked && was)) s->len[i] = RT_LENGTH[v >> 3 & 31u];
+    }
+}
+
+/* The read clears the frame counter's flag at the end of the next put cycle, unless that is one that sets it. */
+FN u32 read_4015(RtState *s, u32 cyc) {
+    sound_to(s, cyc);
+    const i32 at = (i32)cyc - s->beat;
+    u32 v = s->left ? 0x10u : 0u;
+    for (u32 i = 0; i < 4u; i++) if (s->len[i]) v |= 1u << i;
+    if (s->dmc_irq <= cyc) v |= 0x80u;
+    if (s->frame_irq <= cyc || (!s->five && (at == FLAG_AT || at == FLAG_AT + 1))) v |= 0x40u;
+    sound_to(s, cyc + 1u);
+    const u32 end = cyc + is_get(cyc);
+    const i32 then = (i32)end - s->beat;
+    if (s->frame_irq <= cyc && then != 0 && !(then >= FLAG_AT - 1 && then <= FLAG_AT + 1)) let_go(s, &s->frame_irq, end + 1u);
+    return v;
+}
+#endif
+
+#if RT_IRQ
+/* The first cycle in which the processor sees the interrupt line low, if nobody writes. */
+FN u32 irq_from(const RtState *s) {
+    u32 at = s->dmc_irq < s->frame_irq ? s->dmc_irq : s->frame_irq;
+    if (!s->five && !s->quiet && s->beat + FLAG_AT >= 0 && (u32)(s->beat + FLAG_AT) < at) at = (u32)(s->beat + FLAG_AT);
+    return at;
+}
+FN u32 irq_seen(const RtState *s, u32 cyc) { return cyc >= irq_from(s) || (cyc >= s->ack_from && cyc < s->ack_to); }
+#endif
+
 /* The timer's ticks in the cycles up to `upto`. */
 SLOW void dmc_ticks(RtState *s, u32 upto) {
     while (s->tick <= upto) {
@@ -521,15 +621,31 @@ FN void dmc_fetched(RtState *s, u32 cyc) {
     dmc_ticks(s, cyc - 1u);
     s->request = RT_NEVER;
     if (s->kind == 1) s->loaded = cyc;
+    s->full = 1; /* the buffer takes the byte even if the channel was stopped meanwhile */
+#if RT_SOUND
+    if (!s->left && s->last && (s->rate & 0xC0u) == 0x80u && s->dmc_irq == RT_NEVER) s->dmc_irq = cyc + 1u;
+#endif
     if (!s->left) return;
-    s->full = 1;
     s->left--;
     s->next = (u16)((s->next + 1u) | 0x8000u);
+    if (s->left) return;
+    if (s->rate & 0x40u) { s->left = s->length; s->next = s->begin; return; }
+#if RT_SOUND
+    s->last = s->length == 1u;
+    if ((s->rate & 0x80u) && s->dmc_irq == RT_NEVER) s->dmc_irq = cyc + 1u;
+#endif
 }
 
 FN void write_4015(RtState *s, u32 cyc, u32 v) {
     dmc_ticks(s, cyc - 1u);
     const u32 then = cyc + (is_get(cyc) ? 3u : 2u);
+#if RT_SOUND
+    sound_to(s, cyc);
+    s->on = v & 15u;
+    for (u32 i = 0; i < 4u; i++) if (!(v >> i & 1u)) s->len[i] = 0;
+    let_go(s, &s->dmc_irq, cyc);
+    if (!(v & 0x10u) && s->left) s->last = s->left == 1u;
+#endif
     if (!(v & 0x10u)) {
         s->left = 0;
         s->stops = then;
@@ -642,6 +758,16 @@ SLOW u32 read_io(Ctx *c, u32 a, u32 cyc) {
         s->shift[k] = (u8)(s->shift[k] >> 1 | 0x80u);
         return 0x40u | bit;
     }
+#if RT_SOUND
+    /* Bit 5 is what the processor's own bus still holds, the address's upper byte. In plain.h every sound is over. */
+    if (a == 0x4015u) {
+#if RT_PLAIN
+        return 0;
+#else
+        return read_4015(s, cyc);
+#endif
+    }
+#endif
 #if RT_WRAM
     if (a >= 0x6000u) return RT_WRAM_AT(s, a); /* only while the board has it switched off: see rt_wram_on */
 #endif
@@ -757,16 +883,29 @@ SLOW void write_io(Ctx *c, u32 a, u32 v, u32 cyc) {
         if ((v | s->strobe) & 1u) { s->shift[0] = c->pad[0]; s->shift[1] = c->pad[1]; }
         if (c->fork == 1u && s->strobe && !(v & 1u)) c->fork = 2;
         s->strobe = v & 1u;
-    } else if (a == 0x4017u) s->quiet = v >> 6 & 1u;
+    } else if (a == 0x4017u) {
+#if RT_SOUND
+        write_4017(s, cyc, v);
+#else
+        s->quiet = v >> 6 & 1u;
+#endif
+    }
+#if RT_SOUND
+    else if (a < 0x4010u) write_channel(s, a, v, cyc);
+#endif
     else if (a == 0x4010u) {
         s->rate = (u8)v;
-        if ((v & 0xC0u) && (s->left || s->request != RT_NEVER)) rt_fail(c, RT_UNMODELLED, a);
+#if RT_SOUND
+        if (!(v & 0x80u)) let_go(s, &s->dmc_irq, cyc);
+#else
+        if ((v & 0x80u) && (s->left || s->request != RT_NEVER)) rt_fail(c, RT_UNMODELLED, a);
+#endif
         dmc_ticks(s, cyc - 1u);
         s->period = RT_RATE[v & 15u];
     } else if (a == 0x4012u) s->begin = (u16)(0xC000u + v * 64u);
     else if (a == 0x4013u) s->length = (u16)(v * 16u + 1u);
     else if (a == 0x4015u) {
-        if ((v & 0x10u) && (s->rate & 0xC0u)) rt_fail(c, RT_UNMODELLED, a);
+        if (!RT_SOUND && (v & 0x10u) && (s->rate & 0x80u)) rt_fail(c, RT_UNMODELLED, a);
         write_4015(s, cyc, v);
     }
 #if RT_WRAM
@@ -863,6 +1002,54 @@ FN u32 due(Ctx *c, u32 cyc, u32 early) {
 }
 #endif
 
+#if !RT_PLAIN
+/* Has the processor seen an NMI by cycle `cyc`, in the middle of an interrupt or a BRK? Then that goes to the NMI's
+ * vector, and the NMI is used up. https://www.nesdev.org/wiki/CPU_interrupts#Interrupt_hijacking */
+FN u32 nmi_instead(Ctx *c, u32 cyc) {
+    RtState *s = c->s;
+    if (s->frame && !(s->seen & 2u)) { dots_to(s, 12u * cyc + 7u); plan(c); }
+    if (nmi_seen(c) > cyc) return 0;
+    c->nmi_at = RT_NEVER;
+    if (c->see <= cyc) c->on = 0;
+    return 1;
+}
+
+/* A register that is read while the sample channel holds the processor hears `n` reads more, in the cycles from
+ * `from` on. https://www.nesdev.org/wiki/DMA#Register_conflicts */
+SLOW void read_again(Ctx *c, u32 ad, u32 from, u32 n, u32 sample) {
+    if ((ad & 0xE007u) == 0x2007u) { rt_fail(c, RT_UNMODELLED, ad); return; }
+    if ((ad & 0xE007u) == 0x2002u || ad == 0x4015u) for (u32 i = 0; i < (n == 1u ? 1u : n - 1u); i++) (void)rt_read(c, ad, from + i);
+#if RT_SOUND
+    if (n > 1u && (ad & 0xFFE0u) == 0x4000u && (sample & 31u) == 0x15u) (void)read_4015(c->s, from + n - 1u);
+#endif
+    (void)sample;
+}
+#endif
+
+#if RT_IRQ
+#ifdef RT_LATE
+#define PUSH_AT(v, when) do { const u32 ad_ = 0x100u | r->sp; if ((when) > c->cut && c->late < 8u) { c->late_at[c->late] = (u16)ad_; c->late_old[c->late++] = s->ram[ad_]; } \
+    SET(ad_); s->ram[ad_] = (u8)(v); r->sp = (r->sp - 1u) & 0xFFu; } while (0)
+#else
+#define PUSH_AT(v, when) do { SET(0x100u | r->sp); s->ram[0x100u | r->sp] = (u8)(v); r->sp = (r->sp - 1u) & 0xFFu; } while (0)
+#endif
+/* The seven cycles of an interrupt. */
+SLOW void take_irq(Ctx *c, Regs *r) {
+    RtState *s = c->s;
+    if (s->oam) { r->cyc += sprite_dma(s, r->cyc); s->oam = 0; }
+    const u32 at = r->cyc;
+    u32 from = 0, more = 0;
+    dmc_ticks(s, at + 6u);
+    if (s->request < at + 7u) more = stall(s, 0u, 0u, at, 7u, 7u, &from);
+    const u32 push = at + 2u + (more && from < at + 2u ? more : 0u), nmi = nmi_instead(c, push + 1u);
+    PUSH_AT(r->pc >> 8, push); PUSH_AT(r->pc, push + 1u); PUSH_AT(FLAGS_OF(r), push + 2u);
+    r->id |= FI;
+    r->cyc = at + 7u + more;
+    r->pc = rt_read(c, nmi ? 0xFFFAu : 0xFFFEu, r->cyc) | rt_read(c, nmi ? 0xFFFBu : 0xFFFFu, r->cyc) << 8;
+}
+#undef PUSH_AT
+#endif
+
 /* Runs until an NMI is to be taken (1), the vertical blank has begun without one (0), or an error. */
 FN u32 rt_run(Ctx *c) {
     RtState *s = c->s;
@@ -871,12 +1058,22 @@ FN u32 rt_run(Ctx *c) {
     u32 taken = 0, ask = dmc_next(s), stop = quiet_until(c), turns = 0;
     r.a = s->a; r.x = s->x; r.y = s->y; r.sp = s->s; r.pc = s->pc; r.cyc = s->cyc;
     set_flags(&r, s->p);
+#if RT_IRQ
+    u32 low = irq_from(s);
+/* Nothing else can happen before this cycle, which is 0 while a line that was just let go may still be seen. */
+#define UNTIL ((r.id & FI) ? (stop < ask ? stop : ask) : s->ack_to + 4u > r.cyc && s->ack_to ? 0u : (low < stop ? low : stop) < ask ? (low < stop ? low : stop) : ask)
+#else
+#define UNTIL (stop < ask ? stop : ask)
+#endif
     for (;;) {
 #ifdef RT_LIFTED
-        if (!s->oam && c->fork != 2u && rt_blocks(c, &r, stop < ask ? stop : ask)) {
+        if (!s->oam && c->fork != 2u && rt_blocks(c, &r, UNTIL)) {
             w.at = RT_NEVER;
             if (c->err) { c->err_at |= r.pc << 16; break; }
             ask = dmc_next(s); stop = quiet_until(c);
+#if RT_IRQ
+            low = irq_from(s);
+#endif
             if (r.cyc > stop) {
                 const u32 n = due(c, r.cyc, 0);
                 if (n) { taken = n == 1u; break; }
@@ -912,6 +1109,7 @@ FN u32 rt_run(Ctx *c) {
         const u32 cost = info & 7u, mode = info >> 3 & 15u, what = info >> 7 & 63u, tail = info >> 16 & 3u;
         if (UNLIKELY(!info)) { rt_fail(c, RT_BAD_OPCODE, at); break; }
         u32 early = 0, io = 0, ad = 0, m = b1, nw = 0;
+        const u32 id = r.id;
 #ifdef RT_LATE
         u32 w_cyc[4]; u16 w_at[4]; u8 w_old[4];
 #endif
@@ -952,7 +1150,12 @@ FN u32 rt_run(Ctx *c) {
                 if ((ad & 0xE007u) == 0x2002u && s->turn && place != RT_NEVER) /* does a loop wait for this hit? */
                     for (u32 i = 3; i < 9u; i++) if (c->rom->wait[place + i] == RT_POLL && r.cyc < hit_near(s)) { r.cyc = hit_near(s); break; }
 #else
-                if (ask < r.cyc - 1u) { u32 f; const u32 n = r.cyc - start; r.cyc += stall(s, b0, tail, start, n, n - 1u, &f); ask = dmc_next(s); w.at = RT_NEVER; }
+                if (ask < r.cyc - (tail ? 1u : 0u)) {
+                    u32 f = 0;
+                    const u32 n = r.cyc - start, sample = s->next, more = stall(s, b0, tail, start, n, n - (tail ? 1u : 0u), &f);
+                    if (more && !tail && f == r.cyc - 1u) read_again(c, ad, f, more, sample);
+                    r.cyc += more; ask = dmc_next(s); w.at = RT_NEVER;
+                }
 #endif
             }
             if (info & 0x2000u) m = rt_read(c, ad, r.cyc - 1u);
@@ -994,7 +1197,7 @@ FN u32 rt_run(Ctx *c) {
         case O_DEY: r.y = r.nz = (r.y - 1u) & 0xFFu; break;
         case O_CLC: r.cf = 0; break;
         case O_SEC: r.cf = 1; break;
-        case O_CLI: r.id &= ~(u32)FI; if (!s->quiet) rt_fail(c, RT_UNMODELLED, at); break;
+        case O_CLI: r.id &= ~(u32)FI; break;
         case O_SEI: r.id |= FI; break;
         case O_CLV: r.vf = 0; break;
         case O_CLD: r.id &= ~(u32)FD; break;
@@ -1020,7 +1223,7 @@ FN u32 rt_run(Ctx *c) {
         case O_JMP: {
             if (what == O_JMP) r.pc = word;
             const u32 mark = place != RT_NEVER ? c->rom->wait[place] : 0u;
-            u32 till = stop < ask ? stop : ask;
+            u32 till = UNTIL;
             if (!mark) w.at = RT_NEVER;
 #if RT_PLAIN
             else if (mark == RT_STIR) rt_fail(c, RT_UNMODELLED, at);
@@ -1073,7 +1276,12 @@ FN u32 rt_run(Ctx *c) {
             NOTE(0x100u | s2, start + 4u); s->ram[0x100u | s2] = (u8)(FLAGS_OF(&r) | FB);
             r.sp = (r.sp - 3u) & 0xFFu;
             r.id |= FI;
-            r.pc = rt_read(c, 0xFFFEu, r.cyc) | rt_read(c, 0xFFFFu, r.cyc) << 8;
+#if RT_PLAIN
+            const u32 nmi = 0;
+#else
+            const u32 nmi = nmi_instead(c, start + 3u);
+#endif
+            r.pc = rt_read(c, nmi ? 0xFFFAu : 0xFFFEu, r.cyc) | rt_read(c, nmi ? 0xFFFBu : 0xFFFFu, r.cyc) << 8;
             break;
         }
         default: break; /* NOP */
@@ -1111,17 +1319,39 @@ FN u32 rt_run(Ctx *c) {
         }
 #endif
         if (io) { ask = dmc_next(s); stop = quiet_until(c); }
-        (void)nw; (void)old;
+        (void)nw; (void)old; (void)id;
+#if RT_IRQ
+        /* Is the line low in the cycle before the last? CLI, SEI and PLP change the flag too late for that. A branch to
+         * another page looks twice. https://www.nesdev.org/wiki/CPU_interrupts */
+        low = irq_from(s);
+        const u32 deaf = (what == O_CLI || what == O_SEI || what == O_PLP ? id : r.id) & FI;
+        const u32 called = !deaf && what != O_BRK && (irq_seen(s, r.cyc - 2u - early) || (what == O_BRANCH && r.cyc - start == 4u && irq_seen(s, r.cyc - 4u)));
+        if (r.cyc <= stop && !called) continue;
+#else
         if (r.cyc <= stop) continue;
+#endif
 #if defined RT_LATE && !RT_PLAIN
         if (s->frame && !(s->seen & 2u)) { dots_to(s, 12u * (r.cyc - 1u) + 7u); plan(c); }
         for (u32 i = 0; i < nw; i++)
             if (w_cyc[i] > c->cut && c->late < 8u) { c->late_at[c->late] = w_at[i]; c->late_old[c->late++] = w_old[i]; }
 #endif
-        const u32 end = due(c, r.cyc, early);
-        if (end) { taken = end == 1u; break; }
+        const u32 end = r.cyc > stop ? due(c, r.cyc, early) : 0u;
+        /* After a BRK the first instruction of its handler comes before anything else. */
+        if (end == 1u && what != O_BRK) { taken = 1; break; }
+#if RT_IRQ
+        if (called) {
+            take_irq(c, &r);
+            if (c->err) break;
+            w.at = RT_NEVER; ask = dmc_next(s); low = irq_from(s);
+            if (!c->on && c->nmi_at == RT_NEVER && c->see <= r.cyc - 1u) break;
+            stop = quiet_until(c);
+            continue;
+        }
+#endif
+        if (end == 2u) break;
         stop = quiet_until(c);
     }
+#undef UNTIL
     s->a = (u8)r.a; s->x = (u8)r.x; s->y = (u8)r.y; s->s = (u8)r.sp; s->pc = (u16)r.pc; s->cyc = r.cyc;
     s->p = (u8)FLAGS_OF(&r);
     return taken;
@@ -1155,6 +1385,17 @@ FN void rebase(RtState *s) {
     s->starts = s->starts > by ? s->starts - by : 0u;
     s->stops = s->stops > by ? s->stops - by : 0u;
     s->loaded = s->loaded > by ? s->loaded - by : 0u;
+#if RT_SOUND
+    sound_to(s, by);
+    s->beat -= (i32)by;
+    s->heard -= by;
+    if (s->frame_irq != RT_NEVER) s->frame_irq = s->frame_irq > by ? s->frame_irq - by : 0u;
+    if (s->dmc_irq != RT_NEVER) s->dmc_irq = s->dmc_irq > by ? s->dmc_irq - by : 0u;
+#endif
+#if RT_IRQ
+    s->ack_to = s->ack_to > by ? s->ack_to - by : 0u;
+    s->ack_from = s->ack_to && s->ack_from > by ? s->ack_from - by : 0u;
+#endif
     if (s->frame > 3u) s->frame -= 2u;
 }
 
@@ -1184,6 +1425,8 @@ FN u32 rt_go(Ctx *c) {
         take_nmi(c); /* one that was switched on while the flag was up */
         c->nmi_at = RT_NEVER;
     }
+    /* An interrupt of the frame counter takes a frame from the write that allows it. */
+    if (!RT_SOUND && !(s->p & FI) && !s->quiet) { rt_fail(c, RT_UNMODELLED, 0x4017u); return c->err; }
     draw_to(c, 241 * (i32)LINE);
     s->drawn = TOP;
     s->fetched = -2;
@@ -1258,6 +1501,10 @@ FN u32 rt_init(Ctx *c, ROMQ RtRom *rom, RtState *s, const u8 *ram, u32 dot_offse
     s->begin = s->next = 0xC000u;
     s->bits = 8;
     s->request = RT_NEVER;
+#if RT_SOUND
+    s->beat = -1;
+    s->frame_irq = s->dmc_irq = RT_NEVER;
+#endif
     if (RT_MAPPER == 1) s->b[2] = 12;
     rt_context(c, rom, s, 0, 0);
     s->pc = (u16)(rt_read(c, 0xFFFCu, 0) | rt_read(c, 0xFFFDu, 0) << 8);

@@ -15,8 +15,12 @@
 #ifndef __OPENCL_VERSION__
 /* The first cycle that a block must not run past. 0 after an error or at a sprite DMA. */
 FN u32 rt_limit(const Ctx *c) {
-    const u32 stop = quiet_until(c), ask = dmc_next(c->s);
-    return c->err || c->s->oam || c->fork == 2u ? 0u : stop < ask ? stop : ask;
+    const u32 stop = quiet_until(c), ask = dmc_next(c->s), till = stop < ask ? stop : ask;
+    if (c->err || c->s->oam || c->fork == 2u) return 0;
+#if RT_IRQ
+    if (!(c->r.id & FI)) { const u32 low = irq_from(c->s); return c->s->ack_to ? 0u : low < till ? low : till; }
+#endif
+    return till;
 }
 
 SLOW u32 lifted_read(Ctx *c, u32 ad, u32 cyc) { return rt_read(c, ad, cyc); }
