@@ -199,6 +199,28 @@ fn entrance(gs: &Gates, i: usize) -> usize {
     k
 }
 
+/// The members that go on through a gate.
+pub fn guests(gs: &Gates) -> Vec<u32> {
+    let mut out: Vec<u32> = Vec::new();
+    let mut k: usize = 0;
+    while k < gs.enters.len() {
+        out.push(gs.enters[k].member);
+        k += 1;
+    }
+    out
+}
+
+/// Marks all members of a table before its exits but the guests.
+pub fn others(o: &Open, gs: &Gates) -> Vec<bool> {
+    let mut out: Vec<bool> = Vec::new();
+    let mut i: usize = 0;
+    while i < o.end {
+        out.push(entrance(gs, i) >= gs.enters.len());
+        i += 1;
+    }
+    out
+}
+
 // Member i goes on through entrance number k.
 fn through(prg: &[u8], d: &[u8], o: &Open, gs: &Gates, i: usize, k: usize, miss: &mut Miss) -> bool
     requires inside { k < length gs.now.enters }
@@ -288,10 +310,10 @@ fn all_hold(
     requires head { specs.batch.Piece prg.now (specs.ring.whole d.now o.now) o.now.table.pots 0 }
     requires inside { o.now.end ≤ length o.now.table.cert.members }
     requires sound { specs.typed_bond.Sound prg.now o.now.table.cert.goals aid.now }
-    requires marked { specs.ring_gate.Held prg.now d.now o.now marks.now }
     ensures sem {
         result ≡ Ok tt →
         specs.typed_gate.AllServed prg.now (specs.ring.whole d.now o.now) o.now.table.pots gs.now.gates →
+        specs.ring_gate.Held prg.now d.now o.now marks.now →
         (i : ℕ) → i < o.now.end →
         specs.MemberOkV3 prg.now (specs.ring.whole d.now o.now) o.now.table.pots i
     }
@@ -325,7 +347,8 @@ fn all_hold(
 
 /// The rows of table k before its exits, like ring::check_next, when all rows
 /// of its gates are served. The books are for the members that don't go on
-/// through a gate. Those in marks are not looked at again.
+/// through a gate. Those in marks are not looked at here: that they are right is
+/// a premise of what this says.
 pub fn finish(
     prg: &[u8], ds: &[Vec<u8>], os: &[Open], k: usize, contracts: bool, book: &Aid, gs: &Gates, done: &[Spot],
     marks: &[bool], miss: &mut Miss, log: &mut Location, hints: &[u8],
@@ -335,12 +358,10 @@ pub fn finish(
         (d : List ℕ) (o : types.ring-Open) → specs.ring.At ds.now os.now k d o →
         specs.typed_bond.Sound prg.now o.table.cert.goals book.now
     }
-    requires marked {
-        (d : List ℕ) (o : types.ring-Open) → specs.ring.At ds.now os.now k d o →
-        specs.ring_gate.Held prg.now d o marks.now
-    }
     ensures checked {
         result ≡ Ok tt →
+        ((d : List ℕ) (o : types.ring-Open) → specs.ring.At ds.now os.now k d o →
+            specs.ring_gate.Held prg.now d o marks.now) →
         specs.ring.CheckedTo prg.now ds.now os.now k →
         ((d : List ℕ) (o : types.ring-Open) → specs.ring.At ds.now os.now k d o →
             specs.ring_gate.Marked prg.now d o gs.now.gates done.now) →

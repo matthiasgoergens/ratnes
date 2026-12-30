@@ -822,7 +822,6 @@ pub from Rattle.lift.crate.proofs.TypedServeProofs use
 pub mod RingGateProofs
 pub from Rattle.lift.crate.proofs.RingGateProofs use
     ring_gate-ahead-loop-i-preserved,
-    ring_gate-finish-all_hold-requires-clause-marked,
     ring_gate-serve_all-loop-i-preserved,
     ring_gate-complete-loop-q-preserved,
     ring_gate-complete-returns-clause-sem,
@@ -836,7 +835,9 @@ pub from Rattle.lift.crate.proofs.PartsProofs use
     parts-books-returns-clause-fit,
     parts-open-returns-clause-ready,
     parts-proved-returns-clause-sound,
-    parts-close-returns-clause-r3
+    parts-close-returns-clause-r3,
+    parts-impl-Taken-books-returns-clause-means,
+    parts-impl-Taken-members-returns-clause-means
 pub mod WitnessCycleProofs
 pub from Rattle.lift.crate.proofs.WitnessCycleProofs use
     witness_cycles-seek-returns-clause-stop,

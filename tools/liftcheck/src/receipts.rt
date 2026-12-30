@@ -1,4 +1,4 @@
-//! Books that an earlier run found right: books, --receipts.
+//! What an earlier run found right: books, --issue-members, --receipts.
 //!
 //! `liftcheck books ROM GOALS FILE..` checks files of books by themselves and
 //! prints a line for each, its receipt. A later run gets these lines with
@@ -6,6 +6,11 @@
 //! look at all that depends on the gates and the tables. So its result holds if
 //! the books of those files are right, which is what the receipts say, and its
 //! line starts with "if-receipts" and has their number and digest.
+//!
+//! The same goes for the members of a table with gates. A run with
+//! --issue-members 1 prints a receipt for those that don't go on through a
+//! gate. They are right whatever the gates and the books between them are, so
+//! a later run with other gates can do without another look at them.
 #![dialect(Rust)]
 
 use std::fs;
@@ -22,25 +27,46 @@ pub struct Receipts {
     prg: String,
     lines: Vec<String>,
     pub used: Vec<String>,
+    keep: bool,
+    /// What the receipts for the members of this run will be if it ends well.
+    pub fresh: Vec<String>,
 }
 
-// How a receipt begins. The number has to go up when the check of a book changes
-// in what it means, and also whenever a fault in it is repaired: otherwise old
-// receipts would keep a wrong book alive.
-const FORM: &str = "books form=1 sha256=";
+// The number in every receipt. It has to go up when the check of a book or of a
+// member changes in what it means, and also whenever a fault in one of them is
+// repaired: otherwise old receipts would keep a wrong one alive. Both kinds share
+// it, because a member can be right by the books of its table, and so by the
+// check of a book.
+const FORM: u32 = 1;
+
+// How a receipt for this kind of thing begins.
+fn head(kind: &str) -> String {
+    format!("{} form={} sha256=", kind, FORM)
+}
 
 // What was checked: the bytes of the file, for these goals in this program.
 fn line(file: &[u8], gs: &[GoalRec], prg: &str) -> String {
-    format!("{}{} goals={} prg_sha256={} right", FORM, to_hex(&sha256(file)), crate::format_goals(gs), prg)
+    format!("{}{} goals={} prg_sha256={} right", head("books"), to_hex(&sha256(file)), crate::format_goals(gs), prg)
+}
+
+// What was checked: the members of the table with these bytes that come before
+// number to, but for those that are named, with this program.
+fn members_line(table: &[u8], to: usize, but: &[u32], prg: &str) -> String {
+    let mut names = String::new();
+    let mut i: usize = 0;
+    while i < but.len() {
+        if i > 0 { names.push_str(","); }
+        names.push_str(&format!("{}", but[i]));
+        i += 1;
+    }
+    if but.is_empty() { names.push_str("none"); }
+    format!("{}{} to={} but={} prg_sha256={} right", head("members"), to_hex(&sha256(table)), to, names, prg)
 }
 
 impl Receipts {
-    pub fn none() -> Receipts {
-        Receipts { prg: String::new(), lines: Vec::new(), used: Vec::new() }
-    }
-
     /// The lines of the file, if one is named, for the program with this digest.
-    pub fn read(path: &Option<String>, prg: &str) -> Result<Receipts, String> {
+    /// With keep the run says what it finds of the members of its tables.
+    pub fn read(path: &Option<String>, prg: &str, keep: bool) -> Result<Receipts, String> {
         let mut lines: Vec<String> = Vec::new();
         if let Some(ref name) = *path {
             let text = match fs::read_to_string(name.as_str()) {
@@ -53,30 +79,45 @@ impl Receipts {
             if !text.ends_with("\n") {
                 return Err(format!("the last line of the receipts {} is cut off", name));
             }
+            let (books, members) = (head("books"), head("members"));
             for l in text.lines() {
-                if !l.starts_with(FORM) || !l.ends_with(" right") {
+                if !(l.starts_with(books.as_str()) || l.starts_with(members.as_str())) || !l.ends_with(" right") {
                     return Err(format!("receipts {}: line {} is no receipt", name, lines.len() + 1));
                 }
                 lines.push(l.to_string());
             }
         }
-        Ok(Receipts { prg: prg.to_string(), lines, used: Vec::new() })
+        Ok(Receipts { prg: prg.to_string(), lines, used: Vec::new(), keep, fresh: Vec::new() })
     }
 
     /// The receipt for these books, if it is there.
     pub fn find(&self, file: &[u8], gs: &[GoalRec]) -> Option<String> {
         if self.lines.is_empty() || parts::old_form(file) { return None; }
         let want = line(file, gs, self.prg.as_str());
+        if self.has(&want) { Some(want) } else { None }
+    }
+
+    fn has(&self, want: &String) -> bool {
         let mut i: usize = 0;
         while i < self.lines.len() {
-            if self.lines[i] == want { return Some(want); }
+            if self.lines[i] == *want { return true; }
             i += 1;
         }
+        false
+    }
+
+    /// The receipt for the members of this table before number to but these, if
+    /// it is there.
+    pub fn members(&mut self, table: &[u8], to: usize, but: &[u32]) -> Option<String> {
+        if self.lines.is_empty() && !self.keep { return None; }
+        let want = members_line(table, to, but, self.prg.as_str());
+        if self.has(&want) { return Some(want); }
+        if self.keep { self.fresh.push(want); }
         None
     }
 
-    /// The line of the result, which says so if so many files of books were
-    /// taken by receipt.
+    /// The line of the result, which says so if so many things were taken by
+    /// receipt.
     pub fn mark(&self, result: String, taken: usize) -> String {
         if taken == 0 { return result; }
         let mut all = String::new();
