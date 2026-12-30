@@ -1039,8 +1039,9 @@ fn node_v3_subsumes(sup: &ExecNodeV3, sub: &ExecNodeV3) -> bool
 // accepted from its key alone. Both users still test the full node.
 // Unknown instruction addresses fall back to a complete scan.
 //
-// A node whose registers are all known is in a chain for its address and their
-// values, any other in one for its address alone. What covers the first kind is
+// A node that knows A, X, Y and S is in a chain for its address and their
+// values, any other in one for its address alone. The flags don't count: some
+// of them are rarely known. What covers the first kind is
 // in one of these two chains, and what covers the second kind is in the latter:
 // a node that knows a register can't cover one that doesn't.
 //
@@ -1080,7 +1081,7 @@ fn may_partner(idx: &PcIndex, j: usize, target: &ExecNodeV3) -> bool {
 }
 
 fn all_known(r: &AbsRegs) -> bool {
-    r.a.mask == 0xFF && r.x.mask == 0xFF && r.y.mask == 0xFF && r.s.mask == 0xFF && r.p.mask == 0xFF
+    r.a.mask == 0xFF && r.x.mask == 0xFF && r.y.mask == 0xFF && r.s.mask == 0xFF
 }
 
 // The chain that a node with these registers is in.
@@ -1091,7 +1092,6 @@ fn chain(r: &AbsRegs) -> usize {
     h = h.wrapping_mul(33).wrapping_add(r.x.val as u32);
     h = h.wrapping_mul(33).wrapping_add(r.y.val as u32);
     h = h.wrapping_mul(33).wrapping_add(r.s.val as u32);
-    h = h.wrapping_mul(33).wrapping_add(r.p.val as u32);
     4096 + ((h ^ (h >> 13)) as usize) % 4096
 }
 
