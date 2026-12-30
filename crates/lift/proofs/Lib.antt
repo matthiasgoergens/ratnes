@@ -821,6 +821,8 @@ pub from Rattle.lift.crate.proofs.TypedServeProofs use
     typed_serve-enters-returns-clause-sem
 pub mod RingGateProofs
 pub from Rattle.lift.crate.proofs.RingGateProofs use
+    ring_gate-ahead-loop-i-preserved,
+    ring_gate-finish-all_hold-requires-clause-marked,
     ring_gate-serve_all-loop-i-preserved,
     ring_gate-complete-loop-q-preserved,
     ring_gate-complete-returns-clause-sem,
