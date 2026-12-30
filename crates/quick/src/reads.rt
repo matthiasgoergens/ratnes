@@ -83,7 +83,6 @@ pub fn counted(ppu: &mut Ppu, cart: &mut Cart, beat: &Beat, over: u32, video: &m
 fn front(ppu: &mut Ppu, cart: &mut Cart, video: &mut Video)
     requires starts { specs.Starts ppu.old }
     ensures sem { specs.Drawn ppu.old cart.old video.old ppu.new cart.new video.new }
-    ensures sprites { specs.ByteList ppu.new.spr.secondary_oam }
 {
     let mut row = Row::new(ppu);
     let bytes = columns(ppu, cart, &mut row);
@@ -205,6 +204,7 @@ fn shape(ppu: &Ppu, bytes: &Bytes, k: u16) -> u8
 fn after(ppu: &mut Ppu, cart: &mut Cart, video: &mut Video)
     requires inside { ppu.old.scanline < 240 }
     ensures sem { specs.Loaded ppu.old cart.old ppu.new cart.new }
+    ensures sprites { specs.ByteList ppu.old.spr.secondary_oam }
     ensures screen { video.new ≡ video.old }
 {
     let v = line::next_start(ppu, false);

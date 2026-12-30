@@ -9,7 +9,7 @@ https://www.nesdev.org/wiki/MMC5
 https://www.nesdev.org/wiki/MMC5_audio"""
 import unittest
 
-from test_frames_boards import MIX, NUMBER, WAIT, Compared, board_rom, one_in, store
+from test_frames_boards import MIX, NUMBER, WAIT, Compared, board_rom, noise, one_in, store
 
 
 def read(address):
@@ -95,7 +95,13 @@ def watching_code(loop, tables, jump, waits, rare):
 
 
 def watched(registers, waits, rare):
-    return board_rom(5, 0, 256, 256, registers, ENDS, 10, first=FIRST, program=watching_code, waits=waits, rare=rare)
+    """The patterns have few opaque pixels, or sprite 0 would hit in its first line whichever tile it is over."""
+    rom = board_rom(5, 0, 256, 256, registers, ENDS, 10, first=FIRST, program=watching_code, waits=waits, rare=rare)
+    tiles = len(rom) - 256 * 1024
+    few = rom[tiles:]
+    for seed in (1, 2, 3):
+        few = bytes(a & b for a, b in zip(few, noise(len(few), seed)))
+    return rom[:tiles] + few
 
 
 SEEN = PATTERNS + NAMES + LINE + [(0x5104, 0, 0x03, 0), (0x5104, 0, 0, 0x01)]
