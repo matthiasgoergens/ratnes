@@ -1,5 +1,5 @@
 # The CPU ROM's tests on the 2A03 of emu-russia/breaks at ae0f1726ce972065adcbc236b2d22db31be752f6.
-# Compared with the lines 9fe072b20e922ad0 of expected.txt. 1537 of 1542 tests give the same bytes in the same time.
+# Compared with the lines d13b3a4eb8a0891d of expected.txt. 1539 of 1542 tests give the same bytes in the same time.
 # CPU OPCODES           242 of  245
 # LENGTH COUNTERS        97 of   97
 # FRAME COUNTER         136 of  136
@@ -9,12 +9,10 @@
 # DMC DMA, LOADS        120 of  120
 # SPRITE DMA             41 of   41
 # INTERRUPTS            177 of  177
-# TWO WRITES            126 of  128
+# TWO WRITES            128 of  128
 # RANDOM DMA             38 of   38
 # RANDOM IRQ             41 of   41
 # RANDOM CPU             60 of   60
 CPU OPCODES/8B ANE IMM|doesn't settle
 CPU OPCODES/AB LXA IMM|doesn't settle
 CPU OPCODES/BB LAE ABY|284|E4E47BFDFFE4D8D855B5FFD83A3AE77DFF3A2E2E0A74FF2E
-TWO WRITES/ASL $4015 AT A FETCH -2|931|000010
-TWO WRITES/ASL $4015 AT A FETCH -1|931|000010
