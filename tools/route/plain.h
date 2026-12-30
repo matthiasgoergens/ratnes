@@ -69,6 +69,7 @@ FN void rt_begin(Ctx *c) {
     s->flag = 1;
     s->turn = 0;
     if (!(s->ctrl & 0x80u)) return;
+    SET(0x100u | s->s); SET(0x100u | (u8)(s->s - 1u)); SET(0x100u | (u8)(s->s - 2u));
     s->ram[0x100u | s->s--] = (u8)(s->pc >> 8);
     s->ram[0x100u | s->s--] = (u8)s->pc;
     s->ram[0x100u | s->s--] = (u8)((s->p & ~(u32)FB) | FU);

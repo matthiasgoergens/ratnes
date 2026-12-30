@@ -13,7 +13,8 @@ A question is a text file of "name = value" lines:
   goal   = x >= 430              reached?
   dead   = ram[0x0E] == 11       not worth going on?
   niche  = ram[0xCE] // 16       keep some of each (with quota)
-  ignore = 0x200-0x2FF 0x7E0     memory that doesn't make two states different
+  ignore = auto 0x200-0x2FF 0x7E0  memory that doesn't make two states different; auto: all that no
+                                 frame reads after an earlier one wrote it, as far as tries show
   lift   = plain                 search with the program alone, without clock, picture and sound
   reduce = safe                  leave out calls that change nothing (safe), or nothing that
                                  score, goal, dead and niche show (bold)
@@ -149,7 +150,7 @@ class Question:
     def __init__(self, path):
         self.dir, self.lets, self.text = os.path.dirname(os.path.abspath(path)), {}, {}
         self.numbers = dict(NUMBERS)
-        self.learn, self.reduce, self.lift = [], 'no', 'no'
+        self.learn, self.reduce, self.lift, self.carried = [], 'no', 'no', None
         for n, line in enumerate(open(path, encoding='utf-8'), 1):
             line = line.split('#')[0].strip()
             if not line: continue
@@ -183,7 +184,9 @@ class Question:
 
     def mask(self, size, first):
         m = bytearray(b'\xff' * size)
+        if self.carried: m = bytearray(255 if self.carried[first + i] else 0 for i in range(size))
         for t in self.text.get('ignore', '').split():
+            if t == 'auto': continue
             a, _, b = t.partition('-')
             a, b = int(a, 0), int(b or a, 0)
             if not 0 <= a <= b <= 0x7FFF: raise Mistake('cannot ignore %s' % t)
@@ -248,7 +251,11 @@ class Build:
         self.sources = [os.path.join(HERE, n) for n in ('machine.h', 'lifted.h', 'layer.h', 'beam.c', 'gpu.h', 'replay.c', 'reduce.c', 'plain.h', 'choose.cl')]
         self.translated, self.whole, self.lifted, self.hand = translated, None, False, None
         if q.lift != 'no': self.take_plain()
-        if q.reduce != 'no': self.leave_out()
+        auto = 'auto' in q.text.get('ignore', '').split()
+        if auto: self.find_carried()
+        if q.reduce != 'no':
+            self.leave_out()
+            if auto: self.find_carried()
         if translated: self.translate()
 
     def write(self, name, text):
@@ -274,18 +281,11 @@ class Build:
         cover = self.compile('cover', 'replay.c', ['-DCOVER'])
         self.translated = True
         seen, size = {}, len(self.game.prg)
-        begin = [] if self.lifted else self.q.start
-        movies = [begin + w for w in self.walks(16, 240)] + [read_movie(m)[len(self.q.start) - len(begin):] for m in self.q.learn]
         known = os.path.join(self.dir, 'seen')
-        key = hashlib.sha256(repr(movies).encode() + digest(cover, self.image).encode()).hexdigest()
+        key = hashlib.sha256(repr((self.q.start, self.walks(16, 240), self.lifted)).encode() + digest(cover, self.image, *self.q.learn).encode()).hexdigest()
         if not os.path.exists(known) or open(known, 'rb').read(64) != key.encode():
-            for m in movies:
-                pads, out = os.path.join(self.dir, 'learn.pads'), os.path.join(self.dir, 'learn.cover')
-                write_pads(pads, m)
-                if self.lifted: how = [self.image, pads, '--hand', self.hand]
-                else: how = [self.whole or self.image, pads, '--from', str(len(self.q.start) - 1)] + (['--then', self.image, '--at', str(len(self.q.start))] if self.whole else [])
-                if subprocess.run([cover] + how + ['--cover', out], capture_output=True).returncode not in (0, 3): raise Mistake('cannot see what the program runs')
-                for at, n in translate.seen_in(out, size).items(): seen[at] = seen.get(at, 0) + n
+            for f in self.tries(self.dir, '--cover'):
+                for at, n in translate.seen_in(f, size).items(): seen[at] = seen.get(at, 0) + n
             import json
             with open(known, 'wb') as f: f.write(key.encode() + json.dumps([[p, a, n] for (p, a), n in sorted(seen.items())]).encode())
         import json
@@ -357,22 +357,39 @@ class Build:
         self.translated, self.lifted = was
         return exe
 
+    def tries(self, folder, extra):
+        """Runs replay.c with its counters on random walks and on the movies to learn from: a generator of whatever they write."""
+        fast, self.translated = self.translated, False
+        tool = self.compile('cover', 'replay.c', ['-DCOVER'])
+        self.translated = fast
+        begin, pads, out = [] if self.lifted else self.q.start, os.path.join(folder, 'tries.pads'), os.path.join(folder, 'tries.out')
+        how = [self.image if self.lifted or not self.whole else self.whole, pads]
+        if self.lifted: how += ['--hand', self.hand]
+        else: how += ['--from', str(len(self.q.start) - 1)] + (['--then', self.image, '--at', str(len(self.q.start))] if self.whole else [])
+        for m in [begin + w for w in self.walks(16, 240)] + [read_movie(m)[len(self.q.start) - len(begin):] for m in self.q.learn]:
+            write_pads(pads, m)
+            if subprocess.run([tool] + how + [extra, out], capture_output=True).returncode not in (0, 3): raise Mistake('cannot see what the program runs')
+            yield out
+
+    def find_carried(self):
+        """The memory in which one frame leaves something for a later one. States that only differ elsewhere are the same."""
+        all_ = bytearray(0x8000)
+        for f in self.tries(self.dir, '--carried'):
+            for i, v in enumerate(open(f, 'rb').read()): all_[i] |= v
+        self.q.carried = bytes(all_)
+        print('auto: %d bytes of memory carry something from frame to frame' % sum(all_[:0x800] + (all_[0x6000:0x6000 + self.game.wram])), file=sys.stderr)
+
     def leave_out(self):
         """A program for the search without the calls that make no difference to the question. The files of the
         search then come from it; what the search finds is played on the whole program."""
         self.translated, translated = False, self.translated
         where = self.goal()
         size = len(self.game.prg)
-        pads, cover_file = os.path.join(where, 'start.pads'), os.path.join(where, 'cover')
+        pads = os.path.join(where, 'start.pads')
         write_pads(pads, self.q.start)
-        ways = os.path.join(where, 'ways.pads')
         seen = {}
-        cover = self.compile('cover', 'replay.c', ['-DCOVER'])
-        begin, how = ([], ['--hand', self.hand]) if self.lifted else (self.q.start, ['--from', str(len(self.q.start) - 1)])
-        for w in self.walks(16, 240):
-            write_pads(ways, begin + w)
-            if subprocess.run([cover, self.image, ways, '--cover', cover_file] + how, capture_output=True).returncode not in (0, 3): raise Mistake('cannot see what the program runs')
-            for at, n in translate.seen_in(cover_file, size).items(): seen[at] = seen.get(at, 0) + n
+        for f in self.tries(where, '--cover'):
+            for at, n in translate.seen_in(f, size).items(): seen[at] = seen.get(at, 0) + n
         calls = {}
         for (p, pc), n in seen.items():
             if self.game.prg[p] == 0x20 and self.game.decode(p): calls[p] = calls.get(p, 0) + n

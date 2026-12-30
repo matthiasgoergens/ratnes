@@ -183,10 +183,24 @@ typedef struct {
 #ifdef RT_COUNT
     u64 instrs, inside; /* instructions, and how many of them ran in translated blocks */
 #endif
+#ifdef RT_TRACK
+    u32 now, *wrote; /* [0x8000] the frame in which each byte of memory was written last */
+    u8 *carried;     /* [0x8000] 1: a frame has read what an earlier one wrote */
+#endif
 #ifdef RT_COVER
     u32 *cover;  /* [RT_PRG] times the instruction at this place was run */
 #endif
 } Ctx;
+
+/* RT_TRACK: which bytes of memory a frame reads that an earlier frame has written. */
+#ifdef RT_TRACK
+#define RT_BYTE(ad) ((ad) < 0x2000u ? (ad) & 0x7FFu : (ad) & 0x7FFFu)
+#define SAW(ad) do { const u32 at_ = RT_BYTE(ad); if (c->wrote[at_] != c->now) c->carried[at_] = 1; } while (0)
+#define SET(ad) c->wrote[RT_BYTE(ad)] = c->now
+#else
+#define SAW(ad) (void)0
+#define SET(ad) (void)0
+#endif
 
 FN void rt_fail(Ctx *c, u32 e, u32 at) { if (!c->err) { c->err = e; c->err_at = at; } }
 
@@ -780,9 +794,9 @@ FN void set_flags(Regs *r, u32 f) {
 }
 
 #ifdef RT_LATE
-#define NOTE(ad, when) do { if (nw < 4u) { w_at[nw] = (u16)(ad); w_old[nw] = s->ram[ad]; w_cyc[nw++] = (when); } } while (0)
+#define NOTE(ad, when) do { SET(ad); if (nw < 4u) { w_at[nw] = (u16)(ad); w_old[nw] = s->ram[ad]; w_cyc[nw++] = (when); } } while (0)
 #else
-#define NOTE(ad, when) (void)0
+#define NOTE(ad, when) SET(ad)
 #endif
 
 /* LDA f; ADC r; STA r; JMP back, `k` times over. With v = r plus the carry, a turn makes v + f of it
@@ -821,10 +835,11 @@ FN u32 status_changes(Ctx *c) {
 
 /* A read that may be a register's. */
 FN u32 rt_read(Ctx *c, u32 a, u32 cyc) {
-    if (a < 0x2000u) return c->s->ram[a & 0x7FFu];
+    if (a < 0x2000u) { SAW(a); return c->s->ram[a & 0x7FFu]; }
     if (a >= 0x8000u) return c->rom->prg[rt_place(c, a)];
 #if RT_WRAM
     if (a >= 0x6000u) {
+        SAW(a);
         if (!rt_wram_on(c)) rt_fail(c, RT_UNMODELLED, a);
         return RT_WRAM_AT(c->s, a);
     }
@@ -922,8 +937,8 @@ FN u32 rt_run(Ctx *c) {
             case M_AB: ad = word; break;
             case M_AX: by = word; ad = (by + r.x) & 0xFFFFu; break;
             case M_AY: by = word; ad = (by + r.y) & 0xFFFFu; break;
-            case M_IX: { const u32 z = (b1 + r.x) & 0xFFu; ad = s->ram[z] | (u32)s->ram[(z + 1u) & 0xFFu] << 8; break; }
-            default: by = s->ram[b1] | (u32)s->ram[(b1 + 1u) & 0xFFu] << 8; ad = (by + r.y) & 0xFFFFu; break;
+            case M_IX: { const u32 z = (b1 + r.x) & 0xFFu; SAW(z); SAW((z + 1u) & 0xFFu); ad = s->ram[z] | (u32)s->ram[(z + 1u) & 0xFFu] << 8; break; }
+            default: SAW(b1); SAW((b1 + 1u) & 0xFFu); by = s->ram[b1] | (u32)s->ram[(b1 + 1u) & 0xFFu] << 8; ad = (by + r.y) & 0xFFFFu; break;
             }
             if ((info & 0x8000u) && ((ad ^ by) & 0xFF00u)) r.cyc++;
             /* The sample channel can stop the processor before the cycle that touches a register. */
@@ -986,8 +1001,8 @@ FN u32 rt_run(Ctx *c) {
             s->ram[0x100u | r.sp] = (u8)(what == O_PHA ? r.a : FLAGS_OF(&r) | FB);
             r.sp = (r.sp - 1u) & 0xFFu;
             break;
-        case O_PLA: r.sp = (r.sp + 1u) & 0xFFu; r.a = r.nz = s->ram[0x100u | r.sp]; break;
-        case O_PLP: r.sp = (r.sp + 1u) & 0xFFu; set_flags(&r, s->ram[0x100u | r.sp]); break;
+        case O_PLA: r.sp = (r.sp + 1u) & 0xFFu; SAW(0x100u | r.sp); r.a = r.nz = s->ram[0x100u | r.sp]; break;
+        case O_PLP: r.sp = (r.sp + 1u) & 0xFFu; SAW(0x100u | r.sp); set_flags(&r, s->ram[0x100u | r.sp]); break;
         case O_BRANCH: {
             /* bits 7 and 6 of the opcode name the flag, bit 5 the value that takes the branch */
             const u32 which = b0 >> 6, is = which == 0u ? (r.nz & 0x180u) != 0u : which == 1u ? r.vf : which == 2u ? r.cf : (r.nz & 0xFFu) == 0u;
@@ -1039,10 +1054,11 @@ FN u32 rt_run(Ctx *c) {
             r.pc = word;
             break;
         }
-        case O_RTI: r.sp = (r.sp + 1u) & 0xFFu; set_flags(&r, s->ram[0x100u | r.sp]);
+        case O_RTI: r.sp = (r.sp + 1u) & 0xFFu; SAW(0x100u | r.sp); set_flags(&r, s->ram[0x100u | r.sp]);
         /* fall through */
         case O_RTS: {
             const u32 lo = s->ram[0x100u | ((r.sp + 1u) & 0xFFu)], hi = s->ram[0x100u | ((r.sp + 2u) & 0xFFu)];
+            SAW(0x100u | ((r.sp + 1u) & 0xFFu)); SAW(0x100u | ((r.sp + 2u) & 0xFFu));
             r.sp = (r.sp + 2u) & 0xFFu;
             r.pc = ((lo | hi << 8) + (what == O_RTS ? 1u : 0u)) & 0xFFFFu;
             break;
@@ -1065,7 +1081,7 @@ FN u32 rt_run(Ctx *c) {
             w.wrote = 1;
             if (ad < 0x2000u) { NOTE(ad & 0x7FFu, r.cyc - 1u); s->ram[ad & 0x7FFu] = (u8)m; }
 #if RT_WRAM
-            else if (ad - 0x6000u < 0x2000u && rt_wram_on(c)) RT_WRAM_AT(s, ad) = (u8)m;
+            else if (ad - 0x6000u < 0x2000u && rt_wram_on(c)) { SET(ad); RT_WRAM_AT(s, ad) = (u8)m; }
 #endif
             else {
                 /* A board without a clock ends with the second write, and the MMC1 takes only the first. */
@@ -1114,6 +1130,7 @@ FN void take_nmi(Ctx *c) {
     u32 from;
     if (s->oam) { s->cyc += sprite_dma(s, s->cyc); s->oam = 0; }
     const u32 at = s->cyc;
+    SET(0x100u | s->s); SET(0x100u | (u8)(s->s - 1u)); SET(0x100u | (u8)(s->s - 2u));
     s->ram[0x100u | s->s--] = (u8)(s->pc >> 8);
     s->ram[0x100u | s->s--] = (u8)s->pc;
     s->ram[0x100u | s->s--] = (u8)((s->p & ~(u32)FB) | FU);

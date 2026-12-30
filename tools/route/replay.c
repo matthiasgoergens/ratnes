@@ -2,13 +2,14 @@
  * replay: plays a file of controller inputs on machine.h. The way to compare it with `ratnes`.
  *
  *   replay ROM.bin PADS [--dot-offset N] [--get-first 0|1] [--trace OUT] [--compare TRACE] [--cover OUT] [--repeat N] [--show N]
- *          [--forks N] [--hand FILE] [--then ROM.bin --at N] [--from N]
+ *          [--forks N] [--hand FILE] [--carried OUT] [--then ROM.bin --at N] [--from N]
  *
  * ROM.bin is lift.py's; PADS has one line a frame, "p1 p2" in hex, A in bit 0 to Right in bit 7. A trace
  * has 2,048 bytes of RAM a frame, as `ratnes` has them at the start of each vertical blank. --compare ends
  * with status 1 at the first frame that differs. --forks tries N other pads in every frame, once as a
  * whole frame and once from where the pads are latched, and ends with status 1 if the machines differ.
  * With RT_PLAIN the run begins after the frames of a --hand file (beam.c), not at power-on.
+ * --carried: a byte for each place from 0 to 7FFF, 1 if a frame has read there what an earlier one wrote.
  * --then goes on with another program from frame N on. --cover adds up how often each place of the program ran, from
  * frame --from on.
  */
@@ -16,6 +17,7 @@
 #define RT_COUNT
 #ifdef COVER
 #define RT_COVER
+#define RT_TRACK
 #endif
 #include "machine.h"
 
@@ -58,7 +60,14 @@ static u32 forks_agree(const RtState *from, unsigned n, u32 *seed) {
     return 1;
 }
 
+static u32 wrote[0x8000];
+static u8 carried[0x8000], ignored[0x8000];
+static const char *carried_to;
 static int save_cover(const char *path, int status) {
+    if (carried_to) {
+        FILE *g = fopen(carried_to, "wb");
+        if (!g || fwrite(carried, sizeof carried, 1, g) != 1 || fclose(g)) { fprintf(stderr, "cannot write %s\n", carried_to); return 2; }
+    }
     if (!path) return status;
     FILE *f = fopen(path, "wb");
     if (!f || fwrite(cover, 4, 4u * RT_PRG, f) != 4u * RT_PRG || fclose(f)) { fprintf(stderr, "cannot write %s\n", path); return 2; }
@@ -80,6 +89,7 @@ int main(int argc, char **argv) {
         else if (!strcmp(argv[i], "--cover")) cov = argv[i + 1];
         else if (!strcmp(argv[i], "--repeat")) repeat = (unsigned)atoi(argv[i + 1]);
         else if (!strcmp(argv[i], "--then")) then = argv[i + 1];
+        else if (!strcmp(argv[i], "--carried")) carried_to = argv[i + 1];
         else if (!strcmp(argv[i], "--hand")) hand = argv[i + 1];
         else if (!strcmp(argv[i], "--from")) count_from = strtoull(argv[i + 1], 0, 0);
         else if (!strcmp(argv[i], "--at")) change = strtoull(argv[i + 1], 0, 0);
@@ -121,6 +131,9 @@ int main(int argc, char **argv) {
         }
 #ifdef COVER
         c.cover = i < count_from ? 0 : cover;
+        c.now = (u32)i + 1u;
+        c.wrote = wrote;
+        c.carried = i < count_from ? ignored : carried;
 #endif
         if (forks && (i || RT_PLAIN) && !forks_agree(&s, forks, &seed)) { printf("frame %zu: a fork differs\n", i); return 1; }
         if (i == 0 && RT_PLAIN) s = first;
