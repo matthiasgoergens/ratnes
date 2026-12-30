@@ -1,9 +1,8 @@
--- The books that a run took by receipt. If all of them are right, those before
--- the last one are, and so is the last one.
+-- What a run took by receipt. If all of it is right, what came before the last
+-- one is, and so is the last one.
 from Prim.Native.Nat use ℕ
 from Rattle.core.specs.Lemmas.Unsafe.Elements use at_bound, at_end, at_front
-from Rattle.lift.specs.Parts use Vouched
-from Rattle.lift.specs.TypedBond use Sound
+from Rattle.lift.specs.Parts use Believed, Vouched
 from Rattle.lift.types use parts-Taken as Taken
 from RattleGenerated.Prelude use List, length, ◌≡◌
 from native.List use get_elem?
@@ -22,6 +21,6 @@ vouched_before prg ts us t grown all i x is =
         (at_front ts [ t ] i (at_bound ts i is) ∙ is))
 
 pub vouched_last : (prg : List ℕ) (ts us : List Taken) (t : Taken) → us ≡ ts ++ [ t ] →
-    Vouched prg us → Sound prg t.goals.1 t.aid.1
+    Vouched prg us → Believed prg t
 vouched_last prg ts us t grown all =
     all (length ts) t (subst (λ (zs : List Taken). get_elem? zs (length ts) ≡ some t) (sym grown) (at_end ts t))

@@ -98,8 +98,8 @@ fn check_all(
     Ok(())
 }
 
-/// The cheap checks come first: the header, the tables and their exits. The
-/// books in taken were not looked at, because there was a receipt for each.
+/// The cheap checks come first: the header, the tables and their exits. What is
+/// in taken was not looked at, because there was a receipt for it.
 pub fn verify_with(
     prg: &[u8], meta: &[u8], data: &[u8], raw: bool, ds: &[Vec<u8>], hands: &[Hand], joint: &Option<String>,
     others: &[Also], gated: &[Gated], gs: &[GoalRec], delay: u32, r: u32, any_shifts: bool, contracts: bool,
@@ -126,12 +126,12 @@ pub fn verify_with(
     Ok(v)
 }
 
-/// The same with every book looked at in this run, so that nothing is left to
+/// The same with everything looked at in this run, so that nothing is left to
 /// believe.
 pub fn verify(
     prg: &[u8], meta: &[u8], data: &[u8], raw: bool, ds: &[Vec<u8>], hands: &[Hand], joint: &Option<String>,
     others: &[Also], gated: &[Gated], gs: &[GoalRec], delay: u32, r: u32, any_shifts: bool, contracts: bool,
-    workers: usize, hints: &[u8], side: &mut Option<usize>, miss: &mut Miss, log: &mut Location,
+    workers: usize, hints: &[u8], receipts: &mut Receipts, side: &mut Option<usize>, miss: &mut Miss, log: &mut Location,
 ) -> Result<Via, Fault>
     requires same { raw ≡ true → data.now ≡ meta.now }
     ensures chain {
@@ -139,11 +139,10 @@ pub fn verify(
         Chain prg.now meta.now data.now d gs.now delay r any_shifts v
     }
 {
-    let mut receipts = Receipts::none();
     let mut taken: Vec<Taken> = Vec::new();
     let v = verify_with(
         prg, meta, data, raw, ds, hands, joint, others, gated, gs, delay, r, any_shifts, contracts, workers, hints,
-        &mut receipts, &mut taken, side, miss, log,
+        receipts, &mut taken, side, miss, log,
     )?;
     if taken.len() != 0 { return Err(Fault::Check(CertError::BadCount)); }
     Ok(v)
