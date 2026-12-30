@@ -6,7 +6,7 @@
 //! Format specification: `docs/semantics-lift.md`.
 #![dialect(Rust)]
 
-use crate::abs::{AbsByte, AbsState, ExecNode, TB_FALSE, TB_TRUE, tb_contains};
+use crate::abs::{AbsByte, AbsRegs, AbsState, CostBound, ExecNode, TB_FALSE, TB_TRUE, tb_contains};
 use crate::abs_step::{
     InputLeaf, StepOut, abs_step_irq, abs_step_nmi, abs_step_tick,
     tick_self_subsumed,
@@ -1038,19 +1038,73 @@ fn node_v3_subsumes(sup: &ExecNodeV3, sub: &ExecNodeV3) -> bool
 // so an empty chain needs no sentinel arithmetic. A candidate is never
 // accepted from its key alone. Both users still test the full node.
 // Unknown instruction addresses fall back to a complete scan.
+//
+// A node that knows A, X, Y and S is in a chain for its address and their
+// values, any other in one for its address alone. The flags don't count: some
+// of them are rarely known. What covers the first kind is
+// in one of these two chains, and what covers the second kind is in the latter:
+// a node that knows a register can't cover one that doesn't.
+//
+// tags holds the registers and the cost of each node side by side. A node has
+// more than 4,000 bytes, and most candidates already differ in these few, so
+// that the search need not fetch the nodes themselves.
 struct PcIndex {
-    heads: [usize; 4096],
+    heads: [usize; 8192],
     prev: Vec<usize>,
+    tags: Vec<Tag>,
     scan: bool,
 }
 
+#[derive(Copy, Clone)]
+struct Tag {
+    regs: AbsRegs,
+    cost: CostBound,
+}
+
+// False only if node number j can't subsume the target, as its registers show.
+fn may_subsume(idx: &PcIndex, j: usize, target: &ExecNodeV3) -> bool {
+    if j >= idx.tags.len() { return true; }
+    let t = idx.tags[j];
+    let r = target.exec.st.regs;
+    t.regs.a.subsumes(r.a) && t.regs.x.subsumes(r.x) && t.regs.y.subsumes(r.y)
+        && t.regs.s.subsumes(r.s) && t.regs.p.subsumes(r.p) && t.cost.subsumes(target.exec.cost)
+}
+
+// False only if node number j differs from the target in a register or in its
+// cost, so that they are no partners.
+fn may_partner(idx: &PcIndex, j: usize, target: &ExecNodeV3) -> bool {
+    if j >= idx.tags.len() { return true; }
+    let t = idx.tags[j];
+    let r = target.exec.st.regs;
+    t.cost == target.exec.cost && t.regs.a == r.a && t.regs.x == r.x && t.regs.y == r.y
+        && t.regs.s == r.s && t.regs.p == r.p
+}
+
+fn all_known(r: &AbsRegs) -> bool {
+    r.a.mask == 0xFF && r.x.mask == 0xFF && r.y.mask == 0xFF && r.s.mask == 0xFF
+}
+
+// The chain that a node with these registers is in.
+fn chain(r: &AbsRegs) -> usize
+    ensures inside { result < 8192 }
+{
+    if !all_known(r) { return (r.pc as usize) % 4096; }
+    let mut h = r.pc as u32;
+    h = h.wrapping_mul(33).wrapping_add(r.a.val as u32);
+    h = h.wrapping_mul(33).wrapping_add(r.x.val as u32);
+    h = h.wrapping_mul(33).wrapping_add(r.y.val as u32);
+    h = h.wrapping_mul(33).wrapping_add(r.s.val as u32);
+    4096 + ((h ^ (h >> 13)) as usize) % 4096
+}
+
 fn index_v3(idx: &mut PcIndex, node: &ExecNodeV3) {
-    let key = (node.exec.st.regs.pc as usize) % 4096;
+    let key = chain(&node.exec.st.regs);
     if !node.exec.st.regs.pc_known {
         idx.scan = true;
     }
     let last = idx.heads[key];
     idx.prev.push(last);
+    idx.tags.push(Tag { regs: node.exec.st.regs, cost: node.exec.cost });
     idx.heads[key] = idx.prev.len();
 }
 
@@ -1058,6 +1112,12 @@ fn first_v3(idx: &PcIndex, target: &ExecNodeV3, len: usize) -> usize {
     if idx.scan || idx.prev.len() != len {
         return len;
     }
+    idx.heads[chain(&target.exec.st.regs)]
+}
+
+// The other chain with nodes that may cover the target, if there is one.
+fn other_v3(idx: &PcIndex, target: &ExecNodeV3, len: usize) -> usize {
+    if idx.scan || idx.prev.len() != len || !all_known(&target.exec.st.regs) { return 0; }
     idx.heads[(target.exec.st.regs.pc as usize) % 4096]
 }
 
@@ -1097,11 +1157,39 @@ fn find_subsuming_v3(nodes: &[ExecNodeV3], target: &ExecNodeV3, idx: &PcIndex) -
           × ((p : types.pot-PotRecV3) → specs.NodeV3Subsumes p w target.now)
     }
 {
+    if search_v3(nodes, target, idx, first_v3(idx, target, nodes.len())) { return true; }
+    search_v3(nodes, target, idx, other_v3(idx, target, nodes.len()))
+}
+
+// The same for the chain that starts at first.
+fn search_v3(nodes: &[ExecNodeV3], target: &ExecNodeV3, idx: &PcIndex, first: usize) -> bool
+    requires same_meta {
+        (j : ℕ) (w : types.pot-ExecNodeV3) → get_elem? nodes.now j ≡ some w
+        → (w.wt0.active ≡ target.now.wt0.active)
+          × (w.wt0.active ≡ true → (w.wt0.w_lo ≡ target.now.wt0.w_lo) × (w.wt0.w_hi ≡ target.now.wt0.w_hi))
+          × (w.wt1.active ≡ target.now.wt1.active)
+          × (w.wt1.active ≡ true → (w.wt1.w_lo ≡ target.now.wt1.w_lo) × (w.wt1.w_hi ≡ target.now.wt1.w_hi))
+          × (w.bt0.active ≡ target.now.bt0.active)
+          × (w.bt0.active ≡ true → (w.bt0.a0 ≡ target.now.bt0.a0) × (w.bt0.a1 ≡ target.now.bt0.a1) × (w.bt0.a2 ≡ target.now.bt0.a2))
+          × (w.bt1.active ≡ target.now.bt1.active)
+          × (w.bt1.active ≡ true → (w.bt1.a0 ≡ target.now.bt1.a0) × (w.bt1.a1 ≡ target.now.bt1.a1) × (w.bt1.a2 ≡ target.now.bt1.a2))
+          × (w.wt_f.active ≡ target.now.wt_f.active)
+          × (w.wt_f.active ≡ true → (w.wt_f.w_lo ≡ target.now.wt_f.w_lo) × (w.wt_f.w_hi ≡ target.now.wt_f.w_hi))
+          × (w.gt.active ≡ target.now.gt.active)
+          × (w.gt.active ≡ true → (w.gt.is_up ≡ target.now.gt.is_up) × (w.gt.g_addr ≡ target.now.gt.g_addr) × (w.gt.period ≡ target.now.gt.period))
+    }
+    ensures sem {
+        result ≡ true
+        → (j : ℕ) × (w : types.pot-ExecNodeV3)
+          × (get_elem? nodes.now j ≡ some w)
+          × ((p : types.pot-PotRecV3) → specs.NodeV3Subsumes p w target.now)
+    }
+{
     let mut spot: usize = 0;
-    let mut j = first_v3(idx, target, nodes.len());
+    let mut j = first;
     while j > 0 && j <= nodes.len() {
         let n = &nodes[j - 1];
-        if n.exec.st.non_ram_subsumes(&target.exec.st) {
+        if may_subsume(idx, j - 1, target) && n.exec.st.non_ram_subsumes(&target.exec.st) {
             match n.exec.st.uncovered(&target.exec.st, spot) {
                 Some(i) => { spot = i; }
                 None => { if node_v3_subsumes(n, target) { return true; } }
@@ -1118,7 +1206,8 @@ fn count_loop_partners_v3(nodes: &[ExecNodeV3], target: &ExecNodeV3, idx: &PcInd
     let mut j = first_v3(idx, target, nodes.len());
     while j > 0 && j <= nodes.len() {
         let pos = j - 1;
-        if target.exec.same_but_ram(&nodes[pos].exec)
+        if may_partner(idx, pos, target)
+            && target.exec.same_but_ram(&nodes[pos].exec)
             && wt_subsumes(&nodes[pos].wt0, &target.wt0)
             && wt_subsumes(&nodes[pos].wt1, &target.wt1)
             && bt_subsumes(&nodes[pos].bt0, &target.bt0)
@@ -1601,7 +1690,7 @@ fn check_member_stepped_v3(
         gt: gt_seed(p_src, &seed_st),
     };
     wl.clear();
-    let mut idx = PcIndex { heads: [0; 4096], prev: Vec::new(), scan: false };
+    let mut idx = PcIndex { heads: [0; 8192], prev: Vec::new(), tags: Vec::new(), scan: false };
     index_v3(&mut idx, &seed);
     wl.push(seed);
     let mut head: usize = 0;

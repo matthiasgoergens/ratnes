@@ -89,6 +89,33 @@ fn all_fit(vs: &[u8; 256], b: AbsByte) -> bool
     true
 }
 
+// What table t allows in byte c is in its set in table u.
+fn kept(t: &Table, u: &Table, c: u16) -> bool
+    ensures sem {
+        result ≡ true → (v : ℕ) → v < 256 → specs.typed_law.Kind t.now c v → specs.typed_law.Kind u.now c v
+    }
+{
+    let q = typed::kind(&t.kinds, c);
+    let p = typed::kind(&u.kinds, c);
+    let a = (q as usize) * 256;
+    let b = (p as usize) * 256;
+    typed::subset(&t.sets, a, &u.sets, b)
+}
+
+// The same as byte_ok by the known bits and the sets of the tables alone. That
+// is enough for most bytes.
+fn easy(t: &Table, r: &Row, u: &Table, e: &Row, c: u16) -> bool
+    requires small { c < 2048 }
+    ensures sem {
+        result ≡ true → (s : specs.LState) → specs.typed_gate.Obeys t.now r.now s →
+        specs.typed_gate.Suits u.now e.now c s
+    }
+{
+    let b = typed::peek(&r.st, c);
+    if !typed::peek(&e.st, c).subsumes(b) { return false; }
+    kept(t, u, c)
+}
+
 // What byte c can be in row r of table t is in its set in table u, and it
 // fits what row e knows of it.
 fn byte_ok(t: &Table, r: &Row, u: &Table, e: &Row, c: u16, miss: &mut Miss) -> bool
@@ -98,6 +125,7 @@ fn byte_ok(t: &Table, r: &Row, u: &Table, e: &Row, c: u16, miss: &mut Miss) -> b
         specs.typed_gate.Suits u.now e.now c s
     }
 {
+    if easy(t, r, u, e, c) { return true; }
     let vs = typed_sum::view(t, &r.st, &r.ones, c);
     if !all_in(&vs, &u.sets, typed::kind(&u.kinds, c)) {
         miss.note(Part::Table, c);
@@ -238,9 +266,36 @@ fn quick(t: &Table, r: &Row, u: &Table, f: Two, v: u8, ws: &[u8; 256]) -> bool
     typed::subset(&ys, 0, &u.rels, k)
 }
 
+// The number of a pair of table t between the bytes of f, or how many there are.
+fn pair_at(t: &Table, f: Two) -> usize {
+    let mut j: usize = 0;
+    while j < t.pairs.len() {
+        if t.pairs[j].c == f.c && t.pairs[j].d == f.d { return j; }
+        j += 1;
+    }
+    j
+}
+
+// Pair number j of table t is between the same bytes, and what it allows with v
+// in the first one is what f allows in table u. No need to look at the row.
+fn handed(t: &Table, u: &Table, f: Two, j: usize, v: u8) -> bool
+    ensures sem {
+        result ≡ true → (s : specs.LState) → specs.typed_law.Lawful t.now s →
+        specs.typed.cell s f.c ≡ v → specs.typed.cell s f.d < 256 →
+        specs.typed.Tied u.now.rels f.r v (specs.typed.cell s f.d)
+    }
+{
+    if j >= t.pairs.len() { return false; }
+    let p = t.pairs[j];
+    if p.c != f.c || p.d != f.d { return false; }
+    let a = (p.r as usize) * 65536 + (v as usize) * 256;
+    let b = (f.r as usize) * 65536 + (v as usize) * 256;
+    typed::subset(&t.rels, a, &u.rels, b)
+}
+
 // With v in byte f.c, what byte f.d can be is what the pair f of table u
-// allows with it.
-fn line_ok(t: &Table, r: &Row, u: &Table, f: Two, v: u8, ws: &[u8; 256]) -> bool
+// allows with it. Pair number j of table t may already say so.
+fn line_ok(t: &Table, r: &Row, u: &Table, f: Two, j: usize, v: u8, ws: &[u8; 256]) -> bool
     ensures sem {
         result ≡ true → (s : specs.LState) → specs.typed_gate.Obeys t.now r.now s →
         specs.typed.cell s f.c ≡ v → specs.typed.cell s f.d < 256 →
@@ -248,6 +303,7 @@ fn line_ok(t: &Table, r: &Row, u: &Table, f: Two, v: u8, ws: &[u8; 256]) -> bool
         specs.typed.Tied u.now.rels f.r v (specs.typed.cell s f.d)
     }
 {
+    if handed(t, u, f, j, v) { return true; }
     if quick(t, r, u, f, v, ws) { return true; }
     let mut w: u16 = 0;
     while w < 256 {
@@ -268,9 +324,10 @@ fn pair_ok(t: &Table, r: &Row, u: &Table, f: Two) -> bool
 {
     let vs = typed_sum::view(t, &r.st, &r.ones, f.c);
     let ws = typed_sum::view(t, &r.st, &r.ones, f.d);
+    let j = pair_at(t, f);
     let mut v: u16 = 0;
     while v < 256 {
-        if vs[v as usize] == 1 && !line_ok(t, r, u, f, v as u8, &ws) { return false; }
+        if vs[v as usize] == 1 && !line_ok(t, r, u, f, j, v as u8, &ws) { return false; }
         v += 1;
     }
     true
