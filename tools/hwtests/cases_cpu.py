@@ -5,7 +5,7 @@ import random
 import asm
 from case import Case
 
-# What these two do depends on the chip and its temperature:
+# What these two do depends on the chip and its temperature, but for some values (`steady`):
 # https://www.nesdev.org/wiki/Visual6502wiki/6502_Opcode_8B_(XAA,_ANE)
 UNSTEADY = {"ane", "lxa"}
 FLOW = {"jmp", "jsr", "rts", "rti", "brk", "bpl", "bmi", "bvc", "bvs", "bcc", "bcs", "bne", "beq"}
@@ -77,6 +77,17 @@ def one(op, name, mode):
     return Case("CPU OPCODES", "%02X %s %s" % (op, name.upper(), mode.upper()), code, 24)
 
 
+def steady(op, name):
+    """ANE and LXA first set some bits in A, and which ones is the chip's own matter. With $FF in A none can be set, and with the
+    operand 0 the result is 0 anyway, so there each chip does the same: A and X with the operand, or A with it."""
+    r = random.Random("opcode %02X" % op)
+    code = ""
+    for k, (a, operand) in enumerate(((0xFF, r.randrange(1, 128)), (0xFF, r.randrange(128, 256)), (r.randrange(256), 0), (0xFF, 0xFF))):
+        x, y, p = (r.randrange(256) for _ in range(3))
+        code += begin(r, x, y, a, p | 0x04) + ".byte $%02X,$%02X\n" % (op, operand) + end(0x300 + 6 * k, None)
+    return Case("CPU OPCODES", "%02X %s IMM" % (op, name.upper()), code, 24)
+
+
 def branch(op, name):
     """Not taken, taken, taken into the next page and into the one before."""
     take = FLAGS[name] if name in ("bmi", "bvs", "bcs", "beq") else 0
@@ -124,7 +135,10 @@ def cases():
         if op not in names:
             continue            # it stops the CPU
         name, mode = names[op]
-        if name in UNSTEADY or name in ("jmp", "jsr", "rts", "rti", "brk"):
+        if name in ("jmp", "jsr", "rts", "rti", "brk"):
+            continue
+        if name in UNSTEADY:
+            yield steady(op, name)
             continue
         yield branch(op, name) if name in FLAGS else one(op, name, mode)
     for name, code in flow():

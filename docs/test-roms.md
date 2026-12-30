@@ -46,6 +46,7 @@ where ratnes currently stands. The ratcheted expectation files under
 | `tests/expected/suites.txt` (programs of many authors, see [below](#test-programs-of-many-authors)) | 111 | 90 | 0 | 0 | 21 |
 | `tests/expected/suites_audio.txt` (their tests of sound) | 24 | 15 | 0 | 0 | 9 |
 | `tests/expected/suites_dma.txt` (their tests of the DMC's transfers) | 7 | 6 | 0 | 0 | 1 |
+| `tools/hwtests` (made here from the chips, see [below](#test-roms-from-the-chips-themselves)) | 4,019 | 4,017 | 2 | 0 | 0 |
 
 The `$6000` protocol is the one that blargg's readme files describe: a signature at `$6001`, a status at
 `$6000` and a text at `$6004`. `ratnes run --blargg` looks at them at the end of each frame, and in a frame
@@ -187,6 +188,67 @@ tepples got the same two lists on another console, and a third, "Failed tests: 6
 palette. We don't know why they fail there, and ratnes doesn't show it.
 
 We count both ROMs as failures in all figures, since that is the programs' verdict.
+
+## Test ROMs from the chips themselves
+
+[`tools/hwtests`](../tools/hwtests/README.md) makes four ROMs with 4,019 tests. AccuracyCoin asks about 147 subjects, and each of them but one has tests here
+as well; `tools/hwtests/subjects.py` says which. The rest goes further into the corners: each dot of a
+line in which sprite memory can be written, DMA in the middle of other accesses, two accesses in neighbouring cycles, programs that
+run in the PPU's registers, and 538 random programs that mix all of it.
+
+| ROM | tests | what it asks |
+| --- | ---: | --- |
+| `cpu` | 1,542 | opcodes, the sound chip as a program sees it, both kinds of DMA, interrupts, and the time that all of it takes |
+| `ppu` | 1,013 | flags, the blank's interrupt, odd frames, scrolling, sprite 0, overflow, palettes, the picture |
+| `oam` | 680 | sprite memory: reads, writes and DMA in each dot, and the search for sprites |
+| `bus` | 784 | both chips together: reads and writes that nobody asked for, open bus, controllers, code in registers |
+
+**Where the answers come from.** The expected bytes are those of a simulation of the 2A03 and the 2C02, transistor by transistor, for
+each of the four places that the two clocks can have. Where the simulation can't be right, published records of
+consoles decide. A second 2A03, read from another chip by other people, gives the same bytes in all `cpu` tests but
+three, the opcodes ANE, LXA and LAE, in which two values meet on a bus. We have run none of the ROMs on a real console, and the README lists each race that was settled by hand and what
+it rests on. So a wrong answer here is a strong lead and not yet a proof. If you own a console and a flash cartridge, we
+would like to hear what it says.
+
+### Other emulators
+
+| ROM | tests | ratnes | Mesen 2.1.1 | Nestopia | FCEUmm | QuickNES |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| `cpu` | 1,542 | 1,542 | 1,463 | 1,376 | 1,355 | 1,296 |
+| `ppu` | 1,013 | 1,013 | 738 | 709 | 575 | 265 |
+| `oam` | 680 | 678 | 281 | 234 | 49 | 49 |
+| `bus` | 784 | 784 | 648 | 638 | 504 ¹ | 476 |
+| **all** | **4,019** | **4,017** | 3,130 | 2,957 | 2,483 | 2,086 |
+
+¹ FCEUmm stops for good in the first group of this ROM. The number is from running each test alone.
+
+Each number counts the tests whose bytes, and in `cpu` also whose time, are those of the chip. For the other three ROMs all
+answers have to fit one place of the clocks. Mesen 2.1.1, Nestopia, FCEUmm and QuickNES ran as they come, without options, and ratnes with
+the lowest of its results over the places. Its two misses are known ([semantics-ppu.md](semantics-ppu.md#known-differences)).
+**ratnes was corrected with these ROMs and its rules come from the same netlists**, so its own column shows that it does what the
+simulated chips do, and is no independent mark. The others have never seen the ROMs.
+**These are not marks for how well a game runs** either. Most tests are about moments that games avoid, and a simplification that
+costs an emulator a hundred tests here may never have cost it a game.
+
+`tools/hwtests/disagree.py` runs each test alone in all of them and sorts the tests by who says the same. Where all four
+agree against the chip, one of two things is true: they share a simplification, or the expected value is wrong. We looked at
+each of those tests, and found two expected values that were wrong (`ASL $4015` just before a sample is fetched). What the emulators
+share:
+
+- **A write to `$2004` is stored at once.** On the chip it is stored late, with what the next cycle has put on the PPU's bus
+  ([above](#two-tests-that-consoles-fail)). None of the four gives the chip's bytes for `INC $2004` or for a sprite DMA from the PPU's
+  registers, and in both cases consoles were seen to do what the chip does.
+- **A write to `$2004` while the picture is drawn only moves OAMADDR.** On the chip it also puts a byte into sprite memory
+  ([semantics-ppu.md](semantics-ppu.md), under "`$2004`, written while the PPU renders"). Nothing but the netlist says so.
+- **`$4017` changes the mode and restarts the counter in the same cycle.** On both 2A03s the mode comes first, so a write
+  just before the counter's end can still set the interrupt flag, or miss it.
+- **A change of OAMADDR, or rendering that is switched on or off in the middle of a line, leaves sprite memory alone.** On the chip it can copy
+  a row over another. Consoles differ in what `$2003` does, so in ratnes this is an option (`--oam-addr-copies on`), which is off by
+  default and on in these tests.
+- **`INC $2006`, begun with the second half of the address, gives the address that both writes make one after the other.** On the chip the first
+  write's copy is still going on when the second one comes. Nothing but the netlist says so.
+
+What was wrong in ratnes and came to light with these ROMs is listed in [pinning.md](pinning.md) and in the commits that name `tools/hwtests`.
 
 ## Suites in `nes-test-roms`
 
