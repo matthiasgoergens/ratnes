@@ -6,8 +6,9 @@ mod WalkProofs {𝓁} ⦃this_target : ThisTarget⦄ where
 from Prim.Native.Nat use ◌<◌
 from Rattle.core.specs.Lemmas.Unsafe.Elements use same_or_not
 from Rattle.lift.crate.needs {𝓁} use
-    walk-book-returns-clause-sem-goal, walk-column-loop-d-preserved-goal,
-    walk-column-returns-clause-sem-goal, walk-count-returns-clause-sem-goal,
+    walk-book-returns-clause-sem-goal, walk-climb-returns-clause-sem-goal,
+    walk-column-loop-d-preserved-goal, walk-column-returns-clause-sem-goal,
+    walk-count-returns-clause-sem-goal,
     walk-followed-returns-clause-sem-goal, walk-followed-returns-then-current-clause-sem-goal,
     walk-halve-returns-clause-sem-goal, walk-halve_flag-returns-clause-sem-goal,
     walk-holds-returns-clause-cell-goal, walk-holds-returns-clause-sem-goal,
@@ -22,8 +23,8 @@ from Rattle.lift.crate.proofs.Aim use some-same
 from Rattle.lift.crate.proofs.Table use stands
 from Rattle.lift.crate.proofs.WalkAll use
     begins-in, booked, by-exit, by-itself, by-window, column-on, flag-known, halved, halved-flag,
-    inside-by, inside-past, linked-on, linked-start, parts-in, proved-by, relaxed, stepped-on,
-    upheld
+    inside-by, inside-past, linked-on, linked-start, parts-in, proved-by, relaxed, splits-in,
+    stepped-on, upheld
 from Rattle.lift.specs.Walk use Column, Good, Shared, Stepped, blank
 from RattleGenerated.Prelude use false, true, ◌≡◌, ◌⊎◌
 from native.List use get_elem?
@@ -124,6 +125,17 @@ walk-count-returns-clause-sem k img ok =
             k.part-near.ensures.sem k.part-near.ensures.whole
             (k.followed.ensures.sem img k.if-not-followed.is))
 
+pub walk-climb-returns-clause-sem : walk-climb-returns-clause-sem-goal
+walk-climb-returns-clause-sem k img ok =
+    let q = k.args.q.now in
+    let nodes = k.args.nodes.now in
+    let c = k.args.c.old in
+    let parts = k.in-Some.field-0 in
+    subst (λ z. Shared img q nodes k.args.up.now.to c z) (sym k.end-c)
+        (splits-in img q nodes k.args.up.now.to c parts.0 parts.1
+            (k.split-low.ensures.sem parts k.in-Some.is)
+            (k.settled.ensures.sem img k.if-not-settled.is))
+
 pub walk-book-returns-clause-sem : walk-book-returns-clause-sem-goal
 walk-book-returns-clause-sem k img q n ok good =
     booked img q n k.args.c.old k.part-near.result.0 k.part-near.result.1 k.part-near.ensures.sem
@@ -195,9 +207,21 @@ walk-line-returns-clause-sem k new is =
         by-itself img q nodes me c z old new ran.1
             (λ n good. y.book.ensures.sem img q n ran.0 good)
     | inr h ↦ elim h [
-        inl y ↦ absurd (grind only (y.value-is, is))
-      | inr y ↦ absurd (grind only (y.value-is, is)) ]
-    ] ] ] ] ] ] ]
+      inl y ↦
+        let ran = y.when-in-Look.ensures.sem new (sym y.value-is ∙ is) in
+        by-window img q nodes me c z old new ran.1 (y.look.ensures.sem ran.0)
+    | inr y ↦
+        let ran = y.when-in-Rungs.ensures.sem new (sym y.value-is ∙ is) in
+        elim y.after-if-moved-in-Rungs.branch [
+          inl u ↦
+            let may : (old ≡ true) ⊎ (me < y.in-Rungs.field-0.to) =
+                elim u.after-if-moved-in-Rungs-2.branch [
+                  inl on ↦ inl on.if-moved-in-Rungs.is
+                | inr up ↦ inr up.if-truncating_cast-me-else-moved-3.is ] in
+            by-exit img q nodes me y.in-Rungs.field-0.to c z old new ran.1 may
+                (u.climb.ensures.sem img u.if-climb.is)
+        | inr w ↦ absurd (grind only (ran.0, w.value-is)) ]
+    ] ] ] ] ] ] ] ]
 
 -- ============================================================================
 -- One script

@@ -1268,9 +1268,11 @@ pub from Rattle.lift.crate.proofs.WalkStepProofs use
     walk-enters-returns-then-barred-clause-sem,
     walk-enters-returns-then-not-may_enter-clause-sem,
     walk-glide-returns-clause-sem,
+    walk-go-returns-clause-sem,
     walk-lands-returns-clause-sem,
     walk-lands-returns-then-looks-clause-sem,
     walk-lands-returns-then-not-may_tick-clause-sem,
+    walk-look-returns-clause-sem,
     walk-rests-returns-clause-sem,
     walk-rests-returns-then-not-may_rest-clause-sem,
     walk-step-returns-clause-sem
@@ -1278,6 +1280,7 @@ pub mod WalkAll
 pub mod WalkProofs
 pub from Rattle.lift.crate.proofs.WalkProofs use
     walk-book-returns-clause-sem,
+    walk-climb-returns-clause-sem,
     walk-column-loop-d-preserved,
     walk-column-returns-clause-sem,
     walk-count-returns-clause-sem,

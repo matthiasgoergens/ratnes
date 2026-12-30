@@ -14,14 +14,14 @@ from Rattle.lift.crate.proofs.Table use one-entry
 from Rattle.lift.crate.proofs.WalkStep use flag-free, loosened
 from Rattle.lift.specs.Bank use Mmc1Ram, bank_power_on, mmc1_ram, view
 from Rattle.lift.specs.Cert use abs_bit_known, byte_in_abs
-from Rattle.lift.specs.Hour use Beat, Current, Looser, Parted, Same, Vacant, onward
+from Rattle.lift.specs.Hour use Beat, Current, Looser, Parted, Same, Split, Vacant, onward
 from Rattle.lift.specs.Machine use LState
 from Rattle.lift.specs.R1 use updated
 from Rattle.lift.specs.Spot use Halved, HalvedFlag, Within, content
 from Rattle.lift.specs.Table use Entry
 from Rattle.lift.specs.Walk use
     All, At, Begins, Column, Fine, Good, Held, Inside, Later, Linked, Proved, Shared, Stepped,
-    Upheld, dawn, hit, risen, row, timed, turned
+    Upheld, dawn, hit, risen, row, sight, timed, turned
 from Rattle.lift.types use
     abs-AbsByte as Byte, hour-Hour as Hour, spot-Spot as Spot, table-Table as Table,
     walk-Claim as Claim, walk-Node as Node
@@ -54,7 +54,8 @@ fewer-windows img q (suc n) t b s r fine = λ early.
         let next = now.2 p opens able in
         (next.0,
          fewer-windows img q n (t + cond (hit p) 1 0)
-            (onward b (hit p) p.kind (row s p) (updated (view mmc1_ram img r) s p).dmc_active)
+            (onward b (hit p) p.kind (row s p) (sight s p p.kind)
+                (updated (view mmc1_ram img r) s p).dmc_active)
             (updated (view mmc1_ram img r) s p) (turned img r s.regs p p.kind) next.1))
 
 -- The same for all states of a node.
@@ -100,7 +101,7 @@ over-fine img q (suc n) t b s r done = λ early. absurd (omega only (done, early
 pub inside-past : (img : List ℕ) (q : Claim) (nodes : Table) (to : ℕ) (c : Node) →
     (q.ticks ≤ c.hour.ticks) ⊎ Vacant c.spot.loud c.hour → Inside img q nodes to c
 inside-past img q nodes to c (inl done) n held t b s r here =
-    over-fine img q n t b s r (omega only (done, here.1.0.1.1))
+    over-fine img q n t b s r (omega only (done, here.1.0.2.1))
 inside-past img q nodes to c (inr none) n held t b s r here =
     absurd (empty c.spot.loud c.hour t b none (sym here.3 ∙ here.0.3.4) here.2 here.1)
 
@@ -161,6 +162,15 @@ parts-in img q nodes to c near far parted whole (inr inside) n held good t b s r
     elim (parted t b same here.2 here.1) [
         inl close ↦ good t b s r (here.0, close, here.2, here.3)
       | inr later ↦ inside n held t b s r (here.0, later, here.2, here.3) ]
+
+-- The runs on the lower rungs of a ladder are in an entry, and the others go on.
+pub splits-in : (img : List ℕ) (q : Claim) (nodes : Table) (to : ℕ) (c : Node)
+    (low high : Hour) → Split c.hour low high → Inside img q nodes to (timed c.spot low) →
+    Shared img q nodes to c (timed c.spot high)
+splits-in img q nodes to c low high cut inside n held good t b s r here =
+    elim (cut t b here.1) [
+        inl first ↦ inside n held t b s r (here.0, first, here.2, here.3)
+      | inr further ↦ good t b s r (here.0, further, here.2, here.3) ]
 
 -- If no run has counted every tick, all have one more to count.
 pub booked : (img : List ℕ) (q : Claim) (n : ℕ) (c : Node) (near far : Hour) →
