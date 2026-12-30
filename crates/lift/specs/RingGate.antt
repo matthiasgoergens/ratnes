@@ -1,11 +1,15 @@
 -- What is known of a table of a ring while the files of its books are read one
 -- by one: which rows of its gates are served.
 from Prim.Native.Nat use ℕ
-from Rattle.lift.specs.Ring use whole
+from Prim.Native.Nat use ◌<◌, ◌≤◌
+from Rattle.lift.specs.Batch use Piece
+from Rattle.lift.specs.PotV3 use MemberOkV3
+from Rattle.lift.specs.Ring use Decoded, whole
+from Rattle.lift.specs.TypedBond use Sound
 from Rattle.lift.specs.TypedGate use RowAt, Served
 from Rattle.lift.types use
-    ring-Open as Open, typed-Row as Row, typed_gate-Gate as Gate, typed_serve-Spot as Spot
-from RattleGenerated.Prelude use List, ◌≡◌
+    ring-Open as Open, typed-Row as Row, typed_gate-Gate as Gate, typed_joint-Aid as Aid, typed_serve-Spot as Spot
+from RattleGenerated.Prelude use Bool, List, length, true, ◌≡◌
 from native.List use get_elem?
 from std.Option use some
 
@@ -19,3 +23,16 @@ Has done q i = (k : ℕ) × (p : Spot) × (get_elem? done k ≡ some p) × (p.ga
 
 abbrev pub Complete : List Gate → List Spot → Type 0
 Complete gs done = (q i : ℕ) (g : Gate) (r : Row) → RowAt gs q i g r → Has done q i
+
+-- What a worker has to know of a table before it looks at members by themselves.
+abbrev pub Able : List ℕ → List ℕ → Open → Aid → Type 0
+Able prg d o aid =
+    (0 < length prg)
+    × Decoded d o
+    × Piece prg (whole d o) o.table.pots 0
+    × (o.end ≤ length o.table.cert.members)
+    × Sound prg o.table.cert.goals aid
+
+-- Every marked member is right.
+abbrev pub Held : List ℕ → List ℕ → Open → List Bool → Type 0
+Held prg d o marks = (i : ℕ) → get_elem? marks i ≡ some true → MemberOkV3 prg (whole d o) o.table.pots i

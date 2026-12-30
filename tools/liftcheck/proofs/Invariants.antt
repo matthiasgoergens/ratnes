@@ -5,10 +5,10 @@ from Prim.Native.Nat use ◌-◌, ◌≤◌
 from Rattle.lift.specs.Batch use Marked as RowsMarked
 from Rattle.lift.specs.Parts use Shown, Vouched
 from Rattle.lift.specs.Ring use At, CheckedTo
-from Rattle.lift.specs.RingGate use Marked
+from Rattle.lift.specs.RingGate use Held, Marked
 from Rattle.lift.types use ring-Open as Open
 from Rattle.liftcheck.crate.given use
-    gates-check-given, parallel-block-given, parallel-either-given, parallel-work-given, ring-check_all-given
+    gates-check-given, parallel-block-given, parallel-either-given, parallel-part-given, parallel-work-given, ring-check_all-given
 from RattleGenerated.Prelude use List, true, ◌≡◌, ◌⊎◌
 from native.List use get_elem?, length
 from std.Option use some
@@ -31,6 +31,12 @@ parallel-work = record {
 abbrev pub parallel-block {𝓁} : parallel-block-given {𝓁, _}
 parallel-block = record {
     loop-from = λ now. RowsMarked now.prg.now now.data.now now.p.now now.marks;
+}
+
+-- The same for the members of a table with gates.
+abbrev pub parallel-part {𝓁} : parallel-part-given {𝓁, _}
+parallel-part = record {
+    loop-from = λ now. Held now.prg.now now.d.now now.o.now now.marks;
 }
 
 abbrev pub parallel-either {𝓁} : parallel-either-given {𝓁, _}

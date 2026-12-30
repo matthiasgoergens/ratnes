@@ -71,6 +71,48 @@ class FaultTests(gate.ThreeBooks):
                 self.assertTrue(result.stderr.endswith(" [b1]\n"), result.stderr)
 
 
+class MemberTests(gate.ThreeBooks):
+    """A table of many members, so that each worker has several turns. The first
+    member goes on through a gate, and the others hold by themselves."""
+
+    FIRST, COUNT = 3, 100
+
+    def many(self, wrong=()):
+        rows = [gate.lift.all_states_member(), member(1, 3), goal_member()]
+        for i in range(self.FIRST, self.FIRST + self.COUNT):
+            rows.append(member(3, 2 if i in wrong else 1))     # one frame before the end
+        return gate.pack_cert_v3(0, [(gate.DONE, 1, 0xFF)], rows, [gate.pot_v3()] * len(rows), all_states_idx=0,
+                                 wait_for_start=True, require_dmc_silent=True, max_nodes=16384)
+
+    def test_accepted(self):
+        plain = self.go(rows=self.many())
+        self.accepts(plain)
+        for n in THREADS:
+            with self.subTest(threads=n):
+                self.assertEqual(answer(self.go(rows=self.many(), extra=threads(n))), answer(plain))
+
+    def test_the_first_wrong_member_is_named(self):
+        last = self.FIRST + self.COUNT - 1
+        for wrong in ({self.FIRST}, {40}, {40, 41}, {90, 40}, {last}, {last, 60}):
+            rows = self.many(wrong)
+            plain = self.go(rows=rows)
+            self.assertEqual((plain.returncode, plain.stdout), (1, ""))
+            self.assertIn(f" table=0 row={min(wrong)} ", plain.stderr)
+            for n in THREADS:
+                with self.subTest(threads=n, wrong=wrong):
+                    self.assertEqual(answer(self.go(rows=rows, extra=threads(n))), answer(plain))
+
+    def test_gates_are_still_looked_at(self):
+        """The marks say nothing about the member that goes on through a gate."""
+        self.gates[2].claim += 1
+        rows = self.many()
+        plain = self.go(rows=rows)
+        self.assertEqual(plain.returncode, 1)
+        for n in THREADS:
+            with self.subTest(threads=n):
+                self.assertEqual(answer(self.go(rows=rows, extra=threads(n))), answer(plain))
+
+
 class TableTests(gate.TableTests):
     """Books of the tables themselves, in compact files."""
 
