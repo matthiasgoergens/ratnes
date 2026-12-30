@@ -12,7 +12,8 @@ caught at once, as AccuracyCoin's "Interrupt flag latency" shows for consoles; d
 which the DMC's interrupt flag reaches the CPU", has the details.
 
 A line of the file: the group (`dmc`, `dma` with $4014 too, `irq` with interrupts allowed, `frame` around
-the marks of the frame counter), the program's number, the CPU cycles to run, its code at $C000, the
+the marks of the frame counter, `stop` two writes to $4015, 4 to 14 cycles apart, of which one starts a sample
+and the other stops it), the program's number, the CPU cycles to run, its code at $C000, the
 handler at $A000, and after the bar what happened, each with its distance in cycles from the one
 before: `N:VV` is a write of the byte VV, to the next address from $0300 on or by the handler to $05F0, and `N!`
 the first cycle of the handler. Every halt of a DMA in between moves these, so they pin its cycles as well.
@@ -106,7 +107,7 @@ class ChipTests(unittest.TestCase):
                 # itself, in which an interrupt can still come.
                 self.assertGreaterEqual(len(got), len(want) - 1)
                 self.assertEqual(got[: len(want)], want[: len(got)])
-        self.assertEqual({row[0] for row in table}, {"dmc", "dma", "irq", "frame"})
+        self.assertEqual({row[0] for row in table}, {"dmc", "dma", "irq", "frame", "stop"})
 
 
 if __name__ == "__main__":
