@@ -1,17 +1,19 @@
 # Test ROMs from the chips themselves
 
-Three ROMs for the NES that test the machine they run on. Each test starts from the same known state, runs a short
+Four ROMs for the NES that test the machine they run on. Each test starts from the same known state, runs a short
 program, and compares what it leaves behind with what a simulation of the console's chips, transistor by transistor, did
 with the same bytes. Where the simulation can't be right, the answers are records of consoles that others have published.
 
 | ROM | what it tests | made by | expected values |
 |---|---|---|---|
 | `cpu` | opcodes, the sound chip as far as a program can see it, both kinds of DMA, interrupts, and how many cycles all of it takes | `build.py`, `cases_cpu.py`, `cases_apu.py`, `cases_random.py` | `expected.txt` |
-| `ppu` | the PPU's flags, its interrupt, sprites, scrolling and memory, dot by dot | `ppu.py`, `cases_ppu.py` | `ppu_expected.txt` |
+| `ppu` | the PPU's flags, its interrupt, scrolling, the picture and the PPU's memory, dot by dot | `ppu.py`, `cases_ppu.py` | `ppu_expected.txt` |
+| `oam` | sprite memory: reads, writes and DMA in each dot of a line, and how the PPU looks for sprites | `ppu.py`, `cases_oam.py` | `oam_expected.txt` |
 | `bus` | the CPU and the PPU together: reads and writes that nobody asked for, DMA in the middle of an access, open bus, controllers, programs that run in registers | `ppu.py`, `cases_bus.py` | `bus_expected.txt` |
 
     python3 tools/hwtests/build.py rom cpu.nes                   # the ROMs; needs nothing but Python
     python3 tools/hwtests/ppu.py rom ppu ppu.nes
+    python3 tools/hwtests/ppu.py rom oam oam.nes
     python3 tools/hwtests/ppu.py rom bus bus.nes
     python3 tools/hwtests/score.py ppu ppu.nes --mesen MESEN --core NAME=CORE --ratnes RATNES --list
 
@@ -20,7 +22,7 @@ The ROMs aren't in the repository, only what makes them. `tests/test_hwtests.py`
 ## Where the expected values come from
 
 `chip.c` runs the Visual 2A03's netlist (https://www.nesdev.org/wiki/Visual_2A03) switch by switch, for `cpu`. For the
-other two the Visual 2C02 (https://www.nesdev.org/wiki/Visual_2C02) runs next to it, with a console's parts between them.
+other three the Visual 2C02 (https://www.nesdev.org/wiki/Visual_2C02) runs next to it, with a console's parts between them.
 **We have run nothing here on a real console.** What that means:
 
 - The netlists are of an early 2A03 and a 2C02G. Later 2A03s differ in the DMC's DMA, and other 2C02s in what a write to
@@ -34,19 +36,27 @@ other two the Visual 2C02 (https://www.nesdev.org/wiki/Visual_2C02) runs next to
   stores a byte as well, no test asks.
 - A switch is open or closed in the simulation, and takes no time. Where two signals race, their order has to be put in
   by hand. `chip.c` lists the four places in the 2A03, each settled by what consoles do.
-- Four things in the 2C02 and between the chips are settled by hand as well:
+- Three things in the 2C02 and between the chips are settled by hand as well:
   - **A read of `$2002` in the dot in which the vertical blank begins.** In place 1 the read and the flag fall on the same
     instant, and the simulation sees the flag. Consoles don't (AccuracyCoin, "VBlank beginning"). It matters far beyond that one
     read, because the runner looks for this flag to find the dot from which it starts.
   - **The same read in place 0** ends 23 ns after the flag goes up, which is less than the chip needs for it. On consoles only one
     of the four places is unlike the others there ("NMI Suppression" in AccuracyCoin), and place 1 is that one already. So the six
     tests that ask take the answer of place 3 (`CONSOLES` in `ppu.py`).
-  - **As rendering ends**, a switch between the sprites' data bus and the latch behind the CPU's data bus is open for an
-    instant. It is 7 units wide in the drawing and the latch's own drivers are 101, so the latch keeps its byte. That one is
-    inferred from the sizes; no console's record of it is known.
   - **A byte that the CPU writes stays on the bus** after the write has ended, until something else drives it. The 6502's
     data sheets call this the hold time. Without it the PPU finds the
     wrong byte on the bus between the two writes of `DEC $2001`.
+- Three races inside the 2C02 are settled by the sizes of the transistors in the drawing. **These are inferences: no console's record
+  of any of them is known to us.**
+  - **The latch behind the CPU's data bus holds against the registers' switches while it is driven.** Its drivers are 90 to 111 units
+    wide and each switch is 7 or 9. It matters as a write to `$2003` ends, when OAMADDR may be counting already.
+  - **The same latch takes time to change when nothing drives it**, since its wires are long and the switches narrow. As rendering ends,
+    the switch to the sprites' data bus is open for an instant, and as a write to `$2007` ends while the PPU
+    draws, so is the one to the address outputs. The latch keeps its byte in both.
+  - **The latch that says that all sprites have been seen** goes over when OAMADDR counts past the last one. As the
+    count after a write to `$2004` ends, the new address is there for an instant while the old count is still on. That lasts about a
+    third of the time that the latch needs, by a computation with the drawing's sizes. With every size varied at random the latch
+    went over in one of 150 draws.
 - `SCROLL 05` of `RANDOM SCROLL` is left out (`UNKNOWN` in `cases_ppu.py`), because its result hangs on a race
   that nothing we know of decides.
 - The simulation of both chips has more of that: how late the PPU sees the CPU's lines and its memories answer, and four
@@ -72,7 +82,7 @@ consoles decide. The PPU of that project can't serve in the same way, because it
 
 The CPU takes a cycle for three dots of the PPU, and a console wakes up with the two in one of four places against each
 other (https://www.nesdev.org/wiki/PPU_frame_timing#CPU-PPU_Clock_Alignment). What a register does in the dot of an
-access can depend on that. So `ppu` and `bus` have up to four right answers for a test, one for each place, and at the
+access can depend on that. So `ppu`, `oam` and `bus` have up to four right answers for a test, one for each place, and at the
 end they choose the place that fits the most tests. **A test only counts if it fits that same place**, and the screen
 says which one it was.
 
@@ -94,7 +104,7 @@ cycle it is in, and starts in a frame of the kind that leaves out a dot.
 
 The screen shows each group with the tests passed, and the names of those that failed; a button turns the page. For
 programs, RAM has at `$0440` the letters `HWT`, then 1 while the tests run and 2 at the end, the number of tests that
-failed and the number of tests (two bytes each, low byte first), and for `ppu` and `bus` the place of the clocks, 0 to 3.
+failed and the number of tests (two bytes each, low byte first), and for the other three ROMs than `cpu` the place of the clocks, 0 to 3.
 From `$0500` on there are two bits for each test, the first in the lowest bits: 0 not run, 1 right, 2 wrong bytes, 3
 right bytes in the wrong time.
 
@@ -109,7 +119,7 @@ of them fail in the same way is either a mistake that they share or a wrong expe
 
 **OAM in ratnes.** The simulated 2C02G copies rows of OAM when `$2003` is written, or rendering switched, at a bad moment.
 Consoles differ there, so ratnes does it only with `--oam-addr-copies on`. `score.py` turns it on
-for `ppu` and `bus`, which it runs once for each place of the clocks.
+for `ppu`, `oam` and `bus`, which it runs once for each place of the clocks.
 
 The board is a UNROM of up to 512 KiB (NES 2.0, mapper 2) with 8 KiB of character RAM.
 
@@ -119,7 +129,7 @@ You need the netlists of both chips. They have licences of their own, so they ar
 
     python3 tools/hwtests/netlist.py FOLDER > 2a03.net
     python3 tools/hwtests/build.py chip 2a03.net --jobs 8 --all
-    python3 tools/hwtests/ppu.py chips ppu FOLDER --jobs 8
+    python3 tools/hwtests/ppu.py chips ppu FOLDER --jobs 8      # and the same for oam and bus
 
 The last one also needs the simulator of both chips, which isn't in the repository yet, since parts of it are made from
 the netlists. `ppu.py` says what `FOLDER` must hold. Each answer goes into a journal there at once, under a checksum of the simulator, the

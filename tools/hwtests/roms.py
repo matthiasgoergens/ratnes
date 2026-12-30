@@ -1,9 +1,9 @@
-"""The three test ROMs by name: `cpu` (build.py), `ppu` and `bus` (ppu.py)."""
+"""The four test ROMs by name: `cpu` (build.py), `ppu`, `oam` and `bus` (ppu.py)."""
 import build
 import ppu
 
-NAMES = ("cpu", "ppu", "bus")
-FRAMES = {"cpu": 6000, "ppu": 30000, "bus": 24000}      # more than each of them takes
+NAMES = ("cpu", "ppu", "oam", "bus")
+FRAMES = {"cpu": 6000, "ppu": 30000, "oam": 20000, "bus": 24000}      # more than each of them takes
 
 
 def cases(which):

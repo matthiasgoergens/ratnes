@@ -318,11 +318,12 @@ def programs():
     ends = "e1: php\nsta $0300\nstx $0301\nsty $0302\npla\nsta $0303\n"
     push = "lda #>(e1%s)\npha\nlda #<(e1%s)\npha\n"
     go = "ldy #$%02X\nsty $2002\njmp $2006\n"
-    yield "CODE IN REGISTERS", "60 RTS", FAR + AGAIN + push % ("-1", "-1") + go % 0x60 + ends + COUNT, 6
+    yield "CODE IN REGISTERS", "60 RTS", FAR + AGAIN + push % ("-1", "-1") + "lda #$5A\n" + go % 0x60 + ends + COUNT, 6
     yield "CODE IN REGISTERS", "40 RTI", FAR + AGAIN + push % ("", "") + "lda #$C5\npha\n" + go % 0x40 + ends + COUNT, 6
     yield "CODE IN REGISTERS", "68 PLA", FAR + AGAIN + push % ("-1", "-1") + "lda #$9C\npha\n" + go % 0x68 + ends + COUNT, 6
     yield "CODE IN REGISTERS", "28 PLP", FAR + AGAIN + push % ("-1", "-1") + "lda #$C5\npha\n" + go % 0x28 + ends + COUNT, 6
-    yield "CODE IN REGISTERS", "48 PHA", FAR + AGAIN + "lda #>(e1-1)\npha\nlda #<(e1-1)\n" + go % 0x48 + ends + COUNT, 6
+    known = ends.replace("php\n", "php\neor #<(e1-1)\n")       # A is an address here, and a test must not depend on where it lies
+    yield "CODE IN REGISTERS", "48 PHA", FAR + AGAIN + "lda #>(e1-1)\npha\nlda #<(e1-1)\n" + go % 0x48 + known + COUNT, 6
     brk = "lda #<e1\nsta irq_to\nlda #>e1\nsta irq_to+1\nlda #$5A\n"
     yield "CODE IN REGISTERS", "00 BRK", FAR + AGAIN + brk + go % 0x00 + ends + "pla\npla\nsta $0306\npla\nsta $0307\n" + COUNT, 8
     # From open bus: the last byte of the jump is the opcode.

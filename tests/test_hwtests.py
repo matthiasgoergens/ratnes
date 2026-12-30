@@ -1,4 +1,4 @@
-"""The three test ROMs that tools/hwtests builds, run on ratnes.
+"""The four test ROMs that tools/hwtests builds, run on ratnes.
 
 Their expected values come from a simulation of the console's chips, transistor by transistor (tools/hwtests/README.md
 says how). The ROMs are built here, so the repository holds none."""
@@ -48,6 +48,11 @@ class HardwareTests(unittest.TestCase):
         for place in range(4):
             with self.subTest(place=place):
                 self.check("ppu", place=place)
+
+    def test_oam(self):
+        for place in range(4):
+            with self.subTest(place=place):
+                self.check("oam", place=place)
 
     def test_bus(self):
         for place in range(4):

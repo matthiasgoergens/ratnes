@@ -21,10 +21,11 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import build
 import cases_bus
+import cases_oam
 import cases_ppu
 import hunt
 
-MODULES = {"ppu": cases_ppu, "bus": cases_bus}
+MODULES = {"ppu": cases_ppu, "oam": cases_oam, "bus": cases_bus}
 STARTS = 3                      # the first dot, two dots earlier, two dots later
 PLACES = 4
 

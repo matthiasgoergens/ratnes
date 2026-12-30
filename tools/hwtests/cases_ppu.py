@@ -242,72 +242,6 @@ def overflow():
         yield s.case("SPRITE OVERFLOW", "CROWD %02d" % n, 9)
 
 
-def oam_reads():
-    """What $2004 shows while the chip works on the sprites, on all the dots of a line.
-    https://www.nesdev.org/wiki/PPU_sprite_evaluation"""
-    for what, line, seed in (("LINE 3", 3, 1), ("LINE 4", 4, 2), ("BEFORE", PRE, 3), ("LAST", 239, 4), ("AFTER", 240, 5)):
-        for dot in range(24):
-            s = Dots((line, dot), line != PRE).sprites(crowded(random.Random("reads %d" % seed))).on()
-            for i in range(14):
-                s.to(line + 262 * (line < 246), dot + 24 * i).look(0x2004, i)
-            yield s.case("OAM READS", "%s DOT %d" % (what, dot), 14)
-
-
-def oam_writes():
-    """$2003 and $2004 written while the chip works on the sprites, and rendering switched off and on again: what they do to
-    OAM. https://www.nesdev.org/wiki/PPU_registers#OAMADDR"""
-    for what, register in (("ADDRESS", 0x2003), ("DATA", 0x2004), ("OFF", 0x2001)):
-        for n, dot in enumerate([1, 2, 7, 8, 30, 62, 63, 64, 65, 66, 67, 68, 100, 101, 180, 254, 255, 256, 257, 258, 290, 319,
-                                 320, 321, 322, 339, 340]):
-            r = random.Random("writes %s %d" % (what, dot))
-            s = Dots((3, dot), True).sprites(crowded(r)).on()
-            s.put_on(0 if what == "OFF" else r.randrange(256), register, 265, dot)
-            if what == "OFF":
-                s.to(267, 20 + n).on()
-            s.look(0x2004, 0).to(268, 300).put(0, 0x2001).look(0x2004, 1)
-            yield loose(s, OAM % (0x0302, 0x0303)).case("OAM WRITES", "%s DOT %d" % (what, dot), 4)
-
-
-def oam_edges():
-    """$2004 written, by hand and by DMA, where the picture begins and ends, on the line before it, and while the chip fetches
-    the sprites. A write takes effect some dots after its cycle, and what the chip does then depends on that dot.
-    https://www.nesdev.org/wiki/PPU_registers#OAMDATA"""
-    def crowd(name):
-        r = random.Random("edges " + name)
-        return r, crowded(r)
-
-    for what, line, after in (("END", 239, 501), ("BEGIN", 260, 260)):
-        for dot in range(334, 346):
-            for row in (0, 1):
-                name = "%s DOT %d ROW %d" % (what, dot - 341, row)
-                r, table = crowd(name)
-                s = Dots((line, dot), line == 239).sprites(table).on()
-                s.put_on(8 * row + r.randrange(8), 0x2003, after, dot - 18).put(r.randrange(256), 0x2004)
-                s.to(after + 2, 30).look(0x2004, 0)
-                s.to(after + (4 if line == 239 else 8), 300).put(0, 0x2001).look(0x2004, 1)
-                yield loose(s, OAM % (0x0302, 0x0303)).case("OAM EDGES", name, 4)
-        for phase in range(12):     # a DMA writes every sixth dot, and each write is followed by a read
-            name = "%s DMA %d" % (what, phase)
-            r, table = crowd(name)
-            s = Dots((line - 2, phase), line == 239).sprites(table).on()
-            s.to(after - 2, phase).do("lda #>sprites\nsta $4014\n")
-            yield loose(s, "ldx #200\ne1: dex\nbne e1\nstx $2001\n" + OAM % (0x0300, 0x0301)).case("OAM EDGES", name, 2)
-    for dot in (1, 2, 3, 4, 7, 8, 31, 62, 63, 64, 65, 66, 67, 68, 101, 102, 255, 256, 257, 258, 259, 290, 319, 320, 321, 322, 338):
-        name = "BEFORE DOT %d" % dot
-        r, table = crowd(name)
-        s = Dots((PRE, dot)).sprites(table).on().put_on(r.randrange(256), 0x2004, PRE, dot)
-        for i in range(4):
-            s.to(PRE, max(dot + 20, 258) + 24 * i).look(0x2004, i)
-        yield loose(s.to(268, 300).put(0, 0x2001), OAM % (0x0304, 0x0305)).case("OAM EDGES", name, 6)
-    for dot in range(252, 324, 2):
-        name = "FETCH DOT %d" % dot
-        r, table = crowd(name)
-        s = Dots((4, dot), True).sprites(table).on().put_on(r.randrange(256), 0x2004, 266, dot)
-        for i in range(5):
-            s.to(266, dot + 20 + 24 * i).look(0x2004, i)
-        yield loose(s.to(268, 300).put(0, 0x2001), OAM % (0x0305, 0x0306)).case("OAM EDGES", name, 7)
-
-
 def scrolls():
     """$2000, $2005 and $2006 written around the dots in which the PPU moves its own address.
     https://www.nesdev.org/wiki/PPU_scrolling"""
@@ -357,9 +291,10 @@ KINDS = {"RANDOM SCROLL": "r2 r7 w0 w5 w5 w6 w6 w6", "RANDOM OAM": "r2 r4 r4 w1 
 UNKNOWN = ("SCROLL 05",)
 
 
-def random_programs():
+def random_programs(groups=("RANDOM SCROLL", "RANDOM DATA", "RANDOM ALL")):
     """Any accesses at any distance while the picture is drawn, and then all that is left."""
-    for group, kinds in KINDS.items():
+    for group in groups:
+        kinds = KINDS[group]
         for n in range(100):
             if "%s %02d" % (group[7:], n) in UNKNOWN:
                 continue
@@ -422,5 +357,5 @@ def pictures():
 
 
 def cases():
-    for make in (flags, blank_interrupt, overlaps, odd_frames, hits, overflow, oam_reads, oam_writes, oam_edges, scrolls, colours, random_programs, pictures):
+    for make in (flags, blank_interrupt, overlaps, odd_frames, hits, overflow, scrolls, colours, random_programs, pictures):
         yield from make()

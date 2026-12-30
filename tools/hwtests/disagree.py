@@ -1,7 +1,7 @@
 """Who agrees with whom: runs single tests in several emulators and compares what they leave behind.
 
-    disagree.py run cpu|ppu|bus ANSWERS.txt [--mesen PATH] [--core NAME=PATH]... [--jobs N] [--only PART]...
-    disagree.py show cpu|ppu|bus ANSWERS.txt [--all]
+    disagree.py run cpu|ppu|oam|bus ANSWERS.txt [--mesen PATH] [--core NAME=PATH]... [--jobs N] [--only PART]...
+    disagree.py show cpu|ppu|oam|bus ANSWERS.txt [--all]
 
 `run` adds the tests that ANSWERS.txt doesn't have yet. `show` sorts them by who gives the same bytes. A test that everybody fails in
 the same way deserves the closest look: either all of them copied one mistake, or the expected value is wrong.
