@@ -4,7 +4,7 @@
  * `expand` plays one state on with every input and judges what comes out. It keeps no machines: a judged
  * child is 16 bytes, so millions of them fit anywhere. When the best are chosen, `follow` plays those
  * again to have their machines. goal.h (route.py) has what the user wants: seek_score, seek_goal, seek_dead,
- * seek_niche, seek_key and SEEK_HOLD, the number of frames an input is held.
+ * seek_niche, seek_on, which counts the stages of the way in STAGE, and SEEK_HOLD, the number of frames an input is held.
  */
 #ifndef ROUTE_LAYER_H
 #define ROUTE_LAYER_H
@@ -28,6 +28,7 @@ enum { CHILD_DROP = 1 << 16, CHILD_GOAL = 1 << 17, CHILD_SAME = 1 << 18 /* as th
 #define COPY(d, s) memcpy(d, s, sizeof(RtState))
 #endif
 
+#define STAGE(s) (s)->pad_[0] /* how many of the question's stages are behind a state */
 #include "goal.h"
 
 FN u32 mixed(u32 h) { h ^= h >> 16; h *= 0x85EBCA6Bu; h ^= h >> 13; h *= 0xC2B2AE35u; return h ^ h >> 16; }
@@ -83,6 +84,7 @@ FN void key_of(const RtState *s, u32 key[2]) {
     for (u32 i = 8; i < RT_BOARD; i++) sum[i & 1u] = (sum[i & 1u] ^ s->b[i]) * 0x01000193u;
 #endif
     sum[2] ^= s->pc | (u32)s->s << 16 | (u32)s->nmi << 24;
+    sum[3] ^= STAGE(s);
     for (i = 0; i < 8u; i++) { h ^= sum[i]; h ^= h >> 33; h *= 0xC2B2AE3D27D4EB4Ful; h ^= h >> 29; }
     h *= 0x165667B19E3779F9ul;
     h ^= h >> 32;
@@ -113,6 +115,7 @@ FN void expand(ROMQ RtRom *rom, FROM RtState *from, RtState *mid, RtState *s, PA
             Ctx c;
             rt_context(&c, rom, s, pad & 255u, pad >> 8);
             e = rt_frame(&c);
+            seek_on(s, pad);
         }
         if (keep) { *keep = *s; return; }
         judge(s, pad, e, &out[i]);
@@ -134,6 +137,7 @@ FN void expand(ROMQ RtRom *rom, FROM RtState *from, RtState *mid, RtState *s, PA
         if (go == 0u) { how = e; fork = c; }
         else {
             frames++;
+            seek_on(s, pad);
             if (!e && frames < SEEK_HOLD && !seek_goal(s, pad)) go = 2;
             else {
                 if (keep) { *keep = *s; return; }
@@ -153,6 +157,7 @@ FN void expand(ROMQ RtRom *rom, FROM RtState *from, RtState *mid, RtState *s, PA
                 continue;
             }
             if (how == RT_OK && SEEK_HOLD == 1) { /* the pads were not read: the first child is all of them */
+                seek_on(mid, pad);
                 if (keep) { *keep = *mid; return; }
                 judge(mid, pad, 0, &out[0]);
                 for (i = 1; i < n; i++) {
@@ -181,6 +186,7 @@ FN u32 follow(ROMQ RtRom *rom, RtState *s, u32 pad) {
         Ctx c;
         rt_context(&c, rom, s, pad & 255u, pad >> 8);
         const u32 e = rt_frame(&c);
+        seek_on(s, pad);
         if (e || ++n >= SEEK_HOLD || seek_goal(s, pad)) return e;
     }
 }

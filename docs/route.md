@@ -77,7 +77,7 @@ counted, and a frame whose work would not fit into a frame is given up. Some gam
 that draw random numbers from a loop that runs until the interrupt; the planner says so. It first plays 16 random
 runs of 240 frames on both machines, prints how many frames have the same memory, and stops if most of them differ.
 
-**`reduce`** leaves out calls of the game: those for sound, for drawing, for enemies far away. It replaces one call after
+**`reduce`** leaves out parts of the game. First come calls: those for sound, for drawing, for enemies far away. It replaces one call after
 another by nothing and plays some runs again. With `safe` all memory that isn't ignored has to stay the same, with `bold`
 only the score, the goal, `dead` and the niche. It learns from
 
@@ -86,7 +86,13 @@ only the score, the goal, `dead` and the niche. It learns from
 3. its own mistakes. Every 64 layers and at the goal, some ways of the search are played on both programs. If they
    differ anywhere, the calls go back in and the search begins again.
 
-That is a test and no proof. A reduced program can hide a faster way that nothing in these runs hints at.
+With `lift = plain` and `bold`, single instructions go as well. The recorded runs are followed backwards from the bytes that
+the question looks at: an instruction stays if one that stays needs its result, or if it decides whether one that stays is
+run. The rest is left out and the shorter program tried in the same way. In World 1-1 of *Super Mario Bros.*, on the
+way to the first pipe, that leaves 1,405 of 3,874 instructions a frame, where leaving out calls alone leaves 1,979. This is
+known as program slicing ([Weiser 1984](https://doi.org/10.1109/TSE.1984.5010248), [Korel and Laski 1988](https://doi.org/10.1016/0020-0190(88)90054-3)).
+
+All of that is a test and no proof. A reduced program can hide a faster way that nothing in these runs hints at.
 
 **A lift of your own.** If you know a game well, write its frame yourself: `lift = step.h` names a C file with this function.
 

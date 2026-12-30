@@ -11,8 +11,8 @@
  *
  * The game's board is fixed when this file is compiled. lift.py writes these into spec.h:
  *   RT_MAPPER, RT_PRG and RT_CHR (bytes; RT_CHR 0: 8 KiB of character RAM), RT_MIRROR (1: vertical),
- *   RT_WRAM (bytes at 6000), RT_WRAM_LEFT_OUT (1: there are some, but this machine lacks them), RT_CONFLICTS (the board has bus conflicts), RT_RAM_CODE (code may run
- *   from RAM), and the tables RT_INFO and, if the game was translated, the blocks (lifted.h).
+ *   RT_WRAM (bytes at 6000), RT_WRAM_LEFT_OUT (1: there are some, but this machine lacks them), RT_CONFLICTS (the
+ *   board has bus conflicts), RT_RAM_CODE (code may run from RAM), RT_SLICED (below), and the tables RT_INFO and, if the game was translated, the blocks (lifted.h).
  *
  * https://www.nesdev.org/wiki/CPU_memory_map
  * https://www.nesdev.org/wiki/PPU_scrolling
@@ -55,6 +55,13 @@ typedef uint64_t u64;
 #include "spec.h"
 #ifndef RT_PLAIN
 #define RT_PLAIN 0 /* 1: the program alone, plain.h */
+#endif
+#ifdef RT_SLICE /* reduce.c, which tries changed programs */
+#undef RT_SLICED
+#define RT_SLICED 1
+#endif
+#ifndef RT_SLICED
+#define RT_SLICED 0 /* 1: slice.h has changed the program. NOPs take no time, and opcode 0x80 is a branch that is always taken */
 #endif
 #ifndef RT_SOUND
 #define RT_SOUND 0 /* 1: the program hears of the sound chip's counters, by $4015 or by their interrupts */
@@ -237,6 +244,9 @@ typedef struct {
     u32 now, *wrote; /* [0x8000] the frame in which each byte of memory was written last */
     u8 *carried;     /* [0x8000] 1: a frame has read what an earlier one wrote */
 #endif
+#ifdef RT_SLICE
+    void *log;   /* where slice.h writes down the steps, or 0 */
+#endif
 #ifdef RT_COVER
     u32 *cover;  /* [RT_PRG] times the instruction at this place was run */
 #endif
@@ -295,6 +305,10 @@ FN void rt_banks(Ctx *c) {
 }
 
 #if RT_PLAIN
+#ifdef RT_SLICE
+static void slice_note(Ctx *c, const Regs *r, u32 place, u32 b0, u32 b1, u32 b2);
+static void slice_pushed(Ctx *c);
+#endif
 #include "plain.h"
 #else
 /* The byte of video memory at a nametable address. 0: lower, 1: upper, 2: vertical, 3: horizontal. */
@@ -1177,6 +1191,12 @@ enum {
     O_PHA, O_PHP, O_PLA, O_PLP, O_BRANCH, O_JMP, O_JMPI, O_JSR, O_RTS, O_RTI, O_BRK
 };
 
+#if RT_SLICED
+#define RT_INFO_OF(b0) ((b0) == 0xEAu ? RT_INFO[0xEA] & ~7u : RT_INFO[(b0) == 0x80u ? 0x90u : (b0)])
+#else
+#define RT_INFO_OF(b0) RT_INFO[b0]
+#endif
+
 #define FLAGS_OF(r) (((r)->nz & 0x180u ? 0x80u : 0u) | (r)->vf << 6 | FU | (r)->id | ((r)->nz & 0xFFu ? 0u : FZ) | (r)->cf)
 FN void set_flags(Regs *r, u32 f) {
     r->nz = ((f & FZ) ? 0u : 1u) | (f & 0x80u) << 1;
@@ -1375,10 +1395,12 @@ FN u32 rt_run(Ctx *c) {
         if (UNLIKELY(c->fork == 2u)) { c->fork = 3; break; }
         /* one instruction */
         if (UNLIKELY(++turns > 2000000u)) { rt_fail(c, RT_STUCK, r.pc); break; }
-        const u32 at = r.pc;
-        u32 b0, b1, b2, place = RT_NEVER;
+        u32 at = r.pc, b0, b1, b2, place = RT_NEVER;
         if (at >= 0x8000u && (at & 0x1FFFu) < 0x1FFEu) {
             place = rt_place(c, at);
+#if RT_SLICED && !defined(RT_SLICE) && !defined(RT_COVER)
+            while (c->rom->prg[place] == 0xEAu && (at & 0x1FFFu) < 0x1FFDu) { at++; place++; }
+#endif
             b0 = c->rom->prg[place]; b1 = c->rom->prg[place + 1u]; b2 = c->rom->prg[place + 2u];
         } else {
 #if RT_PLAIN
@@ -1391,11 +1413,14 @@ FN u32 rt_run(Ctx *c) {
 #ifdef RT_COVER
         if (c->cover && place != RT_NEVER) c->cover[place + (at >> 13 & 3u) * RT_PRG]++;
 #endif
+#ifdef RT_SLICE
+        slice_note(c, &r, place, b0, b1, b2);
+#endif
 #ifdef RT_COUNT
-        c->instrs++;
+        c->instrs += !(RT_SLICED && b0 == 0xEAu);
 #endif
         if (UNLIKELY(s->oam)) { r.cyc += sprite_dma(s, r.cyc); s->oam = 0; ask = dmc_next(s); }
-        const u32 start = r.cyc, info = RT_INFO[b0], word = b1 | b2 << 8;
+        const u32 start = r.cyc, info = RT_INFO_OF(b0), word = b1 | b2 << 8;
         (void)start;
         const u32 cost = info & 7u, mode = info >> 3 & 15u, what = info >> 7 & 63u, tail = info >> 16 & 3u;
         if (UNLIKELY(!info)) { rt_fail(c, RT_BAD_OPCODE, at); break; }
@@ -1506,7 +1531,7 @@ FN u32 rt_run(Ctx *c) {
         case O_BRANCH: {
             /* bits 7 and 6 of the opcode name the flag, bit 5 the value that takes the branch */
             const u32 which = b0 >> 6, is = which == 0u ? (r.nz & 0x180u) != 0u : which == 1u ? r.vf : which == 2u ? r.cf : (r.nz & 0xFFu) == 0u;
-            if (is == (b0 >> 5 & 1u)) {
+            if (is == (b0 >> 5 & 1u) || (RT_SLICED && b0 == 0x80u)) {
                 const u32 to = (r.pc + (b1 ^ 0x80u) - 0x80u) & 0xFFFFu;
                 /* A taken branch that stays in its page polls for interrupts one cycle earlier than anything else. */
                 if ((to ^ r.pc) & 0xFF00u) r.cyc += 2u; else { r.cyc++; early = 1; }

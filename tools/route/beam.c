@@ -5,13 +5,16 @@
  *   beam ROM.bin START.pads OUT.pads --pads 82,83,80 [--width N] [--frames N] [--quota N] [--threads N]
  *        [--whole ROM.bin] [--watch N] [--sample FILE] [--check] [--hand FILE] [--seen MB] [--more N] [--gpu] [--every N] [--dot-offset N] [--get-first 0|1]
  *
- * --check only plays OUT.pads, on the whole program, and says in which frame it reaches the goal.
+ * --check only plays OUT.pads, on the whole program, and ends with status 0 if its last frame reaches the goal. START.pads is
+ * its beginning, before the search.
  * --hand writes the machine after OUT.pads for a search with RT_PLAIN, which begins from that file instead.
  * --whole: the start is played on this program and only the search on ROM.bin, a reduced one (reduce.c).
  * Every N layers, and at the goal, some of the states' ways are played on both. If score, goal, dead or niche differ anywhere,
  * those ways go to OUT.pads.ways and beam ends with status 3: route.py then reduces less.
  * --sample: writes some of the states' ways to FILE every 64 layers, for a reduction to learn from, and more of them,
  * each with 100 random frames at its end, to test it on.
+ *
+ * Status: 0 the goal is reached, 4 and nothing was left out before; 1 it isn't, 5 and nothing was left out; 3 above; 2 a mistake.
  *
  * Each layer has two passes. The first plays every state on with every input and keeps 16 bytes of each
  * child (layer.h). Children with equal keys are one, those with a key of an earlier layer are dropped, no
@@ -329,6 +332,7 @@ static size_t agree(const RtRom *whole, const RtState *first, const u16 *way, si
         rt_context(&c, whole, &a, pad & 255u, pad >> 8);
         rt_context(&d, &rom, &b, pad & 255u, pad >> 8);
         const u32 e = rt_frame(&c), f = rt_frame(&d);
+        seek_on(&a, pad); seek_on(&b, pad);
         if (e || f || seek_score(&a, pad) != seek_score(&b, pad) || !seek_goal(&a, pad) != !seek_goal(&b, pad)
             || !seek_dead(&a, pad) != !seek_dead(&b, pad) || (seek_niche(&a, pad) & 0xFFFFu) != (seek_niche(&b, pad) & 0xFFFFu)) return i;
     }
@@ -445,6 +449,12 @@ int main(int argc, char **argv) {
     size_t before = 0;
     for (unsigned a, b; before < 1 << 20 && fscanf(f, "%x %x", &a, &b) == 2; before++) { start[before][0] = (u8)a; start[before][1] = (u8)b; }
     fclose(f);
+    size_t known = 0; /* with --check: how many of the inputs are the start's, before the search */
+    if (check) {
+        if (!(f = fopen(argv[2], "r"))) die("cannot read the start's inputs");
+        for (unsigned a, b; fscanf(f, "%x %x", &a, &b) == 2; ) known++;
+        fclose(f);
+    }
     Layer l = {0};
     RtState first;
     Ctx c;
@@ -453,13 +463,14 @@ int main(int argc, char **argv) {
     if (!hand || !(f = fopen(hand, "rb"))) die("a plain search begins with --hand FILE");
     if (!rt_hand_in(&first, given, fread(given, 1, sizeof given, f))) die("the --hand file is not for this game");
     fclose(f);
-    (void)c; (void)dot; (void)get; (void)check;
+    (void)c; (void)dot; (void)get; (void)check; (void)known;
 #else
     if (rt_init(&c, &entire, &first, 0, dot, get)) die("the machine stops at power-on");
     for (size_t i = 1; i < before; i++) {
         rt_context(&c, &entire, &first, start[i][0], start[i][1]);
         const u32 e = rt_frame(&c);
         if (e) { fprintf(stderr, "beam: error %u at %08X in frame %zu of the start\n", e, c.err_at, i); return 2; }
+        if (check && i >= known) seek_on(&first, start[i][0] | (u32)start[i][1] << 8);
     }
     if (check) {
         const u32 pad = before ? start[before - 1][0] | (u32)start[before - 1][1] << 8 : 0u;
@@ -543,5 +554,5 @@ int main(int argc, char **argv) {
     if (errors) printf("%llu children were dropped because the machine doesn't model what they do%s\n", (unsigned long long)errors, RT_PLAIN ? ", or because their work doesn't fit into a frame" : "");
     if (!found) printf(l.n ? "no goal in %zu layers\n" : "no goal: nothing was left to try after %zu layers\n", depth);
     if (g) gpu_close(g);
-    return found ? 0 : 1;
+    return found ? exact ? 4 : 0 : exact ? 5 : 1;
 }

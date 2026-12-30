@@ -204,6 +204,144 @@ def walker():
     return harness.ines(bytes(prg), bytes(0x2000))
 
 
+def room(i):
+    return len(i) if isinstance(i, bytes) else 0 if len(i) == 1 else 2 if i[0] is None or i[0] & 0x1F == 0x10 else 3
+
+
+def link(org, items):
+    """As asm, with addresses as data, (None, "name"), and a number to add to one."""
+    places, at, out = {}, org, b""
+    for i in items:
+        if len(i) == 1 and not isinstance(i, bytes): places[i[0]] = at
+        at += room(i)
+    for i in items:
+        if isinstance(i, bytes): out += i
+        elif len(i) > 1:
+            to = places[i[1]] + (i[2] if len(i) > 2 else 0)
+            if i[0] is not None and i[0] & 0x1F == 0x10:
+                far = to - org - len(out) - 2
+                assert -128 <= far < 128, i
+                out += bytes([i[0], far & 0xFF])
+            else: out += bytes([i[0]] * (i[0] is not None)) + bytes([to & 0xFF, to >> 8])
+    return out
+
+
+def busy_game(seed):
+    """A program of made-up routines, for what tools/route/slice.h has to understand: calls and tail jumps, loops that end
+    at the top or at the bottom, tables of routines behind a call, RTS as a jump, a routine that returns for its caller,
+    the stack as a place to keep things, flags as results, pointers, tables in the program, instructions as data, and an
+    instruction inside another. $20 to $3F are its variables, $0300 to $033F an array. The question is about $20 to $22."""
+    rnd = random.Random(seed)
+    routines, tables, names, held = 12, [], ("n%d" % i for i in range(100000)), [0]
+    gives = {r for r in range(3, routines - 1) if rnd.random() < 0.3}  # these may return for their callers
+    size = lambda items: sum(room(i) for i in items)
+    callee = lambda r: "r%d" % rnd.choice([t for t in range(r + 1, routines) if not (held[0] and t in gives)])
+    var = lambda: 0x20 + rnd.randrange(32)
+    load = lambda: bytes([0xA5, rnd.choice([var(), var(), var(), 0x04, 0x1A])])
+    store = lambda: bytes([0x85, var()])
+
+    def value():
+        return rnd.choice([load, load, lambda: bytes([0xA9, rnd.randrange(256)]), lambda: b"\xA6" + load()[1:] + h("BD 00 C1"),
+                           lambda: load() + h("29 3F AA BD 00 03"), lambda: load() + h("29 3F A8 B9 00 03")])()
+
+    def unless(name):
+        """A test, and a branch to `name` if it fails."""
+        test, branch = rnd.choice([(bytes([0x29, 1 << rnd.randrange(8)]), (0xF0, 0xD0)), (bytes([0xC9, rnd.randrange(256)]), (0x90, 0xB0)), (h("49 5A"), (0x10, 0x30))])
+        return [load() + test, (rnd.choice(branch), name)]
+
+    def sums(depth, r):
+        return [value() + bytes([rnd.choice([0x18, 0x38]), rnd.choice([0x65, 0xE5, 0x45, 0x25, 0x05]), var()]) + store()]
+
+    def counts(depth, r):
+        return [bytes([rnd.choice([0xE6, 0xC6, 0x06, 0x46, 0x26, 0x66]), var()])]
+
+    def itself(depth, r):
+        """A byte of its own program."""
+        return [(0xAD, "r%d" % rnd.randrange(routines), rnd.randrange(4)), store()]
+
+    def points(depth, r):
+        return [h("A9 00 85 06 A9 03 85 07") + load() + h("29 3F A8") + load() + h("91 06")]
+
+    def inside(depth, r):
+        """Two ways to one store. One runs through a BIT whose operand is the other's instruction."""
+        a, b = next(names), next(names)
+        return unless(a) + [bytes([0xA9, rnd.randrange(256), 0x2C]), (a,), bytes([0xA9, rnd.choice([rnd.randrange(32), rnd.randrange(128, 256)])]), (b,), store()]
+
+    def holding(depth, r):
+        held[0] += 1
+        body = some(depth, r, 2)
+        held[0] -= 1
+        return body
+
+    def flags(depth, r):
+        return [load() + h("C9 80 08")] + holding(depth, r) + [h("28 A9 00 2A") + store()]
+
+    def keeps(depth, r):
+        return [value() + h("48")] + holding(depth, r) + [h("68") + store()]
+
+    def loops(depth, r):
+        a, b, n, body = next(names), next(names), bytes([0x40 + 3 * r + depth - 1]), some(depth, r, 2)
+        first = [load() + h("29 03 85") + n, (a,)]
+        if rnd.random() < 0.5 or size(body) > 90:
+            return first + [b"\xA5" + n + h("D0 03"), (0x4C, b)] + body + [b"\xC6" + n, (0x4C, a), (b,)]
+        return first + body + [b"\xC6" + n, (0x10, a)]
+
+    def either(depth, r):
+        a, b, yes, no = next(names), next(names), some(depth, r, 2), some(depth, r, 2)
+        if size(yes) > 100:
+            return unless(a + "t") + [(0x4C, a + "u"), (a + "t",), (0x4C, a), (a + "u",)] + yes + [(0x4C, b), (a,)] + no + [(b,)]
+        return unless(a) + yes + rnd.choice([[(0x4C, b), (a,)] + no + [(b,)], [(a,)]])
+
+    def calls(depth, r):
+        to, a = callee(r), next(names)
+        return rnd.choice([[(0x20, to)], [(0x20, to), (0x90, a), b"\xE6" + load()[1:].replace(b"\x04", b"\x30").replace(b"\x1A", b"\x31"), (a,)], [value(), (0x20, to), store()]])
+
+    def chooses(depth, r):
+        """One of four routines, by a table: behind a call that takes its own return address, or with RTS."""
+        if len(tables) == 12:
+            return []
+        to = [callee(r) for _ in range(4)]
+        go, on, form = next(names), next(names), rnd.randrange(2)
+        tables.append((go + "t", to, form))
+        if form:
+            return [(0x20, go), (0x4C, on), (go,), load() + h("29 03 0A AA"), (0xBD, go + "t", 1), h("48"), (0xBD, go + "t"), h("48 60"), (on,)]
+        return [(0x20, go), (0x4C, on), (go,), load() + h("29 03"), (0x20, "pick"), (go + "t",)] + [(None, t) for t in to] + [(on,)]
+
+    def gives_up(depth, r):
+        """In some frames the routine's caller doesn't come back either."""
+        a = next(names)
+        return unless(a) + [h("68 68 60"), (a,)]
+
+    def some(depth, r, most):
+        out, kinds = [], [sums] * 5 + [counts] * 2 + [points, inside, itself]
+        if depth < 3: kinds += [flags, keeps, keeps, loops, loops, either, either, either]
+        if r + 1 < routines: kinds += [calls, calls, chooses]
+        for _ in range(rnd.randrange(1, most + 1)): out += rnd.choice(kinds)(depth + 1, r)
+        return out
+
+    code = []
+    for r in range(routines):
+        code += [("r%d" % r,)] + some(0, r, 5)
+        if r in gives: code += gives_up(1, r)
+        on = [t for t in range(r + 1, routines) if t not in gives]
+        code += some(0, r, 3) + [(0x4C, "r%d" % rnd.choice(on)) if on and rnd.random() < 0.3 else h("60")]
+    code += [("pick",), h("0A A8 68 85 08 68 85 09 C8 B1 08 85 0A C8 B1 08 85 0B 6C 0A 00")]
+    for name, to, form in tables:
+        if form: code += [(name,)] + [(None, t, -1) for t in to]
+    lda_sta = lambda v, reg: bytes([0xA9, v, 0x8D, reg & 0xFF, reg >> 8])
+    reset = [h("78 D8 A2 FF 9A A9 00 8D 00 20 8D 01 20 AA"), ("ram",), h("8A 95 00 9D 00 03 E8"), (0xD0, "ram"),
+             ("w1",), h("2C 02 20"), (0x10, "w1"), ("w2",), h("2C 02 20"), (0x10, "w2"),
+             lda_sta(0x40, 0x4017), lda_sta(0x90, 0x2000), ("idle",), (0x4C, "idle")]
+    nmi = [h("48 8A 48 98 48 AD 02 20 E6 1A"), lda_sta(2, 0x4014), h("A2 01 8E 16 40 CA 8E 16 40 A0 08"),
+           ("pad",), h("AD 16 40 4A 26 04 88"), (0xD0, "pad"), (0x20, "r0"), (0x20, "r1"), (0x20, "r2"), h("68 A8 68 AA 68 40")]
+    prg = bytearray(rnd.randrange(256) for _ in range(0x4000))
+    for at, items in ((0xC200, reset), (0xC300, nmi + code), (0xFFFA, [h("00 C3 00 C2 00 C2")])):
+        part = link(at, items)
+        assert at + len(part) <= (0xFFFA if at < 0xFFFA else 0x10000)
+        prg[at - 0xC000:at - 0xC000 + len(part)] = part
+    return harness.ines(bytes(prg), bytes(0x2000))
+
+
 def frame(state, right, jump):
     x, v, air = state
     if right:
@@ -372,13 +510,17 @@ class RouteTests(unittest.TestCase):
         if os.path.exists(self.path("q.fm2")):
             os.remove(self.path("q.fm2"))
 
-    def search(self, more, *args):
+    def search(self, more, *args, first=True):
         self.write(more)
         out = self.path("q.fm2")
         r = subprocess.run([sys.executable, "-B", os.path.join(ROUTE, "route.py"), "search", self.path("q.txt"), "--every", "10", *args],
                            env=dict(os.environ, ROUTE_CACHE=self.path("cache")), capture_output=True, text=True, timeout=600)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        if self.best is None:
+            self.best = int(re.search(r"goal after (\d+) inputs", r.stdout).group(1))
         self.assertIn("goal after %d inputs" % self.best, r.stdout)
+        if first:
+            self.assertEqual(r.stdout.count("goal after"), 1 + r.stdout.count("a narrow search"))
         # the run on `ratnes`: it gets there in its last frame and not before
         pads = route.read_pads(out)
         self.assertEqual(len(pads), START + self.best)
@@ -414,6 +556,28 @@ class RouteTests(unittest.TestCase):
         self.assertIn("reduced: 1 of 3 calls can be left out", text)
         text = self.search("width = 300\nreduce = bold\nignore = 0x04 0x1A 0x70-0x7F 0x100-0x1FF\n")
         self.assertRegex(text, r"reduced: 1 of 3 calls can be left out.* in [2-9] rounds")
+
+    def test_single_instructions_left_out(self):
+        text = self.search("width = 300\nlift = plain\nreduce = bold\nignore = auto\n")
+        self.assertRegex(text, r"reduced: 1 of 3 calls can be left out: (\d+) instructions")
+        self.assertRegex(text, r"[1-9]\d single instructions can be left out too")
+
+    def test_what_can_be_left_out_of_a_busy_program(self):
+        """The tool plays the shorter program against the whole one, on all the runs that it was made from."""
+        with open(self.path("start.pads"), "w") as f:
+            f.write("00 00\n" * 12)
+        for seed in (4, 8, 9, 10, 11, 14, 20, 25):
+            with open(self.path("busy.nes"), "wb") as f:
+                f.write(busy_game(seed))
+            with open(self.path("b.txt"), "w") as f:
+                f.write("rom = busy.nes\nstart = start.pads\ninputs = R L A B R+A L+B -\nscore = ram[0x20] + 256 * ram[0x21]\ngoal = 0\n"
+                        "niche = ram[0x22]\nlift = plain\nreduce = bold\n")
+            err = io.StringIO()
+            with contextlib.redirect_stderr(err), unittest.mock.patch.dict(os.environ, ROUTE_CACHE=self.path("cache")):
+                q = route.Question(self.path("b.txt"))
+                route.Build(q, False).reduced(q)
+            self.assertNotIn("can't be left out here", err.getvalue(), "seed %d" % seed)
+            self.assertRegex(err.getvalue(), r"\d\d single instructions can be left out too", "seed %d" % seed)
 
     def test_a_reduction_that_was_wrong(self):
         """Without the narrow search before it, a reduction doesn't know of the slope. The search itself notices."""
@@ -457,6 +621,22 @@ class RouteTests(unittest.TestCase):
             r = subprocess.run([harness.RATNES, "run", self.path("walker.nes"), "--movie", out, "--peek", ",".join("%04X" % a for a in at)],
                                capture_output=True, text=True, timeout=300)
             self.assertEqual([l for l in r.stdout.splitlines() if l.startswith("peek")], ["peek %04X=%02X" % (a, last[a]) for a in at], r.stdout[-500:] + r.stderr[-500:])
+
+    def test_a_place_to_come_by(self):
+        """A jump right at the start costs speed, and nobody would make it."""
+        more = "stage = ram[0x13] == %d and word(0x10, 0x11) < 16\nignore = 0x04 0x1A 0x70-0x7F 0x100-0x1FF\n" % AIR
+        best, self.best = self.best, None
+        self.assertIn("no way with these inputs is shorter", self.search("width = 200000\n" + more))
+        self.assertGreater(self.best, best)
+        ram = self.theirs(self.path("walker.nes"), route.read_pads(self.path("q.fm2")))
+        at = [ram[f:f + 2048] for f in range(START * 2048, len(ram), 2048)]
+        self.assertTrue(any(r[0x13] == AIR and r[0x11] == 0 and r[0x10] < 16 for r in at))
+        self.search("width = 300\nlift = plain\nreduce = bold\n" + more)
+
+    def test_a_search_that_widens(self):
+        text = self.search("width = 2\ntime = 60\nignore = 0x04 0x1A 0x70-0x7F 0x100-0x1FF\n", first=False)
+        self.assertRegex(text, r"seconds are left: a search of width 8 for something shorter")
+        self.assertRegex(text, r"no shorter way: nothing was left out|no way with these inputs is shorter")
 
     def test_a_start_that_cannot_be_kept(self):
         self.write("")
