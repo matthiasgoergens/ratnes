@@ -325,7 +325,7 @@ reads-after-returns-clause-sem known =
     loads_made v q c known.loop-i.cart _ _ _ known.args.cart.new lo hi a b first second start.sem start.small sprites
       there known.fetch-a.ensures.sem
       (known.fetch-b.ensures.sem
-        ∙ ap (λ (u : ℕ). column_from u q.ctrl_out q.ciram _) known.right.ensures.sem)
+        ∙ ap (λ (u : ℕ). column_from u q.ctrl_out q.ciram known.borrow-fetch.new) known.right.ensures.sem)
       (known.read-first.ensures.sem ∙ from _ _ end _)
       (known.read-second.ensures.sem ∙ from _ _ end _) in
   let real : Real (both a b) =
@@ -359,8 +359,8 @@ reads-counted-returns-clause-sem known =
       , known.ranges.ppu-spr-pat_lo-length, known.ranges.ppu-spr-pat_hi-length
       )
     ) in
-  let gone : known.before.result ≡ past b 341 =
-    known.before.ensures.sem
+  let gone : known.before-2.result ≡ past b 341 =
+    known.before-2.ensures.sem
     ∙ ap (λ (n : ℕ). before b (340 - n)) (sym from)
     ∙ sym (past_after b 340 (omega (from))) in
   let rest : known.args.cart.new ≡ cart_beside (known.args.over - past b 341) over =
