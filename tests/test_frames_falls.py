@@ -5,7 +5,8 @@ The board counts where address line 12 falls from one read of a pattern to the n
 most while all sprites of a line have their patterns in one half of the pattern tables. So a block can go on up to
 the line in which the counter gets to its end (crates/quick/src/rises.rt). Here the programs wait for interrupts
 that come a few lines later, with either half for the tiles and the sprites, with sprites of 8 and 16 rows, and
-with sprites from both halves, where no block may run.
+with sprites from both halves, where no block may run. The first tile of a line can bring one more fall, if the
+program has switched the tiles to the lower half after the line before had read its last pattern.
 https://www.nesdev.org/wiki/INES_Mapper_048
 https://www.nesdev.org/wiki/PPU_rendering#Line-by-line_timing"""
 import unittest
@@ -48,8 +49,15 @@ def waiting_code(loop, tables, jump, waits, tall):
     )
 
 
-def image(registers, waits, tall):
-    return board_rom(48, 0, 256, 256, registers, ENDS, program=waiting_code, waits=waits, tall=tall)
+def image(registers, waits, tall, ends=ENDS):
+    return board_rom(48, 0, 256, 256, registers, ends, program=waiting_code, waits=waits, tall=tall)
+
+
+def switched(stores):
+    """The interrupt's program picks the upper half for the tiles, and the lower one again after so many stores of
+    six cycles each. With the counter close to its end the interrupts come some lines apart, at one place in a line."""
+    ends = [(0x2000, 0x98)] + ENDS + [(0x0700, 0)] * stores + [(0x2000, 0x88)]
+    return image(BANKS + [NEAR] * 6 + [ON] * 3, 64, False, ends)
 
 
 COUNTED = BANKS + [NEAR] * 4 + [SOON] * 5 + [START] * 3 + [ON] * 5 + [OFF]
@@ -59,6 +67,8 @@ IMAGES = {
     "8 rows, any count": image(COUNTED + [EVER] * 6, 128, False),
     "16 rows, long waits": image(COUNTED, 128, True),
     "16 rows, short waits": image(COUNTED, 32, True),
+    "a switch between two lines": switched(3),
+    "a later switch between two lines": switched(10),
 }
 
 
