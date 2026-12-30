@@ -621,8 +621,8 @@ def run(b, q, a, out, *more, patient=False):
     with subprocess.Popen(cmd + list(more), env=env, stdout=subprocess.PIPE, text=True) as p:
         for line in p.stdout:
             print(line, end='', flush=True)
-            m = re.match(r'\d+ layers, (\d+) frames', line)
-            if m: a.played += int(m.group(1))
+            m = re.match(r'(\d+) layers, (\d+) frames', line)
+            if m: a.layers, a.played = int(m.group(1)), a.played + int(m.group(2))
     return p.returncode
 
 
@@ -694,7 +694,7 @@ def ready(a):
     while True:
         try:
             b = Build(q, not a.interpret, **more)
-            a.began, a.played, a.found = time.time(), 0, False
+            a.began, a.played, a.layers, a.found = time.time(), 0, 0, False
             return q, b
         except Needs as e:
             if str(e) in more: raise
@@ -832,7 +832,7 @@ def search(a):
         out = os.path.join(work, 'found.pads')
         t, played = time.time(), a.played
         r = run(b, q, a, out, *(['--every', str(a.every)] if a.every is not None else []), patient=round_ > 8)
-        last, played = time.time() - t, a.played - played
+        last, played, layers = time.time() - t, a.played - played, a.layers
         if r == 3 and b.whole:
             wrong = [w for w in read_ways(out + '.ways')[0] if w not in q.ways]
             if not wrong: raise Mistake('the reduction does not settle: use reduce = safe or no')
@@ -864,7 +864,8 @@ def search(a):
         # as long as this search took: in seconds if they are what counts, since a card is much faster than the processor
         until = time.time() + last if q.numbers['time'] else a.played + played
         best = windows.go(b, q, lambda: (time.time() if q.numbers['time'] else a.played) >= until or left(a, q) <= 0) or best
-        if not wider(b, q, a, last, played):
+        longer = max(1, q.numbers['frames'] / max(layers, 1)) # the next search may not end as early as this one, for want of states
+        if not wider(b, q, a, last * longer, played * longer):
             best = windows.go(b, q, lambda: left(a, q) <= 0) or best
             return 0 if best else 1
     if best: return 0
