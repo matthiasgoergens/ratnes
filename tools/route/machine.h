@@ -11,7 +11,7 @@
  *
  * The game's board is fixed when this file is compiled. lift.py writes these into spec.h:
  *   RT_MAPPER, RT_PRG and RT_CHR (bytes; RT_CHR 0: 8 KiB of character RAM), RT_MIRROR (1: vertical),
- *   RT_WRAM (bytes at 6000), RT_CONFLICTS (the board has bus conflicts), RT_RAM_CODE (code may run
+ *   RT_WRAM (bytes at 6000), RT_WRAM_LEFT_OUT (1: there are some, but this machine lacks them), RT_CONFLICTS (the board has bus conflicts), RT_RAM_CODE (code may run
  *   from RAM), and the tables RT_INFO and, if the game was translated, the blocks (lifted.h).
  *
  * https://www.nesdev.org/wiki/CPU_memory_map
@@ -339,8 +339,15 @@ FN u8 rt_chr(const Ctx *c, u32 a) {
 
 /* ---- the picture chip's clock */
 
+/* When the vertical blank begins, for the memory and for the processor. */
+FN void plan(Ctx *c) {
+    c->cut = cycle_of(c->s->vbl, 12u);
+    c->see = cycle_of(c->s->vbl, 7u);
+}
+
 /* Does what the dots done by master clock `m` do, but for the vertical blank itself. */
-FN void dots_to(RtState *s, u32 m) {
+FN void dots_to(Ctx *c, u32 m) {
+    RtState *s = c->s;
     if (s->seen == 3u || !s->frame) return;
     const u32 base = s->vbl - FRAME_DOTS; /* where the last flag rose; it may lie before 0 */
     if (!(s->seen & 1u) && m >= done_at(base + FLAG_END)) { s->flag = 0; s->seen |= 1u; s->hit = s->over = 0; }
@@ -352,6 +359,7 @@ FN void dots_to(RtState *s, u32 m) {
 #endif
         if (!(s->frame & 1u) && (s->mask & 0x18u)) s->vbl--;
         s->seen |= 2u;
+        plan(c); /* a dot less moves the vertical blank */
     }
 }
 
@@ -516,7 +524,7 @@ FN i32 dot_of(const RtState *s, u32 m) { return (i32)((m - 4u) / 4u) - (i32)s->v
 /* ... and up to the dots done by master clock `m`. */
 FN void draw(Ctx *c, u32 m) {
     if (!c->s->frame) return;
-    dots_to(c->s, m);
+    dots_to(c, m);
     draw_to(c, dot_of(c->s, m));
 }
 
@@ -645,11 +653,6 @@ FN void write_picture(Ctx *c, u32 reg, u32 v, u32 cyc) {
         count_address(c, 3 * (i32)cyc + 5);
 #endif
     }
-}
-
-FN void plan(Ctx *c) {
-    c->cut = cycle_of(c->s->vbl, 12u);
-    c->see = cycle_of(c->s->vbl, 7u);
 }
 
 /* The cycle up to which nothing can happen that `run` has to look at. */
@@ -948,6 +951,7 @@ SLOW u32 read_io(Ctx *c, u32 a, u32 cyc) {
 #endif
     /* Nothing answers there, and the bus still holds what came last: see data_lines.
      * https://www.nesdev.org/wiki/Open_bus_behavior */
+    if (RT_WRAM_LEFT_OUT && a >= 0x6000u) rt_fail(c, RT_UNMODELLED, a);
     if (a >= 0x4000u) return c->lines;
     rt_fail(c, RT_UNMODELLED, a);
     return 0;
@@ -957,7 +961,7 @@ SLOW u32 read_io(Ctx *c, u32 a, u32 cyc) {
 FN void write_ctrl(Ctx *c, u32 v, u32 cyc) {
     RtState *s = c->s;
     const u32 was = s->ctrl;
-    dots_to(s, 12u * cyc + 3u);
+    dots_to(c, 12u * cyc + 3u);
     if (s->frame == 0u || (s->frame == 1u && !(s->seen & 1u))) return; /* the chip still warms up */
     draw(c, 12u * cyc + 7u);
 #if RT_MMC3
@@ -968,7 +972,7 @@ FN void write_ctrl(Ctx *c, u32 v, u32 cyc) {
     s->ctrl = (u8)v;
     if ((was ^ v) & 0x80u) {
         if (v & 0x80u) {
-            dots_to(s, 12u * cyc + 6u);
+            dots_to(c, 12u * cyc + 6u);
             if (s->flag || (!c->gone && c->see <= cyc)) c->nmi_at = cyc; /* the flag is up: at once */
             if (!c->gone && c->see > cyc) c->on = 1;
         } else {
@@ -1138,6 +1142,7 @@ SLOW void write_io(Ctx *c, u32 a, u32 v, u32 cyc) {
 #if RT_WRAM
     else if (a >= 0x6000u && rt_wram_open(c)) RT_WRAM_AT(s, a) = (u8)v;
 #endif
+    else if (RT_WRAM_LEFT_OUT && a >= 0x6000u) rt_fail(c, RT_UNMODELLED, a);
 }
 #endif
 
@@ -1245,7 +1250,7 @@ SLOW u32 first_read(Ctx *c, u32 a, u32 v, u32 cyc) {
  * begun without one, 0 if the program goes on. */
 FN u32 due(Ctx *c, u32 cyc, u32 early) {
     RtState *s = c->s;
-    if (s->frame && !(s->seen & 2u)) { dots_to(s, 12u * (cyc - 1u) + 7u); plan(c); }
+    if (s->frame && !(s->seen & 2u)) dots_to(c, 12u * (cyc - 1u) + 7u);
     const u32 seen = nmi_seen(c);
     if (seen != RT_NEVER && seen + 2u + early <= cyc) return 1;
     return seen > cyc - 1u && c->see <= cyc - 1u ? 2u : 0u;
@@ -1257,23 +1262,40 @@ FN u32 due(Ctx *c, u32 cyc, u32 early) {
  * vector, and the NMI is used up. https://www.nesdev.org/wiki/CPU_interrupts#Interrupt_hijacking */
 FN u32 nmi_instead(Ctx *c, u32 cyc) {
     RtState *s = c->s;
-    if (s->frame && !(s->seen & 2u)) { dots_to(s, 12u * cyc + 7u); plan(c); }
+    if (s->frame && !(s->seen & 2u)) dots_to(c, 12u * cyc + 7u);
     if (nmi_seen(c) > cyc) return 0;
     c->nmi_at = RT_NEVER;
     if (c->see <= cyc) c->on = 0;
     return 1;
 }
 
-/* A register that is read while the sample channel holds the processor hears `n` reads more, in the cycles from
- * `from` on. https://www.nesdev.org/wiki/DMA#Register_conflicts */
-SLOW void read_again(Ctx *c, u32 ad, u32 from, u32 n, u32 sample) {
-    if ((ad & 0xE007u) == 0x2007u) { rt_fail(c, RT_UNMODELLED, ad); return; }
-    if ((ad & 0xE007u) == 0x2002u || ad == 0x4015u) for (u32 i = 0; i < (n == 1u ? 1u : n - 1u); i++) (void)rt_read(c, ad, from + i);
+/* The sample channel holds the processor in a read at `a`, in the `n` cycles from `from` on. The processor repeats the
+ * read until the sample's byte comes from `sample`, and a register hears that. While the processor's address is among
+ * the chip's own registers, they also answer to the lower bits of the sample's address.
+ * https://www.nesdev.org/wiki/DMA#Register_conflicts */
+SLOW void read_again(Ctx *c, u32 a, u32 from, u32 n, u32 sample) {
+    RtState *s = c->s;
+    if ((a & 0xE007u) == 0x2007u) {
+        /* Of two reads in cycles side by side the second is lost in this position of the clocks, so the first counts and
+         * the third. https://www.nesdev.org/wiki/PPU_registers#PPUDATA */
+        if (n == 1u || (s->frame && (s->mask & 0x18u) && s->drawn > -2 * (i32)LINE)) rt_fail(c, RT_UNMODELLED, a);
+        for (u32 i = 0; i + 1u < n; i += 2u) (void)rt_read(c, a, from + i);
+    }
+    if ((a & 0xE007u) == 0x2002u || a == 0x4015u) for (u32 i = 0; i < (n == 1u ? 1u : n - 1u); i++) (void)rt_read(c, a, from + i);
+    if (n == 1u) return; /* broken off: no byte comes */
+    const u32 byte = c->rom->prg[rt_place(c, sample)], low = sample & 31u, reg = a & 31u;
+    c->lines = (u8)byte;
+    if ((a & 0xFFE0u) != 0x4000u) return;
 #if RT_SOUND
-    if (n > 1u && (ad & 0xFFE0u) == 0x4000u && (sample & 31u) == 0x15u) (void)read_4015(c->s, from + n - 1u);
-    if (n > 1u && ad == 0x4015u) c->held = c->rom->prg[rt_place(c, sample)] & 0x20u; /* for the read that waited, no later one */
+    if (low == 0x15u) (void)read_4015(s, from + n - 1u);
+    else if (a == 0x4015u) c->held = byte & 0x20u; /* for the read that waited, no later one */
 #endif
-    (void)sample;
+    if (low == reg || s->strobe) return; /* the same port the whole time, or one that doesn't move on */
+    if (reg == 0x16u || reg == 0x17u) s->shift[reg & 1u] = (u8)(s->shift[reg & 1u] >> 1 | 0x80u);
+    if (low == 0x16u || low == 0x17u) {
+        c->lines = (u8)((byte & 0xE0u) | (s->shift[low & 1u] & 1u));
+        s->shift[low & 1u] = (u8)(s->shift[low & 1u] >> 1 | 0x80u);
+    }
 }
 #endif
 
@@ -1366,19 +1388,6 @@ FN u32 rt_run(Ctx *c) {
 #endif
         r.cyc += cost;
         r.pc = (at + (info >> 18 & 3u)) & 0xFFFFu;
-#if !RT_PLAIN
-        if (UNLIKELY(ask <= start + 3u) && (b0 == 0xADu || b0 == 0xBDu || b0 == 0xB9u) && (word & 0xFFFEu) == 0x4016u) {
-            /* The read of a controller waits for the sample, so its port hears two reads, before and after
-             * the byte is fetched. While the processor's address is there, the port also answers to the low
-             * bits of the byte's own: https://www.nesdev.org/wiki/DMA#Register_conflicts */
-            dmc_ticks(s, start + 3u);
-            if (s->request == start + 3u && s->kind != 2 && !s->strobe) {
-                const u32 port = b1 & 1u, low5 = s->next & 0x1Fu;
-                if (low5 != 0x16u + port) s->shift[port] = (u8)(s->shift[port] >> 1 | 0x80u);
-                if (low5 == 0x17u - port) s->shift[port ^ 1u] = (u8)(s->shift[port ^ 1u] >> 1 | 0x80u);
-            }
-        }
-#endif
         /* the address */
         if (mode >= M_ZP) {
             u32 by = 0;
@@ -1401,22 +1410,28 @@ FN u32 rt_run(Ctx *c) {
                 if (tail == 2u && ad < 0x6000u) rt_fail(c, RT_UNMODELLED, ad);
                 /* With an index the processor reads first where it is without a carry, before each store and before a
                  * read in another page. https://www.nesdev.org/wiki/CPU_addressing_modes */
-                if (mode >= M_AX && mode != M_IX && (over || !(info & 0x2000u))) c->lines = (u8)first_read(c, (by & 0xFF00u) | (ad & 0xFFu), by >> 8, r.cyc - 2u);
+                const u32 two = mode >= M_AX && mode != M_IX && (over || !(info & 0x2000u)), before = (by & 0xFF00u) | (ad & 0xFFu);
                 if (over && (info & 0x2000u) && (ad & 0xE007u) == 0x2007u) rt_fail(c, RT_UNMODELLED, ad); /* two in a row */
                 if (c->err) { c->err_at |= at << 16; break; }
                 if (!(info & 0x2000u) || (ad & 0xE007u) != 0x2002u || s->flag) w.wrote = 1;
 #if RT_PLAIN
+                if (two) c->lines = (u8)first_read(c, before, by >> 8, r.cyc - 2u);
                 if ((ad & 0xE007u) == 0x2002u && s->turn && place != RT_NEVER) /* does a loop wait for this hit? */
                     for (u32 i = 3; i < 9u; i++) if (c->rom->wait[place + i] == RT_POLL && r.cyc < hit_near(s)) { r.cyc = hit_near(s); break; }
 #else
-                if (ask < r.cyc - (tail ? 1u : 0u)) {
-                    u32 f = 0;
-                    const u32 n = r.cyc - start, sample = s->next, more = stall(s, b0, tail, start, n, n - (tail ? 1u : 0u), &f);
-                    if (more && !tail && f == r.cyc - 1u) read_again(c, ad, f, more, sample);
-                    if (more && !tail && f == r.cyc - 2u && over && (by & 0xE000u) == 0x2000u) rt_fail(c, RT_UNMODELLED, ad);
-                    if (more > 1u && (f == r.cyc - 1u || (f == r.cyc - 2u && over))) c->lines = c->rom->prg[rt_place(c, sample)];
+                u32 f = 0, more = 0;
+                const u32 n = r.cyc - start, sample = s->next;
+                if (ask < r.cyc - (tail ? 1u : 0u)) more = stall(s, b0, tail, start, n, n - (tail ? 1u : 0u), &f);
+                if (two) {
+                    if (more && f == r.cyc - 2u) read_again(c, before, f, more, sample);
+                    else c->lines = (u8)(by >> 8);
+                    c->lines = (u8)first_read(c, before, c->lines, r.cyc - 2u + (f <= r.cyc - 2u ? more : 0u));
+                }
+                if (more) {
+                    if (!tail && f == r.cyc - 1u) read_again(c, ad, f, more, sample);
                     r.cyc += more; ask = dmc_next(s); w.at = RT_NEVER;
                 }
+                if (c->err) { c->err_at |= at << 16; break; }
 #endif
             }
             if (info & 0x2000u) m = rt_read(c, ad, r.cyc - 1u);
@@ -1590,7 +1605,7 @@ FN u32 rt_run(Ctx *c) {
         /* Is the line low in the cycle before the last? CLI, SEI and PLP change the flag too late for that. A branch to
          * another page looks twice. https://www.nesdev.org/wiki/CPU_interrupts */
 #if RT_MMC3
-        if (r.cyc > stop && s->frame && !(s->seen & 2u)) { dots_to(s, 12u * (r.cyc - 1u) + 7u); plan(c); } /* a dot less moves the interrupt */
+        if (r.cyc > stop && s->frame && !(s->seen & 2u)) dots_to(c, 12u * (r.cyc - 1u) + 7u);
 #endif
         low = irq_from(c);
         const u32 deaf = (what == O_CLI || what == O_SEI || what == O_PLP ? id : r.id) & FI;
@@ -1600,7 +1615,7 @@ FN u32 rt_run(Ctx *c) {
         if (r.cyc <= stop) continue;
 #endif
 #if defined RT_LATE && !RT_PLAIN
-        if (s->frame && !(s->seen & 2u)) { dots_to(s, 12u * (r.cyc - 1u) + 7u); plan(c); }
+        if (s->frame && !(s->seen & 2u)) dots_to(c, 12u * (r.cyc - 1u) + 7u);
         for (u32 i = 0; i < nw; i++)
             if (w_cyc[i] > c->cut && c->late < 8u) { c->late_at[c->late] = w_at[i]; c->late_old[c->late++] = w_old[i]; }
 #endif

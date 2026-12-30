@@ -29,9 +29,11 @@ def places(data, what):
 
 
 class Game:
-    def __init__(self, path, ram_code=False, phase=(0, 0), sound=None):
+    def __init__(self, path, ram_code=False, phase=(0, 0), sound=None, wram=False):
         """sound: does the program hear of the sound chip's counters (RT_SOUND)? None: only if it holds a read of $4015.
-        Whether it lets interrupts in is only known when it runs."""
+        Whether it lets interrupts in is only known when it runs. wram: give the machine the cartridge's RAM? Many old
+        headers name one that isn't there, so without it the machine stops at an access, and on the MMC1 and MMC3 it
+        always has it."""
         try: i = self.file = image.read(path)
         except (image.ImageError, OSError) as e: raise Refused('%s: %s' % (path, e))
         self.mapper, self.sub, self.prg, self.chr = i.mapper, i.submapper, i.prg, i.chr
@@ -44,13 +46,15 @@ class Game:
         self.sound = any(self.prg[at - 1] in READS for at in places(self.prg, b'\x15\x40') if at) if sound is None else sound
         conflicts, self.window = BOARDS[self.mapper]
         self.conflicts = int(conflicts(self.sub))
-        self.wram = 0
+        self.wram = i.prg_ram + i.prg_nvram
         if self.mapper == 4:
-            self.wram = i.prg_ram + i.prg_nvram
             if self.sub or self.wram not in (0, 8192): raise Refused('of the MMC3 boards only those with the usual chip and at most 8 KiB of RAM are supported')
         if self.mapper == 1:
-            self.wram = i.prg_ram + i.prg_nvram
             if self.wram not in (0, 8192) or len(self.prg) > 0x80000: raise Refused('MMC1 boards with more than 8 KiB of RAM or 512 KiB of program are not supported')
+        if self.wram & (self.wram - 1) or 0 < self.wram < 256 or self.wram > 8192: raise Refused('%d bytes of RAM on the cartridge are not supported' % self.wram)
+        if self.mapper == 34 and (self.sub == 1 or len(self.chr) > 8192): raise Refused('of the boards of mapper 34 only BNROM is supported')
+        self.left_out = self.wram if self.mapper not in (1, 4) and not wram else 0
+        self.wram -= self.left_out
 
     # -- places: offsets into the program. A place can answer at more than one address if banks move.
 
@@ -107,8 +111,8 @@ class Game:
         return 0
 
     def spec(self):
-        return ('#define RT_MAPPER %d\n#define RT_PRG 0x%X\n#define RT_CHR 0x%X\n#define RT_MIRROR %d\n#define RT_WRAM %d\n#define RT_CONFLICTS %d\n#define RT_RAM_CODE %d\n#define RT_DOT_OFFSET %d\n#define RT_GET_FIRST %d\n#define RT_SOUND %d\n'
-                % ((self.mapper, len(self.prg), len(self.chr), self.vertical, self.wram, self.conflicts, self.ram_code) + self.phase + (self.sound,))) + m6502.table()
+        return ('#define RT_MAPPER %d\n#define RT_PRG 0x%X\n#define RT_CHR 0x%X\n#define RT_MIRROR %d\n#define RT_WRAM %d\n#define RT_CONFLICTS %d\n#define RT_RAM_CODE %d\n#define RT_DOT_OFFSET %d\n#define RT_GET_FIRST %d\n#define RT_SOUND %d\n#define RT_WRAM_LEFT_OUT %d\n'
+                % ((self.mapper, len(self.prg), len(self.chr), self.vertical, self.wram, self.conflicts, self.ram_code) + self.phase + (self.sound, self.left_out > 0))) + m6502.table()
 
     def image(self): return self.prg + (self.chr or bytes(16)) + self.waits()
 

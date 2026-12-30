@@ -71,6 +71,7 @@ SLOW void write_io(Ctx *c, u32 a, u32 v, u32 cyc) {
 #if RT_WRAM
     else if (a >= 0x6000u && rt_wram_open(c)) RT_WRAM_AT(s, a) = (u8)v;
 #endif
+    else if (RT_WRAM_LEFT_OUT && a >= 0x6000u) rt_fail(c, RT_UNMODELLED, a);
 }
 
 FN void rt_begin(Ctx *c) {

@@ -42,7 +42,7 @@ class Mistake(Exception): pass
 
 class Needs(Exception):
     """The machine was built without something that the program uses: 'sound' for the sound chip's counters and their
-    interrupts, 'ram_code' for programs in RAM."""
+    interrupts, 'ram_code' for programs in RAM, 'wram' for the RAM on the cartridge."""
 
 
 # ---- formulas: Python's grammar, C's 32-bit numbers
@@ -270,9 +270,10 @@ class Build:
     def __init__(self, q, translated=True, **more):
         self.q, self.more = q, more
         self.game = lift.Game(q.rom, phase=q.phase, **more)
+        if self.game.left_out and any('wram' in str(v) for v in q.text.values()): raise Needs('wram')
         home = os.path.join(cache(), self.game.sha[:16])
         # a folder for each question, so that two searches in one game don't meet; what is compiled they share
-        self.dir = os.path.join(home, digest(str((q.text, q.lift, q.reduce, q.numbers, q.start, q.phase, translated, self.game.sound, self.game.ram_code))))
+        self.dir = os.path.join(home, digest(str((q.text, q.lift, q.reduce, q.numbers, q.start, q.phase, translated, self.game.sound, self.game.ram_code, self.game.wram))))
         self.bin = os.path.join(home, 'bin')
         for d in (self.dir, self.bin): os.makedirs(d, exist_ok=True)
         self.alone()
@@ -292,7 +293,7 @@ class Build:
         self.fast, self.translated, self.whole, self.lifted, self.hand = translated, False, None, False, None
         self.auto = 'auto' in q.text.get('ignore', '').split()
         self.own = q.lift if q.lift not in ('plain', 'no') else None
-        if not self.game.sound or not self.game.ram_code: self.tries(self.dir, '--cover') # raises Needs if it lacks one
+        if not self.game.sound or not self.game.ram_code or self.game.left_out: self.tries(self.dir, '--cover') # raises Needs if it lacks one
         if self.own and q.reduce != 'no': raise Mistake('reduce is for the whole game and for lift = plain')
         if self.own and self.auto: self.find_carried() # what the whole machine carries
         if q.lift != 'no': self.take_plain()
@@ -431,6 +432,7 @@ class Build:
         r = subprocess.run(how, capture_output=True, text=True)
         if not self.game.sound and re.search('(ends|error 4) at (....)?(4010|4015|4017)', r.stdout): raise Needs('sound')
         if not self.game.ram_code and re.search('(ends|error 2) at (0000)?[01]...(?![0-9A-F])', r.stdout): raise Needs('ram_code')
+        if self.game.left_out and re.search('(ends|error [24]) at (....)?[67]...(?![0-9A-F])', r.stdout): raise Needs('wram')
         if r.returncode: raise Mistake('cannot see what the program runs: %s' % r.stdout.strip())
         with open(out, 'rb') as f: return f.read()
 
@@ -564,7 +566,8 @@ def search(a):
             if str(e) in more: raise
             more[str(e)] = True
             print({'sound': 'the program hears of the sound chip: its counters and interrupts are played too',
-                   'ram_code': 'the program also runs from RAM'}[str(e)], file=sys.stderr)
+                   'ram_code': 'the program also runs from RAM',
+                   'wram': 'the program uses the RAM on the cartridge'}[str(e)], file=sys.stderr)
     judge = b.judge(b.goal())
     if q.reduce != 'no':
         q = copy.copy(q)

@@ -140,10 +140,10 @@ takes the longest, about half a minute for a long search. All of that is kept fo
 ## Which games
 
 NTSC games on these boards: NROM (mapper 0), MMC1 (1), UxROM (2), CNROM (3), MMC3 (4), AxROM (7), Color Dreams (11),
-BNROM and NINA-001 (34) and GxROM (66).
+BNROM (34) and GxROM (66). If the header names RAM on the cartridge, the machine gets it as soon as the program uses it.
 
 The machine was compared with `ratnes` on 51 commercial games, over the first 1,200 frames of each, with Start pressed on
-the way. In 48 every byte of the RAM is the same in every frame.
+the way. It refuses two of them because of their boards. In the other 49 every byte of the RAM is the same in every frame.
 
 The planner stops with a message where it doesn't know what the console does:
 

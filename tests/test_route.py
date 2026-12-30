@@ -287,7 +287,7 @@ class RouteTests(unittest.TestCase):
             f.write("".join("%02X %02X\n" % p for p in given))
         with open(at("g.ram"), "wb") as f:
             f.write(self.theirs(at("g.nes"), given, phase))
-        g = lift.Game(at("g.nes"), ram_code=True, phase=phase)
+        g = lift.Game(at("g.nes"), ram_code=True, phase=phase, wram=True)
         with open(at("spec.h"), "w") as f:
             f.write(g.spec())
         with open(at("rom.bin"), "wb") as f:
