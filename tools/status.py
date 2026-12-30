@@ -661,13 +661,15 @@ def check_readme(issues, root, m):
     tv_m, tv_pm = m["tasvideos.total.matched"], m["tasvideos.total.pct_matched"]
     ac_p, ac_t = m["expected.accuracycoin.pass"], m["expected.accuracycoin.total"]
 
-    check_regex(issues, rel, text, "table AccuracyCoin", r"\| \*\*AccuracyCoin\*\* \| \*\*(\d+ / \d+)\*\*", f"{ac_p} / {ac_t}")
-    check_regex(issues, rel, text, "table TASVideos", r"\| \*\*TASVideos NESAccuracyTests\*\* \| \*\*(\d+ / \d+)\*\*", f"{tv_p} / {tv_t}")
-    check_regex(issues, rel, text, "table TASVideos pct", r"TASVideos NESAccuracyTests\*\* \| \*\*\d+ / \d+\*\* \(`(\d+\.\d+%` of \d+ judged)", f"{tv_pm}` of {tv_m} judged")
-    check_regex(issues, rel, text, "table verdict ROMs", r"\| \*\*`nes-test-roms`\*\* \| \*\*(\d+ / \d+)\*\* judged", f"{v_pass} / {v_judged}")
+    check_regex(issues, rel, text, "table AccuracyCoin", r"\| \*\*\[?AccuracyCoin(?:\]\([^)]+\))?\*\*[^|]*\| \*\*(\d+ / \d+)\*\*", f"{ac_p} / {ac_t}")
+    check_regex(issues, rel, text, "table TASVideos", r"\| \*\*\[?TASVideos NESAccuracyTests(?:\]\([^)]+\))?\*\*[^|]*\| \*\*(\d+ / \d+)\*\*", f"{tv_p} / {tv_t}")
+    check_regex(issues, rel, text, "table TASVideos pct", r"TASVideos NESAccuracyTests(?:\]\([^)]+\))?\*\*[^|]*\| \*\*\d+ / \d+\*\* \(`(\d+\.\d+%` of \d+ judged)", f"{tv_pm}` of {tv_m} judged")
+    check_regex(issues, rel, text, "table verdict ROMs", r"\| \*\*\[?`nes-test-roms`(?:\]\([^)]+\))?\*\*[^|]*\| \*\*(\d+ / \d+)\*\* judged", f"{v_pass} / {v_judged}")
     check_regex(
         issues, rel, text, "table verdict breakdown",
-        r"\| `(\d+` blargg · `\d+` onscreen · `\d+` picture) · `\d+` audio",
+        r"\| `(\d+` (?:using blargg[’']s protocol|blargg) · `\d+` onscreen · `\d+` picture) · `\d+` audio",
+        f"{m['expected.blargg.pass']}` using blargg’s protocol · `{m['expected.onscreen.pass']}` onscreen · `{m['expected.pictures.pass']}` picture"
+        if "using blargg’s protocol" in text else
         f"{m['expected.blargg.pass']}` blargg · `{m['expected.onscreen.pass']}` onscreen · `{m['expected.pictures.pass']}` picture",
     )
     check_regex(issues, rel, text, "table audio count", r"picture · `(\d+)` audio", str(m["expected.audio.pass"]))
