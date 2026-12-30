@@ -6,6 +6,7 @@ use cart::board::latch::{latch_has_ram, Latch, LatchKind};
 use cart::board::mmc1::Mmc1;
 use cart::board::mmc24::Mmc24;
 use cart::board::mmc3::{Mmc3, Mmc3Revision};
+use cart::board::ntbank::{Ntbank, NtbankKind};
 use cart::board::paged::{Paged, PagedKind};
 use cart::board::{bank_offset, last_bank, second_last_bank};
 use cart::{Board, Cart};
@@ -44,6 +45,7 @@ fn rom_paged(board: &Board) -> bool
         | Board::Irem78(_) | Board::Unrom180(_) | Board::Vrc24(_) | Board::Fcg(_) | Board::Fme7(_) => true,
         Board::Latch(b) => latch_sided(b),
         Board::Paged(b) => paged_whole(b),
+        Board::Ntbank(b) => ntbank_sided(b),
         _ => false,
     }
 }
@@ -71,6 +73,20 @@ fn paged_whole(b: &Paged) -> bool
         PagedKind::M48 | PagedKind::M64 | PagedKind::M158 | PagedKind::Vs126 | PagedKind::Vs127
         | PagedKind::M246 => false,
         _ => true,
+    }
+}
+
+/// The VRC6 and the VRC7. Another of this family has a register that a read moves on, and some have a chip
+/// that the program can rewrite.
+/// https://www.nesdev.org/wiki/VRC6
+/// https://www.nesdev.org/wiki/VRC7
+/// https://www.nesdev.org/wiki/INES_Mapper_019
+fn ntbank_sided(b: &Ntbank) -> bool
+    ensures sem { result ≡ specs.ntbank_sided b.now.kind }
+{
+    match b.kind {
+        NtbankKind::Vrc6a | NtbankKind::Vrc6b | NtbankKind::Vrc7 | NtbankKind::Vrc7a | NtbankKind::Vrc7b => true,
+        _ => false,
     }
 }
 
@@ -155,6 +171,7 @@ fn rom_page(cart: &Cart, addr: u16) -> u32
         Board::Vrc24(b) => bank_offset(len, 0x2000, b.prg_bank(len, addr), addr),
         Board::Fcg(b) => bank_offset(len, 0x4000, b.prg_page(len, ((addr as usize) >> 14) & 0x01), addr),
         Board::Fme7(b) => bank_offset(len, 0x2000, b.prg_bank(len, addr), addr),
+        Board::Ntbank(b) => bank_offset(len, 0x2000, b.prg_page(len, ((addr as usize) >> 13) & 0x03), addr),
         _ => (addr - 0x8000) as usize % len,
     };
     at as u32
@@ -319,6 +336,7 @@ fn ram_open(cart: &Cart) -> bool
         // The FME-7 puts RAM there, or a bank of program ROM, or nothing.
         // https://www.nesdev.org/wiki/Sunsoft_FME-7
         Board::Fme7(b) => b.prg0_ctrl & 0x40 != 0 && b.prg0_ctrl & 0x80 != 0,
+        Board::Ntbank(b) => b.ram_readable(),
         _ => true,
     }
 }
@@ -373,6 +391,7 @@ fn ram_writes(board: &Board) -> bool
         Board::Latch(b) => !latch_spread(b),
         Board::Paged(b) => b.ram_writable(),
         Board::Fme7(b) => b.prg0_ctrl & 0xC0 == 0xC0,
+        Board::Ntbank(b) => b.ram_readable(),
         _ => true,
     }
 }

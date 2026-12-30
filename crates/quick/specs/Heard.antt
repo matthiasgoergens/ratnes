@@ -107,6 +107,7 @@ calm-board c (Board.Paged b) h _ = paged_calm c b (paged_tables_sided b.kind h)
 calm-board c (Board.Vrc24 b) _ _ = still (record c { board = Board.Vrc24 b }) refl refl
 calm-board c (Board.Fcg b) _ _ = still (record c { board = Board.Fcg b }) refl refl
 calm-board c (Board.Fme7 b) _ _ = still (record c { board = Board.Fme7 b }) refl refl
+calm-board c (Board.Ntbank b) _ _ = still (record c { board = Board.Ntbank b }) refl refl
 calm-board c (Board.Mmc1 b) _ _ =
   let k : Cart = record c { board = Board.Mmc1 b } in
   ( Mmc1Here k b

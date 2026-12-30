@@ -48,8 +48,8 @@ look-find-returns-clause-sees known =
       ∷ known.chr_page-5.result ∷ known.chr_page-6.result ∷ known.chr_page-7.result
       ∷ known.chr_page-8.result ∷ [];
     names =
-      known.ciram_index.result % 2 ^ 16 ∷ known.ciram_index-2.result % 2 ^ 16
-      ∷ known.ciram_index-3.result % 2 ^ 16 ∷ known.ciram_index-4.result % 2 ^ 16 ∷ [];
+      known.name_page.result % 2 ^ 16 ∷ known.name_page-2.result % 2 ^ 16
+      ∷ known.name_page-3.result % 2 ^ 16 ∷ known.name_page-4.result % 2 ^ 16 ∷ [];
     ram = known.is_empty.result;
   } in
   look_sees known.args.cart.now l known.requires.paged grind_qf

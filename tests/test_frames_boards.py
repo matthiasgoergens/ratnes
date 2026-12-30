@@ -306,15 +306,41 @@ FILES = {f"mapper {mapper}, submapper {submapper}": (mapper, submapper, prg, chr
     (64, 0, 256, 256, anywhere(free=1), [(0xE000, 0), (0xE001, 0)]),
 )}
 
+
+def six(one, two):
+    """The registers of a VRC6 with its two lines at the bits `one` and `two` of the address. $B003 can put pattern
+    ROM in the nametables, which the maps leave out, so most writes there don't."""
+    return ([(page, 3, 0xFF, 0) for page in (0x8000, 0x9000, 0xA000, 0xC000)]
+            + [(0xB000, 3, 0xEF, 0), (0xB003, 0, 0xEF, 0), (0xB003, 0, 0x6F, 0x80), (0xB003, 0, 0xFF, 0)]
+            + [(0xD000, 3, 0xFF, 0), (0xE000, 3, 0xFF, 0)] * 3
+            + [(0xF000, 0, 0xFF, 0), (0xF000 | one, 0, 0x05, 0x02), (0xF000 | one, 0, 0x01, 0x02),
+               (0xF000 | two, 0, 0xFF, 0)])
+
+
+def seven(line):
+    return ([(0x8000, line, 0xFF, 0), (0x9000, 0, 0xFF, 0), (0xE000, 0, 0xFF, 0), (0xE000, 0, 0x3F, 0x80)]
+            + [(0x9010, 0x20, 0xFF, 0)] * 4 + [(page, line, 0xFF, 0) for page in (0xA000, 0xB000, 0xC000, 0xD000)] * 2
+            + [(0xE000 | line, 0, 0xFF, 0), (0xF000, 0, 0x05, 0x02), (0xF000, 0, 0x01, 0x02),
+               (0xF000 | line, 0, 0xFF, 0)])
+
+
 # Boards with a sound chip of their own, whose registers are among the others. While the chip is listened to
 # everything goes cycle by cycle, so these run without sound; what the chip would play next is in the saved
-# console.
+# console. After an interrupt of a VRC the next one comes in some 200 cycles or more, or the program would have
+# no time.
 # https://www.nesdev.org/wiki/Sunsoft_FME-7
+# https://www.nesdev.org/wiki/VRC6
+# https://www.nesdev.org/wiki/VRC7
 SUNSOFT = [(0x8000, 0xFF, 0xFF, 0), (0xA000, 0xFF, 0xFF, 0)] * 10
 CHIPS = {
     "FME-7": (69, 0, 256, 256, SUNSOFT, [(0x8000, 13), (0xA000, 0x81)]),
     "FME-7 with the 5B's sound": (69, 0, 256, 256, SUNSOFT + [(0xC000, 0xFF, 0xFF, 0), (0xE000, 0xFF, 0xFF, 0)] * 4,
                                   [(0x8000, 13), (0xA000, 0x81)]),
+    "VRC6a": (24, 0, 256, 256, six(1, 2), [(0xF000, 0x20), (0xF002, 0)]),
+    "VRC6b": (26, 0, 256, 256, six(2, 1), [(0xF000, 0x20), (0xF001, 0)]),
+    "VRC7, either wiring": (85, 0, 256, 256, seven(0x10), [(0xE010, 0x20), (0xF010, 0)]),
+    "VRC7b": (85, 1, 256, 256, seven(0x08), [(0xE008, 0x20), (0xF008, 0)]),
+    "VRC7a, without pattern ROM": (85, 2, 512, 0, seven(0x10), [(0xE010, 0x20), (0xF010, 0)]),
 }
 
 
