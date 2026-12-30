@@ -12,7 +12,7 @@
  * Each layer has two passes. The first plays every state on with every input and keeps 16 bytes of each
  * child (layer.h). Children with equal keys are one, those with a key of an earlier layer are dropped, no
  * niche gets more than its quota as long as others have some, and the best `width` win, by score and then
- * by key. The second pass plays the winners again, to have their machines.
+ * by key (choose.cl has the same for the graphics card). The second pass plays the winners again, to have their machines.
  */
 #include "machine.h"
 #include "layer.h"
@@ -69,6 +69,7 @@ typedef struct {
     Pick *pick;
     size_t picked;
 } Layer;
+typedef struct { u64 frames, errors, goals, goal_at, twins, old, lost; i32 top; } Facts; /* about a layer's children */
 
 enum { CHUNK = 256 };
 static void cpu_expand_part(size_t k, void *arg) {
@@ -84,7 +85,6 @@ static void cpu_follow_part(size_t k, void *arg) {
         follow(&rom, &l->next[i], pads[l->pick[i].input]);
     }
 }
-#include "gpu.h"
 
 /* ---- choosing */
 
@@ -98,7 +98,7 @@ typedef struct {
     u64 *seen;                  /* keys of earlier layers; 0 is empty */
     size_t seen_mask, seen_n;
     u32 quota;
-    size_t twins, old;
+    size_t twins, old, lost;
     u8 *win;                    /* for each child: bit 0 it wins, bit 1 its niche is full */
 } Choice;
 enum { BLOCK_ = 1 << 16 };
@@ -124,12 +124,11 @@ static void deal_part(size_t k, void *arg) {
 }
 static int was_seen(const Choice *q, u64 key) {
     if (!q->seen) return 0;
-    for (size_t p = (key >> 8) & q->seen_mask, i = 0; i < 32; i++, p = (p + 1) & q->seen_mask) {
+    for (size_t p = (key >> 8) & q->seen_mask;; p = (p + 1) & q->seen_mask) { /* at most half full */
         const u64 v = __atomic_load_n(&q->seen[p], __ATOMIC_RELAXED);
         if (v == (key | 1)) return 1;
         if (!v) return 0;
     }
-    return 0;
 }
 /* One of each key: the best score, then the first child. */
 static void unique_part(size_t k, void *arg) {
@@ -156,10 +155,10 @@ static int by_niche(const void *x, const void *y) {
     const Cand *a = x, *b = y;
     if (a->niche != b->niche) return a->niche < b->niche ? -1 : 1;
     const u64 p = rank_of(a), q = rank_of(b);
-    if (p != q) return p > q ? -1 : 1;
-    return a->at < b->at ? -1 : a->at > b->at;
+    return p > q ? -1 : p < q;
 }
-/* The niches that fall in part k: all but the best `quota` of each get bit 1 in `win`, and wait. */
+/* The niches that fall in part k: all but the best `quota` of each get bit 1 in `win`, and wait. Equal ranks
+ * win or lose together, here and in take(): then the order in which anybody looks at them doesn't matter. */
 static void quota_part(size_t k, void *arg) {
     Choice *q = arg;
     Cand *b = q->b + q->count[k];
@@ -168,7 +167,12 @@ static void quota_part(size_t k, void *arg) {
     size_t run = 0;
     for (size_t i = 0; i < n; i++) {
         run = i && b[i].niche == b[i - 1].niche ? run + 1 : 0;
-        if (run >= q->quota) q->win[b[i].at] |= 2;
+        if (run != q->quota) continue;
+        size_t j = i; /* the first that is too many: it goes, with its equals */
+        while (j && b[j - 1].niche == b[i].niche && rank_of(&b[j - 1]) == rank_of(&b[i])) j--;
+        for (; j < n && b[j].niche == b[i].niche; j++) q->win[b[j].at] |= 2;
+        i = j - 1;
+        run = 0;
     }
 }
 
@@ -187,12 +191,12 @@ static void hist_part(size_t k, void *arg) {
     for (u32 i = 0; i < 1 << 16; i++) if (mine[i]) __atomic_fetch_add(&h->hist[i], mine[i], __ATOMIC_RELAXED);
     free(mine);
 }
-typedef struct { const Cand *a; size_t n; u8 *win; u8 must; u64 cut; size_t won; } Mark;
+typedef struct { const Cand *a; size_t n; u8 *win; u8 must; u64 cut; int all; size_t won; } Mark;
 static void mark_part(size_t k, void *arg) {
     Mark *m = arg;
     size_t won = 0;
     for (size_t i = k * BLOCK_; i < m->n && i < (k + 1) * BLOCK_; i++)
-        if ((m->win[m->a[i].at] & 2) == m->must && rank_of(&m->a[i]) > m->cut) { m->win[m->a[i].at] |= 1; won++; }
+        if ((m->win[m->a[i].at] & 2) == m->must && (m->all || rank_of(&m->a[i]) > m->cut)) { m->win[m->a[i].at] |= 1; won++; }
     __atomic_fetch_add(&m->won, won, __ATOMIC_RELAXED);
 }
 static size_t take(const Cand *a, size_t n, u8 *win, u8 must, size_t want) {
@@ -202,35 +206,16 @@ static size_t take(const Cand *a, size_t n, u8 *win, u8 must, size_t want) {
     Hist h = {a, n, win, must, 48, 0, hist};
     const size_t blocks = (n + BLOCK_ - 1) / BLOCK_;
     size_t above = 0;
-    u64 cut = 0;
     int all = 0;
     for (; h.shift >= 0; h.shift -= 16) {
         memset(hist, 0, 4u << 16);
         each(blocks, hist_part, &h);
         i32 v = 0xFFFF;
-        while (v >= 0 && above + hist[v] < want) above += hist[v--];
-        if (v < 0) { all = 1; break; }
+        while (v >= 0 && above + hist[v] <= want) above += hist[v--];
+        if (v < 0) { all = 1; break; } /* no more than wanted: only in the first round */
         h.prefix = h.prefix << 16 | (u32)v;
-        if (above + hist[v] == want) { cut = (h.prefix << h.shift) - 1; goto found; }
     }
-    if (!all) { /* equal ranks at the edge: the first children win */
-        cut = h.prefix;
-        size_t left = want - above;
-        u32 *at = malloc(4 * hist[h.prefix & 0xFFFF] + 4), m = 0;
-        for (size_t i = 0; i < n; i++) if ((win[a[i].at] & 2) == must && rank_of(&a[i]) == cut) at[m++] = a[i].at;
-        for (; left; left--) { u32 best = 0; for (u32 i = 1; i < m; i++) if (at[i] < at[best]) best = i; win[at[best]] |= 1; at[best] = 0xFFFFFFFFu; }
-        free(at);
-        Mark k = {a, n, win, must, cut, 0};
-        each(blocks, mark_part, &k);
-        return want;
-    }
-found:;
-    if (all) { /* fewer than wanted */
-        size_t won = 0;
-        for (size_t i = 0; i < n; i++) if ((win[a[i].at] & 2) == must) { win[a[i].at] |= 1; won++; }
-        return won;
-    }
-    Mark m = {a, n, win, must, cut, 0};
+    Mark m = {a, n, win, must, h.prefix, all, 0};
     each(blocks, mark_part, &m);
     return m.won;
 }
@@ -269,15 +254,30 @@ static size_t choose(Choice *q, Pick *pick, size_t width, u64 **keys) {
     for (size_t i = 0; i < q->n; i++)
         if (q->win[i] & 1) { pick[m].parent = (u32)(i / inputs); pick[m].input = (u32)(i % inputs); (*keys)[m++] = key_at(&q->child[i]); }
     if (m != won) die("the choice doesn't add up");
-    for (size_t i = 0; i < m && q->seen; i++) {
-        if (q->seen_n > q->seen_mask / 2) break; /* full enough: from here on only equal keys of one layer are merged */
-        for (size_t p = ((*keys)[i] >> 8) & q->seen_mask, j = 0; j < 32; j++, p = (p + 1) & q->seen_mask) {
-            if (q->seen[p] == ((*keys)[i] | 1)) break;
-            if (!q->seen[p]) { q->seen[p] = (*keys)[i] | 1; q->seen_n++; break; }
-        }
+    q->lost = n - m;
+    if (!q->seen || q->seen_n + m > (q->seen_mask + 1) / 2) return m; /* half full: this layer isn't noted */
+    q->seen_n += m;
+    for (size_t i = 0; i < m; i++) {
+        size_t p = ((*keys)[i] >> 8) & q->seen_mask;
+        while (q->seen[p]) p = (p + 1) & q->seen_mask;
+        q->seen[p] = (*keys)[i] | 1;
     }
     return m;
 }
+
+/* What to know about a layer's children. Goals leave the race. */
+static void look(Child *child, size_t n, Facts *f) {
+    memset(f, 0, sizeof *f);
+    for (size_t i = 0; i < n; i++) {
+        Child *v = &child[i];
+        f->frames += !(v->info & CHILD_SAME);
+        f->errors += (v->info >> 24) != 0;
+        if ((v->info & (CHILD_DROP | CHILD_GOAL)) != CHILD_GOAL) continue;
+        if (!f->goals++ || v->score > child[f->goal_at].score) f->goal_at = i;
+        v->info |= CHILD_DROP;
+    }
+}
+#include "gpu.h"
 
 /* ---- how each state was reached: layers of (parent, input), from time to time without the dead ends */
 
@@ -397,22 +397,25 @@ int main(int argc, char **argv) {
         return 0;
     }
 #endif
-    Gpu *g = use_gpu ? gpu_open(width) : 0;
+    size_t slots = 1;
+    while (seen_mb && slots * 16 <= seen_mb << 20) slots *= 2;
+    Gpu *g = use_gpu ? gpu_open(width, quota, seen_mb ? slots : 0) : 0;
     if (g) gpu_put(g, &first);
     else { l.states = room(width * sizeof(RtState)); l.next = room(width * sizeof(RtState)); l.states[0] = first; }
     l.n = 1;
-    l.child = g ? gpu_children(g) : room(width * inputs * sizeof(Child));
     l.pick = room((width + 1) * sizeof(Pick));
     Choice q = {0};
-    q.child = l.child; q.quota = quota;
-    q.a = room(width * inputs * sizeof(Cand));
-    q.b = quota ? room(width * inputs * sizeof(Cand)) : 0;
-    q.win = room(width * inputs);
-    q.place = room((width * inputs / BLOCK_ + 1) * PARTS * sizeof(size_t));
-    size_t slots = 1;
-    while (seen_mb && slots * 16 <= seen_mb << 20) slots *= 2;
-    if (seen_mb) { q.seen = room(slots * 8); q.seen_mask = slots - 1; }
-    u64 *keys = room((width + 1) * 8), total = 0, errors = 0;
+    u64 *keys = 0, total = 0, errors = 0;
+    if (!g) {
+        q.child = l.child = room(width * inputs * sizeof(Child));
+        q.quota = quota;
+        q.a = room(width * inputs * sizeof(Cand));
+        q.b = quota ? room(width * inputs * sizeof(Cand)) : 0;
+        q.win = room(width * inputs);
+        q.place = room((width * inputs / BLOCK_ + 1) * PARTS * sizeof(size_t));
+        keys = room((width + 1) * 8);
+        if (seen_mb) { q.seen = room(slots * 8); q.seen_mask = slots - 1; }
+    }
     past = calloc(frames + 1, sizeof *past);
     const double c0 = cpu_now();
     double t0 = now(), t_expand = 0, t_choose = 0, t_follow = 0;
@@ -422,28 +425,26 @@ int main(int argc, char **argv) {
         double t = now();
         if (g) gpu_expand(g, &l); else each((l.n + CHUNK - 1) / CHUNK, cpu_expand_part, &l);
         t_expand += now() - t; t = now();
-        q.n = l.n * inputs;
-        /* goals: the best score of the first layer that has one */
-        size_t best = (size_t)-1, goals = 0;
-        for (size_t i = 0; i < q.n; i++) {
-            Child *v = &l.child[i];
-            total += v->info & CHILD_SAME ? 0 : SEEK_HOLD;
-            if (v->info >> 24) errors++;
-            if ((v->info & (CHILD_DROP | CHILD_GOAL)) != CHILD_GOAL) continue;
-            goals++;
-            if (best == (size_t)-1 || v->score > l.child[best].score) best = i;
-            v->info |= CHILD_DROP;
+        Facts facts;
+        if (g) gpu_choose(g, &l, &facts);
+        else {
+            q.n = l.n * inputs;
+            look(l.child, q.n, &facts);
+            l.picked = choose(&q, l.pick, width, &keys);
+            facts.twins = q.twins; facts.old = q.old; facts.lost = q.lost; facts.top = -2147483647 - 1;
+            for (size_t i = 0; i < l.picked; i++) { const i32 v = l.child[(size_t)l.pick[i].parent * inputs + l.pick[i].input].score; if (v > facts.top) facts.top = v; }
         }
-        if (goals && !found) {
-            found = goals; answer = depth + 1;
-            write_path(argv[3], (const u8 (*)[2])start, before, (u32)(best / inputs), (u32)(best % inputs), SEEK_HOLD);
-            printf("goal after %zu inputs, frame %zu from power-on, in %zu ways%s\n", answer, before + answer * SEEK_HOLD, goals, exact ? "; nothing was left out, so no way with these inputs is shorter" : "");
+        total += facts.frames * SEEK_HOLD;
+        errors += facts.errors;
+        if (facts.goals && !found) {
+            found = facts.goals; answer = depth + 1;
+            write_path(argv[3], (const u8 (*)[2])start, before, (u32)(facts.goal_at / inputs), (u32)(facts.goal_at % inputs), SEEK_HOLD);
+            printf("goal after %zu inputs, frame %zu from power-on, in %zu ways%s\n", answer, before + answer * SEEK_HOLD, found, exact ? "; nothing was left out, so no way with these inputs is shorter" : "");
             fflush(stdout);
         }
-        if (found && depth + 1 >= answer + more) { depth++; break; }
-        const size_t m = choose(&q, l.pick, width, &keys);
-        if (m == width) exact = 0;
-        l.picked = m;
+        if (found && depth + 1 >= answer + more) { t_choose += now() - t; depth++; break; }
+        const size_t m = l.picked;
+        if (facts.lost || facts.errors) exact = 0; /* somebody was left out */
         past[depth].p = malloc((m ? m : 1) * sizeof(Pick)); past[depth].n = m;
         memcpy(past[depth].p, l.pick, m * sizeof(Pick));
         t_choose += now() - t; t = now();
@@ -453,10 +454,8 @@ int main(int argc, char **argv) {
         depth++;
         if (m && depth % 64 == 0) prune();
         if (every && depth % every == 0) {
-            i32 top = -2147483647 - 1;
-            for (size_t i = 0; i < m; i++) { const i32 v = l.child[(size_t)l.pick[i].parent * inputs + l.pick[i].input].score; if (v > top) top = v; }
             const double s = now() - t0;
-            fprintf(stderr, "%5zu: %zu states, %zu equal, %zu seen before, best score %d, %.0f frames/s\n", depth, m, q.twins, q.old, top, (double)total / s);
+            fprintf(stderr, "%5zu: %zu states, %llu equal, %llu seen before, best score %d, %.0f frames/s\n", depth, m, (unsigned long long)facts.twins, (unsigned long long)facts.old, facts.top, (double)total / s);
         }
     }
     const double s = now() - t0, cs = cpu_now() - c0;

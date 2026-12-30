@@ -1,6 +1,7 @@
 /* gpu.h: layers on a graphics card, through OpenCL 1.2. Part of beam.c. The library is looked up when it is
  * asked for, so nothing has to be installed to build this. https://registry.khronos.org/OpenCL/ */
 #include <dlfcn.h>
+#include <stdarg.h>
 
 typedef struct _cl_platform_id *cl_platform_id;
 typedef struct _cl_device_id *cl_device_id;
@@ -34,23 +35,44 @@ typedef struct {
     CL_FUNCTIONS(F)
 #undef F
     cl_command_queue queue;
+    cl_context ctx;
     cl_kernel expand, follow;
+#define CHOOSING(F) F(clear) F(look) F(goal_at) F(claim) F(first) F(unique) F(tally) F(narrow) F(set_groups) F(next_group) F(above) F(count) F(gather)
+#define F(name) cl_kernel name;
+    CHOOSING(F)
+#undef F
     cl_mem rom, pads, states, next, child, pick;
-    Child *children;
-    size_t width, chunk;
+    cl_mem table, slot, seen, state, group, bins, won, facts;
+    size_t width, chunk, slots, seen_slots, seen_n;
+    u32 quota, *counts;
 } Gpu;
+enum { F_FRAMES, F_ERRORS, F_GOALS, F_GOAL_SCORE, F_GOAL_AT, F_TWINS, F_OLD, F_TOP, F_LEFT, F_WON, F_LOST, F_COUNT }; /* as in choose.cl */
 
 static void cl_ok(int e, const char *what) { if (e) { fprintf(stderr, "beam: the graphics card refuses to %s (%d)\n", what, e); exit(2); } }
 static cl_mem gpu_buffer(Gpu *g, cl_context ctx, u64 how, size_t bytes, const void *from) {
     int e;
-    cl_mem m = g->CreateBuffer(ctx, how, bytes, 0, &e);
+    cl_mem m = g->CreateBuffer(ctx, how, bytes ? bytes : 16, 0, &e);
     cl_ok(e, "give memory: try a smaller --width");
     if (from) cl_ok(g->EnqueueWriteBuffer(g->queue, m, CL_WAIT, 0, bytes, from, 0, 0, 0), "take data");
     return m;
 }
 
+/* Runs a kernel for each of n places. how: a letter for each argument, m a buffer and u a number. */
+static void gpu_run(Gpu *g, cl_kernel k, size_t n, const char *how, ...) {
+    va_list a;
+    int e = 0;
+    va_start(a, how);
+    for (unsigned i = 0; how[i]; i++) {
+        if (how[i] == 'm') { cl_mem m = va_arg(a, cl_mem); e |= g->SetKernelArg(k, i, sizeof m, &m); }
+        else { const u32 v = va_arg(a, u32); e |= g->SetKernelArg(k, i, 4, &v); }
+    }
+    va_end(a);
+    cl_ok(e, "take arguments");
+    if (n) cl_ok(g->EnqueueNDRangeKernel(g->queue, k, 1, 0, &n, 0, 0, 0, 0), "choose");
+}
+
 /* The kernels' text is in $ROUTE_KERNEL, one file with everything in it. */
-static Gpu *gpu_open(size_t width) {
+static Gpu *gpu_open(size_t width, u32 quota, size_t seen_slots) {
     Gpu *g = calloc(1, sizeof *g);
     void *lib = dlopen("libOpenCL.so.1", RTLD_NOW);
     if (!lib) lib = dlopen("/System/Library/Frameworks/OpenCL.framework/OpenCL", RTLD_NOW);
@@ -92,6 +114,9 @@ static Gpu *gpu_open(size_t width) {
     }
     g->expand = g->CreateKernel(p, "expand_all", &e); cl_ok(e, "find a kernel");
     g->follow = g->CreateKernel(p, "follow_all", &e); cl_ok(e, "find a kernel");
+#define F(name) g->name = g->CreateKernel(p, #name, &e); cl_ok(e, "find a kernel");
+    CHOOSING(F)
+#undef F
     fprintf(stderr, "beam: %s, kernels ready after %.1f s\n", name, now() - t);
     g->width = width;
     const char *chunk = getenv("ROUTE_CHUNK");
@@ -108,12 +133,25 @@ static Gpu *gpu_open(size_t width) {
     g->pads = gpu_buffer(g, ctx, CL_RO, sizeof pads, pads);
     g->states = gpu_buffer(g, ctx, CL_RW, width * sizeof(RtState), 0);
     g->next = gpu_buffer(g, ctx, CL_RW, width * sizeof(RtState), 0);
-    g->child = gpu_buffer(g, ctx, CL_RW, (g->chunk < width ? g->chunk : width) * inputs * sizeof(Child), 0);
-    g->pick = gpu_buffer(g, ctx, CL_RO, width * sizeof(Pick), 0);
-    g->children = room(width * inputs * sizeof(Child));
+    const size_t all = width * inputs;
+    g->child = gpu_buffer(g, ctx, CL_RW, all * sizeof(Child), 0);
+    g->pick = gpu_buffer(g, ctx, CL_RW, width * sizeof(Pick), 0);
+    for (g->slots = 1024; 2 * g->slots < 3 * all; ) g->slots *= 2;
+    g->table = gpu_buffer(g, ctx, CL_RW, g->slots * 16, 0);
+    g->slot = gpu_buffer(g, ctx, CL_RW, all * 4, 0);
+    g->state = gpu_buffer(g, ctx, CL_RW, all, 0);
+    g->seen_slots = seen_slots;
+    g->seen = gpu_buffer(g, ctx, CL_RW, seen_slots * 8, 0);
+    g->quota = quota;
+    g->group = gpu_buffer(g, ctx, CL_RW, (quota ? 65536u : 1u) * 16u, 0);
+    g->bins = gpu_buffer(g, ctx, CL_RW, (quota ? 1u << 20 : 256u) * 4u, 0);
+    g->won = gpu_buffer(g, ctx, CL_RW, (all / 256 + 1) * 4, 0);
+    g->facts = gpu_buffer(g, ctx, CL_RW, F_COUNT * 4, 0);
+    g->counts = room((all / 256 + 1) * 4);
+    gpu_run(g, g->clear, seen_slots * 2, "mu", g->seen, 0u);
+    gpu_run(g, g->clear, quota ? 1u << 20 : 256u, "mu", g->bins, 0u);
     return g;
 }
-static Child *gpu_children(Gpu *g) { return g->children; }
 static void gpu_put(Gpu *g, const RtState *s) { cl_ok(g->EnqueueWriteBuffer(g->queue, g->states, CL_WAIT, 0, sizeof *s, s, 0, 0, 0), "take the start"); }
 
 static void gpu_expand(Gpu *g, Layer *l) {
@@ -123,12 +161,61 @@ static void gpu_expand(Gpu *g, Layer *l) {
     for (size_t at = 0; at < l->n; at += g->chunk) {
         const size_t some = l->n - at < g->chunk ? l->n - at : g->chunk;
         cl_ok(g->EnqueueNDRangeKernel(g->queue, g->expand, 1, &at, &some, 0, 0, 0, 0), "play states on");
-        cl_ok(g->EnqueueReadBuffer(g->queue, g->child, CL_WAIT, 0, some * n * sizeof(Child), l->child + at * n, 0, 0, 0), "give the children");
+        cl_ok(g->Finish(g->queue), "finish");
     }
+}
+/* The rank that `need` of a group's children are above. */
+static void gpu_cut(Gpu *g, u32 n, u32 which, u32 niches, u32 bits) {
+    for (u32 shift = 64; shift; ) {
+        shift -= bits;
+        gpu_run(g, g->tally, n, "mmuuuumm", g->child, g->state, which, niches, shift, bits, g->group, g->bins);
+        gpu_run(g, g->narrow, niches ? 65536u : 1u, "uumm", shift, bits, g->group, g->bins);
+    }
+}
+static void gpu_choose(Gpu *g, Layer *l, Facts *out) {
+    const u32 n = (u32)(l->n * inputs), blocks = (n + 255u) / 256u, mask = (u32)g->slots - 1u;
+    u32 v[F_COUNT] = {0};
+    v[F_GOAL_AT] = 0xFFFFFFFFu;
+    cl_ok(g->EnqueueWriteBuffer(g->queue, g->facts, CL_WAIT, 0, sizeof v, v, 0, 0, 0), "take data");
+    gpu_run(g, g->look, blocks, "mum", g->child, n, g->facts);
+    gpu_run(g, g->clear, g->slots * 4, "mu", g->table, 0u);
+    gpu_run(g, g->claim, n, "mmum", g->child, g->table, mask, g->slot);
+    gpu_run(g, g->first, n, "mmm", g->child, g->table, g->slot);
+    gpu_run(g, g->unique, n, "mmmmum", g->child, g->table, g->slot, g->seen, g->seen_slots ? (u32)g->seen_slots - 1u : 0u, g->state);
+    if (g->quota) {
+        gpu_run(g, g->set_groups, 65536u, "mu", g->group, g->quota);
+        gpu_cut(g, n, 1u, 1u, 4u);
+        gpu_run(g, g->above, n, "mmuuuum", g->child, g->state, 1u, 1u, 1u, 2u, g->group);
+    }
+    gpu_run(g, g->set_groups, 1u, "mu", g->group, (u32)g->width);
+    for (u32 which = 1; which <= (g->quota ? 2u : 1u); which++) {
+        if (which == 2u) gpu_run(g, g->next_group, 1u, "mmu", g->group, g->facts, 0u);
+        gpu_cut(g, n, which, 0u, 8u);
+        gpu_run(g, g->above, n, "mmuuuum", g->child, g->state, which, 0u, 5u, 6u, g->group);
+    }
+    gpu_run(g, g->count, blocks, "mmumm", g->child, g->state, n, g->won, g->facts);
+    cl_ok(g->EnqueueReadBuffer(g->queue, g->won, 0, 0, blocks * 4u, g->counts, 0, 0, 0), "say who won");
+    cl_ok(g->EnqueueReadBuffer(g->queue, g->facts, CL_WAIT, 0, sizeof v, v, 0, 0, 0), "say who won");
+    if (v[F_GOALS]) {
+        gpu_run(g, g->goal_at, n, "mm", g->child, g->facts);
+        cl_ok(g->EnqueueReadBuffer(g->queue, g->facts, CL_WAIT, 0, sizeof v, v, 0, 0, 0), "say who won");
+    }
+    u32 sum = 0;
+    for (u32 i = 0; i < blocks; i++) { const u32 c = g->counts[i]; g->counts[i] = sum; sum += c; }
+    if (sum != v[F_WON] || sum > g->width) die("the card's choice doesn't add up");
+    u32 seen = g->seen_slots ? (u32)g->seen_slots - 1u : 0u;
+    if (g->seen_n + sum > g->seen_slots / 2) seen = 0; else g->seen_n += sum;
+    if (sum) {
+        cl_ok(g->EnqueueWriteBuffer(g->queue, g->won, CL_WAIT, 0, blocks * 4u, g->counts, 0, 0, 0), "take data");
+        gpu_run(g, g->gather, blocks, "mmumummu", g->child, g->state, n, g->won, inputs, g->pick, g->seen, seen);
+        cl_ok(g->EnqueueReadBuffer(g->queue, g->pick, CL_WAIT, 0, sum * sizeof(Pick), l->pick, 0, 0, 0), "say who won");
+    }
+    l->picked = sum;
+    out->frames = v[F_FRAMES]; out->errors = v[F_ERRORS]; out->goals = v[F_GOALS]; out->goal_at = v[F_GOAL_AT];
+    out->lost = v[F_LOST]; out->twins = v[F_TWINS]; out->old = v[F_OLD]; out->top = (i32)(v[F_TOP] ^ 0x80000000u);
 }
 static void gpu_follow(Gpu *g, Layer *l) {
     if (l->picked) {
-        cl_ok(g->EnqueueWriteBuffer(g->queue, g->pick, CL_WAIT, 0, l->picked * sizeof(Pick), l->pick, 0, 0, 0), "take the winners");
         cl_ok(g->SetKernelArg(g->follow, 0, sizeof(cl_mem), &g->rom) | g->SetKernelArg(g->follow, 1, sizeof(cl_mem), &g->states) | g->SetKernelArg(g->follow, 2, sizeof(cl_mem), &g->pads)
               | g->SetKernelArg(g->follow, 3, sizeof(cl_mem), &g->pick) | g->SetKernelArg(g->follow, 4, sizeof(cl_mem), &g->next), "take arguments");
         for (size_t at = 0; at < l->picked; at += g->chunk) {

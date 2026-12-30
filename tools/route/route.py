@@ -245,7 +245,7 @@ class Build:
         self.image = os.path.join(self.dir, 'rom.bin')
         with open(self.image, 'wb') as f: f.write(self.game.image())
         self.plain = self.image
-        self.sources = [os.path.join(HERE, n) for n in ('machine.h', 'lifted.h', 'layer.h', 'beam.c', 'gpu.h', 'replay.c', 'reduce.c', 'plain.h')]
+        self.sources = [os.path.join(HERE, n) for n in ('machine.h', 'lifted.h', 'layer.h', 'beam.c', 'gpu.h', 'replay.c', 'reduce.c', 'plain.h', 'choose.cl')]
         self.translated, self.whole, self.lifted, self.hand = translated, None, False, None
         if q.lift != 'no': self.take_plain()
         if q.reduce != 'no': self.leave_out()
