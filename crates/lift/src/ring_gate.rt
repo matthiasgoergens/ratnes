@@ -226,10 +226,61 @@ fn through(prg: &[u8], d: &[u8], o: &Open, gs: &Gates, i: usize, k: usize, miss:
     true
 }
 
+/// Before the workers start: the rows of the gates are served, and the table
+/// is right but for its members. finish looks at both again, and says what is
+/// wrong with them.
+pub fn head(
+    prg: &[u8], d: &[u8], o: &Open, contracts: bool, gs: &Gates, aid: &Aid, done: &[Spot],
+    miss: &mut Miss, log: &mut Location, hints: &[u8],
+) -> bool
+    requires decoded { specs.ring.Decoded d.now o.now }
+    requires sound { specs.typed_bond.Sound prg.now o.now.table.cert.goals aid.now }
+    ensures sem { result ≡ true → specs.ring_gate.Able prg.now d.now o.now aid.now }
+{
+    if prg.is_empty() || o.end > o.table.cert.members.len() || !complete(&gs.gates, done, miss) { return false; }
+    let f = &o.table;
+    check_prefix_v3(prg, &f.cert, &f.pots, d, f.off, f.count, contracts, aid, 0, log, hints).is_ok()
+}
+
+/// Marks the members from number from to number to that are right. Those that
+/// go on through a gate are left out, and nothing comes after a member that is
+/// wrong. all_hold then only looks at those without a mark.
+pub fn ahead(
+    prg: &[u8], d: &[u8], o: &Open, contracts: bool, gs: &Gates, aid: &Aid, from: usize, to: usize,
+    hints: &[u8], marks: &mut Vec<bool>,
+) -> bool
+    requires able { specs.ring_gate.Able prg.now d.now o.now aid.now }
+    requires before { specs.ring_gate.Held prg.now d.now o.now marks.old }
+    ensures after { specs.ring_gate.Held prg.now d.now o.now marks.new }
+{
+    let f = &o.table;
+    let mut raw_outs: Vec<StepOut> = Vec::new();
+    let mut outs: Vec<StepOutV3> = Vec::new();
+    let mut wl: Vec<ExecNodeV3> = Vec::new();
+    let mut cache: Vec<routine::Ticket> = Vec::new();
+    let mut log = Location::empty();
+    let mut i = from;
+    while i < to && i < o.end && i < marks.len() {
+        if entrance(gs, i) >= gs.enters.len() {
+            let row = checked_row(
+                prg, &f.cert, &f.pots, d, f.off, f.count, i, contracts, aid,
+                &mut cache, &mut raw_outs, &mut outs, &mut wl, &mut log, hints,
+            );
+            if row.is_err() { return false; }
+            marks[i] = true;
+        }
+        i += 1;
+    }
+    true
+}
+
+/// How many members a table has before its exits.
+pub fn size(o: &Open) -> usize { o.end }
+
 // The rows before the exits, as in check_prefix_v3, but some go on through a
-// gate.
+// gate, and those in marks have been looked at.
 fn all_hold(
-    prg: &[u8], d: &[u8], o: &Open, contracts: bool, gs: &Gates, aid: &Aid,
+    prg: &[u8], d: &[u8], o: &Open, contracts: bool, gs: &Gates, aid: &Aid, marks: &[bool],
     miss: &mut Miss, log: &mut Location, hints: &[u8],
 ) -> Result<(), CertError>
     requires non_empty { 0 < length prg.now }
@@ -237,6 +288,7 @@ fn all_hold(
     requires head { specs.batch.Piece prg.now (specs.ring.whole d.now o.now) o.now.table.pots 0 }
     requires inside { o.now.end ≤ length o.now.table.cert.members }
     requires sound { specs.typed_bond.Sound prg.now o.now.table.cert.goals aid.now }
+    requires marked { specs.ring_gate.Held prg.now d.now o.now marks.now }
     ensures sem {
         result ≡ Ok tt →
         specs.typed_gate.AllServed prg.now (specs.ring.whole d.now o.now) o.now.table.pots gs.now.gates →
@@ -251,6 +303,10 @@ fn all_hold(
     let mut cache: Vec<routine::Ticket> = Vec::new();
     let mut i: usize = 0;
     while i < o.end {
+        if i < marks.len() && marks[i] {
+            i += 1;
+            continue;
+        }
         let k = entrance(gs, i);
         if k < gs.enters.len() {
             log.start(i, f.cert.members[i], Stage::Link);
@@ -269,15 +325,19 @@ fn all_hold(
 
 /// The rows of table k before its exits, like ring::check_next, when all rows
 /// of its gates are served. The books are for the members that don't go on
-/// through a gate.
+/// through a gate. Those in marks are not looked at again.
 pub fn finish(
     prg: &[u8], ds: &[Vec<u8>], os: &[Open], k: usize, contracts: bool, book: &Aid, gs: &Gates, done: &[Spot],
-    miss: &mut Miss, log: &mut Location, hints: &[u8],
+    marks: &[bool], miss: &mut Miss, log: &mut Location, hints: &[u8],
 ) -> Result<(), CertError>
     requires decoded { specs.ring.DecodedTo ds.now os.now (length os.now) }
     requires sound {
         (d : List ℕ) (o : types.ring-Open) → specs.ring.At ds.now os.now k d o →
         specs.typed_bond.Sound prg.now o.table.cert.goals book.now
+    }
+    requires marked {
+        (d : List ℕ) (o : types.ring-Open) → specs.ring.At ds.now os.now k d o →
+        specs.ring_gate.Held prg.now d o marks.now
     }
     ensures checked {
         result ≡ Ok tt →
@@ -296,5 +356,5 @@ pub fn finish(
     check_prefix_v3(
         prg, &o.table.cert, &o.table.pots, &ds[k], o.table.off, o.table.count, contracts, book, 0, log, hints,
     )?;
-    all_hold(prg, &ds[k], o, contracts, gs, book, miss, log, hints)
+    all_hold(prg, &ds[k], o, contracts, gs, book, marks, miss, log, hints)
 }

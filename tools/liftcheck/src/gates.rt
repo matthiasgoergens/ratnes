@@ -6,9 +6,9 @@ use std::fs;
 
 use lift::CertError;
 use lift::cert_v3::Location;
-use lift::parts::{self, Taken};
+use lift::parts::{self, Aid, Taken};
 use lift::ring::Open;
-use lift::ring_gate::{Gates, finish, read, serve};
+use lift::ring_gate::{Gates, finish, head, read, serve};
 use lift::typed_gate::{Miss, Part};
 use lift::typed_serve::Spot;
 
@@ -17,9 +17,10 @@ use crate::receipts::Receipts;
 use crate::ring::Fault;
 
 ghost { from Rattle.lift.specs.Parts use Vouched };
-ghost { from Rattle.lift.specs.Ring use CheckedTo, Decoded, DecodedTo };
-ghost { from Rattle.lift.specs.RingGate use Marked };
-ghost { from Rattle.lift.types use typed_serve-Spot as Spot };
+ghost { from Rattle.lift.specs.Ring use At, CheckedTo, Decoded, DecodedTo };
+ghost { from Rattle.lift.specs.RingGate use Held, Marked };
+ghost { from Rattle.lift.specs.TypedBond use Sound };
+ghost { from Rattle.lift.types use ring-Open as Open, typed_serve-Spot as Spot };
 
 /// The file of the gates of a table, and the files of the books between them.
 #[derive(Clone, Debug, Drop)]
@@ -130,10 +131,44 @@ pub fn check(
         Ok(v) => v,
         Err(e) => return Err(Fault::Check(e)),
     };
-    match finish(prg, ds, os, k, contracts, &book, &gs, &done, miss, log, hints) {
+    match last(prg, ds, os, k, contracts, &book, &gs, &done, workers, miss, log, hints) {
         Ok(()) => Ok(()),
         Err(e) => Err(if miss.part == Part::None { Fault::Check(e) } else { Fault::Gate(e, gated.path.clone()) }),
     }
+}
+
+// lift::ring_gate::finish, once several workers have looked at the members.
+fn last(
+    prg: &[u8], ds: &[Vec<u8>], os: &[Open], k: usize, contracts: bool, book: &Aid, gs: &Gates, done: &[Spot],
+    workers: usize, miss: &mut Miss, log: &mut Location, hints: &[u8],
+) -> Result<(), CertError>
+    requires decoded { DecodedTo ds.now os.now (length os.now) }
+    requires sound {
+        (d : List ℕ) (o : Open) → At ds.now os.now k d o → Sound prg.now o.table.cert.goals book.now
+    }
+    ensures checked {
+        result ≡ Ok tt → CheckedTo prg.now ds.now os.now k →
+        ((d : List ℕ) (o : Open) → At ds.now os.now k d o → Marked prg.now d o gs.now.gates done.now) →
+        CheckedTo prg.now ds.now os.now (k + 1)
+    }
+{
+    if k >= ds.len() || k >= os.len() { return Err(CertError::BadCount); }
+    let marks = seen(prg, &ds[k], &os[k], contracts, gs, book, done, workers, miss, log, hints);
+    finish(prg, ds, os, k, contracts, book, gs, done, &marks, miss, log, hints)
+}
+
+// The members that several workers find right. finish does without them if
+// something else is wrong, or if there is only one worker.
+fn seen(
+    prg: &[u8], d: &[u8], o: &Open, contracts: bool, gs: &Gates, book: &Aid, done: &[Spot], workers: usize,
+    miss: &mut Miss, log: &mut Location, hints: &[u8],
+) -> Vec<bool>
+    requires decoded { Decoded d.now o.now }
+    requires sound { Sound prg.now o.now.table.cert.goals book.now }
+    ensures held { Held prg.now d.now o.now result }
+{
+    if workers < 2 || !head(prg, d, o, contracts, gs, book, done, miss, log, hints) { return Vec::new(); }
+    parallel::members(prg, d, o, contracts, gs, book, hints, workers)
 }
 
 fn told(part: Part) -> &'static str {

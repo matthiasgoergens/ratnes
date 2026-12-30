@@ -1,7 +1,9 @@
 # Super Mario Bros. 1-1: the unfinished part of the lower-bound proof
 
 The full proof is still open. As of 29 December 2026, the
-[checked lower bound](../../docs/optimality.md#the-435-frame-check) is **435 frames**.
+[checked lower bound](../../docs/optimality.md#the-435-frame-check) is **435 frames**
+(accepted in both the original 206-book packet in [checkpoints/435.json](checkpoints/435.json)
+and the [compact 89-book packet](checkpoints/compact/435.json), which cuts size by 7.98%).
 [Elián’s replay](../../docs/optimality.md#the-3389-frame-replay) gives an
 upper bound of **3,389 frames**, leaving **2,954 frames** between the two.
 

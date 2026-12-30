@@ -3,6 +3,7 @@ import copy
 import json
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -26,6 +27,40 @@ class Checkpoints(unittest.TestCase):
         self.assertEqual(sum(row[1] for row in current["files"]), 6885494802)
         needed = [size for _, size, sha in current["files"] if sha not in previous]
         self.assertEqual((len(needed), sum(needed)), (22, 2248609354))
+
+    def test_compact_checkpoints(self):
+        checkpoints = sorted((replay.HERE / "compact").glob("[0-9]*.json"))
+        self.assertTrue(checkpoints)
+        for path in checkpoints:
+            with self.subTest(name=path.name):
+                original = replay.load(int(path.stem))
+                compact = replay.load(int(path.stem), compact=True)
+                self.assertNotEqual(compact["manifest_sha256"], original["manifest_sha256"])
+                for case in replay.CASES:
+                    self.assertEqual(compact["checks"][case]["result"],
+                                     original["checks"][case]["result"])
+
+    def test_compact_435_inputs(self):
+        original = replay.load(435)
+        compact = replay.load(435, compact=True)
+        self.assertEqual(compact["manifest_sha256"],
+                         "a11d391b435f1f9513bcace9b42f4569d6346787cd92393a5755a77da909d720")
+        self.assertEqual(compact["checker_sha256"], original["checker_sha256"])
+        self.assertEqual((len(compact["files"]), len(compact["joint_order"])), (105, 89))
+        command = [sys.executable, "-B", str(replay.HERE / "replay.py"), "435", "--compact"]
+        self.assertEqual(subprocess.check_output(command + ["--manifest"]), replay.manifest(compact))
+        lines = subprocess.check_output(command + ["--from-lower", "435"], text=True).splitlines()
+        self.assertEqual(lines, [
+            "435 frames (compact), 105 inputs, 10,381,013,616 bytes",
+            "Absent from 435 by digest: 44 inputs, 3,399,175,717 bytes",
+            "Checker not run",
+        ])
+
+    def test_missing_compact_record_never_uses_original(self):
+        with tempfile.TemporaryDirectory() as folder, patch.object(replay, "HERE", Path(folder)):
+            (Path(folder) / "435.json").write_text("{}", encoding="utf-8")
+            with self.assertRaises(FileNotFoundError):
+                replay.load(435, compact=True)
 
     def test_432_inputs(self):
         previous = {h for _, _, h in replay.load(431)["files"]}
