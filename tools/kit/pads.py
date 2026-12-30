@@ -65,6 +65,10 @@ def _flags(text):
     return "" if text == "." else text
 
 
+# What else stands there means another device: https://www.nesdev.org/wiki/Input_devices
+_PLAIN = {"port0": ("none", "gamepad"), "port1": ("none", "gamepad"), "port2": ("none",), "fourscore": ("0",), "microphone": ("0",)}
+
+
 def _read_rnm(data):
     lines = data.decode().replace("\r\n", "\n").rstrip("\n").split("\n")
     if lines[0] != "rnm 1":
@@ -84,6 +88,8 @@ def _read_rnm(data):
             raise PadError("an .rnm with more than two controllers")
         elif key == "comment":
             notes.append(rest)
+        elif rest not in _PLAIN.get(key, (rest,)):
+            raise PadError("an .rnm with %s" % line)
         else:
             head[key] = rest
     return Movie(pads, flags, head, tuple(events), tuple(notes))
@@ -99,7 +105,7 @@ def _read_fm2(data):
                 head.update([rest[len(OURS):].split(" ", 1)])
             elif key == "comment":
                 notes.append(rest)
-            elif key == "fourscore" and rest.strip() == "1" or key == "binary" and rest.strip() != "0":
+            elif (key, rest.strip()) in (("fourscore", "1"), ("microphone", "1"), ("binary", "1"), ("port0", "2"), ("port1", "2")) or key == "port2" and rest.strip() != "0":
                 raise PadError("an .fm2 with %s" % line)
             elif key in ("palFlag", "dendy") and rest.strip() == "1":
                 head["region"] = "pal" if key == "palFlag" else "dendy"
@@ -235,7 +241,13 @@ def _form(path, form, table):
 def read(path, form=None):
     """The movie in a file. `form` is a suffix like ".pads", for a file that is named otherwise."""
     with open(path, "rb") as f:
-        return _form(path, form, READ)(f.read())
+        data = f.read()
+    try:
+        return _form(path, form, READ)(data)
+    except PadError:
+        raise
+    except (ValueError, IndexError) as e:
+        raise PadError("not a movie of this form: %s" % str(e)[:80])
 
 
 def write(path, movie, image=None, form=None):
