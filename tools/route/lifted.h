@@ -52,11 +52,20 @@ LIFTED void lifted_write(Ctx *c, u32 ad, u32 m, u32 cyc) {
 #define WROTE(e)
 #endif
 /* Statements are plain braces, not do-while: in OpenCL C, LEAVE is a `break` and TO a `continue`. */
-#define PRG(e) c->rom->prg[e]
-#define PRG_MAPPED(e) c->rom->prg[rt_place(c, (e))]
+#if RT_CARD
+/* rt_blocks has these as variables of its own. In `c` they would be in memory, since routines that aren't inlined get its address. */
+#define HOME s
+#define ROM rom
+#define VF vf
+#else
+#define HOME c->s
+#define ROM c->rom
+#define VF c->vf
+#endif
+#define PRG(e) ROM->prg[e]
+#define PRG_MAPPED(e) ROM->prg[rt_place(c, (e))]
 #define ZPW(e) (ram[e] | (u32)ram[((e) + 1u) & 0xFFu] << 8)
 #define NZ(v) nz = (v)
-#define VF c->vf
 #define ID c->r.id
 #define T(n) t += (n)
 #define FLAGS ((nz & 0x180u ? 0x80u : 0u) | VF << 6 | FU | ID | (nz & 0xFFu ? 0u : FZ) | cf)
@@ -89,18 +98,18 @@ LIFTED void lifted_write(Ctx *c, u32 ad, u32 m, u32 cyc) {
 #if RT_WRAM
 #define WRAM_READ(ad) ((ad) - 0x6000u < 0x2000u && rt_wram_on(c))
 #define WRAM_WRITE(ad) ((ad) - 0x6000u < 0x2000u && rt_wram_open(c))
-#define WRAM(ad) RT_WRAM_AT(c->s, ad)
+#define WRAM(ad) RT_WRAM_AT(HOME, ad)
 #else
 #define WRAM_READ(ad) 0
 #define WRAM_WRITE(ad) 0
-#define WRAM(ad) c->s->ram[0] /* never used */
+#define WRAM(ad) HOME->ram[0] /* never used */
 #endif
 /* plain.h: what $2002 gives, and the writes that do next to nothing. They stay in the block. */
 #if RT_PLAIN
 #define STATUS_READ(ad) ((ad) < 0x4000u && ((ad) & 7u) == 2u)
-#define STATUS { m = (u32)c->s->flag << 7 | (u32)c->s->turn << 6; c->s->flag = 0; c->s->turn ^= 1u; }
-#define SMALL_WRITE(ad) ((ad) - 0x2000u < 0x2018u && (ad) != 0x4014u && (ad) != 0x4016u && !((ad) < 0x4000u && !((ad) & 7u) && c->s->flag))
-#define SMALL(ad) { if ((ad) == 0x4017u) c->s->quiet = m >> 6 & 1u; else if ((ad) < 0x4000u) { if (!((ad) & 7u)) c->s->ctrl = (u8)m; if (((ad) & 7u) == 1u) c->s->mask = (u8)m; } }
+#define STATUS { m = (u32)HOME->flag << 7 | (u32)HOME->turn << 6; HOME->flag = 0; HOME->turn ^= 1u; }
+#define SMALL_WRITE(ad) ((ad) - 0x2000u < 0x2018u && (ad) != 0x4014u && (ad) != 0x4016u && !((ad) < 0x4000u && !((ad) & 7u) && HOME->flag))
+#define SMALL(ad) { if ((ad) == 0x4017u) HOME->quiet = m >> 6 & 1u; else if ((ad) < 0x4000u) { if (!((ad) & 7u)) HOME->ctrl = (u8)m; if (((ad) & 7u) == 1u) HOME->mask = (u8)m; } }
 #else
 #define STATUS_READ(ad) 0
 #define STATUS
@@ -115,9 +124,9 @@ FN u32 lifted_pad(RtState *s, u32 ad) {
     s->shift[ad & 1u] = (u8)(s->shift[ad & 1u] >> 1 | 0x80u);
     return 0x40u | bit;
 }
-#define READ_REG(pc, n, act) { if (ad - 0x4016u > 1u || c->s->strobe) LEAVE(pc); INSTR; T(n); m = lifted_pad(c->s, ad); act }
-#define READ_ANY(pc, n, act) { if (ad - 0x2000u < 0x6000u && !WRAM_READ(ad) && (ad - 0x4016u > 1u || over || c->s->strobe)) LEAVE(pc); INSTR; T((n) + over); \
-    m = ad < 0x2000u ? (u32)ram[ad & 0x7FFu] : ad >= 0x8000u ? PRG_MAPPED(ad) : ad >= 0x6000u ? (u32)WRAM(ad) : lifted_pad(c->s, ad); act }
+#define READ_REG(pc, n, act) { if (ad - 0x4016u > 1u || HOME->strobe) LEAVE(pc); INSTR; T(n); m = lifted_pad(HOME, ad); act }
+#define READ_ANY(pc, n, act) { if (ad - 0x2000u < 0x6000u && !WRAM_READ(ad) && (ad - 0x4016u > 1u || over || HOME->strobe)) LEAVE(pc); INSTR; T((n) + over); \
+    m = ad < 0x2000u ? (u32)ram[ad & 0x7FFu] : ad >= 0x8000u ? PRG_MAPPED(ad) : ad >= 0x6000u ? (u32)WRAM(ad) : lifted_pad(HOME, ad); act }
 #if RT_STORE
 #define STORE(pc, next, n, act) { INSTR; act T(n); over = (next); b = RT_STORE; continue; }
 #else
@@ -199,6 +208,7 @@ extern BLOCK_HOME BlockFn *const RT_FN[];
 static BlockFn *const RT_FN[];
 #endif
 #define TO(n) JUMP_ON b_##n(BLOCK_PASS)
+#define VIA(n) TO(n)
 #define LEAVE(at) do { c->r.pc = (at); JUMP_ON rt_leave(BLOCK_PASS); } while (0)
 #define GO(at) do { const u32 at_ = (at), n_ = rt_block_at(c, at_); if (UNLIKELY(!n_)) LEAVE(at_); JUMP_ON RT_FN[n_](BLOCK_PASS); } while (0)
 #define BLOCK(n, pc, most) BLOCK_FN b_##n(BLOCK_ARGS) { u32 m = 0, ad = 0, by = 0, over = 0; (void)m; (void)ad; (void)by; (void)over; CHECK(most, pc);
@@ -221,7 +231,8 @@ BlockFn *const RT_FN[] = {rt_leave,
 #endif
 
 /* Runs translated code from r->pc if there is any. 1 if it ran. */
-FN u32 rt_blocks(Ctx *c, Regs *r, u32 lim) {
+FN u32 rt_blocks(Ctx *c, RtState *s, Regs *r, u32 lim) {
+    (void)s;
     const u32 n = rt_block_at(c, r->pc), from = r->cyc;
     if (!n) return 0;
     c->vf = r->vf; c->r.id = r->id; c->r.pc = r->pc;
@@ -232,10 +243,11 @@ FN u32 rt_blocks(Ctx *c, Regs *r, u32 lim) {
     return r->cyc != from;
 }
 #else
-#define TO(n) { b = (n); continue; }
-#define LEAVE(at) { r->pc = (at); b = 0; break; }
-#define GO(at) { const u32 at_ = (at); b = rt_block_at(c, at_); if (!b) r->pc = at_; continue; }
-#define BLOCK(n, pc, most) case n: { CHECK(most, pc);
+#define TO(n) goto b_##n;
+#define VIA(n) { b = (n); continue; }
+#define LEAVE(at) { over = (at); b = 0; break; }
+#define GO(at) { over = (at); b = rt_block_at(c, over); continue; }
+#define BLOCK(n, pc, most) case n: b_##n: { CHECK(most, pc);
 #define END break; }
 
 #if RT_MEETS
@@ -245,8 +257,9 @@ FN u32 rt_blocks(Ctx *c, Regs *r, u32 lim) {
 #endif
 
 /* Runs translated code from r->pc if there is any, or from the block before which this lane has waited, up to the next one
- * before which it has to wait. 1 if it ran or waits. */
-FN u32 rt_blocks(Ctx *c, Regs *r, u32 lim) {
+ * before which it has to wait. 1 if it ran or waits. s is c->s, handed down from where it was made: only so does a compiler
+ * know in which of a card's memories it is. `over` is where to go on after the last block. */
+FN u32 rt_blocks(Ctx *c, RtState *s, Regs *r, u32 lim) {
 #if RT_MEETS
     const u32 round = c->round, woke = c->at;
     u32 b = woke ? woke : rt_block_at(c, r->pc);
@@ -256,9 +269,10 @@ FN u32 rt_blocks(Ctx *c, Regs *r, u32 lim) {
 #endif
     if (!b) return 0;
     const u32 from = r->cyc;
-    u32 t = from, a = r->a, x = r->x, y = r->y, sp = r->sp, nz = r->nz, cf = r->cf, m, ad, by, over, low = 0, high = 0;
-    u8 *ram = c->s->ram;
-    c->vf = r->vf; c->r.id = r->id;
+    u32 t = from, a = r->a, x = r->x, y = r->y, sp = r->sp, nz = r->nz, cf = r->cf, vf = r->vf, m, ad, by, over = r->pc, low = 0, high = 0;
+    ROMQ RtRom *rom = c->rom;
+    u8 *ram = s->ram;
+    c->r.id = r->id;
     while (b && !WAITS(b)) {
         switch (b) {
 #include "blocks.inc"
@@ -268,9 +282,9 @@ FN u32 rt_blocks(Ctx *c, Regs *r, u32 lim) {
         default: b = 0; break;
         }
     }
-    r->a = a; r->x = x; r->y = y; r->sp = sp; r->nz = nz; r->cf = cf; r->cyc = t;
+    r->a = a; r->x = x; r->y = y; r->sp = sp; r->nz = nz; r->cf = cf; r->vf = vf; r->pc = over; r->cyc = t;
     c->dirty[0] |= low; c->dirty[1] |= high;
-    r->vf = c->vf; r->id = c->r.id;
+    r->id = c->r.id;
 #if RT_MEETS
     c->at = b;
     if (b || woke) return 1; /* also if nothing ran since: what came before the wait may have to be looked at */
