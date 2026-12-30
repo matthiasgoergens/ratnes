@@ -139,10 +139,13 @@ typedef struct {
     u32 stops;   /* ... until this cycle a sample that was just stopped may still stop the processor */
     u32 frame;   /* vertical blanks begun: 0, 1, then 2 or 3 by the frame's parity */
     i32 drawn;   /* the dot of this picture up to which it was followed: 0 is the start of line 0 */
+    i32 reached; /* ... and the background's address, which stays behind when nothing is left to look at: catch_up() */
     i32 fetched; /* the last line in which sprites were looked up for the next one */
     i32 turned;  /* the last dot in which the program moved the chip's address while the picture was on */
+    i32 lit;     /* the dot in which it switched the picture on, in this one */
     i32 looked;  /* the dot up to which the lines were looked at for one with too many sprites */
-    u16 pc, left, length, period, begin, next, v, t, v0;
+    u16 pc, left, length, period, begin, next, v, t;
+    u16 v0, v1;  /* the address at the start of this line, and behind the tile `half`, if the program has moved it in this line */
     u8 a, x, y, s, p;
     u8 ctrl, mask, flag, seen, nmi, oam;
     u8 bits, full, kind, rate;
@@ -151,7 +154,8 @@ typedef struct {
     u8 quiet;    /* bit 6 of the last write to $4017: no frame interrupt. Bit 1: its flag is up all the same, for $4015 only */
     u8 b[RT_BOARD]; /* the board's registers, see the boards below */
     u8 over;     /* the sprite overflow flag */
-    u8 pad_[RT_BOARD == 16 ? 14 : 6];
+    u8 half, done; /* that tile, or 255, and how many of its eight dots were over */
+    u8 pad_[RT_BOARD == 16 ? 2 : 10];
 #if RT_SOUND
     i32 beat;      /* frame counter: the cycle at whose end its sequence began */
     u32 heard;     /* ... its clocks at the ends of all cycles before this one are done */
@@ -410,14 +414,22 @@ FN u32 sprite_row(const Ctx *c, i32 line) {
     return b;
 }
 
+/* Where a line that began at address `v` takes its tile `n` from: two columns were fetched ahead. */
+FN u32 column_of(u32 v, u32 n) {
+    const u32 col = (v & 31u) + (v >> 5 & 32u) + 62u + n;
+    return (v & 0x7BE0u) | (col & 31u) | (col & 32u) << 5;
+}
+
+/* Is there something of the background in column `x`? */
 FN u32 background(const Ctx *c, u32 x) {
     const RtState *s = c->s;
-    const u32 p = x + s->fine;
-    /* two columns were fetched ahead */
-    const u32 col = (s->v0 & 31u) + (s->v0 >> 5 & 32u) + 62u + (p >> 3);
-    const u32 tile = s->nt[rt_nt(s, (s->v0 & 0xBE0u) | (col & 31u) | (col & 32u) << 5)];
-    const u32 at = (s->ctrl >> 4 & 1u) * 0x1000u + tile * 16u + (s->v0 >> 12);
-    return ((rt_chr(c, at) | rt_chr(c, at + 8u)) >> (7u - (p & 7u))) & 1u;
+    const u32 p = x + s->fine, n = p >> 3;
+    const u32 old = column_of(s->v0, n), new = column_of(s->v1, n), table = (s->ctrl >> 4 & 1u) * 0x1000u;
+    /* Of the half fetched tile, each byte's address has its lower part from one dot and its upper part from the next. */
+    const u32 k = n < s->half ? 8u : n > s->half ? 0u : s->done;
+    const u32 tile = s->nt[rt_nt(s, (k > 1u ? old : k ? (new & 0xF00u) | (old & 0xFFu) : new) & 0xFFFu)];
+    const u32 at = table + tile * 16u;
+    return ((rt_chr(c, at + ((k > 4u ? old : new) >> 12)) | rt_chr(c, at + 8u + ((k > 6u ? old : new) >> 12))) >> (7u - (p & 7u))) & 1u;
 }
 
 /* Sprite 0 in the dots after `from` up to `to` of a line. */
@@ -437,24 +449,54 @@ FN void sprite_line(Ctx *c, i32 line, i32 from, i32 to) {
 /* What the dots after `from` up to `end` of a line do to the address of the background. */
 FN void turn(RtState *s, i32 line, i32 from, i32 end) {
 #define PASSES(dot) (from < (dot) && end >= (dot))
-    for (i32 d = (from / 8 + 1) * 8; d <= 256 && d <= end; d += 8) next_column(s);
+    if (end < 257) for (i32 d = (from / 8 + 1) * 8; d <= end; d += 8) next_column(s); /* dot 257 sets the column again */
     if (PASSES(256)) { next_row(s); s->fetched = line; }
     if (PASSES(257)) s->v = (u16)((s->v & 0x7BE0u) | (s->t & 0x041Fu));
-    if (line < 0 && end >= 280 && from < 304) s->v = (u16)((s->v & 0x041Fu) | (s->t & 0x7BE0u));
+    if (line < 0 && end >= 280 && from < 304) {
+        s->v = (u16)((s->v & 0x041Fu) | (s->t & 0x7BE0u));
+        if (from < 257 && end >= 304) s->known = 1; /* all of it */
+    }
     if (PASSES(328)) next_column(s);
     if (PASSES(336)) next_column(s);
 #undef PASSES
+}
+
+/* What `n` whole lines from `line` on do to it, if it stands in one of the 30 rows of a screen: the row counts on, 240 lines to a
+ * screen, and 32 columns come back to the same one. */
+FN void whole_lines(RtState *s, i32 line, i32 n) {
+    u32 y = (s->v >> 5 & 31u) * 8u + (s->v >> 12) + (u32)n, high = s->v & 0x800u;
+    if (y >= 240u) { y -= 240u; high ^= 0x800u; }
+    s->v = (u16)(high | (y & 7u) << 12 | (y >> 3) << 5 | (s->t & 0x041Fu));
+    next_column(s);
+    next_column(s);
+    s->fetched = line + n - 1;
+}
+
+/* Takes the background's address along to where the picture is. Until something changes that the address goes by, or
+ * is asked for, that can wait. */
+SLOW void catch_up(RtState *s) {
+    const i32 to = s->drawn < 240 * (i32)LINE ? s->drawn : 240 * (i32)LINE;
+    if (s->reached < -(i32)LINE) s->reached = -(i32)LINE;
+    while (s->reached < to) {
+        const i32 line = (s->reached + (i32)LINE) / (i32)LINE - 1, start = line * (i32)LINE, n = (to - start) / (i32)LINE;
+        if (n && line >= 0 && s->reached == start && (s->v >> 5 & 31u) < 30u) {
+            whole_lines(s, line, n);
+            s->reached = start + n * (i32)LINE;
+            continue;
+        }
+        const i32 end = to - start < (i32)LINE ? to - start : (i32)LINE;
+        turn(s, line, s->reached - start, end);
+        s->reached = start + end;
+    }
+    s->reached = s->drawn;
 }
 
 /* Follows the picture up to dot `to`, counted from the start of line 0. */
 SLOW void draw_to(Ctx *c, i32 to) {
     RtState *s = c->s;
     if (to <= s->drawn) return;
-    if (!(s->mask & 0x18u) || to <= -(i32)LINE) { s->drawn = to; return; }
-    if (s->past && s->known == 2u) { /* nothing is left to look at, but the program has set the address in this line */
-        const i32 line = (s->drawn + (i32)LINE) / (i32)LINE - 1, start = line * (i32)LINE;
-        if (to <= start + (i32)LINE) { turn(s, line, s->drawn - start, to - start); s->drawn = to; return; }
-    }
+    if (!(s->mask & 0x18u) || to <= -(i32)LINE) { s->drawn = s->reached = to; return; }
+    if (s->past) { s->drawn = to; return; }
     if (s->drawn < -(i32)LINE) s->drawn = -(i32)LINE;
     const i32 last = s->sprite[0] + (s->ctrl & 0x20u ? 16 : 8);
     while (s->drawn < to && !s->past) {
@@ -468,18 +510,14 @@ SLOW void draw_to(Ctx *c, i32 to) {
             i32 n = to / (i32)LINE - line;
             if (n > s->sprite[0] + 1 - line) n = s->sprite[0] + 1 - line;
             if (n > 1 && line + n <= 240) {
-                u32 y = (s->v >> 5 & 31u) * 8u + (s->v >> 12) + (u32)n, high = s->v & 0x800u;
-                if (y >= 240u) { y -= 240u; high ^= 0x800u; }
-                s->v = (u16)(high | (y & 7u) << 12 | (y >> 3) << 5 | (s->t & 0x041Fu));
-                next_column(s);
-                next_column(s);
-                s->fetched = line + n - 1;
+                whole_lines(s, line, n);
                 s->drawn = start + n * (i32)LINE;
                 continue;
             }
         }
         if (from == 0) {
             s->v0 = s->v;
+            s->half = 255;
             if (end == (i32)LINE && line >= 0) { /* a whole line at once: 32 columns come back to the same one */
                 if (line > s->sprite[0]) sprite_line(c, line, from, end);
                 next_row(s);
@@ -495,7 +533,8 @@ SLOW void draw_to(Ctx *c, i32 to) {
         turn(s, line, from, end);
         s->drawn = start + end;
     }
-    if (s->past) { s->known = 0; s->drawn = to; }
+    s->reached = s->drawn;
+    if (s->past) s->drawn = to;
 }
 
 /* ---- the sprite overflow flag. https://www.nesdev.org/wiki/PPU_sprite_evaluation */
@@ -600,31 +639,74 @@ FN u32 fetched_from(const Ctx *c, u32 v, i32 d) {
     return (s->ctrl >> 4 & 1u) * 0x1000u + s->nt[rt_nt(s, v & 0xFFFu)] * 16u + (v >> 12) + (k < 6u ? 0u : 8u);
 }
 
+/* The address of the low byte of the row that the chip fetches in line `line` for the sprite in place `slot` of eight.
+ * An empty place has tile 255 and the row of a sprite in line 255. Only the first of them has the last sprite's row, if that
+ * one isn't on the line: its Y was the last to be looked at, and is left there.
+ * https://www.nesdev.org/wiki/PPU_sprite_evaluation and https://www.nesdev.org/wiki/PPU_rendering#Cycles_257-320 */
+SLOW u32 sprite_from(const RtState *s, i32 line, u32 slot) {
+    const u32 tall = s->ctrl >> 5 & 1u;
+    u32 n = 0, y = 255, tile = 255, flip = 1, on = 0;
+    for (u32 i = 0; i < 64u; i++) {
+        const i32 row = line - (i32)s->sprites[4u * i];
+        on = row >= 0 && row < (tall ? 16 : 8);
+        if (!on) continue;
+        if (n == slot) { y = s->sprites[4u * i]; tile = s->sprites[4u * i + 1u]; flip = s->sprites[4u * i + 2u] >> 7; }
+        n++;
+    }
+    if (n == slot && !on) y = s->sprites[252];
+    const u32 row = ((u32)line - y) ^ (flip ? 15u : 0u);
+    if (tall) return (tile & 1u) << 12 | (tile & 0xFEu) << 4 | (row & 8u) << 1 | (row & 7u);
+    return (s->ctrl >> 3 & 1u) << 12 | tile << 4 | (row & 7u);
+}
+
+/* The address that the chip fetches from in dot `d` of a line, 1 to 340. */
+FN u32 address_in(const Ctx *c, i32 line, i32 d, u32 v) {
+    const u32 k = (u32)(d - 1) & 7u;
+    if (d > 336 || (d > 256 && d < 321 && k < 4u)) return 0x2000u | (v & 0xFFFu); /* names that nothing uses */
+    if (d > 256 && d < 321) return sprite_from(c->s, line, (u32)(d - 257) >> 3) + (k < 6u ? 0u : 8u);
+    return fetched_from(c, v, d);
+}
+
 /* A read of $2007 while the picture is drawn, which ends in dot `at`. The buffer gets what the chip fetches in that
- * dot; in a dot in which it puts out an address the byte before is still there and takes the place of the address's
- * lower half. The address moves by a column and a row, once, even where the picture moves it too. Known here for the
- * fetches of the background, and where sprite 0 isn't near.
- * https://www.nesdev.org/wiki/PPU_scrolling#$2007_(PPUDATA)_reads_and_writes */
+ * dot. Every fetch takes two dots: one puts out the address, and the next reads, with the lower half of the address
+ * from the dot before. In a dot in which the chip puts out an address, the byte before is still there and takes the
+ * place of the address's lower half. The chip's own address moves by a column and a row, once, even where the picture
+ * moves it too; where the picture sets the column again, in dot 257, both keep the bits that both have. Near sprite 0
+ * the read is known only behind the line's last pixel and the sprite's own fetch: elsewhere it would change what is drawn.
+ * https://www.nesdev.org/wiki/PPU_scrolling#$2007_(PPUDATA)_reads_and_writes and https://www.nesdev.org/wiki/Errata#Video */
 SLOW u32 read_drawing(Ctx *c, i32 at) {
     RtState *s = c->s;
     const i32 line = (at + (i32)LINE) / (i32)LINE - 1, d = at - line * (i32)LINE;
     const u32 out = s->buffer;
-    draw_to(c, at - 1);
-    const i32 first = at - ((d - 1) & 7) - ((d & 7) == 1 ? 8 : 0); /* where the fetches began that count */
-    if (RT_MMC3 || !s->known || (!s->past && line >= (i32)s->sprite[0]) || d < 9 || d > 336 || (d > 256 && d < 329) || s->turned >= first) {
+    draw_to(c, at - 3); catch_up(s);
+    const u32 v2 = s->v; /* the address two dots before */
+    draw_to(c, at - 2); catch_up(s);
+    const u32 v1 = s->v;
+    draw_to(c, at - 1); catch_up(s);
+    const i32 first = at - (d < 2 ? 4 : ((d - 1) & 7) + ((d & 7) == 1 ? 8 : 0)); /* where the fetches began that count */
+    if (!s->known || (!s->past && line >= (i32)s->sprite[0] && (d < 265 || d > 320)) || s->turned >= first || s->lit >= at - d
+        || (line < 0 && (d < 9 || d > 336 || (d > 256 && d < 329))) || (line == 0 && d < 2)) {
         rt_fail(c, RT_UNMODELLED, 0x2007u);
         return 0;
     }
-    u32 from = fetched_from(c, s->v, d);
-    if (d & 1) {
-        u32 v = s->v;
-        if ((d & 7) == 1) v = (v & 31u) ? v - 1u : (v | 31u) ^ 0x400u; /* the last byte of the column before */
-        from = (from & 0x3F00u) | video_read(c, fetched_from(c, v, d - 1));
-    }
+    /* in dot 0 the chip puts out the address of the tile that it has read last, and reads nothing */
+    const u32 idle = (s->ctrl >> 4 & 1u) * 0x1000u + s->nt[rt_nt(s, v1 & 0xFFFu)] * 16u + (v1 >> 12);
+    u32 from = d ? address_in(c, line, d, s->v) & 0x3F00u : idle & 0x3F00u;
+    if (d == 0) from |= video_read(c, 0x2000u | (v1 & 0xFFFu));
+    else if (d == 1) from |= video_read(c, idle);
+    else if (d & 1) from |= video_read(c, (address_in(c, line, d - 1, v1) & 0x3F00u) | (address_in(c, line, d - 2, v2) & 0xFFu));
+    else from |= address_in(c, line, d - 1, v1) & 0xFFu;
     s->buffer = video_read(c, from);
     next_column(s);
     next_row(s);
-    s->turned = s->drawn = at;
+    if (d == 256) s->fetched = line;
+    if (d == 257) { const u32 h = s->v & s->t & 0x41Fu; s->t = (u16)((s->t & 0x7BE0u) | h); s->v = (u16)((s->v & 0x7BE0u) | h); }
+    s->turned = s->drawn = s->reached = at;
+#if RT_MMC3
+    count_to(c, &s->count, at, 0);
+    s->count.row = s->v >> 12 & 1u;
+    s->count.stale = 1;
+#endif
     s->bus = (u8)out;
     return out;
 }
@@ -643,7 +725,7 @@ FN u32 read_data(Ctx *c, u32 cyc) {
     RtState *s = c->s;
     draw(c, 12u * cyc + 7u);
     if (s->frame && (s->mask & 0x18u)) {
-        const i32 at = dot_of(s, 12u * cyc + 23u); /* the dot in which it ends */
+        const i32 at = dot_of(s, 12u * cyc + 24u); /* the dot in which it ends (ratnes: registers::access_wait) */
         if (at >= -(i32)LINE && at < 240 * (i32)LINE) return read_drawing(c, at);
     }
     if (!may_use(c)) return 0;
@@ -659,7 +741,45 @@ FN u32 read_data(Ctx *c, u32 cyc) {
     return out;
 }
 
-FN void write_picture(Ctx *c, u32 reg, u32 v, u32 cyc) {
+/* The program changes the address `t` that the picture begins with. The dot before may just have copied a part of it, and
+ * goes on with that until it ends. In this position of the clocks it still sees the byte that was on the data lines
+ * before: `held` is `t` with that one. https://www.nesdev.org/wiki/PPU_registers#Bit_0_race_condition */
+FN void change_t(Ctx *c, u32 held, u32 t) {
+    RtState *s = c->s;
+    const i32 d = (s->mask & 0x18u) && s->drawn > -(i32)LINE && s->drawn < 240 * (i32)LINE ? (s->drawn + (i32)LINE) % (i32)LINE : 0;
+    const u32 again = d == 257 || (d == 304 && s->drawn < 0);
+    if (t == s->t && !again) return;
+    if (s->reached < s->drawn) catch_up(s);
+    if (again) s->v = (u16)(d == 257 ? (s->v & 0x7BE0u) | (held & 0x041Fu) : (s->v & 0x041Fu) | (held & 0x7BE0u));
+    s->t = (u16)t;
+}
+/* Is there a step of the background's address in dot `d` of a line? */
+FN u32 steps_in(i32 d) { return !(d & 7) && d && (d <= 256 || (d > 320 && d <= 336)); }
+
+/* The address `t` becomes the background's own while the picture is drawn, at the end of dot `at`. If the picture moves
+ * the address in the same dot, both keep the bits that both values have, in the parts that it moves. The tiles
+ * that were fetched before are still drawn. https://www.nesdev.org/wiki/PPU_glitches#PPU-internal_bus_conflicts */
+SLOW void move_to_t(Ctx *c, i32 at) {
+    RtState *s = c->s;
+    draw_to(c, at);
+    catch_up(s);
+    const i32 line = (at + (i32)LINE) / (i32)LINE - 1, d = at - line * (i32)LINE;
+    if (steps_in(d)) {
+        if (!s->known) rt_fail(c, RT_UNMODELLED, 0x2006u);
+        s->t &= (u16)(s->v | (d == 256 ? 0u : 0x7BE0u));
+    }
+    s->v = s->t;
+    s->turned = at;
+    if (s->past || line <= (i32)s->sprite[0] || d > 256) return;
+    /* Sprite 0 can still be hit in this line. */
+    if (s->half != 255u) rt_fail(c, RT_UNMODELLED, 0x2006u); /* a second time in one line */
+    s->half = (u8)(d / 8 + 2);
+    s->done = d & 7;
+    s->v1 = (u16)column_of(s->v, 2u - (u32)(d / 8));
+}
+
+/* `before` is what the data lines held before the write, which is the upper byte of the address. */
+FN void write_picture(Ctx *c, u32 reg, u32 v, u32 before, u32 cyc) {
     RtState *s = c->s;
     draw(c, 12u * cyc + 7u);
 #if RT_MMC3
@@ -668,14 +788,16 @@ FN void write_picture(Ctx *c, u32 reg, u32 v, u32 cyc) {
     if (reg == 3u) s->oam_at = (u8)v;
     else if (reg == 4u) rt_fail(c, RT_UNMODELLED, 0x2004u);
     else if (reg == 5u) {
-        if (!s->second) { s->t = (u16)((s->t & 0x7FE0u) | v >> 3); s->fine = v & 7u; }
-        else s->t = (u16)((s->t & 0x0C1Fu) | (v & 7u) << 12 | (v & 0xF8u) << 2);
+        if (!s->second) { change_t(c, (s->t & 0x7FE0u) | before >> 3, (s->t & 0x7FE0u) | v >> 3); s->fine = v & 7u; }
+        else change_t(c, (s->t & 0x0C1Fu) | (before & 7u) << 12 | (before & 0xF8u) << 2, (s->t & 0x0C1Fu) | (v & 7u) << 12 | (v & 0xF8u) << 2);
         s->second ^= 1u;
     } else if (reg == 6u) {
-        if (!s->second) s->t = (u16)((s->t & 0xFFu) | (v & 0x3Fu) << 8);
+        if (!s->second) change_t(c, (s->t & 0xFFu) | (before & 0x3Fu) << 8, (s->t & 0xFFu) | (v & 0x3Fu) << 8);
         else {
-            s->t = (u16)((s->t & 0x7F00u) | v); s->v = s->t; s->known = 1;
-            if ((s->mask & 0x18u) && s->drawn > -(i32)LINE && s->drawn < 240 * (i32)LINE) { s->known = 2; s->turned = s->drawn + 1; }
+            const i32 at = dot_of(s, 12u * cyc + 12u);
+            change_t(c, (s->t & 0x7F00u) | before, (s->t & 0x7F00u) | v);
+            if (s->frame && (s->mask & 0x18u) && at > -(i32)LINE && at < 240 * (i32)LINE) move_to_t(c, at);
+            s->v = s->t; s->known = 1; s->reached = s->drawn;
 #if RT_MMC3
             count_address(c, 3 * (i32)cyc + 2);
 #endif
@@ -1022,7 +1144,7 @@ SLOW u32 read_io(Ctx *c, u32 a, u32 cyc) {
 }
 
 #if !RT_PLAIN
-FN void write_ctrl(Ctx *c, u32 v, u32 cyc) {
+FN void write_ctrl(Ctx *c, u32 v, u32 before, u32 cyc) {
     RtState *s = c->s;
     const u32 was = s->ctrl;
     dots_to(c, 12u * cyc + 3u);
@@ -1032,7 +1154,7 @@ FN void write_ctrl(Ctx *c, u32 v, u32 cyc) {
     if ((was ^ v) & 0x38u) count_through(c, 3 * (i32)cyc + 1);
 #endif
     if ((was ^ v) & 0x20u) { look_to(c, dot_of(s, 12u * cyc + 7u)); c->over_at = -1; }
-    s->t = (u16)((s->t & 0x73FFu) | (v & 3u) << 10);
+    change_t(c, (s->t & 0x73FFu) | (before & 3u) << 10, (s->t & 0x73FFu) | (v & 3u) << 10);
     s->ctrl = (u8)v;
     if ((was ^ v) & 0x80u) {
         if (v & 0x80u) {
@@ -1135,7 +1257,7 @@ SLOW void write_io(Ctx *c, u32 a, u32 v, u32 cyc) {
     if (a >= 0x8000u) { write_board(c, a, v, cyc, 0); return; }
     if (a < 0x4000u) {
         s->bus = (u8)v;
-        if ((a & 7u) == 0u) write_ctrl(c, v, cyc);
+        if ((a & 7u) == 0u) write_ctrl(c, v, a >> 8, cyc);
         else if ((a & 7u) == 1u) {
             draw(c, 12u * cyc + 7u);
             if (s->frame > 1u || (s->seen & 1u)) {
@@ -1149,13 +1271,21 @@ SLOW void write_io(Ctx *c, u32 a, u32 v, u32 cyc) {
 #endif
                 if (!(s->mask & 0x18u) != !(v & 0x18u)) {
                     const i32 at = dot_of(s, 12u * cyc + 7u), next = (at / (i32)LINE + 1) * (i32)LINE;
+                    if (s->frame && at >= -(i32)LINE && at < 240 * (i32)LINE) {
+                        /* The next dot still moves the address, or doesn't yet. Dot 257 also needs the picture in the dot before. */
+                        const i32 line = (at + (i32)LINE) / (i32)LINE - 1, d = at - line * (i32)LINE;
+                        catch_up(s);
+                        if (!(v & 0x18u)) turn(s, line, d, d + 1);
+                        else s->drawn = s->reached = at + (d == 255 ? 2 : 1);
+                    }
                     look_to(c, at);
                     if ((v & 0x18u) && at > 0) s->looked = next; /* not in the line in which it goes on */
+                    if (v & 0x18u) s->lit = at;
                     c->over_at = -1;
                 }
                 s->mask = (u8)v;
             }
-        } else if (s->frame > 1u || (s->seen & 1u)) write_picture(c, a & 7u, v, cyc);
+        } else if (s->frame > 1u || (s->seen & 1u)) write_picture(c, a & 7u, v, a >> 8, cyc);
         return;
     }
     if (a == 0x4014u) {
@@ -1268,15 +1398,15 @@ FN u32 status_changes(Ctx *c) {
         }
     }
     if (s->hit || s->past || (s->mask & 0x18u) != 0x18u) return at;
-    const i32 drawn = s->drawn, fetched = s->fetched;
+    const i32 drawn = s->drawn, reached = s->reached, fetched = s->fetched;
     const u16 v = s->v, v0 = s->v0;
-    const u8 known = s->known;
+    const u8 known = s->known, half = s->half;
     draw_to(c, 241 * (i32)LINE);
     if (s->hit) {
         const u32 dot = (u32)(c->hit_dot - 1 - 241 * (i32)LINE + (i32)s->vbl), then = (4u * dot + 13u) / 12u;
         if (then < at) at = then;
     }
-    s->drawn = drawn; s->fetched = fetched; s->v = v; s->v0 = v0; s->known = known; s->hit = s->past = 0;
+    s->drawn = drawn; s->reached = reached; s->fetched = fetched; s->v = v; s->v0 = v0; s->known = known; s->half = half; s->hit = s->past = 0;
     return at;
 }
 #endif
@@ -1801,9 +1931,10 @@ FN u32 rt_go(Ctx *c) {
 #endif
     look_to(c, 240 * (i32)LINE);
     c->over_at = -1;
-    s->turned = TOP;
+    s->turned = s->lit = TOP;
     s->looked = TOP;
-    s->drawn = TOP;
+    if (s->reached < 240 * (i32)LINE) { s->known = 0; s->v = 0; } /* nobody has asked */
+    s->drawn = s->reached = TOP;
     s->fetched = -2;
     s->past = 0;
     s->flag = !c->gone;
@@ -1888,6 +2019,7 @@ FN u32 rt_init(Ctx *c, ROMQ RtRom *rom, RtState *s, const u8 *ram, u32 dot_offse
     s->begin = s->next = 0xC000u;
     s->bits = 8;
     s->known = 1;
+    s->half = 255;
     s->request = RT_NEVER;
 #if RT_SOUND
     s->beat = -1;

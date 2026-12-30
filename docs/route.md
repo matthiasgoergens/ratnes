@@ -216,7 +216,9 @@ the way. It refuses two of them because of their boards. In the other 49 every b
 
 The planner stops with a message where it doesn't know what the console does:
 
-- a write to `$2007` while the picture is drawn, a read of it outside the background's part of a line, or two in a row;
+- a write to `$2007` while the picture is drawn;
+- a read of it there while sprite 0 can still be hit (but for dots 265 to 320 of a line), two within one tile's fetches,
+  one in the line in which the picture was switched on, and some dots of the line before the picture;
 - a read of `$2004`, or of a register of the picture chip that can only be written;
 - `INC`, `DEC` or a shift on a register;
 - the MMC6 and the MMC3 made by Acclaim;
@@ -225,7 +227,8 @@ The planner stops with a message where it doesn't know what the console does:
 One thing it does not notice: if the picture is switched on in the middle of a line, that line can't set the flag for too
 many sprites.
 
-`lift = plain` knows the MMC3's interrupts as well. It lets them come one after another while the program waits.
+`lift = plain` knows the MMC3's interrupts as well. It lets them come one after another while the program waits. Some games
+read `$2007` in the middle of the picture only to move the chip's address, and don't use the byte. Such reads are left out of the lift.
 
 ## How it works
 
@@ -256,7 +259,7 @@ The ideas come from the literature on beam search and on emulators for graphics 
 
 `python3 -m unittest tests.test_route` makes its own games. It compares the machine with `ratnes` in every frame,
 interpreted, translated and forked: the clock, sprite 0 and too many sprites, the interrupts of the sound chip and of the MMC3,
-and addresses where nothing answers. The sound chip's counters are also held against 308 programs whose results a simulation
+addresses where nothing answers, and reads of video memory in the middle of the picture. The sound chip's counters are also held against 308 programs whose results a simulation
 of the chip's netlist has recorded. It searches a small game whose shortest run a model in Python knows, on
 one and on several threads, with every kind of lift, with a reduction that is wrong at first and with a lift that is wrong. A
 reduced search has to agree with a whole one in every layer, in a game where memory changes whatever the input is.

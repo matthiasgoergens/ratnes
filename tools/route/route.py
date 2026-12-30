@@ -325,7 +325,7 @@ class Build:
         self.write('spec.h', self.game.spec())
         self.image = os.path.join(self.dir, 'rom.bin')
         with open(self.image, 'wb') as f: f.write(self.game.image())
-        self.plain = self.image
+        self.plain = self.start = self.image # as it is in the file; as a reduction finds it
         self.sources = [os.path.join(HERE, n) for n in ('machine.h', 'lifted.h', 'layer.h', 'beam.c', 'again.c', 'gpu.h', 'replay.c', 'reduce.c', 'sense.c', 'slice.h', 'plain.h', 'mmc3.h', 'choose.cl')]
         self.fast, self.translated, self.whole, self.lifted, self.hand = translated, False, None, False, None
         self.auto = 'auto' in q.text.get('ignore', '').split()
@@ -340,7 +340,8 @@ class Build:
     def reduced(self, q):
         """The programs for the same question, without the calls that make no difference to it. q.ways has what to learn from."""
         b = copy.copy(self)
-        b.q, b.game, b.image, b.translated = q, lift.Game(q.rom, phase=q.phase, **self.more), self.plain, False
+        b.q, b.game, b.image, b.translated = q, lift.Game(q.rom, phase=q.phase, **self.more), self.start, False
+        if b.lifted: b.game.without_reads()
         b.leave_out()
         b.first = self # it plays the winners
         if b.auto: b.find_carried()
@@ -423,13 +424,17 @@ class Build:
             self.sources.append(self.own)
             m = self.q.mask(2048, 0)
             skip |= {i for i in range(size) if not m[i]} # only what the search looks at
+        self.game.without_reads()
+        whole, self.image = self.image, os.path.join(self.dir, 'plain.bin')
+        self.start = self.image
+        with open(self.image, 'wb') as f: f.write(self.game.image())
         plain = self.compile('plain', 'replay.c', [], where)
         ways, a, b = (os.path.join(where, n) for n in ('ways.pads', 'exact.trace', 'plain.trace'))
         frames = same = 0
         wrong, ends = {}, {}
         for w in self.walks(16, 240):
             write_pads(ways, self.q.start + w)
-            subprocess.run([exact, self.image, ways, '--trace', a], capture_output=True)
+            subprocess.run([exact, whole, ways, '--trace', a], capture_output=True)
             write_pads(ways, w)
             r = subprocess.run([plain, self.image, ways, '--hand', self.hand, '--trace', b], capture_output=True, text=True)
             x, y = open(a, 'rb').read()[len(self.q.start) * size:], open(b, 'rb').read()
@@ -447,7 +452,7 @@ class Build:
         print('lift: %d of %d frames have the same %s as in the whole machine%s%s' % (same, frames, 'memory (as far as the question looks at it)' if self.own else 'memory',
               ', the first differences at ' + ' '.join('%04X' % k for k in sorted(wrong, key=lambda k: -wrong[k])[:12]) if wrong else '',
               '; ended with ' + ', '.join('%s (%d times)' % e for e in ends.items()) if ends else ''), file=sys.stderr)
-        if same * 2 < frames and not self.own: raise Mistake('lift = plain does not fit this game from here')
+        if same * 2 < frames and not self.own or not frames: raise Mistake('lift = %s does not fit this game from here' % ('plain' if not self.own else os.path.basename(self.own)))
 
     def judge(self, where):
         """beam.c on the whole machine, one instruction after another."""
