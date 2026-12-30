@@ -7,6 +7,7 @@
  *   first   ... and the first child that has that score
  *   unique  who stays: that child, if its key is not in the table of earlier layers
  *   tally, narrow   find the rank that `need` children of a group are above, some bits of it at a time
+ *   used    takes winners out of the race, when others have to be found for some of them
  *   above   puts those that are not among the best of their niche behind the others
  *   count, gather   the winners in their order, and their keys into the table of earlier layers
  */
@@ -21,6 +22,12 @@ static inline u32 spread(__global const Child *c) { return c->key[0] ^ c->key[1]
 
 __kernel void clear(__global u32 *to, u32 value) { to[get_global_id(0)] = value; }
 
+/* Takes the picks out of the race. */
+__kernel void used(__global Child *child, u32 inputs, __global const uint2 *pick) {
+    const uint2 p = pick[get_global_id(0)];
+    child[(size_t)p.x * inputs + p.y].info |= CHILD_DROP;
+}
+
 __kernel void look(__global Child *child, u32 n, Table facts) {
     u32 frames = 0, errors = 0, goals = 0, best = 0;
     for (u32 i = get_global_id(0) * BLOCK_SIZE, k = 0; k < BLOCK_SIZE && i < n; i++, k++) {
@@ -30,7 +37,7 @@ __kernel void look(__global Child *child, u32 n, Table facts) {
         if ((info & (CHILD_DROP | CHILD_GOAL)) != CHILD_GOAL) continue;
         goals++;
         best = max(best, (u32)child[i].score ^ 0x80000000u);
-        child[i].info = info | CHILD_DROP;
+        child[i].info = info | CHILD_DROP | CHILD_WON;
     }
     atomic_add(facts + F_FRAMES, frames);
     if (errors) atomic_add(facts + F_ERRORS, errors);

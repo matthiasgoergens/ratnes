@@ -11,8 +11,8 @@
  *
  * The game's board is fixed when this file is compiled. lift.py writes these into spec.h:
  *   RT_MAPPER, RT_PRG and RT_CHR (bytes; RT_CHR 0: 8 KiB of character RAM), RT_MIRROR (1: vertical),
- *   RT_WRAM (bytes at 6000), RT_WRAM_LEFT_OUT (1: there are some, but this machine lacks them), RT_CONFLICTS (the board has bus conflicts), RT_RAM_CODE (code may run
- *   from RAM), and the tables RT_INFO and, if the game was translated, the blocks (lifted.h).
+ *   RT_WRAM (bytes at 6000), RT_WRAM_LEFT_OUT (1: there are some, but this machine lacks them), RT_CONFLICTS (the
+ *   board has bus conflicts), RT_RAM_CODE (code may run from RAM), RT_SLICED (below), and the tables RT_INFO and, if the game was translated, the blocks (lifted.h).
  *
  * https://www.nesdev.org/wiki/CPU_memory_map
  * https://www.nesdev.org/wiki/PPU_scrolling
@@ -55,6 +55,13 @@ typedef uint64_t u64;
 #include "spec.h"
 #ifndef RT_PLAIN
 #define RT_PLAIN 0 /* 1: the program alone, plain.h */
+#endif
+#ifdef RT_SLICE /* reduce.c, which tries changed programs */
+#undef RT_SLICED
+#define RT_SLICED 1
+#endif
+#ifndef RT_SLICED
+#define RT_SLICED 0 /* 1: slice.h has changed the program. NOPs take no time, and opcode 0x80 is a branch that is always taken */
 #endif
 #ifndef RT_SOUND
 #define RT_SOUND 0 /* 1: the program hears of the sound chip's counters, by $4015 or by their interrupts */
@@ -141,7 +148,7 @@ typedef struct {
     u8 bits, full, kind, rate;
     u8 strobe, shift[2];
     u8 fine, second, buffer, known, hit, past, oam_at, bus, sprite[4];
-    u8 quiet;    /* bit 6 of the last write to $4017: no frame interrupt */
+    u8 quiet;    /* bit 6 of the last write to $4017: no frame interrupt. Bit 1: its flag is up all the same, for $4015 only */
     u8 b[RT_BOARD]; /* the board's registers, see the boards below */
     u8 over;     /* the sprite overflow flag */
     u8 pad_[RT_BOARD == 16 ? 14 : 6];
@@ -237,6 +244,9 @@ typedef struct {
     u32 now, *wrote; /* [0x8000] the frame in which each byte of memory was written last */
     u8 *carried;     /* [0x8000] 1: a frame has read what an earlier one wrote */
 #endif
+#ifdef RT_SLICE
+    void *log;   /* where slice.h writes down the steps, or 0 */
+#endif
 #ifdef RT_COVER
     u32 *cover;  /* [RT_PRG] times the instruction at this place was run */
 #endif
@@ -295,6 +305,10 @@ FN void rt_banks(Ctx *c) {
 }
 
 #if RT_PLAIN
+#ifdef RT_SLICE
+static void slice_note(Ctx *c, const Regs *r, u32 place, u32 b0, u32 b1, u32 b2);
+static void slice_pushed(Ctx *c);
+#endif
 #include "plain.h"
 #else
 /* The byte of video memory at a nametable address. 0: lower, 1: upper, 2: vertical, 3: horizontal. */
@@ -700,23 +714,43 @@ SLOW u32 sound_to(RtState *s, u32 t) {
         if (when >= t) { s->heard = t; break; }
         s->heard = when + 1u;
         if (next != whole) { count_lengths(s); last = when + 1u == t; continue; }
-        if (!s->five) { if (s->quiet) s->frame_irq = RT_NEVER; else if (s->frame_irq == RT_NEVER) s->frame_irq = (u32)(s->beat + FLAG_AT); }
+        if (!s->five) { if (s->quiet) { s->quiet = 1; s->frame_irq = RT_NEVER; } else if (s->frame_irq == RT_NEVER) s->frame_irq = (u32)(s->beat + FLAG_AT); }
         s->beat += whole;
     }
     return last;
 }
 
-/* Until the counter starts again, 3 or 4 cycles after the write, the old sequence goes on. No program can look sooner. */
-FN void write_4017(RtState *s, u32 cyc, u32 v) {
-    const u32 then = cyc + (is_get(cyc) ? 3u : 2u);
+/* Is the frame counter's flag up in cycle `cyc`? For two cycles it is even if it may not interrupt. */
+FN u32 flag_up(const RtState *s, u32 cyc) {
+    const i32 at = (i32)cyc - s->beat;
+    return s->frame_irq <= cyc || (s->quiet & 2u) || (!s->five && (at == FLAG_AT || at == FLAG_AT + 1));
+}
+
+/* Until the counter starts again, at the end of the third or fourth cycle, the old sequence goes on, but in the new mode: the
+ * step before the last asks for it from the cycle of the write on, the last one of four from the next, and the last one of five
+ * not at all. An inhibited flag that is up stays with four steps and goes with five. From the 2A03's netlist, by way of
+ * crates/apu/src/frame.rt and docs/pinning.md. No program can look before the counter starts again. */
+SLOW void write_4017(RtState *s, u32 cyc, u32 v) {
+    const u32 then = cyc + (is_get(cyc) ? 3u : 2u), was = s->quiet & 1u;
+    const u8 five = v >> 7 & 1u, quiet = v >> 6 & 1u;
     sound_to(s, cyc);
-    s->quiet = v >> 6 & 1u;
-    if (s->quiet) let_go(s, &s->frame_irq, cyc);
-    if (!sound_to(s, then) && (v & 0x80u)) count_lengths(s);
-    sound_to(s, then + 1u);
-    if (s->frame_irq < cyc) s->frame_irq = cyc; /* its flag was up, and the line only now follows it */
+    u32 up = flag_up(s, cyc);
+    if (up && !was && s->frame_irq > cyc) s->frame_irq = (u32)(s->beat + FLAG_AT);
+    if (quiet || (was && five)) { let_go(s, &s->frame_irq, cyc); up = 0; }
+    else if (up && s->frame_irq < cyc) s->frame_irq = cyc; /* the line only now follows it */
+    else if (up && s->frame_irq == RT_NEVER) s->frame_irq = cyc;
+    for (u32 t = cyc; t <= then; t++) {
+        const i32 at = (i32)t - s->beat;
+        const u32 four = !(t == cyc ? s->five : five);
+        if (at == 14913 || (at == 29829 && four) || at == 37281 || (t + 1u == then && five)) count_lengths(s);
+        if (at == 29828 && !five && t != then && !up) { up = 1; if (!quiet) s->frame_irq = t + 1u; }
+        if (at == 29830 && four) { if (quiet) up = 0; s->beat = (i32)t; }
+        if (at == 37282) s->beat = (i32)t;
+    }
+    s->heard = then + 1u;
     s->beat = (i32)then;
-    s->five = v >> 7 & 1u;
+    s->five = five;
+    s->quiet = (u8)(quiet | (quiet && up ? 2u : 0u));
 }
 
 /* $4000 to $400F: a halt counts from the next cycle on, and so does a new length, unless the old one is just clocked. */
@@ -735,15 +769,17 @@ FN void write_channel(RtState *s, u32 a, u32 v, u32 cyc) {
 /* The read clears the frame counter's flag at the end of the next put cycle, unless that is one that sets it. */
 FN u32 read_4015(RtState *s, u32 cyc) {
     sound_to(s, cyc);
-    const i32 at = (i32)cyc - s->beat;
     u32 v = s->left ? 0x10u : 0u;
     for (u32 i = 0; i < 4u; i++) if (s->len[i]) v |= 1u << i;
     if (s->dmc_irq <= cyc) v |= 0x80u;
-    if (s->frame_irq <= cyc || (!s->five && (at == FLAG_AT || at == FLAG_AT + 1))) v |= 0x40u;
+    if (flag_up(s, cyc)) v |= 0x40u;
     sound_to(s, cyc + 1u);
     const u32 end = cyc + is_get(cyc);
     const i32 then = (i32)end - s->beat;
-    if (s->frame_irq <= cyc && then != 0 && !(then >= FLAG_AT - 1 && then <= FLAG_AT + 1)) let_go(s, &s->frame_irq, end + 1u);
+    if (then != 0 && !(then >= FLAG_AT - 1 && then <= FLAG_AT + 1)) {
+        if (s->frame_irq <= cyc) let_go(s, &s->frame_irq, end + 1u);
+        s->quiet &= 1u;
+    }
     return v;
 }
 #endif
@@ -1177,6 +1213,12 @@ enum {
     O_PHA, O_PHP, O_PLA, O_PLP, O_BRANCH, O_JMP, O_JMPI, O_JSR, O_RTS, O_RTI, O_BRK
 };
 
+#if RT_SLICED
+#define RT_INFO_OF(b0) ((b0) == 0xEAu ? RT_INFO[0xEA] & ~7u : RT_INFO[(b0) == 0x80u ? 0x90u : (b0)])
+#else
+#define RT_INFO_OF(b0) RT_INFO[b0]
+#endif
+
 #define FLAGS_OF(r) (((r)->nz & 0x180u ? 0x80u : 0u) | (r)->vf << 6 | FU | (r)->id | ((r)->nz & 0xFFu ? 0u : FZ) | (r)->cf)
 FN void set_flags(Regs *r, u32 f) {
     r->nz = ((f & FZ) ? 0u : 1u) | (f & 0x80u) << 1;
@@ -1375,10 +1417,12 @@ FN u32 rt_run(Ctx *c) {
         if (UNLIKELY(c->fork == 2u)) { c->fork = 3; break; }
         /* one instruction */
         if (UNLIKELY(++turns > 2000000u)) { rt_fail(c, RT_STUCK, r.pc); break; }
-        const u32 at = r.pc;
-        u32 b0, b1, b2, place = RT_NEVER;
+        u32 at = r.pc, b0, b1, b2, place = RT_NEVER;
         if (at >= 0x8000u && (at & 0x1FFFu) < 0x1FFEu) {
             place = rt_place(c, at);
+#if RT_SLICED && !defined(RT_SLICE) && !defined(RT_COVER)
+            while (c->rom->prg[place] == 0xEAu && (at & 0x1FFFu) < 0x1FFDu) { at++; place++; }
+#endif
             b0 = c->rom->prg[place]; b1 = c->rom->prg[place + 1u]; b2 = c->rom->prg[place + 2u];
         } else {
 #if RT_PLAIN
@@ -1391,11 +1435,14 @@ FN u32 rt_run(Ctx *c) {
 #ifdef RT_COVER
         if (c->cover && place != RT_NEVER) c->cover[place + (at >> 13 & 3u) * RT_PRG]++;
 #endif
+#ifdef RT_SLICE
+        slice_note(c, &r, place, b0, b1, b2);
+#endif
 #ifdef RT_COUNT
-        c->instrs++;
+        c->instrs += !(RT_SLICED && b0 == 0xEAu);
 #endif
         if (UNLIKELY(s->oam)) { r.cyc += sprite_dma(s, r.cyc); s->oam = 0; ask = dmc_next(s); }
-        const u32 start = r.cyc, info = RT_INFO[b0], word = b1 | b2 << 8;
+        const u32 start = r.cyc, info = RT_INFO_OF(b0), word = b1 | b2 << 8;
         (void)start;
         const u32 cost = info & 7u, mode = info >> 3 & 15u, what = info >> 7 & 63u, tail = info >> 16 & 3u;
         if (UNLIKELY(!info)) { rt_fail(c, RT_BAD_OPCODE, at); break; }
@@ -1506,7 +1553,7 @@ FN u32 rt_run(Ctx *c) {
         case O_BRANCH: {
             /* bits 7 and 6 of the opcode name the flag, bit 5 the value that takes the branch */
             const u32 which = b0 >> 6, is = which == 0u ? (r.nz & 0x180u) != 0u : which == 1u ? r.vf : which == 2u ? r.cf : (r.nz & 0xFFu) == 0u;
-            if (is == (b0 >> 5 & 1u)) {
+            if (is == (b0 >> 5 & 1u) || (RT_SLICED && b0 == 0x80u)) {
                 const u32 to = (r.pc + (b1 ^ 0x80u) - 0x80u) & 0xFFFFu;
                 /* A taken branch that stays in its page polls for interrupts one cycle earlier than anything else. */
                 if ((to ^ r.pc) & 0xFF00u) r.cyc += 2u; else { r.cyc++; early = 1; }
