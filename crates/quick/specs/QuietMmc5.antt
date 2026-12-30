@@ -119,7 +119,7 @@ abbrev pub Keeps : List ℕ → (same lines : ℕ) → Cart → Type 0
 Keeps v same lines c =
   (b : Mmc5) × (c.board ≡ Board.Mmc5 b) × Framed same lines b c.vram × Silent lines b c.vram × (c.vram ≡ v)
 
-keeps-more :
+pub keeps-more :
   (v : List ℕ) (same same1 lines lines1 : ℕ) (c : Cart) → same ≤ same1 → lines1 ≤ lines →
   Keeps v same lines c → Keeps v same1 lines1 c
 keeps-more v same same1 lines lines1 c le le1 h =
@@ -158,19 +158,19 @@ keeps-read v k r c a h low =
 
 -- Before dot `d` of a line: as `Together` has the two cartridges, with the bytes `v` and with room for `k`
 -- lines after this one.
-abbrev Beside : (ℕ → ℕ) → List ℕ → ℕ → ℕ → Cart → Cart → Type 0
-Beside m v k d c e = Together m d c e × Keeps v (most (reads_done d)) (k + (3 - reads_done d)) c
+abbrev pub Beside : (ℕ → ℕ) → (from : ℕ) → List ℕ → ℕ → ℕ → Cart → Cart → Type 0
+Beside m from v k d c e = Together m from d c e × Keeps v (most (reads_done d)) (k + (3 - reads_done d)) c
 
 shown-still : (b : Mmc5) (c : Cart) (a : ℕ) → c.board ≡ Board.Mmc5 b → cart_ppu_addr c a ≡ c
 shown-still b c a h =
   let is : c ≡ record c { board = Board.Mmc5 b } = λ i. record c { board = h i } in
   ap (λ (x : Cart). cart_ppu_addr x a) is ∙ address_waits c b a ∙ sym is
 
-both-follow :
-  (m : ℕ → ℕ) → Slow m → (v : List ℕ) (k : ℕ) (ciram : List ℕ) → ByteList ciram →
-  Follows (Beside m v k) (clocked m) ciram
-both-follow m slow v k ciram bytes d c e a h1 h2 h ha =
-  let one = follows m slow ciram bytes d c e a h1 h2 h.0 ha in
+pub both-follow :
+  (m : ℕ → ℕ) → Slow m → (from : ℕ) (v : List ℕ) (k : ℕ) (ciram : List ℕ) → ByteList ciram →
+  Follows (Beside m from v k) (clocked m) ciram
+both-follow m slow from v k ciram bytes d c e a h1 h2 h ha =
+  let one = follows m slow from ciram bytes d c e a h1 h2 h.0 ha in
   let r = reads_done d in
   let keeps = h.1 in
   let At : ℕ → Cart → Type 0 = λ n. Keeps v (most n) (k + (3 - n)) in
@@ -193,10 +193,10 @@ both-follow m slow v k ciram bytes d c e a h1 h2 h ha =
 -- ---- Lines of the picture ----
 
 -- That `m d` cycles are over before dot `d` of the lines to come: at most two end in four dots.
-abbrev Lags : (ℕ → ℕ) → Type 0
+abbrev pub Lags : (ℕ → ℕ) → Type 0
 Lags m = ((d : ℕ) → m d ≤ m (suc d)) × ((d : ℕ) → m (d + 4) ≤ m d + 2)
 
-lags-slow : (m : ℕ → ℕ) → Lags m → Slow m
+pub lags-slow : (m : ℕ → ℕ) → Lags m → Slow m
 lags-slow m h =
   ( h.0
   , λ d _.
@@ -209,21 +209,21 @@ abbrev pub idle-of : Board → ℕ
 idle-of board = elim board [ Board.Mmc5 b ↦ b.m2_idle | _ ↦ 0 ]
 
 -- What holds at dot 0 of a line of the picture, with `left` lines from there on in which nothing happens.
-abbrev Ahead : (ℕ → ℕ) → List ℕ → ℕ → Ppu → Cart → Type 0
+abbrev pub Ahead : (ℕ → ℕ) → List ℕ → ℕ → Ppu → Cart → Type 0
 Ahead m v left p c =
   Ready p × (p.dot ≡ 0) × (p.scanline + left ≤ 240) × ByteList p.ciram × Small p.oam × Keeps v 3 (3 * left) c
   × (idle-of c.board + m 3 ≤ m 0 + 2)
 
-keeps-unasked :
+pub keeps-unasked :
   (line : Bool) (v : List ℕ) (same lines : ℕ) (c : Cart) → mmc5_sound_irq v ≡ line → Keeps v same lines c →
   Unasked line c
 keeps-unasked line v same lines c says h = (h.0, h.1, h.3.0, ap mmc5_sound_irq h.4 ∙ says)
 
 -- The cartridge that has had the cycles differs in their count alone.
-beside-unasked :
-  (line : Bool) (m : ℕ → ℕ) (v : List ℕ) (k d : ℕ) (c e : Cart) → mmc5_sound_irq v ≡ line →
-  Beside m v k d c e → Unasked line e
-beside-unasked line m v k d c e says h =
+pub beside-unasked :
+  (line : Bool) (m : ℕ → ℕ) (from : ℕ) (v : List ℕ) (k d : ℕ) (c e : Cart) → mmc5_sound_irq v ≡ line →
+  Beside m from v k d c e → Unasked line e
+beside-unasked line m from v k d c e says h =
   let together = h.0 in
   let keeps = h.1 in
   let b = waited together.0 together.1 in
@@ -234,7 +234,7 @@ beside-unasked line m v k d c e says h =
 line-starts :
   (m : ℕ → ℕ) → Slow m → (v : List ℕ) (left : ℕ) (p : Ppu) (c : Cart) → Ahead m v (suc left) p c →
   let a = bit_and (pt_addr p) 16383 in
-  Beside m v (3 * left) 1 (cart_ppu_addr c a) (cart_ppu_addr (clocked m 0 c) a)
+  Beside m 2 v (3 * left) 1 (cart_ppu_addr c a) (cart_ppu_addr (clocked m 0 c) a)
 line-starts m slow v left p c h =
   let a = bit_and (pt_addr p) 16383 in
   let keeps = h.5 in
@@ -260,9 +260,9 @@ dots-quiet left m lags line v says p c vid h (suc n) few =
   let k = 3 * left in
   let low : p.scanline < 240 = omega (h.2) in
   let w =
-    walk_some (Beside m v k) (clocked m) p (both-follow m slow v k p.ciram h.3) c c vid (line-starts m slow v left p c h)
+    walk_some (Beside m 2 v k) (clocked m) p (both-follow m slow 2 v k p.ciram h.3) c c vid (line-starts m slow v left p c h)
       h.0 low h.1 (found_small p h.4) n (omega (few)) in
-  beside-unasked line m v k (suc n) (iter_dot (suc n) p c vid).1 (woven_dot (clocked m) (suc n) p c vid).1 says w.2
+  beside-unasked line m 2 v k (suc n) (iter_dot (suc n) p c vid).1 (woven_dot (clocked m) (suc n) p c vid).1 says w.2
 
 -- What the whole line leaves.
 line-ends :
@@ -277,15 +277,15 @@ line-ends left m lags v p c vid h =
   let low : p.scanline < 240 = omega (h.2) in
   let last : 340 ≤ 340 = omega in
   let w =
-    walk_some (Beside m v k) (clocked m) p (both-follow m slow v k p.ciram h.3) c c vid (line-starts m slow v left p c h)
+    walk_some (Beside m 2 v k) (clocked m) p (both-follow m slow 2 v k p.ciram h.3) c c vid (line-starts m slow v left p c h)
       h.0 low h.1 (found_small p h.4) 340 last in
   let r = iter_dot 341 p c vid in
   let s = woven_dot (clocked m) 341 p c vid in
   let together = w.2.0 in
-  let gone : s.1 ≡ r.1 = apart m r.1 s.1 together in
+  let start : 2 < 341 = omega in
+  let gone : s.1 ≡ r.1 = apart m 2 r.1 s.1 start together in
   let next : Follow p r.0 = line_leaves p c vid h.0 low h.1 in
-  let late : 3 ≤ 341 = omega in
-  let read = (together.6 refl late).1 in
+  let read = (together.6 refl start).1 in
   let idle : idle-of r.1.board ≡ 0 = ap idle-of together.2 ∙ read in
   let few : 2 ≤ 3 = omega in
   let room : k ≤ k + 0 = omega in
@@ -302,7 +302,7 @@ line-ends left m lags v p c vid h =
     , omega (idle, lags.0 344, lags.1 341, ap m first, ap m third, ap m more)))
 
 -- `left` lines from dot 0 of one on.
-lines-quiet :
+pub lines-quiet :
   (left : ℕ) (m : ℕ → ℕ) → Lags m → (line : Bool) (v : List ℕ) → mmc5_sound_irq v ≡ line →
   (p : Ppu) (c : Cart) (vid : Video) → Ahead m v left p c → (n : ℕ) → n ≤ 341 * left →
   Unasked line (woven_dot (clocked m) n p c vid).1

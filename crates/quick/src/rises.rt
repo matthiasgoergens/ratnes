@@ -13,7 +13,8 @@
 //!
 //! The MMC5 finds the lines by itself: one begins with the read after three in a row from one nametable
 //! address. In a line of the picture that can't be more than three times, whatever the program scrolls.
-//! `specs/QuietMmc5.antt` proves that nothing happens before the line that `$5203` names.
+//! `specs/QuietMmc5.antt` proves that nothing happens before the line that `$5203` names, and
+//! `specs/WithinMmc5.antt` the same from the middle of a line on.
 //! https://www.nesdev.org/wiki/MMC5#Scanline_Detection_and_Scanline_IRQ
 //!
 //! The TC0690 counts how often address line 12 falls from one read of a pattern to the next, with no filter.
@@ -122,26 +123,104 @@ fn mmc5_cycles(nes: &Nes, b: &Mmc5) -> u32
     mmc5_blank(nes, b)
 }
 
-/// Whole lines of the picture from dot 0 of one on. In each of them the board counts three lines at most,
-/// and it stays below the one that `$5203` names, and below the last of the frame.
-/// https://www.nesdev.org/wiki/MMC5#IRQ_Scanline_Compare_Value_.28.245203.29
+/// In a line of the picture, up to where [`mmc5_dots`] says.
 fn mmc5_picture(nes: &Nes, b: &Mmc5) -> u32
     requires fits { specs.Fits5 b.now nes.now }
+    requires line { nes.now.ppu.scanline < 240 }
     ensures hushed { 0 < result → specs.Hushed result result (specs.cart_irq nes.now.cart) nes.now }
 {
-    let p = &nes.ppu;
-    if !line::starts(p) || p.dot != 0 || !reads::in_frame(b, &nes.cart.vram) {
+    if !reads::in_frame(b, &nes.cart.vram) {
         return 0;
     }
+    let dots = mmc5_dots(&nes.ppu, b);
+    if dots == 0 {
+        return 0;
+    }
+    over_before(nes, dots)
+}
+
+/// The dots in which the board comes to no line that asks for an interrupt: whole lines from the first three
+/// dots of one on, and from the others the rest of a line or a part of it.
+fn mmc5_dots(p: &Ppu, b: &Mmc5) -> u32
+    requires frame { b.now.scanline_counter + 3 < 240 }
+    requires line { p.now.scanline < 240 }
+    ensures quiet { 0 < result → specs.Quiet5 b.now p.now result }
+{
+    let lines = mmc5_lines(b, p.scanline as u32);
+    if lines == 0 {
+        return 0;
+    }
+    if begins(p) {
+        341 * lines - p.dot as u32
+    } else {
+        mmc5_rest(p, b)
+    }
+}
+
+/// How many lines of the picture from line `at` on: in each of them, and in the rest of one, the board counts
+/// three lines at most, and it stays below the one that `$5203` names, and below the last of the frame.
+/// https://www.nesdev.org/wiki/MMC5#IRQ_Scanline_Compare_Value_.28.245203.29
+fn mmc5_lines(b: &Mmc5, at: u32) -> u32
+    requires frame { b.now.scanline_counter + 3 < 240 }
+    requires line { at < 240 }
+    ensures free { specs.Free5 result b.now }
+    ensures room { at + result ≤ 240 }
+{
     let count = b.scanline_counter as u32;
     // A line past the picture is never reached, and one that is over doesn't come again in this frame.
     let named = if b.irq_scanline < 240 { b.irq_scanline as u32 } else { 240 };
     let end = if count < named { named } else { 240 };
     let free = (end - count - 1) / 3;
-    let left = 240 - p.scanline as u32;
-    let lines = if free < left { free } else { left };
-    let dots = 341 * lines;
-    over_before(nes, dots)
+    let left = 240 - at;
+    if free < left { free } else { left }
+}
+
+/// Whether the chip is in the first three dots of a line with nothing left over from the one before, so that
+/// the sprites' evaluation and all that follows come as in every line.
+/// https://www.nesdev.org/wiki/PPU_sprite_evaluation
+fn begins(p: &Ppu) -> bool
+    ensures early { result ≡ true → p.now.dot ≤ 2 }
+    ensures begins { result ≡ true → specs.Begins5 p.now }
+{
+    if p.dot > 2 || !p.rendering_active || !settled(p) {
+        return false;
+    }
+    if p.oam_addr != 0 || p.spr.oam2_addr != 0 || p.spr.oam2_overflow || p.spr.counting_reset_pending {
+        return false;
+    }
+    p.dot < 2 || clearing(p)
+}
+
+/// Whether the unit has done what the odd dots of the clear do.
+fn clearing(p: &Ppu) -> bool
+    ensures sem { result ≡ true → specs.Clearing p.now }
+{
+    p.spr.oam_read_latch == 0xFF && p.spr.eval_copy_step == 0 && !p.spr.eval_end && !p.sprite_overflow_pending
+}
+
+/// From another dot of a line up to dot 257, where the sprites' fetches begin, or after them up to the line's
+/// end. Right after the first read of a pattern no equal reads are counted.
+/// https://www.nesdev.org/wiki/PPU_rendering#Line-by-line_timing
+fn mmc5_rest(p: &Ppu, b: &Mmc5) -> u32
+    requires line { p.now.scanline < 240 }
+    ensures rests { 0 < result → specs.Rests5 b.now p.now result }
+{
+    let dot = p.dot as u32;
+    if dot < 2 || !p.rendering_active || !settled(p) {
+        return 0;
+    }
+    let step = (dot - 1) % 8;
+    let equal = if step >= 6 { b.nt_match_count } else { 0 };
+    if equal != 0 {
+        return 0;
+    }
+    if dot <= 256 {
+        return 257 - dot;
+    }
+    if dot < 321 || dot >= 340 {
+        return 0;
+    }
+    341 - dot
 }
 
 /// After the picture the chip reads nothing, so the board counts nothing.
