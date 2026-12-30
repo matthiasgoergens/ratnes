@@ -740,7 +740,7 @@ pub mod TypedDeep
 pub mod TypedDeepProofs
 pub from Rattle.lift.crate.proofs.TypedDeepProofs use
     typed_sum-grounds-loop-i-preserved,
-    typed_side-hunt-returns-then-fits-clause-sem,
+    typed_side-holds-returns-then-fits-clause-sem,
     typed_side-facts_ok-loop-i-preserved,
     typed_side-deep-returns-then-k-len-clause-sem,
     typed_side-deep-returns-clause-sem,

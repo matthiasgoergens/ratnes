@@ -6,7 +6,7 @@ from Prim.Native.Nat use ℕ, ◌%◌, ◌-◌, ◌^◌
 from Rattle.core.specs.Lemmas.Unsafe.Elements use at_bound
 from Rattle.lift.crate.needs {𝓁} use
     typed_sum-grounds-loop-i-preserved-goal,
-    typed_side-hunt-returns-then-fits-clause-sem-goal,
+    typed_side-holds-returns-then-fits-clause-sem-goal,
     typed_side-facts_ok-loop-i-preserved-goal,
     typed_side-deep-returns-then-k-len-clause-sem-goal,
     typed_side-deep-returns-clause-sem-goal,
@@ -31,9 +31,9 @@ from std.Logic use inl, inr
 from std.Option use some
 from std.Path use subst, sym, ◌∙◌
 
-pub typed_side-hunt-returns-then-fits-clause-sem : typed_side-hunt-returns-then-fits-clause-sem-goal
-typed_side-hunt-returns-then-fits-clause-sem k _ =
-    (k.element-rs.value, (k.loop-j.j - 1, k.element-rs.is), k.if-truncating_cast-cap.is,
+pub typed_side-holds-returns-then-fits-clause-sem : typed_side-holds-returns-then-fits-clause-sem-goal
+typed_side-holds-returns-then-fits-clause-sem k _ =
+    (k.element-rs.value, (k.args.j - 1, k.element-rs.is), k.if-truncating_cast-cap.is,
      k.fits.ensures.sem k.if-fits.is)
 
 pub typed_sum-grounds-loop-i-preserved : typed_sum-grounds-loop-i-preserved-goal

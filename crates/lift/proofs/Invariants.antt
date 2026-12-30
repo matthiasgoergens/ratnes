@@ -1923,8 +1923,8 @@ typed_side-among = record {
 
 abbrev pub typed_side-hunt {𝓁} : typed_side-hunt-given {𝓁, _}
 typed_side-hunt = record {
-    loop-j = λ now. now.j ≤ now.j;
-    loop-j-measure = λ now. now.j;
+    loop-left = λ now. now.left ≤ now.left;
+    loop-left-measure = λ now. now.left;
 }
 
 abbrev pub typed_side-astray {𝓁} : typed_side-astray-given {𝓁, _}

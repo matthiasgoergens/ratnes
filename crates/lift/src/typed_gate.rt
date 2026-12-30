@@ -417,7 +417,10 @@ fn alike(xs: &[Term], ys: &[Term]) -> bool
     true
 }
 
-// How far ys can be from xs in the states of row r.
+// How far ys can be from xs in the states of row r. Two sums with the same
+// terms cost the same in every state, whatever the cells are. So a cell that
+// there is not is no mistake if both sides name it, while the slow way below
+// refuses it.
 fn span(t: &Table, r: &Row, xs: &[Term], ys: &[Term]) -> Option<Span>
     ensures sem {
         (p : types.typed_gate-Span) → result ≡ some p →
