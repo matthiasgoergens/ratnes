@@ -37,7 +37,7 @@ from Rattle.liftcheck.crate.needs use
     gates-check-returns-clause-kept-goal,
     gates-check-returns-clause-checked-goal,
     gates-last-finish-requires-clause-marked-goal,
-    gates-last-seen-requires-clause-sound-goal,
+    gates-last-seen-marks-requires-clause-sound-goal,
     ring-check_all-check_next-requires-clause-sound-goal,
     ring-check_all-loop-k-preserved-goal,
     ring-check_all-returns-clause-checked-goal,
@@ -161,8 +161,8 @@ gates-check-returns-clause-checked k ok vouched before =
 
 -- What the workers mark holds for the table whose turn it is.
 
-pub gates-last-seen-requires-clause-sound {𝓁} : gates-last-seen-requires-clause-sound-goal {𝓁}
-gates-last-seen-requires-clause-sound k =
+pub gates-last-seen-marks-requires-clause-sound {𝓁} : gates-last-seen-marks-requires-clause-sound-goal {𝓁}
+gates-last-seen-marks-requires-clause-sound k =
     k.requires.sound k.element-ds.value k.element-os.value (k.element-ds.is, k.element-os.is)
 
 pub gates-last-finish-requires-clause-marked {𝓁} : gates-last-finish-requires-clause-marked-goal {𝓁}
