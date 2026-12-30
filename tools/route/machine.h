@@ -188,6 +188,9 @@ typedef struct {
     u32 err_at;
     u32 fork;    /* 1: stop after the pads are latched; 2: they were; 3: it has stopped there */
     u32 vf;      /* V while translated code runs */
+#if RT_SOUND
+    u8 held;     /* a sample's byte that came just before the read of this cycle: $4015 shows its bit 5 */
+#endif
     Regs r;      /* the other registers when it stops */
 #ifdef RT_LATE
     u32 late;    /* writes that came after the vertical blank had begun */
@@ -647,8 +650,8 @@ FN void write_4015(RtState *s, u32 cyc, u32 v) {
     if (!(v & 0x10u) && s->left) s->last = s->left == 1u;
 #endif
     if (!(v & 0x10u)) {
+        if (s->left) s->stops = then; /* only a stop of something that ran */
         s->left = 0;
-        s->stops = then;
         if (s->request != RT_NEVER && s->kind == 1 && s->request > then) s->request = RT_NEVER;
         return;
     }
@@ -759,12 +762,15 @@ SLOW u32 read_io(Ctx *c, u32 a, u32 cyc) {
         return 0x40u | bit;
     }
 #if RT_SOUND
-    /* Bit 5 is what the processor's own bus still holds, the address's upper byte. In plain.h every sound is over. */
+    /* Bit 5 is what the chip's inner bus still holds: the address's upper byte, or that of a sample. In plain.h every
+     * sound is over. https://www.nesdev.org/wiki/Open_bus_behavior */
     if (a == 0x4015u) {
 #if RT_PLAIN
         return 0;
 #else
-        return read_4015(s, cyc);
+        const u32 held = c->held;
+        c->held = 0;
+        return read_4015(s, cyc) | held;
 #endif
     }
 #endif
@@ -1021,6 +1027,7 @@ SLOW void read_again(Ctx *c, u32 ad, u32 from, u32 n, u32 sample) {
     if ((ad & 0xE007u) == 0x2002u || ad == 0x4015u) for (u32 i = 0; i < (n == 1u ? 1u : n - 1u); i++) (void)rt_read(c, ad, from + i);
 #if RT_SOUND
     if (n > 1u && (ad & 0xFFE0u) == 0x4000u && (sample & 31u) == 0x15u) (void)read_4015(c->s, from + n - 1u);
+    if (n > 1u) c->held = c->rom->prg[rt_place(c, sample)] & 0x20u;
 #endif
     (void)sample;
 }
@@ -1443,6 +1450,9 @@ FN u32 rt_go(Ctx *c) {
 FN void rt_context(Ctx *c, ROMQ RtRom *rom, RtState *s, u32 pad1, u32 pad2) {
     c->rom = rom; c->s = s; c->pad[0] = (u8)pad1; c->pad[1] = (u8)pad2;
     c->err = 0; c->err_at = 0; c->fork = 0;
+#if RT_SOUND
+    c->held = 0;
+#endif
 #ifdef RT_LATE
     c->late = 0;
 #endif
