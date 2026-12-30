@@ -869,6 +869,9 @@ pub from Rattle.lift.crate.proofs.StepProofs use
     step-step_stack_brk-returns-clause-sem,
     step-step_zp_modes-returns-clause-sem
 pub from Rattle.lift.crate.proofs.AbsDomainProofs use
+    abs-impl-AbsState-block_subsumes-loop-j-preserved,
+    abs-impl-AbsState-block_subsumes-returns-clause-sem,
+    abs-impl-AbsState-block_subsumes-returns-then-alike-clause-sem,
     abs-impl-AbsState-contains_concrete-loop-i-preserved,
     abs-impl-AbsState-ram_at-returns-clause-sem,
     abs-impl-AbsState-set_ram-returns-clause-sem,
@@ -1283,6 +1286,7 @@ pub from Rattle.lift.crate.proofs.PotV3CertProofs use
     cert_v3-check_target_slice_v3_cost-next_slab_end_v3-hi-requires-clause-valid,
     cert_v3-check_target_slice_v3_cost-returns-clause-sem,
     cert_v3-check_target_slice_v3_cost-returns-then-node_v3_is_dead-clause-sem,
+    cert_v3-find_subsuming_v3-returns-then-node_v3_subsumes-clause-sem,
     cert_v3-node_v3_subsumes-returns-clause-sem,
     cert_v3-parse_pot_table_v3-loop-i-preserved,
     cert_v3-slot_axis_sync_bounds-returns-clause-sem,
