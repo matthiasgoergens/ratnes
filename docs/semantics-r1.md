@@ -993,12 +993,12 @@ reach the goal before the bound.
 
 ## A cartridge that switches program banks
 
-**Limit.** This is the theorem without its checker. `BankClause`, which
-says what a certificate has to show, is not decided by any program yet,
-so no game has a bound from it. Code in the console's own RAM is outside
-it too: the test `safe_code` wants the program counter at `$6000` or
-above, and between `$6000` and `$7FFF` only where the machine knows what
-the cartridge RAM holds.
+**Limit.** `BankClause` says what a certificate has to show, and no
+program decides it in this general form. For an MMC1 with 8 KB of RAM
+there is a checker: see [Tables of places](#tables-of-places). Code in
+the console's own RAM is outside the theorem: the test `safe_code` wants
+the program counter at `$6000` or above, and between `$6000` and `$7FFF`
+only where the machine knows what the cartridge RAM holds.
 
 A bank switch changes one thing for the CPU, the flat 32 KB that it sees
 at `$8000` to `$FFFF`. So the machine of
@@ -1089,8 +1089,8 @@ statement about NROM and about the flat MMC1 is what it was.
   cartridge answers with those bytes, and `ram-clock` and `ram-store`, that
   neither the end of a cycle nor a store below `$6000` changes them.
 
-This is still no bound for a game: a checker that decides `BankClause` is
-missing.
+How a program of this kind gets a bound is in
+[Tables of places](#tables-of-places).
 
 ### Gauges: runs that no console can do
 
@@ -1160,14 +1160,98 @@ Four more gauges close what those two leave open:
   any state.
 
 [`BankTight.tight`](../crates/lift/proofs/BankTight.antt) joins the five,
-and `BankTight.tightened` is the bound with it and the one to use for a
-game. It asks the same of the console and the cartridge as `prompted`.
+and `BankTight.tightened` is the bound with it. It asks the same of the
+console and the cartridge as `prompted`, and of the program that it never
+switches the sample channel on.
+
+[`BankSample.wide`](../crates/lift/proofs/BankSample.antt) takes the
+place of `snug` where a program may do that. While the channel is silent
+it is the same clock. From the store that switches it on, the channel can
+hold the CPU at any time, and nothing in the machine's state says when. So
+the lower number then counts the accesses of the program alone, and the
+upper one what they can cost with the most that the channel takes:
+
+* a tick fits when the upper number passes 28,287 instead of 29,780;
+* a sprite DMA costs up to 1,558 more than its access, and a store to
+  `$4015` up to 16 more;
+* a tick can come while the CPU is held between two instructions, also
+  without a sprite DMA.
+
+The bounds on what the channel takes come from the DMC's fastest rate and
+[the rules of its DMA](https://www.nesdev.org/wiki/DMA), cycle by cycle, in
+the `BankSample` files. [`BankWide.broad`](../crates/lift/proofs/BankWide.antt)
+is `tight` with this clock, and with `prompt` only while the channel is
+silent. `BankWide.broadened` is its bound. It asks nothing of the program,
+so it is the one to use for a game.
 
 To add a chip, give a `Chip` and prove `Laws` for it. If its registers do
 more than hold a bank number, `Holds true` describes them right after a
-store and `Holds false` between two instructions. Cartridge RAM is not in
-view yet: the machine leaves reads from `$4020` to `$7FFF` open, also
-where the chip's registers hold it.
+store and `Holds false` between two instructions. Only a chip that carries
+its RAM along, as `mmc1_ram` does, has it in view. For the others the
+machine leaves reads from `$4020` to `$7FFF` open.
+
+### Tables of places
+
+`liftcheck places ROM TABLE` proves that a byte of the console's RAM does
+not have a certain value before so many frames have ended since power-on,
+whatever the two controllers do in any cycle. It is for a cartridge with
+an MMC1 and 8 KB of RAM. The program is
+[`walk.rt`](../crates/lift/src/walk.rt), and its theorem
+`accepted-from-file` in
+[`WalkBounded`](../crates/lift/proofs/WalkBounded.antt).
+
+The table is a finite list of *places*. A place is a set of states of the
+machine: what is known of each bit of the registers, of the 2 KB and the
+8 KB of RAM, of the chip, and of the NMI; and a time, that is how many
+ticks have passed at least, and between which two numbers the cycles since
+the last tick lie. The first place holds the console at power-on. Each
+place has a *script*, which the checker follows instruction by
+instruction. Wherever a run can leave the script, at a branch with an
+unknown flag, at a tick, at the entry to an NMI, the script names another
+place of the table, and the checker tests that this place holds every state
+that gets there, with its time. At the end of the script the last place
+has to do the same. On the way each instruction must be a safe one, and
+the byte must not have its value while the ticks of the claim have not
+passed.
+
+If this is so for every place, then no run ever leaves the table. That is
+an induction over the windows of the run, and it needs no order among the
+places: a script may lead anywhere, back to its own place too, once a
+window has gone by since its start. So there is nothing to search for when
+a table is checked, and where the table came from does not matter. Every
+line is only followed if its rule holds.
+
+| Line | What it does |
+|---|---|
+| `Run n` | `n` instructions in which no tick can come and before which no NMI can |
+| `Step` | one instruction, with a place for the entry to an NMI, one for a tick in the instruction, and one for a tick while the CPU is held in front of it |
+| `Cut`, `Flag` | goes on where a bit of memory or of the status register has one value; the other half is in a place |
+| `Late` | from here on ticks need not be counted at once. Only while NMIs are off and none is due |
+| `Count` | counts them again. The runs with a tick still to count are in a place |
+| `Book` | all runs have a tick to count, and it is counted |
+
+What `act.rt` does with one instruction is proved from the list of its bus
+accesses ([`Trail`](../crates/lift/specs/Trail.antt)), not from the
+addressing modes one by one: if all accesses but the last can change
+nothing that a place speaks of, then the last one says what comes behind
+it. A lookup whose index is not known gives any value. The rules for the
+time are in [`Hour.antt`](../crates/lift/specs/Hour.antt), and
+[`Beat`](../crates/lift/proofs/Beat.antt) shows that they say what the
+gauge `broad` says.
+
+The checker refuses the addressing modes `($nn,X)` and `$nn,Y`, `BRK`,
+opcodes that are not official, and a program counter outside the ROM and
+the known part of the cartridge RAM. It also wants the interrupt flag set
+at every instruction, so that no IRQ can come. The format of the file is
+described in [`places.rt`](../tools/liftcheck/src/places.rt). A place is
+stored as a template of the memory and the cells that differ from it.
+
+**Limits of the theorem.** NTSC. Mapper 1 without submappers 5 and 7, no
+trainer. All RAM is zero at power-on, that of the cartridge too, so a
+cartridge with a saved game is not covered. The reset button is never
+pressed. The byte lies in the console's RAM and off the stack page, and it
+counts only when a frame ends with the value in it. No table for a game is
+in this repository.
 
 ## Using a movie with one input per frame
 

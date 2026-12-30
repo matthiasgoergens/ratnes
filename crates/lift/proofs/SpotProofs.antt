@@ -1,0 +1,132 @@
+-- The contracts of src/spot.rt.
+from RattleGenerated.Prelude use ThisTarget
+mod SpotProofs {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Rattle.lift.crate.needs {𝓁} use
+    spot-cell-returns-then-a-lt8192-clause-sem-goal, spot-cells_cover-add-i-allowed-goal,
+    spot-cells_cover-add-i-ends-goal, spot-cells_cover-byte-2-requires-clause-small-goal,
+    spot-cells_cover-byte-requires-clause-small-goal, spot-cells_cover-loop-i-init-goal,
+    spot-cells_cover-loop-i-preserved-goal, spot-cells_cover-loop-i-smaller-goal,
+    spot-cells_cover-returns-clause-sem-goal,
+    spot-cells_cover-returns-then-not-subsumes-clause-sem-goal, spot-covers-returns-clause-sem-goal,
+    spot-cut-returns-clause-sem-goal, spot-cut_flag-returns-clause-sem-goal,
+    spot-impl-Spot-byte-returns-clause-sem-goal
+from Rattle.core.specs.Lemmas.Unsafe.Elements use same_or_not
+from Rattle.lift.crate.proofs.AbsProofs use
+    bit_and_2047_eq_mod2048, byte_in_abs_refine_tb, byte_subsumes_sound, get_or_of_get_elem?,
+    tb_subsumes_sound
+from Rattle.lift.crate.proofs.Spot use known-bit, learned, same-file, wider-filled
+from Rattle.lift.specs.Cert use abs_byte_subsumes_b, byte_in_abs, tb_in
+from Rattle.lift.specs.Spot use Wired, byte_at, content
+from RattleGenerated.Prelude use false, true, ◌≡◌
+from native.Bits use test_bit
+from std.Logic use inl, inr
+from std.Path use subst, sym, ◌∙◌
+
+pub spot-cell-returns-then-a-lt8192-clause-sem : spot-cell-returns-then-a-lt8192-clause-sem-goal
+spot-cell-returns-then-a-lt8192-clause-sem k =
+    let low = bit_and_2047_eq_mod2048 k.args.a in
+    grind_qf only (low, k.if-a-lt8192.is)
+
+pub spot-impl-Spot-byte-returns-clause-sem : spot-impl-Spot-byte-returns-clause-sem-goal
+spot-impl-Spot-byte-returns-clause-sem k =
+    let p = k.args.self.now in
+    let val = get_or_of_get_elem? p.val k.args.i k.element-self-val.value 0 k.element-self-val.is in
+    let mask = get_or_of_get_elem? p.mask k.args.i k.element-self-mask.value 0 k.element-self-mask.is in
+    grind_qf only (val, mask)
+
+-- ============================================================================
+-- One place in another
+-- ============================================================================
+
+pub spot-cells_cover-loop-i-init : spot-cells_cover-loop-i-init-goal
+spot-cells_cover-loop-i-init k = (omega, λ i none. absurd (omega only none))
+
+pub spot-cells_cover-byte-requires-clause-small : spot-cells_cover-byte-requires-clause-small-goal
+spot-cells_cover-byte-requires-clause-small k = k.loop-i-test.is
+
+pub spot-cells_cover-byte-2-requires-clause-small : spot-cells_cover-byte-2-requires-clause-small-goal
+spot-cells_cover-byte-2-requires-clause-small k = k.loop-i-test.is
+
+pub spot-cells_cover-returns-then-not-subsumes-clause-sem :
+    spot-cells_cover-returns-then-not-subsumes-clause-sem-goal
+spot-cells_cover-returns-then-not-subsumes-clause-sem k never = absurd (grind only never)
+
+pub spot-cells_cover-add-i-allowed : spot-cells_cover-add-i-allowed-goal
+spot-cells_cover-add-i-allowed k over = absurd (omega only (over, k.loop-i-test.is, k.wide_words.address_space))
+
+pub spot-cells_cover-add-i-ends : spot-cells_cover-add-i-ends-goal
+spot-cells_cover-add-i-ends k = grind_qf
+
+pub spot-cells_cover-loop-i-preserved : spot-cells_cover-loop-i-preserved-goal
+spot-cells_cover-loop-i-preserved k =
+    let p = k.args.p.now in
+    let q = k.args.q.now in
+    let i = k.loop-i.i in
+    (omega only (k.loop-i-test.is, k.i.is), λ j low v fits.
+        elim (same_or_not j i) [
+          inl same ↦
+            let here : byte_in_abs (byte_at q i) v = subst (λ n. byte_in_abs (byte_at q n) v) same fits in
+            let wide : abs_byte_subsumes_b (byte_at p i) (byte_at q i) ≡ true = grind_qf only
+                (k.byte.ensures.sem, k.byte-2.ensures.sem, k.subsumes.ensures.sem, k.if-not-subsumes.is) in
+            subst (λ n. byte_in_abs (byte_at p n) v) (sym same)
+                (byte_subsumes_sound (byte_at p i) (byte_at q i) wide v here)
+        | inr other ↦ k.loop-i.invariant.1 j (omega only (low, other, k.i.is)) v fits ])
+
+pub spot-cells_cover-loop-i-smaller : spot-cells_cover-loop-i-smaller-goal
+spot-cells_cover-loop-i-smaller k = omega only (k.i.is, k.loop-i-test.is)
+
+pub spot-cells_cover-returns-clause-sem : spot-cells_cover-returns-clause-sem-goal
+spot-cells_cover-returns-clause-sem k _ j low = k.loop-i.invariant.1 j (omega only (low, k.loop-i-test.is))
+
+pub spot-covers-returns-clause-sem : spot-covers-returns-clause-sem-goal
+spot-covers-returns-clause-sem k ok s r (regs, cells, wired, (on, up, due, held, dmc, size)) =
+    let p = k.args.p.now in
+    let q = k.args.q.now in
+    elim k.after-if-on-on.branch [
+      inl y ↦
+        let chip : q.chip ≡ p.chip = y.same_chip.ensures.sem y.if-same_chip.is in
+        (same-file p.regs q.regs s (sym y.regs_cover.ensures.sem ∙ y.if-regs_cover.is) regs,
+         wider-filled p q s.ram r.ram k.ranges.p-val-length k.ranges.p-mask-length
+            (y.cells_cover.ensures.sem y.if-cells_cover.is) cells,
+         subst (λ c. Wired c r) chip wired,
+         (grind only (on, y.if-on-on.is),
+          tb_subsumes_sound p.up q.up s.vblank (sym y.tb_subsumes.ensures.sem ∙ y.if-tb_subsumes.is) up,
+          tb_subsumes_sound p.due q.due s.nmi_pending
+            (sym y.tb_subsumes-then-tb_subsumes.ensures.sem ∙ y.if-tb_subsumes-then-tb_subsumes.is) due,
+          tb_subsumes_sound p.held q.held s.nmi_inhibit
+            (sym y.tb_subsumes-then-tb_subsumes-2.ensures.sem ∙ y.if-tb_subsumes-then-tb_subsumes-2.is) held,
+          grind only (dmc, y.if-loud-loud.is), size))
+    | inr n ↦ absurd (grind only (ok, n.value-is))
+    ]
+
+-- ============================================================================
+-- Cuts
+-- ============================================================================
+
+pub spot-cut-returns-clause-sem : spot-cut-returns-clause-sem-goal
+spot-cut-returns-clause-sem k s r (regs, cells, wired, lines) at =
+    let p = k.args.p.old in
+    let i = k.args.i in
+    let v = content s.ram r.ram i in
+    let bit : tb_in k.if-one.value (test_bit v k.args.k) = elim k.if-one.branch [
+        inl y ↦ known-bit k.if-one.value (test_bit v k.args.k) true (at ∙ y.if-one.is) y.value-is
+      | inr n ↦ known-bit k.if-one.value (test_bit v k.args.k) false (at ∙ n.if-one.is) n.value-is ] in
+    let old : byte_in_abs k.byte.result v =
+        subst (λ b. byte_in_abs b v) (sym k.byte.ensures.sem) (cells.2 i k.requires.small) in
+    let fits : byte_in_abs k.set_bit_tb-b.result v =
+        subst (λ b. byte_in_abs b v) (sym k.set_bit_tb-b.ensures.sem)
+            (byte_in_abs_refine_tb k.byte.result v k.args.k k.if-one.value k.requires.bit old bit) in
+    rw k.put.ensures.sem
+        (regs, learned p i k.set_bit_tb-b.result s.ram r.ram k.requires.small fits cells, wired, lines)
+
+pub spot-cut_flag-returns-clause-sem : spot-cut_flag-returns-clause-sem-goal
+spot-cut_flag-returns-clause-sem k s r ((a, x, y, sp, st, pc), cells, wired, lines) at =
+    let v = s.regs.p in
+    let bit : tb_in k.if-one.value (test_bit v k.args.k) = elim k.if-one.branch [
+        inl y ↦ known-bit k.if-one.value (test_bit v k.args.k) true (at ∙ y.if-one.is) y.value-is
+      | inr n ↦ known-bit k.if-one.value (test_bit v k.args.k) false (at ∙ n.if-one.is) n.value-is ] in
+    let fits : byte_in_abs k.set_bit_tb-p.result v =
+        subst (λ b. byte_in_abs b v) (sym k.set_bit_tb-p.ensures.sem)
+            (byte_in_abs_refine_tb k.args.p.old.regs.p v k.args.k k.if-one.value k.requires.bit st bit) in
+    rw k.end-p ((a, x, y, sp, fits, pc), cells, wired, lines)

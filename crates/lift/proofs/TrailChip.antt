@@ -1,0 +1,90 @@
+-- An MMC1 with cartridge RAM behind an instruction. A read only takes one off the count that makes
+-- the chip lose a store, and between two instructions that count stands at 0.
+-- https://www.nesdev.org/wiki/MMC1#Consecutive-cycle_writes
+from Prim.Native.Nat use ℕ, ◌-◌
+from Rattle.cart.specs.Boards use mmc1_cpu_clock, mmc1_cpu_write_board
+from Rattle.cart.types use board-mmc1-Mmc1 as Mmc1
+from Rattle.cpu.specs.Cycles use BusOp, Read, Write
+from Rattle.lift.crate.proofs.R1Clock use cases-bit
+from Rattle.lift.specs.Bank use Mmc1Ram, in_cart_ram, mmc1_ram, port
+from Rattle.lift.specs.Trail use all_low, latched, placed, reads
+from RattleGenerated.Prelude use
+    Bool, List, [], cond, false, leb, ltb, true, ◌&&◌, ◌∷◌, ◌≡◌
+from std.List use ◌++◌
+from std.Logic use inl, inr
+from std.Path use ap, refl, sym, ◌∙◌
+
+abbrev pub Idle : Mmc1Ram → Type 0
+Idle r = r.regs.chip.write_cooldown ≡ 0
+
+clock-idle : (c : Mmc1) → c.write_cooldown ≡ 0 → mmc1_cpu_clock c ≡ c
+clock-idle c idle =
+    let done : ltb 0 c.write_cooldown ≡ false = grind only idle in
+    rw done refl
+
+-- Forgetting the count comes to the same before and behind a cycle.
+clock-rest : (c : Mmc1) →
+    record (mmc1_cpu_clock c) { write_cooldown = 0 } ≡ record c { write_cooldown = 0 }
+clock-rest c = elim (cases-bit (ltb 0 c.write_cooldown)) [
+    inl on ↦ rw on refl
+  | inr off ↦ rw off refl ]
+
+rest-idle : (c : Mmc1) → c.write_cooldown ≡ 0 → record c { write_cooldown = 0 } ≡ c
+rest-idle c idle = ap (λ n. record c { write_cooldown = n }) (sym idle)
+
+pub port-reads : (img : List ℕ) (r : Mmc1Ram) (ats : List ℕ) (ys : List BusOp) → Idle r →
+    port mmc1_ram img r (reads ats ++ ys) ≡ port mmc1_ram img r ys
+port-reads img r [] ys idle = refl
+port-reads img r (a ∷ ats) ys idle =
+    ap (λ c. port mmc1_ram img (record r { regs = record r.regs { chip = c } }) (reads ats ++ ys))
+        (clock-idle r.regs.chip idle)
+        ∙ port-reads img r ats ys idle
+
+pub keeps : (b : Bool) → (b && true) ≡ b
+keeps true = refl
+keeps false = refl
+
+-- Stores below 4020h leave the cartridge alone.
+low-store : (img : List ℕ) (r : Mmc1Ram) (a v : ℕ) → Idle r → ltb a 16416 ≡ true →
+    mmc1_ram.op img r (Write a v) ≡ r
+low-store img r a v idle low =
+    let off : leb 16416 a ≡ false = grind only low in
+    let out : in_cart_ram a ≡ false = grind only low in
+    rw (off, out) (ap (λ c. record r { regs = record r.regs { chip = c }; known = r.known && true })
+        (clock-idle r.regs.chip idle) ∙ ap (λ b. record r { known = b }) (keeps r.known))
+
+pub port-low : (img : List ℕ) (r : Mmc1Ram) (xs : List BusOp) → Idle r → all_low xs ≡ true →
+    port mmc1_ram img r xs ≡ r
+port-low img r [] idle low = refl
+port-low img r (Read a ∷ xs) idle low =
+    ap (λ c. port mmc1_ram img (record r { regs = record r.regs { chip = c } }) xs)
+        (clock-idle r.regs.chip idle)
+        ∙ port-low img r xs idle low
+port-low img r (Write a v ∷ xs) idle low =
+    let first : ltb a 16416 ≡ true = grind only low in
+    let rest : all_low xs ≡ true = grind only low in
+    ap (λ q. port mmc1_ram img q xs) (low-store img r a v idle first) ∙ port-low img r xs idle rest
+
+pub rests : (r : Mmc1Ram) → Idle r → mmc1_ram.rest r ≡ r
+rests r idle = ap (λ c. record r { regs = record r.regs { chip = c } }) (rest-idle r.regs.chip idle)
+
+-- One store at the end of the row, wherever it goes.
+one-store : (c : Mmc1) (a v : ℕ) → c.write_cooldown ≡ 0 →
+    record (mmc1_cpu_clock (cond (leb 16416 a) (mmc1_cpu_write_board c a v) c)) { write_cooldown = 0 }
+        ≡ latched c a v
+one-store c a v idle =
+    elim (cases-bit (leb 32768 a)) [
+      inl rom ↦
+        let on : leb 16416 a ≡ true = grind only rom in
+        rw on (clock-rest (mmc1_cpu_write_board c a v) ∙ rw rom refl)
+    | inr below ↦ elim (cases-bit (leb 16416 a)) [
+        inl on ↦ rw on (clock-rest (mmc1_cpu_write_board c a v) ∙ rw below (rest-idle c idle))
+      | inr off ↦ rw (off, below) (clock-rest c ∙ rest-idle c idle) ]
+    ]
+
+pub port-store : (img : List ℕ) (r : Mmc1Ram) (ats : List ℕ) (a v : ℕ) → Idle r →
+    mmc1_ram.rest (port mmc1_ram img r (reads ats ++ (Write a v ∷ []))) ≡ placed r a v
+port-store img r ats a v idle =
+    ap mmc1_ram.rest (port-reads img r ats (Write a v ∷ []) idle)
+        ∙ ap (λ c. record (placed r a v) { regs = record r.regs { chip = c } })
+            (one-store r.regs.chip a v idle)

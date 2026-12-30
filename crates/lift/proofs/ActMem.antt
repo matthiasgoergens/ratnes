@@ -1,0 +1,315 @@
+-- Loads, stores and read-modify-writes: from the way to the address (specs/Aim.antt) to the place
+-- behind the instruction (specs/Act.antt).
+-- https://www.nesdev.org/6502_cpu.txt
+-- https://www.nesdev.org/wiki/CPU_addressing_modes
+from Prim.Native.Nat use ℕ, ◌%◌, ◌+◌, ◌<◌, ◌≤◌
+from Rattle.cpu.specs.Cycles use BusOp, Read, Write
+from Rattle.cpu.specs.Instructions use
+    Instr, MAbs, MAbx, MBrk, MZp, Mem, Mode, OAsl, Op, Regs, apply_read, apply_rmw, is_rmw,
+    is_store, store_byte, wrap16_add
+from Rattle.lift.crate.proofs.AbsProofs use byte_in_abs_unknown
+from Rattle.lift.crate.proofs.Act use
+    after-read, after-store, after-tame, never, read-pc, rmw-pc, toll-low, took, walks-on
+from Rattle.lift.crate.proofs.R1Clock use cases-bit
+from Rattle.lift.crate.proofs.Spot use stored, wrote-console
+from Rattle.lift.crate.proofs.Trail use mute-tame, reads-ram, tame-append
+from Rattle.lift.crate.proofs.TrailRows use result, row
+from Rattle.lift.specs.Act use Dropped, Glance, Goes, InMemory, kind_of, toll, tolls
+from Rattle.lift.specs.Aim use Aimed, Coded
+from Rattle.lift.specs.Bank use Mmc1Ram
+from Rattle.lift.specs.Cert use byte_in_abs, regs_in_abs, tb_in
+from Rattle.lift.specs.Interp use access_tail_spec
+from Rattle.lift.specs.Machine use
+    LState, Pads, apply_ram_writes, cpu_exec_instr_regs, cpu_trace_instr, is_ppu_ctrl, is_ram_addr
+from Rattle.lift.specs.Safety use is_brk_mode, is_rmw_4016
+from Rattle.lift.specs.Spot use Filled, In, Sees, cell, content, filled, look
+from Rattle.lift.specs.Trail use all_low, all_tame, in_memory, lead, mute, reach, reads, width
+from Rattle.lift.types use
+    abs-AbsByte as Byte, abs-AbsRegs as File, act-Act as Tally, aim-Aim as Aim, spot-Spot as Spot
+from RattleGenerated.Prelude use List, [], cond, eqb, false, length, not, true, ◌&&◌, ◌∷◌, ◌≡◌, ◌||◌
+from native.List use length-set, set
+from std.List use ◌++◌
+from std.Logic use inl, inr
+from std.Path use ap, refl, subst, sym, ◌∙◌
+
+-- ============================================================================
+-- What the operation says
+-- ============================================================================
+
+loads : (op : Op) → kind_of op ≡ 0 → (is_store op ≡ false) × (is_rmw op ≡ false)
+loads op tag = elim (cases-bit (is_store op)) [
+    inl on ↦ absurd (grind only (on, tag))
+  | inr off ↦ elim (cases-bit (is_rmw op)) [
+      inl both ↦ absurd (grind only (off, both, tag))
+    | inr none ↦ (off, none) ] ]
+
+stores : (op : Op) → kind_of op ≡ 1 → is_store op ≡ true
+stores op tag = elim (cases-bit (is_store op)) [
+    inl on ↦ on
+  | inr off ↦ absurd (grind only (off, tag)) ]
+
+modifies : (op : Op) → kind_of op ≡ 2 → (is_store op ≡ false) × (is_rmw op ≡ true)
+modifies op tag = elim (cases-bit (is_store op)) [
+    inl on ↦ absurd (grind only (on, tag))
+  | inr off ↦ elim (cases-bit (is_rmw op)) [
+      inl both ↦ (off, both)
+    | inr none ↦ absurd (grind only (off, none, tag)) ] ]
+
+-- ============================================================================
+-- What the mode says
+-- ============================================================================
+
+pub reach-small : (r : Regs) (m : Mem) (md : Mode) → reach r m md < 65536
+reach-small r m md = elim md as (λ md. reach r m md < 65536) [ | MZp ↦ omega | _ ↦ omega ]
+
+width-small : (md : Mode) → width md ≤ 3
+width-small md = elim md as (λ md. width md ≤ 3) [ | MAbs ↦ omega | _ ↦ omega ]
+
+no-brk : (md : Mode) → in_memory md ≡ true → is_brk_mode md ≡ false
+no-brk md = elim md as (λ md. in_memory md ≡ true → is_brk_mode md ≡ false) [
+    | MBrk ↦ λ no. absurd (grind only no)
+    | _ ↦ λ _. refl ]
+
+no-port : (r : Regs) (m : Mem) (k : Instr) → reach r m k.mode < 8192 → is_rmw_4016 r m k ≡ false
+no-port r m k =
+    elim k.mode as (λ md. reach r m md < 8192 → is_rmw_4016 r m (record { op = k.op; mode = md }) ≡ false) [
+      | MAbs ↦ λ near.
+          let off : eqb (reach r m MAbs) 16406 ≡ false = grind only near in
+          ap (λ b. is_rmw k.op && b) off ∙ never (is_rmw k.op)
+      | MAbx ↦ λ near.
+          let off : eqb (reach r m MAbx) 16406 ≡ false = grind only near in
+          ap (λ b. is_rmw k.op && b) off ∙ never (is_rmw k.op)
+      | _ ↦ λ _. never (is_rmw k.op)
+    ]
+
+-- ============================================================================
+-- A load
+-- ============================================================================
+
+load-row : (r : Regs) (m : Mem) (k : Instr) → in_memory k.mode ≡ true →
+    is_store k.op ≡ false → is_rmw k.op ≡ false →
+    cpu_trace_instr r m k ≡ reads (lead r m k.mode false) ++ (Read (reach r m k.mode) ∷ [])
+load-row r m k here load plain =
+    let a = reach r m k.mode in
+    let sure : (is_store k.op || is_rmw k.op) ≡ false = rw (load, plain) refl in
+    let tail : access_tail_spec r m k.op a ≡ Read a ∷ [] = rw (load, plain) refl in
+    row r m k here ∙ ap (λ b. reads (lead r m k.mode b) ++ access_tail_spec r m k.op a) sure
+        ∙ ap (λ xs. reads (lead r m k.mode false) ++ xs) tail
+
+pub behind-load : (img : List ℕ) (p : Spot) (s : LState) (r : Mmc1Ram) (pads : Pads) (m : Mem) (k : Instr)
+    (d0 d1 way : ℕ) (a : Aim) (view v : Byte) (R : File) (u : ℕ) →
+    Coded p → In p s r → Sees p img m → InMemory way 0 k → Aimed img p way false a →
+    v ≡ cond (a.sure && not (mute a.at)) view
+        (cond a.sure (look p img a.at) (record { val = 0; mask = 0 })) →
+    u ≡ cond (a.sure && not (mute a.at)) 0 p.up →
+    ((x : ℕ) → byte_in_abs v x →
+        regs_in_abs R (apply_read (record s.regs { pc = wrap16_add s.regs.pc a.width }) k.op x)) →
+    Goes img view (record p { regs = R; up = u; held = 0 })
+        (record { least = a.least + 1; most = a.most + 1; feeds = false;
+                  looks = a.sure && not (mute a.at); sets = false; tunes = false })
+        s r pads m k d0 d1
+behind-load img p s r pads m k d0 d1 way a view v R u code hit sees (here, tag, kind) aimed
+        byte flag regs =
+    let (load, plain) = loads k.op kind in
+    let t = reach s.regs m k.mode in
+    let ats = lead s.regs m k.mode false in
+    let (calm, least, most, wide, hits) = aimed s.regs m k.mode hit.0 sees tag in
+    let line = load-row s.regs m k here load plain in
+    let close = reach-small s.regs m k.mode in
+    let q = record s.regs { pc = wrap16_add s.regs.pc a.width } in
+    let w : Tally = record {
+        least = a.least + 1; most = a.most + 1; feeds = false; looks = a.sure && not (mute a.at);
+        sets = false; tunes = false } in
+    let fits : Glance view s.regs m k → byte_in_abs v (m t) = λ glance. elim (cases-bit a.sure) [
+        inl sure ↦
+          let at : t ≡ a.at = grind only (sure, hits) in
+          elim (cases-bit (mute a.at)) [
+            inl dark ↦
+              let same : v ≡ look p img t = byte ∙ rw (sure, dark) (ap (look p img) (sym at)) in
+              subst (λ b. byte_in_abs b (m t)) (sym same) (sees t close)
+          | inr bright ↦
+              let same : v ≡ view = byte ∙ rw (sure, bright) refl in
+              subst (λ b. byte_in_abs b (m t)) (sym same) (glance load (grind only (at, bright))) ]
+      | inr lost ↦
+          let same : v ≡ record { val = 0; mask = 0 } = byte ∙ rw lost refl in
+          subst (λ b. byte_in_abs b (m t)) (sym same) (byte_in_abs_unknown (m t) (sees t close).0) ] in
+    let done : cpu_exec_instr_regs s.regs m k ≡ apply_read q k.op (m t) =
+        result s.regs m k here
+            ∙ rw (load, plain)
+                (ap (λ n. apply_read (record s.regs { pc = wrap16_add s.regs.pc n }) k.op (m t)) wide) in
+    let thin : a.width ≤ 3 = subst (λ n. n ≤ 3) wide (width-small k.mode) in
+    let far = walks-on p s.regs (cpu_exec_instr_regs s.regs m k) a.width code hit.0 thin
+        (ap (λ z. z.pc) done ∙ read-pc q k.op (m t)) in
+    let up : tb_in u (mute t && s.vblank) = elim (cases-bit (a.sure && not (mute a.at))) [
+        inl looks ↦
+          let bright : mute t ≡ false = grind only (looks, hits) in
+          let none : u ≡ 0 = flag ∙ rw looks refl in
+          rw (none, bright) refl
+      | inr quiet ↦
+          let dark : mute t ≡ true = grind only (quiet, hits) in
+          let same : u ≡ p.up = flag ∙ rw quiet refl in
+          rw (same, dark) hit.3.1 ] in
+    (no-brk k.mode here, rw plain refl,
+     took (cpu_trace_instr s.regs m k) ats (Read t ∷ []) w line calm (omega only least)
+        (omega only most) refl (grind only hits) refl (omega only most),
+     λ glance. after-read img p s r pads m k d0 d1 ats t u R hit code.3 line calm
+        (subst (regs_in_abs R) (sym done) (regs (m t) (fits glance))) far up)
+
+-- ============================================================================
+-- A store
+-- ============================================================================
+
+store-row : (r : Regs) (m : Mem) (k : Instr) → in_memory k.mode ≡ true → is_store k.op ≡ true →
+    cpu_trace_instr r m k
+        ≡ reads (lead r m k.mode true) ++ (Write (reach r m k.mode) (store_byte r k.op) ∷ [])
+store-row r m k here store =
+    let a = reach r m k.mode in
+    let sure : (is_store k.op || is_rmw k.op) ≡ true = rw store refl in
+    let tail : access_tail_spec r m k.op a ≡ Write a (store_byte r k.op) ∷ [] = rw store refl in
+    row r m k here ∙ ap (λ b. reads (lead r m k.mode b) ++ access_tail_spec r m k.op a) sure
+        ∙ ap (λ xs. reads (lead r m k.mode true) ++ xs) tail
+
+-- A store is no read-modify-write.
+one-kind : (op : Op) → is_store op ≡ true → is_rmw op ≡ false
+one-kind op = elim op as (λ o. is_store o ≡ true → is_rmw o ≡ false) [
+    | OAsl ↦ λ no. absurd (grind only no)
+    | _ ↦ λ on. grind only on ]
+
+pub behind-store : (img : List ℕ) (view : Byte) (p : Spot) (s : LState) (r : Mmc1Ram) (pads : Pads)
+    (m : Mem) (k : Instr) (d0 d1 way : ℕ) (a : Aim) (v : Byte) (R : File) (q : Spot) →
+    Coded p → In p s r → Sees p img m → InMemory way 1 k → Aimed img p way true a → a.sure ≡ true →
+    byte_in_abs v (store_byte s.regs k.op) →
+    regs_in_abs R (record s.regs { pc = wrap16_add s.regs.pc a.width }) →
+    Dropped (record p { regs = R }) a.at v q →
+    Goes img view q
+        (record { least = a.least + 1; most = a.most + 1; feeds = eqb a.at 16404; looks = false;
+                  sets = is_ppu_ctrl a.at; tunes = eqb a.at 16405 }) s r pads m k d0 d1
+behind-store img view p s r pads m k d0 d1 way a v R q code hit sees (here, tag, kind) aimed sure fits regs drop =
+    let store = stores k.op kind in
+    let t = reach s.regs m k.mode in
+    let x = store_byte s.regs k.op in
+    let ats = lead s.regs m k.mode true in
+    let (calm, least, most, wide, hits) = aimed s.regs m k.mode hit.0 sees tag in
+    let line = store-row s.regs m k here store in
+    let at : t ≡ a.at = grind only (sure, hits) in
+    let next = record s.regs { pc = wrap16_add s.regs.pc a.width } in
+    let done : cpu_exec_instr_regs s.regs m k ≡ next =
+        result s.regs m k here
+            ∙ rw store (ap (λ n. record s.regs { pc = wrap16_add s.regs.pc n }) wide) in
+    let thin : a.width ≤ 3 = subst (λ n. n ≤ 3) wide (width-small k.mode) in
+    let far = walks-on p s.regs (cpu_exec_instr_regs s.regs m k) a.width code hit.0 thin
+        (ap (λ z. z.pc) done) in
+    let tail = Write t x ∷ [] in
+    let w : Tally = record {
+        least = a.least + 1; most = a.most + 1; feeds = eqb a.at 16404; looks = false;
+        sets = is_ppu_ctrl a.at; tunes = eqb a.at 16405 } in
+    let copy = cond (eqb a.at 16404) 1558 0 in
+    let tune = cond (eqb a.at 16405) 16 0 in
+    let fee : tolls tail ≡ 1 + copy + tune + 0 = ap (λ n. tolls (Write n x ∷ [])) at in
+    (no-brk k.mode here, rw (one-kind k.op store) refl,
+     took (cpu_trace_instr s.regs m k) ats tail w line calm (omega only least) (omega only most)
+        (grind only at) refl (grind only at) (omega only (most, fee)),
+     λ _. after-store img p s r pads m k d0 d1 ats t x R v q hit code.3 line calm
+        (subst (regs_in_abs R) (sym done) regs) far fits
+        (subst (λ n. Dropped (record p { regs = R }) n v q) (sym at) drop))
+
+-- ============================================================================
+-- Both
+-- ============================================================================
+
+-- What is written depends on the flags, and not on the program counter.
+same-byte : (r : Regs) (op : Op) (v n : ℕ) →
+    (apply_rmw (record r { pc = n }) op v).1 ≡ (apply_rmw r op v).1
+same-byte r op v n =
+    elim op as (λ o. (apply_rmw (record r { pc = n }) o v).1 ≡ (apply_rmw r o v).1) [
+      | OAsl ↦ refl
+      | _ ↦ refl ]
+
+low-reads : (ats : List ℕ) (ys : List BusOp) → all_low (reads ats ++ ys) ≡ all_low ys
+low-reads [] ys = refl
+low-reads (a ∷ ats) ys = low-reads ats ys
+
+abbrev pub Twice : Regs → Mem → Op → ℕ → List BusOp
+Twice r m op a = Read a ∷ (Write a (m a) ∷ (Write a (apply_rmw r op (m a)).1 ∷ []))
+
+modify-row : (r : Regs) (m : Mem) (k : Instr) → in_memory k.mode ≡ true →
+    is_store k.op ≡ false → is_rmw k.op ≡ true →
+    cpu_trace_instr r m k ≡ reads (lead r m k.mode true) ++ Twice r m k.op (reach r m k.mode)
+modify-row r m k here load both =
+    let a = reach r m k.mode in
+    let sure : (is_store k.op || is_rmw k.op) ≡ true = rw (load, both) refl in
+    let tail : access_tail_spec r m k.op a ≡ Twice r m k.op a = rw (load, both) refl in
+    row r m k here ∙ ap (λ b. reads (lead r m k.mode b) ++ access_tail_spec r m k.op a) sure
+        ∙ ap (λ xs. reads (lead r m k.mode true) ++ xs) tail
+
+-- The second store is the one that stays.
+over : (ram extra : List ℕ) (i o n j : ℕ) → length ram ≡ 2048 → length (set ram i o) ≡ 2048 → i < 2048 →
+    content (set (set ram i o) i n) extra j ≡ cond (eqb j i) n (content ram extra j)
+over ram extra i o n j size again low =
+    let last = wrote-console (set ram i o) extra i n j again low in
+    let first = wrote-console ram extra i o j size low in
+    elim (cases-bit (eqb j i)) [
+      inl on ↦ last ∙ rw on refl
+    | inr off ↦ last ∙ rw off (first ∙ rw off refl) ]
+
+pub behind-modify : (img : List ℕ) (view : Byte) (p : Spot) (s : LState) (r : Mmc1Ram) (pads : Pads)
+    (m : Mem) (k : Instr) (d0 d1 way : ℕ) (a : Aim) (b : Byte) (R : File) →
+    Coded p → In p s r → Sees p img m → InMemory way 2 k → Aimed img p way true a → a.sure ≡ true →
+    a.at < 8192 →
+    (let out = apply_rmw (record s.regs { pc = wrap16_add s.regs.pc a.width }) k.op (m a.at) in
+     regs_in_abs R out.0 × byte_in_abs b out.1) →
+    Goes img view (record (filled p (cell a.at) b) { regs = R; held = 0 })
+        (record { least = a.least + 3; most = a.most + 3; feeds = false; looks = false; sets = false;
+                  tunes = false })
+        s r pads m k d0 d1
+behind-modify img view p s r pads m k d0 d1 way a b R code hit sees (here, tag, kind) aimed sure low (regs, fits) =
+    let (load, both) = modifies k.op kind in
+    let t = reach s.regs m k.mode in
+    let ats = lead s.regs m k.mode true in
+    let (calm, least, most, wide, hits) = aimed s.regs m k.mode hit.0 sees tag in
+    let line = modify-row s.regs m k here load both in
+    let at : t ≡ a.at = grind only (sure, hits) in
+    let near : t < 8192 = omega only (at, low) in
+    let next = record s.regs { pc = wrap16_add s.regs.pc a.width } in
+    let done : cpu_exec_instr_regs s.regs m k ≡ (apply_rmw next k.op (m t)).0 =
+        result s.regs m k here
+            ∙ rw (load, both)
+                (ap (λ n. (apply_rmw (record s.regs { pc = wrap16_add s.regs.pc n }) k.op (m t)).0) wide) in
+    let thin : a.width ≤ 3 = subst (λ n. n ≤ 3) wide (width-small k.mode) in
+    let far = walks-on p s.regs (cpu_exec_instr_regs s.regs m k) a.width code hit.0 thin
+        (ap (λ z. z.pc) done ∙ rmw-pc next k.op (m t)) in
+    let tail = Twice s.regs m k.op t in
+    let n = (apply_rmw s.regs k.op (m t)).1 in
+    let new : byte_in_abs b n =
+        subst (byte_in_abs b)
+            (ap (λ c. (apply_rmw next k.op (m c)).1) (sym at)
+                ∙ same-byte s.regs k.op (m t) (wrap16_add s.regs.pc a.width)) fits in
+    let i = t % 2048 in
+    let small : i < 2048 = omega in
+    let o = m t % 256 in
+    let whole : n % 256 ≡ n = omega only new.0 in
+    let ram2 : apply_ram_writes s.ram (reads ats ++ tail) ≡ set (set s.ram i o) i n =
+        let on : is_ram_addr t ≡ true = grind only near in
+        reads-ram s.ram ats tail ∙ rw on (ap (set (set s.ram i o) i) whole) in
+    let size = hit.3.5 in
+    let cells : Filled (filled p i b) (set (set s.ram i o) i n) r.ram =
+        stored p i n b s.ram r.ram (set (set s.ram i o) i n) r.ram (omega only small) new hit.1
+            (λ j _. over s.ram r.ram i o n j size (length-set s.ram i o ∙ size) small) in
+    let place : cell a.at ≡ i = ap cell (sym at) ∙ grind only near in
+    let z = record (filled p i b) { regs = R; held = 0 } in
+    let w : Tally = record {
+        least = a.least + 3; most = a.most + 3; feeds = false; looks = false; sets = false;
+        tunes = false } in
+    let first : toll (Write t (m t)) ≡ 1 = toll-low t (m t) (omega only near) in
+    let second : toll (Write t n) ≡ 1 = toll-low t n (omega only near) in
+    let fee : tolls tail ≡ 3 = omega only (first, second) in
+    let calm-tail : all_tame tail ≡ true = grind only near in
+    let low-tail : all_low tail ≡ true = grind only near in
+    let after = after-tame img p s r pads m k d0 d1 (reads ats ++ tail) R z hit code.3 line
+        (tame-append (reads ats) tail (mute-tame ats calm) calm-tail) (low-reads ats tail ∙ low-tail)
+        (subst (regs_in_abs R) (ap (λ c. (apply_rmw next k.op (m c)).0) (sym at) ∙ sym done) regs) far refl
+        (subst (λ x. Filled z x r.ram) (sym ram2) cells) in
+    let sum = took (cpu_trace_instr s.regs m k) ats tail w line calm (omega only least) (omega only most)
+        (grind only near) (grind only near) (grind only near) (omega only (most, fee)) in
+    subst (λ c. Goes img view (record (filled p c b) { regs = R; held = 0 }) w s r pads m k d0 d1) (sym place)
+        (no-brk k.mode here, no-port s.regs m k near, sum, λ _. after)
