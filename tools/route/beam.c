@@ -1,0 +1,434 @@
+/*
+ * beam: looks for the inputs that reach a goal in the fewest frames. Built by route.py for one game and one
+ * question (spec.h, goal.h, blocks.inc). Its answers don't depend on threads or on where it runs.
+ *
+ *   beam ROM.bin START.pads OUT.pads --pads 82,83,80 [--width N] [--frames N] [--quota N] [--threads N]
+ *        [--seen MB] [--more N] [--gpu] [--every N] [--dot-offset N] [--get-first 0|1]
+ *
+ * Each layer has two passes. The first plays every state on with every input and keeps 16 bytes of each
+ * child (layer.h). Children with equal keys are one, those with a key of an earlier layer are dropped, no
+ * niche gets more than its quota as long as others have some, and the best `width` win, by score and then
+ * by key. The second pass plays the winners again, to have their machines.
+ */
+#include "machine.h"
+#include "layer.h"
+
+#include <pthread.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <sys/mman.h>
+#include <time.h>
+#include <unistd.h>
+
+typedef struct { u64 key; i32 score; u32 at, niche; } Cand; /* at: the child's place in the layer */
+typedef struct { u32 parent, input; } Pick;
+
+static RtRom rom;
+static u16 pads[256];
+static u32 inputs, threads = 1;
+
+static void die(const char *what) { fprintf(stderr, "beam: %s\n", what); exit(2); }
+static double now(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return (double)t.tv_sec + 1e-9 * (double)t.tv_nsec; }
+static void *room(size_t bytes) {
+    void *p = mmap(0, bytes ? bytes : 1, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
+    if (p == MAP_FAILED) die("not enough memory");
+    return p;
+}
+
+/* ---- threads: f(k, arg) for k < n, whoever is free takes the next */
+
+typedef struct { void (*f)(size_t, void *); void *arg; size_t n; size_t next; } Job;
+static void *worker(void *p) {
+    Job *j = p;
+    for (;;) {
+        const size_t k = __atomic_fetch_add(&j->next, 1, __ATOMIC_RELAXED);
+        if (k >= j->n) return 0;
+        j->f(k, j->arg);
+    }
+}
+static void each(size_t n, void (*f)(size_t, void *), void *arg) {
+    Job j = {f, arg, n, 0};
+    pthread_t t[256];
+    const u32 k = threads < n ? threads : (u32)n;
+    for (u32 i = 1; i < k; i++) if (pthread_create(&t[i], 0, worker, &j)) die("no thread");
+    worker(&j);
+    for (u32 i = 1; i < k; i++) pthread_join(t[i], 0);
+}
+
+/* ---- where layers are computed */
+
+typedef struct {
+    RtState *states, *next; /* the processor's; the graphics card has its own */
+    size_t n;
+    Child *child;
+    Pick *pick;
+    size_t picked;
+} Layer;
+
+enum { CHUNK = 256 };
+static void cpu_expand_part(size_t k, void *arg) {
+    Layer *l = arg;
+    static _Thread_local RtState mid, s;
+    for (size_t i = k * CHUNK; i < l->n && i < (k + 1) * CHUNK; i++)
+        expand(&rom, &l->states[i], &mid, &s, pads, inputs, &l->child[i * inputs]);
+}
+static void cpu_follow_part(size_t k, void *arg) {
+    Layer *l = arg;
+    for (size_t i = k * CHUNK; i < l->picked && i < (k + 1) * CHUNK; i++) {
+        l->next[i] = l->states[l->pick[i].parent];
+        follow(&rom, &l->next[i], pads[l->pick[i].input]);
+    }
+}
+#include "gpu.h"
+
+/* ---- choosing */
+
+enum { PARTS = 256 };
+typedef struct {
+    const Child *child;
+    size_t n;                   /* children */
+    size_t count[PARTS + 1], used[PARTS];
+    size_t *place;              /* per block of children and part */
+    Cand *a, *b;
+    u64 *seen;                  /* keys of earlier layers; 0 is empty */
+    size_t seen_mask, seen_n;
+    u32 quota;
+    size_t twins, old;
+    u8 *win;                    /* for each child: bit 0 it wins, bit 1 its niche is full */
+} Choice;
+enum { BLOCK_ = 1 << 16 };
+
+static u64 key_at(const Child *c) { return (u64)c->key[1] << 32 | c->key[0]; }
+static u64 rank_of(const Cand *c) { return (u64)((u32)c->score ^ 0x80000000u) << 32 | c->key >> 32; }
+
+static void count_part(size_t k, void *arg) {
+    Choice *q = arg;
+    size_t *c = &q->place[k * PARTS];
+    memset(c, 0, PARTS * sizeof *c);
+    for (size_t i = k * BLOCK_; i < q->n && i < (k + 1) * BLOCK_; i++) if (!(q->child[i].info & CHILD_DROP)) c[q->child[i].key[0] & (PARTS - 1)]++;
+}
+static void deal_part(size_t k, void *arg) {
+    Choice *q = arg;
+    size_t *c = &q->place[k * PARTS];
+    for (size_t i = k * BLOCK_; i < q->n && i < (k + 1) * BLOCK_; i++) {
+        const Child *v = &q->child[i];
+        if (v->info & CHILD_DROP) continue;
+        Cand *o = &q->a[c[v->key[0] & (PARTS - 1)]++];
+        o->key = key_at(v); o->score = v->score; o->at = (u32)i; o->niche = v->info & 0xFFFFu;
+    }
+}
+static int was_seen(const Choice *q, u64 key) {
+    if (!q->seen) return 0;
+    for (size_t p = (key >> 8) & q->seen_mask, i = 0; i < 32; i++, p = (p + 1) & q->seen_mask) {
+        const u64 v = __atomic_load_n(&q->seen[p], __ATOMIC_RELAXED);
+        if (v == (key | 1)) return 1;
+        if (!v) return 0;
+    }
+    return 0;
+}
+/* One of each key: the best score, then the first child. */
+static void unique_part(size_t k, void *arg) {
+    Choice *q = arg;
+    Cand *a = q->a + q->count[k];
+    const size_t n = q->count[k + 1] - q->count[k];
+    size_t size = 16, m = 0, old = 0;
+    while (size < 2 * n) size *= 2;
+    u32 *t = calloc(size, sizeof *t);
+    if (!t) die("not enough memory");
+    for (size_t i = 0; i < n; i++) {
+        if (was_seen(q, a[i].key)) { old++; continue; }
+        size_t p = (a[i].key >> 8) & (size - 1);
+        while (t[p] && a[t[p] - 1].key != a[i].key) p = (p + 1) & (size - 1);
+        if (!t[p]) { t[p] = (u32)m + 1; a[m++] = a[i]; }
+        else { Cand *o = &a[t[p] - 1]; if (a[i].score > o->score) *o = a[i]; } /* `at` rises with i */
+    }
+    free(t);
+    q->used[k] = m;
+    __atomic_fetch_add(&q->old, old, __ATOMIC_RELAXED);
+    __atomic_fetch_add(&q->twins, n - m - old, __ATOMIC_RELAXED);
+}
+static int by_niche(const void *x, const void *y) {
+    const Cand *a = x, *b = y;
+    if (a->niche != b->niche) return a->niche < b->niche ? -1 : 1;
+    const u64 p = rank_of(a), q = rank_of(b);
+    if (p != q) return p > q ? -1 : 1;
+    return a->at < b->at ? -1 : a->at > b->at;
+}
+/* The niches that fall in part k: all but the best `quota` of each get bit 1 in `win`, and wait. */
+static void quota_part(size_t k, void *arg) {
+    Choice *q = arg;
+    Cand *b = q->b + q->count[k];
+    const size_t n = q->count[k + 1] - q->count[k];
+    qsort(b, n, sizeof *b, by_niche);
+    size_t run = 0;
+    for (size_t i = 0; i < n; i++) {
+        run = i && b[i].niche == b[i - 1].niche ? run + 1 : 0;
+        if (run >= q->quota) q->win[b[i].at] |= 2;
+    }
+}
+
+/* The rank that `want` of the candidates reach, 16 bits of it at a time. */
+typedef struct { const Cand *a; size_t n; const u8 *win; u8 must; int shift; u64 prefix; u32 *hist; } Hist;
+static void hist_part(size_t k, void *arg) {
+    Hist *h = arg;
+    u32 *mine = calloc(1 << 16, 4);
+    if (!mine) die("not enough memory");
+    for (size_t i = k * BLOCK_; i < h->n && i < (k + 1) * BLOCK_; i++) {
+        if ((h->win[h->a[i].at] & 2) != h->must) continue;
+        const u64 r = rank_of(&h->a[i]);
+        if (h->shift < 48 && r >> (h->shift + 16) != h->prefix) continue;
+        mine[r >> h->shift & 0xFFFF]++;
+    }
+    for (u32 i = 0; i < 1 << 16; i++) if (mine[i]) __atomic_fetch_add(&h->hist[i], mine[i], __ATOMIC_RELAXED);
+    free(mine);
+}
+typedef struct { const Cand *a; size_t n; u8 *win; u8 must; u64 cut; size_t won; } Mark;
+static void mark_part(size_t k, void *arg) {
+    Mark *m = arg;
+    size_t won = 0;
+    for (size_t i = k * BLOCK_; i < m->n && i < (k + 1) * BLOCK_; i++)
+        if ((m->win[m->a[i].at] & 2) == m->must && rank_of(&m->a[i]) > m->cut) { m->win[m->a[i].at] |= 1; won++; }
+    __atomic_fetch_add(&m->won, won, __ATOMIC_RELAXED);
+}
+static size_t take(const Cand *a, size_t n, u8 *win, u8 must, size_t want) {
+    static u32 *hist;
+    if (!hist) hist = room(4u << 16);
+    if (!want || !n) return 0;
+    Hist h = {a, n, win, must, 48, 0, hist};
+    const size_t blocks = (n + BLOCK_ - 1) / BLOCK_;
+    size_t above = 0;
+    u64 cut = 0;
+    int all = 0;
+    for (; h.shift >= 0; h.shift -= 16) {
+        memset(hist, 0, 4u << 16);
+        each(blocks, hist_part, &h);
+        i32 v = 0xFFFF;
+        while (v >= 0 && above + hist[v] < want) above += hist[v--];
+        if (v < 0) { all = 1; break; }
+        h.prefix = h.prefix << 16 | (u32)v;
+        if (above + hist[v] == want) { cut = (h.prefix << h.shift) - 1; goto found; }
+    }
+    if (!all) { /* equal ranks at the edge: the first children win */
+        cut = h.prefix;
+        size_t left = want - above;
+        u32 *at = malloc(4 * hist[h.prefix & 0xFFFF] + 4), m = 0;
+        for (size_t i = 0; i < n; i++) if ((win[a[i].at] & 2) == must && rank_of(&a[i]) == cut) at[m++] = a[i].at;
+        for (; left; left--) { u32 best = 0; for (u32 i = 1; i < m; i++) if (at[i] < at[best]) best = i; win[at[best]] |= 1; at[best] = 0xFFFFFFFFu; }
+        free(at);
+        Mark k = {a, n, win, must, cut, 0};
+        each(blocks, mark_part, &k);
+        return want;
+    }
+found:;
+    if (all) { /* fewer than wanted */
+        size_t won = 0;
+        for (size_t i = 0; i < n; i++) if ((win[a[i].at] & 2) == must) { win[a[i].at] |= 1; won++; }
+        return won;
+    }
+    Mark m = {a, n, win, must, cut, 0};
+    each(blocks, mark_part, &m);
+    return m.won;
+}
+
+/* Fills picks in the order of the children and returns how many. */
+static size_t choose(Choice *q, Pick *pick, size_t width, u64 **keys) {
+    const size_t blocks = (q->n + BLOCK_ - 1) / BLOCK_;
+    q->twins = q->old = 0;
+    each(blocks, count_part, q);
+    size_t sum = 0;
+    for (u32 p = 0; p < PARTS; p++) {
+        q->count[p] = sum;
+        for (size_t b = 0; b < blocks; b++) { const size_t c = q->place[b * PARTS + p]; q->place[b * PARTS + p] = sum; sum += c; }
+    }
+    q->count[PARTS] = sum;
+    each(blocks, deal_part, q);
+    each(PARTS, unique_part, q);
+    size_t n = 0;
+    for (u32 p = 0; p < PARTS; p++) { memmove(q->a + n, q->a + q->count[p], q->used[p] * sizeof(Cand)); n += q->used[p]; }
+    memset(q->win, 0, q->n);
+    size_t won;
+    if (n <= width) won = take(q->a, n, q->win, 0, n);
+    else if (!q->quota) won = take(q->a, n, q->win, 0, width);
+    else {
+        size_t c[PARTS + 1] = {0};
+        for (size_t i = 0; i < n; i++) c[mixed(q->a[i].niche) % PARTS]++;
+        sum = 0;
+        for (u32 p = 0; p < PARTS; p++) { q->count[p] = sum; sum += c[p]; c[p] = q->count[p]; }
+        q->count[PARTS] = sum;
+        for (size_t i = 0; i < n; i++) q->b[c[mixed(q->a[i].niche) % PARTS]++] = q->a[i];
+        each(PARTS, quota_part, q);
+        won = take(q->b, n, q->win, 0, width);
+        if (won < width) won += take(q->b, n, q->win, 2, width - won);
+    }
+    size_t m = 0;
+    for (size_t i = 0; i < q->n; i++)
+        if (q->win[i] & 1) { pick[m].parent = (u32)(i / inputs); pick[m].input = (u32)(i % inputs); (*keys)[m++] = key_at(&q->child[i]); }
+    if (m != won) die("the choice doesn't add up");
+    for (size_t i = 0; i < m && q->seen; i++) {
+        if (q->seen_n > q->seen_mask / 2) break; /* full enough: from here on only equal keys of one layer are merged */
+        for (size_t p = ((*keys)[i] >> 8) & q->seen_mask, j = 0; j < 32; j++, p = (p + 1) & q->seen_mask) {
+            if (q->seen[p] == ((*keys)[i] | 1)) break;
+            if (!q->seen[p]) { q->seen[p] = (*keys)[i] | 1; q->seen_n++; break; }
+        }
+    }
+    return m;
+}
+
+/* ---- how each state was reached: layers of (parent, input), from time to time without the dead ends */
+
+typedef struct { Pick *p; size_t n; } Past;
+static Past *past;
+static size_t depth;
+
+static void prune(void) {
+    size_t n = past[depth - 1].n;
+    u8 *live = malloc(n);
+    memset(live, 1, n);
+    u32 *to = 0;
+    size_t kept = n;
+    for (size_t d = depth; d-- > 0;) {
+        const size_t up = d ? past[d - 1].n : 1;
+        u8 *next = calloc(up, 1);
+        size_t m = 0;
+        for (size_t i = 0; i < past[d].n; i++) if (live[i]) { past[d].p[m] = past[d].p[i]; next[past[d].p[m++].parent] = 1; }
+        past[d].n = kept = m;
+        past[d].p = realloc(past[d].p, (m ? m : 1) * sizeof(Pick));
+        to = malloc(4 * up);
+        u32 k = 0;
+        for (size_t i = 0; i < up; i++) { to[i] = k; k += next[i]; }
+        for (size_t i = 0; i < m; i++) past[d].p[i].parent = to[past[d].p[i].parent];
+        const int same = k == up;
+        free(to); free(live);
+        live = next;
+        if (same && d) break;
+    }
+    (void)kept;
+    free(live);
+}
+static void write_path(const char *path, const u8 (*start)[2], size_t before, u32 parent, u32 input, size_t frames_last) {
+    u16 *way = malloc(2 * (depth + 1) * SEEK_HOLD);
+    size_t n = (depth + 1) * SEEK_HOLD;
+    for (u32 h = 0; h < SEEK_HOLD; h++) way[depth * SEEK_HOLD + h] = pads[input];
+    for (size_t d = depth; d-- > 0;) {
+        for (u32 h = 0; h < SEEK_HOLD; h++) way[d * SEEK_HOLD + h] = pads[past[d].p[parent].input];
+        parent = past[d].p[parent].parent;
+    }
+    n -= SEEK_HOLD - frames_last;
+    FILE *f = fopen(path, "w");
+    if (!f) die("cannot write the result");
+    for (size_t i = 0; i < before; i++) fprintf(f, "%02x %02x\n", start[i][0], start[i][1]);
+    for (size_t i = 0; i < n; i++) fprintf(f, "%02x %02x\n", way[i] & 255, way[i] >> 8);
+    fclose(f);
+    free(way);
+}
+
+int main(int argc, char **argv) {
+    size_t width = 10000, frames = 1000, every = 10, more = 0, seen_mb = 256;
+    u32 quota = 0, dot = 0, get = 0, use_gpu = 0;
+    if (argc < 4) die("usage: beam ROM.bin START.pads OUT.pads --pads 82,83 [options]; see beam.c");
+    threads = (u32)sysconf(_SC_NPROCESSORS_ONLN);
+    for (int i = 4; i < argc; i++) {
+        const char *o = argv[i];
+        if (!strcmp(o, "--gpu")) { use_gpu = 1; continue; }
+        if (i + 1 >= argc) die("an option without its value");
+        char *v = argv[++i];
+        if (!strcmp(o, "--pads")) for (char *t = strtok(v, ","); t; t = strtok(0, ",")) { if (inputs == 256) die("more than 256 inputs"); pads[inputs++] = (u16)strtoul(t, 0, 16); }
+        else if (!strcmp(o, "--width")) width = strtoull(v, 0, 0);
+        else if (!strcmp(o, "--frames")) frames = strtoull(v, 0, 0);
+        else if (!strcmp(o, "--quota")) quota = (u32)atoi(v);
+        else if (!strcmp(o, "--threads")) threads = (u32)atoi(v);
+        else if (!strcmp(o, "--seen")) seen_mb = strtoull(v, 0, 0);
+        else if (!strcmp(o, "--more")) more = strtoull(v, 0, 0);
+        else if (!strcmp(o, "--every")) every = strtoull(v, 0, 0);
+        else if (!strcmp(o, "--dot-offset")) dot = (u32)atoi(v);
+        else if (!strcmp(o, "--get-first")) get = (u32)atoi(v);
+        else die("an option that beam doesn't know");
+    }
+    if (!inputs) die("no --pads");
+    if (!threads || threads > 256) die("bad --threads");
+    if (!width || width * inputs >= 0xFFFFFFFFu) die("--width times the inputs has to be below 2^32");
+    FILE *f = fopen(argv[1], "rb");
+    if (!f || fread(&rom, sizeof rom, 1, f) != 1) die("cannot read the ROM file");
+    fclose(f);
+    if (!(f = fopen(argv[2], "r"))) die("cannot read the start");
+    static u8 start[1 << 20][2];
+    size_t before = 0;
+    for (unsigned a, b; before < 1 << 20 && fscanf(f, "%x %x", &a, &b) == 2; before++) { start[before][0] = (u8)a; start[before][1] = (u8)b; }
+    fclose(f);
+    Gpu *g = use_gpu ? gpu_open(width) : 0;
+    Layer l = {0};
+    RtState first;
+    Ctx c;
+    if (rt_init(&c, &rom, &first, 0, dot, get)) die("the machine stops at power-on");
+    for (size_t i = 1; i < before; i++) {
+        rt_context(&c, &rom, &first, start[i][0], start[i][1]);
+        const u32 e = rt_frame(&c);
+        if (e) { fprintf(stderr, "beam: error %u at %08X in frame %zu of the start\n", e, c.err_at, i); return 2; }
+    }
+    if (g) gpu_put(g, &first);
+    else { l.states = room(width * sizeof(RtState)); l.next = room(width * sizeof(RtState)); l.states[0] = first; }
+    l.n = 1;
+    l.child = g ? gpu_children(g) : room(width * inputs * sizeof(Child));
+    l.pick = room((width + 1) * sizeof(Pick));
+    Choice q = {0};
+    q.child = l.child; q.quota = quota;
+    q.a = room(width * inputs * sizeof(Cand));
+    q.b = quota ? room(width * inputs * sizeof(Cand)) : 0;
+    q.win = room(width * inputs);
+    q.place = room((width * inputs / BLOCK_ + 1) * PARTS * sizeof(size_t));
+    size_t slots = 1;
+    while (seen_mb && slots * 16 <= seen_mb << 20) slots *= 2;
+    if (seen_mb) { q.seen = room(slots * 8); q.seen_mask = slots - 1; }
+    u64 *keys = room((width + 1) * 8), total = 0, errors = 0;
+    past = calloc(frames + 1, sizeof *past);
+    double t0 = now(), t_expand = 0, t_choose = 0, t_follow = 0;
+    size_t found = 0, answer = 0;
+    int exact = 1;
+    for (depth = 0; depth < frames && l.n; ) {
+        double t = now();
+        if (g) gpu_expand(g, &l); else each((l.n + CHUNK - 1) / CHUNK, cpu_expand_part, &l);
+        t_expand += now() - t; t = now();
+        q.n = l.n * inputs;
+        /* goals: the best score of the first layer that has one */
+        size_t best = (size_t)-1, goals = 0;
+        for (size_t i = 0; i < q.n; i++) {
+            Child *v = &l.child[i];
+            total += v->info & CHILD_SAME ? 0 : SEEK_HOLD;
+            if (v->info >> 24) errors++;
+            if ((v->info & (CHILD_DROP | CHILD_GOAL)) != CHILD_GOAL) continue;
+            goals++;
+            if (best == (size_t)-1 || v->score > l.child[best].score) best = i;
+            v->info |= CHILD_DROP;
+        }
+        if (goals && !found) {
+            found = goals; answer = depth + 1;
+            write_path(argv[3], (const u8 (*)[2])start, before, (u32)(best / inputs), (u32)(best % inputs), SEEK_HOLD);
+            printf("goal after %zu inputs, frame %zu from power-on, in %zu ways%s\n", answer, before + answer * SEEK_HOLD, goals, exact ? "; nothing was left out, so no way with these inputs is shorter" : "");
+            fflush(stdout);
+        }
+        if (found && depth + 1 >= answer + more) { depth++; break; }
+        const size_t m = choose(&q, l.pick, width, &keys);
+        if (m == width) exact = 0;
+        l.picked = m;
+        past[depth].p = malloc((m ? m : 1) * sizeof(Pick)); past[depth].n = m;
+        memcpy(past[depth].p, l.pick, m * sizeof(Pick));
+        t_choose += now() - t; t = now();
+        if (g) gpu_follow(g, &l); else { each((m + CHUNK - 1) / CHUNK, cpu_follow_part, &l); RtState *x = l.states; l.states = l.next; l.next = x; }
+        t_follow += now() - t;
+        l.n = m;
+        depth++;
+        if (m && depth % 64 == 0) prune();
+        if (every && depth % every == 0) {
+            i32 top = -2147483647 - 1;
+            for (size_t i = 0; i < m; i++) { const i32 v = l.child[(size_t)l.pick[i].parent * inputs + l.pick[i].input].score; if (v > top) top = v; }
+            const double s = now() - t0;
+            fprintf(stderr, "%5zu: %zu states, %zu equal, %zu seen before, best score %d, %.0f frames/s\n", depth, m, q.twins, q.old, top, (double)total / s);
+        }
+    }
+    const double s = now() - t0;
+    printf("%zu layers, %llu frames in %.2f s: %.0f frames/s (playing on %.2f s, choosing %.2f s, playing the winners again %.2f s)\n", depth, (unsigned long long)total, s, (double)total / s, t_expand, t_choose, t_follow);
+    if (errors) printf("%llu children were dropped because the machine doesn't model what they do\n", (unsigned long long)errors);
+    if (!found) printf(l.n ? "no goal in %zu layers\n" : "no goal: nothing was left to try after %zu layers\n", depth);
+    if (g) gpu_close(g);
+    return found ? 0 : 1;
+}

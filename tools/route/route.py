@@ -1,0 +1,340 @@
+#!/usr/bin/env python3
+"""Finds the inputs that reach a goal in a game in the fewest frames: docs/route.md.
+
+  route.py search QUESTION [-o OUT.fm2] [--gpu] [--width N] [--frames N] ...
+  route.py speed QUESTION [--gpu]          how many frames a second this game runs here
+  route.py show QUESTION MOVIE [--every N]  the question's names, frame by frame
+
+A question is a text file of "name = value" lines:
+
+  rom    = game.nes
+  start  = start.fm2             inputs from power-on to where the search begins
+  inputs = R+B R+A+B R -         what may be pressed ("-": nothing)
+  let x  = word(0x6D, 0x86)      names for later lines
+  score  = x * 4 + s8(ram[0x57]) the larger the better
+  goal   = x >= 430              reached?
+  dead   = ram[0x0E] == 11       not worth going on?
+  niche  = ram[0xCE] // 16       keep some of each (with quota)
+  ignore = 0x200-0x2FF 0x7E0     memory that doesn't make two states different
+  width = 20000, quota, hold, frames, more, learn: numbers; see docs/route.md
+
+Whatever the search finds is played again from power-on before it is written. The files it makes from the
+game are kept in a private folder ($ROUTE_CACHE, else ~/.cache/ratnes-route), because they contain the game."""
+import argparse, ast, hashlib, os, re, shutil, subprocess, sys
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+import lift, translate
+
+BUTTONS = dict(A=1, B=2, SELECT=4, START=8, SEL=4, ST=8, S=4, T=8, UP=16, DOWN=32, LEFT=64, RIGHT=128, U=16, D=32, L=64, R=128)
+NUMBERS = dict(width=10000, quota=0, hold=1, frames=1000, more=0, picture=0, seen=256)
+
+
+class Mistake(Exception): pass
+
+
+# ---- formulas: Python's grammar, C's 32-bit numbers
+
+class Formula(ast.NodeVisitor):
+    """An expression over ram[..], wram[..], word(high, low), s8(..), min, max, abs, bit(value, n), pad and names, as C."""
+    OPS = {ast.Add: '+', ast.Sub: '-', ast.Mult: '*', ast.BitAnd: '&', ast.BitOr: '|', ast.BitXor: '^', ast.LShift: '<<', ast.RShift: '>>'}
+    TESTS = {ast.Eq: '==', ast.NotEq: '!=', ast.Lt: '<', ast.LtE: '<=', ast.Gt: '>', ast.GtE: '>='}
+
+    def __init__(self, names): self.names = names
+
+    def generic_visit(self, node): raise Mistake('a formula cannot have "%s"' % ast.unparse(node) if hasattr(ast, 'unparse') else type(node).__name__)
+
+    def visit_Expression(self, n): return self.visit(n.body)
+
+    def visit_Constant(self, n):
+        if isinstance(n.value, bool) or not isinstance(n.value, int) or abs(n.value) > 0x7FFFFFFF: raise Mistake('only whole numbers of 32 bits')
+        return '%d' % n.value
+
+    def visit_Name(self, n):
+        if n.id == 'pad': return '((i32)pad)'
+        if n.id not in self.names: raise Mistake('the name "%s" is not known' % n.id)
+        return 'v_%s(s, pad)' % n.id
+
+    def visit_UnaryOp(self, n):
+        op = {ast.USub: '-', ast.Not: '!', ast.Invert: '~'}.get(type(n.op))
+        if not op: self.generic_visit(n)
+        return '(%s%s)' % (op, self.visit(n.operand))
+
+    def visit_BinOp(self, n):
+        a, b = self.visit(n.left), self.visit(n.right)
+        if isinstance(n.op, (ast.FloorDiv, ast.Div)): return 'over(%s, %s)' % (a, b)
+        if isinstance(n.op, ast.Mod): return 'rest(%s, %s)' % (a, b)
+        if type(n.op) not in self.OPS: self.generic_visit(n)
+        return '(%s %s %s)' % (a, self.OPS[type(n.op)], b)
+
+    def visit_BoolOp(self, n): return '(%s)' % (' && ' if isinstance(n.op, ast.And) else ' || ').join(self.visit(v) for v in n.values)
+
+    def visit_Compare(self, n):
+        out, left = [], self.visit(n.left)
+        for op, r in zip(n.ops, n.comparators):
+            if type(op) not in self.TESTS: self.generic_visit(n)
+            right = self.visit(r)
+            out.append('(%s %s %s)' % (left, self.TESTS[type(op)], right))
+            left = right
+        return '(%s)' % ' && '.join(out)
+
+    def visit_IfExp(self, n): return '(%s ? %s : %s)' % (self.visit(n.test), self.visit(n.body), self.visit(n.orelse))
+
+    def visit_Subscript(self, n):
+        if not isinstance(n.value, ast.Name) or n.value.id not in ('ram', 'wram'): self.generic_visit(n)
+        index = getattr(n.slice, 'value', n.slice) if type(n.slice).__name__ == 'Index' else n.slice
+        return '((i32)%s((u32)(%s)))' % ('RAM_AT' if n.value.id == 'ram' else 'WRAM_AT', self.visit(index))
+
+    def visit_Call(self, n):
+        if not isinstance(n.func, ast.Name) or n.keywords: self.generic_visit(n)
+        f, a = n.func.id, [self.visit(x) for x in n.args]
+        if f == 'word' and len(a) == 2: return '((i32)(RAM_AT((u32)(%s)) << 8 | RAM_AT((u32)(%s))))' % tuple(a)
+        if f == 's8' and len(a) == 1: return 'signed_byte(%s)' % a[0]
+        if f == 'abs' and len(a) == 1: return 'far_from_0(%s)' % a[0]
+        if f in ('min', 'max') and len(a) >= 2:
+            out = a[0]
+            for x in a[1:]: out = '%s_of(%s, %s)' % (f, out, x)
+            return out
+        if f == 'bit' and len(a) == 2: return '((%s) >> (%s) & 1)' % tuple(a)
+        raise Mistake('no function "%s" with %d values' % (f, len(a)))
+
+
+def formula(text, names):
+    try: return Formula(names).visit(ast.parse(text.strip(), mode='eval'))
+    except SyntaxError: raise Mistake('cannot read the formula "%s"' % text)
+
+
+# ---- movies
+
+def one_pad(text):
+    v = 0
+    if text != '-':
+        for k in text.upper().split('+'):
+            if k not in BUTTONS: raise Mistake('no button "%s"' % k)
+            v |= BUTTONS[k]
+    return v
+
+
+def read_movie(path):
+    """[(pad 1, pad 2)] from .fm2, .rnm or a text of two hex numbers a line."""
+    out = []
+    for line in open(path, encoding='utf-8', errors='replace'):
+        line = line.strip()
+        if line.startswith('|'):
+            f = line.split('|')
+            out.append(tuple(sum(1 << (7 - i) for i, c in enumerate(p[:8]) if c not in '. ') for p in (f[2], f[3] if len(f) > 3 else '')))
+        elif re.fullmatch(r'[0-9a-fA-F]{1,2} [0-9a-fA-F]{1,2}', line): out.append(tuple(int(x, 16) for x in line.split()))
+    if not out: raise Mistake('%s has no inputs' % path)
+    return out
+
+
+def write_pads(path, movie):
+    with open(path, 'w') as f: f.write(''.join('%02x %02x\n' % m for m in movie))
+
+
+def write_fm2(path, movie, rom):
+    import base64
+    data = open(rom, 'rb').read()
+    letters = lambda p: ''.join(c if p >> (7 - i) & 1 else '.' for i, c in enumerate('RLDUTSBA'))
+    with open(path, 'w') as f:
+        f.write('version 3\nemuVersion 22020\nrerecordCount 0\npalFlag 0\nromFilename %s\nromChecksum base64:%s\nguid 00000000-0000-0000-0000-000000000000\nfourscore 0\nport0 1\nport1 1\nport2 0\n'
+                % (os.path.splitext(os.path.basename(rom))[0], base64.b64encode(hashlib.md5(data[16:]).digest()).decode()))
+        for i, (a, b) in enumerate(movie): f.write('|%d|%s|%s||\n' % (1 if i == 0 else 0, letters(a), letters(b)))
+
+
+# ---- questions
+
+class Question:
+    def __init__(self, path):
+        self.dir, self.lets, self.text = os.path.dirname(os.path.abspath(path)), {}, {}
+        self.numbers = dict(NUMBERS)
+        self.learn = []
+        for n, line in enumerate(open(path, encoding='utf-8'), 1):
+            line = line.split('#')[0].strip()
+            if not line: continue
+            m = re.match(r'(?:(let)\s+)?([A-Za-z_]\w*)\s*=\s*(.+)$', line)
+            if not m: raise Mistake('%s, line %d: not "name = value"' % (path, n))
+            let, name, value = m.groups()
+            try:
+                if let: self.lets[name] = formula(value, self.lets)
+                elif name in NUMBERS: self.numbers[name] = int(value, 0)
+                elif name in ('score', 'goal', 'dead', 'niche'): self.text[name] = formula(value, self.lets)
+                elif name in ('rom', 'start', 'inputs', 'ignore'): self.text[name] = value
+                elif name == 'learn': self.learn = [self.file(v) for v in value.split()]
+                else: raise Mistake('"%s" is not something a question can say' % name)
+            except (Mistake, ValueError) as e: raise Mistake('%s, line %d: %s' % (path, n, e))
+        for need in ('rom', 'start', 'inputs', 'score', 'goal'):
+            if need not in self.text: raise Mistake('%s doesn\'t say its %s' % (path, need))
+        self.rom, self.start = self.file(self.text['rom']), read_movie(self.file(self.text['start']))
+        self.pads = []
+        for t in self.text['inputs'].split():
+            two = t.split('/')
+            p = one_pad(two[0]) | (one_pad(two[1]) << 8 if len(two) > 1 else 0)
+            if p not in self.pads: self.pads.append(p)
+
+    def file(self, name): return os.path.join(self.dir, os.path.expanduser(name))
+
+    def mask(self, size, first):
+        m = bytearray(b'\xff' * size)
+        for t in self.text.get('ignore', '').split():
+            a, _, b = t.partition('-')
+            a, b = int(a, 0), int(b or a, 0)
+            if not 0 <= a <= b <= 0x7FFF: raise Mistake('cannot ignore %s' % t)
+            for i in range(max(a, first), min(b, first + size - 1) + 1): m[i - first] = 0
+        return ', '.join('0x%08Xu' % int.from_bytes(m[i:i + 4], 'little') for i in range(0, size, 4))
+
+    def goal_h(self, wram):
+        f = ['/* made by route.py */', '#define SEEK_HOLD %d' % self.numbers['hold'], '#define SEEK_PICTURE %d' % self.numbers['picture'],
+             '#define RAM_AT(a) s->ram[(a) & 0x7FFu]', '#define WRAM_AT(a) %s' % ('s->wram[(a) & (RT_WRAM - 1u)]' if wram else '0u'),
+             'TABLE u32 SEEK_MASK[512] = {%s};' % self.mask(2048, 0)]
+        if wram: f.append('TABLE u32 SEEK_WRAM_MASK[%d] = {%s};' % (wram // 4, self.mask(wram, 0x6000)))
+        f += ['FN i32 signed_byte(i32 v) { return (v & 255) >= 128 ? (v & 255) - 256 : v & 255; }',
+              'FN i32 far_from_0(i32 v) { return v < 0 ? -v : v; }',
+              'FN i32 min_of(i32 a, i32 b) { return a < b ? a : b; }', 'FN i32 max_of(i32 a, i32 b) { return a > b ? a : b; }',
+              '/* as Python divides: down */',
+              'FN i32 over(i32 a, i32 b) { if (!b) return 0; const i32 q = a / b; return a % b && (a < 0) != (b < 0) ? q - 1 : q; }',
+              'FN i32 rest(i32 a, i32 b) { return b ? a - over(a, b) * b : 0; }']
+        for name, c in self.lets.items(): f.append('FN i32 v_%s(const RtState *s, u32 pad) { (void)s; (void)pad; return %s; }' % (name, c))
+        for name, kind, c in (('score', 'i32', self.text['score']), ('goal', 'u32', self.text['goal']), ('dead', 'u32', self.text.get('dead', '0')), ('niche', 'u32', self.text.get('niche', '0'))):
+            f.append('FN %s seek_%s(const RtState *s, u32 pad) { (void)s; (void)pad; return (%s)(%s); }' % (kind, name, kind, c))
+        return '\n'.join(f) + '\n'
+
+
+# ---- building
+
+def cache():
+    d = os.environ.get('ROUTE_CACHE') or os.path.expanduser('~/.cache/ratnes-route')
+    os.makedirs(d, mode=0o700, exist_ok=True)
+    return d
+
+
+def digest(*files):
+    h = hashlib.sha256()
+    for f in files: h.update(open(f, 'rb').read() if os.path.exists(f) else f.encode()); h.update(b'\0')
+    return h.hexdigest()[:16]
+
+
+def inlined(path, dirs, done=None):
+    """The text of a kernel file with its includes in place."""
+    done = set() if done is None else done
+    out = []
+    for line in open(path):
+        m = re.match(r'\s*#include "([\w.]+)"', line)
+        if not m: out.append(line); continue
+        name = m.group(1)
+        if name in done and name != 'blocks.inc': continue
+        done.add(name)
+        out.append(inlined(next(os.path.join(d, name) for d in dirs if os.path.exists(os.path.join(d, name))), dirs, done))
+    return ''.join(out)
+
+
+class Build:
+    def __init__(self, q, translated=True, trained=True):
+        self.q, self.game = q, lift.Game(q.rom)
+        self.dir = os.path.join(cache(), self.game.sha[:16])
+        os.makedirs(self.dir, exist_ok=True)
+        self.cc = os.environ.get('CC') or next((c for c in ('clang', 'cc', 'gcc') if shutil.which(c)), 'cc')
+        self.write('spec.h', self.game.spec())
+        self.image = os.path.join(self.dir, 'rom.bin')
+        with open(self.image, 'wb') as f: f.write(self.game.image())
+        self.sources = [os.path.join(HERE, n) for n in ('machine.h', 'lifted.h', 'layer.h', 'beam.c', 'gpu.h', 'replay.c')]
+        self.translated = translated
+        if translated: self.translate()
+        self.replay = self.compile('replay', 'replay.c', [])
+
+    def write(self, name, text):
+        p = os.path.join(self.dir, name)
+        if not os.path.exists(p) or open(p).read() != text:
+            with open(p, 'w') as f: f.write(text)
+        return p
+
+    def compile(self, name, source, extra, where=None):
+        where = where or self.dir
+        flags = ['-O3', '-march=native', '-w', '-I' + where, '-I' + self.dir, '-I' + HERE] + (['-DRT_LIFTED'] if self.translated else []) + extra
+        key = digest(*(self.sources + [os.path.join(self.dir, 'spec.h'), os.path.join(self.dir, 'blocks.inc') if self.translated else 'none', os.path.join(where, 'goal.h'), self.cc, ' '.join(flags)]))
+        exe = os.path.join(where, '%s-%s' % (name, key))
+        if not os.path.exists(exe):
+            r = subprocess.run([self.cc] + flags + ['-o', exe + '.new', os.path.join(HERE, source), '-lm', '-ldl', '-lpthread'], capture_output=True, text=True)
+            if r.returncode: raise Mistake('%s failed:\n%s' % (self.cc, r.stderr[:3000]))
+            os.replace(exe + '.new', exe)
+        return exe
+
+    def translate(self):
+        """Which places the game runs, from the start of the question and from the movies to learn from."""
+        self.translated = False
+        cover = self.compile('cover', 'replay.c', ['-DCOVER'])
+        self.translated = True
+        seen, size = {}, len(self.game.prg)
+        movies = [self.q.start + [(p & 255, p >> 8)] * 60 for p in self.q.pads] + [read_movie(m) for m in self.q.learn]
+        known = os.path.join(self.dir, 'seen')
+        key = hashlib.sha256(repr(movies).encode() + digest(cover).encode()).hexdigest()
+        if not os.path.exists(known) or open(known, 'rb').read(64) != key.encode():
+            for m in movies:
+                pads, out = os.path.join(self.dir, 'learn.pads'), os.path.join(self.dir, 'learn.cover')
+                write_pads(pads, m)
+                subprocess.run([cover, self.image, pads, '--cover', out], capture_output=True)
+                for at, n in translate.seen_in(out, size).items(): seen[at] = seen.get(at, 0) + n
+            import json
+            with open(known, 'wb') as f: f.write(key.encode() + json.dumps([[p, a, n] for (p, a), n in sorted(seen.items())]).encode())
+        import json
+        seen = {(p, a): n for p, a, n in json.loads(open(known, 'rb').read()[64:])}
+        t = translate.Translator(self.game, seen)
+        t.run()
+        tmp = os.path.join(self.dir, 'blocks.new')
+        t.write(tmp)
+        os.replace(tmp, os.path.join(self.dir, 'blocks.inc'))
+        self.image = os.path.join(self.dir, 'lifted.bin')
+        with open(self.image, 'wb') as f: f.write(self.game.image() + t.index())
+
+    def beam(self):
+        text = self.q.goal_h(self.game.wram)
+        where = os.path.join(self.dir, hashlib.sha256(text.encode()).hexdigest()[:16])
+        os.makedirs(where, exist_ok=True)
+        with open(os.path.join(where, 'goal.h'), 'w') as f: f.write(text)
+        kernel = os.path.join(where, 'kernel.cl')
+        with open(kernel, 'w') as f: f.write(('#define RT_LIFTED\n' if self.translated else '') + inlined(os.path.join(HERE, 'layer.cl'), [where, self.dir, HERE]))
+        self.kernel = kernel
+        return self.compile('beam', 'beam.c', [], where)
+
+
+def search(a):
+    q = Question(a.question)
+    for k in NUMBERS:
+        if getattr(a, k, None) is not None: q.numbers[k] = getattr(a, k)
+    b = Build(q, not a.interpret)
+    beam = b.beam()
+    work = os.path.dirname(beam)
+    start, out = os.path.join(work, 'start.pads'), os.path.join(work, 'found.pads')
+    write_pads(start, q.start)
+    if os.path.exists(out): os.remove(out)
+    cmd = [beam, b.image, start, out, '--pads', ','.join('%x' % p for p in q.pads)]
+    for k in ('width', 'quota', 'frames', 'more', 'seen'): cmd += ['--' + k, str(q.numbers[k])]
+    if a.threads: cmd += ['--threads', str(a.threads)]
+    if a.every is not None: cmd += ['--every', str(a.every)]
+    if a.gpu: cmd.append('--gpu')
+    r = subprocess.run(cmd, env=dict(os.environ, ROUTE_KERNEL=b.kernel))
+    if r.returncode or not os.path.exists(out): return r.returncode or 1
+    movie = read_movie(out)
+    path = a.out or os.path.splitext(a.question)[0] + '.fm2'
+    write_fm2(path, movie, q.rom)
+    print('%s: %d frames' % (path, len(movie)))
+    return 0
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = p.add_subparsers(dest='what', required=True)
+    s = sub.add_parser('search')
+    s.add_argument('question')
+    s.add_argument('-o', '--out')
+    s.add_argument('--gpu', action='store_true')
+    s.add_argument('--interpret', action='store_true', help='do not translate the game first')
+    s.add_argument('--threads', type=int)
+    s.add_argument('--every', type=int)
+    for k in NUMBERS: s.add_argument('--' + k, type=int)
+    a = p.parse_args()
+    try: return dict(search=search)[a.what](a)
+    except (Mistake, lift.Refused) as e: print('route: %s' % e, file=sys.stderr); return 2
+
+
+if __name__ == '__main__': sys.exit(main())
