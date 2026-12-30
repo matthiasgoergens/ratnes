@@ -1080,7 +1080,7 @@ cert_v3-check_succ_v3-returns-then-partners-ge8-clause-sem known ok =
     wt_f = so.node.wt_f;
     gt = so.node.gt;
   } in
-  let (room, put) = known.admit-then-partners-ge8.ensures.added ok in
+  let (room, put) = known.admit.ensures.added ok in
   admitted _ _ _ _ _ _ _ _ wide _ room put known.requires.valid.3
     (λ hl. grind_qf only (known.widen_tick.ensures.sem.2, known.requires.m_valid.1
         (grind_qf only (known.widen_tick.ensures.sem.1, hl))))
@@ -1095,7 +1095,7 @@ cert_v3-check_succ_v3-returns-then-partners-ge8-clause-sem known ok =
 pub cert_v3-check_succ_v3-returns-clause-sem :
   cert_v3-check_succ_v3-returns-clause-sem-goal
 cert_v3-check_succ_v3-returns-clause-sem known ok =
-  let (room, put) = known.admit.ensures.added ok in
+  let (room, put) = known.admit-2.ensures.added ok in
   admitted _ _ _ _ _ _ _ _ known.args.so.now.node _ room put known.requires.valid.3
     known.requires.m_valid.1
     (λ _ _ _ _ _ _ _ hm. hm)
