@@ -786,6 +786,10 @@ def search(a):
         q.tests.append(along)
         if left(a, q) <= 0: return 0 if best else 1
         if q.sense: b.find_niche([along] + b.learned())
+        n = q.numbers
+        if n['budget']: # the first wide search may take half of what is left
+            most = int((1e6 * n['budget'] - a.played) / 2 / (len(q.pads) * n['frames'] * n['hold']))
+            q.numbers = dict(n, width=max(1, min(n['width'], most)))
     elif q.reduce != 'no' or q.sense:
         q = copy.copy(q)
         movie = scout(b, q, a)
