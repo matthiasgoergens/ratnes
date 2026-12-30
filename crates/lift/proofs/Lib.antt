@@ -1209,6 +1209,10 @@ pub from Rattle.lift.crate.proofs.ActProofs use
     act-store-add-allowed,
     act-store-returns-clause-sem,
     act-word-returns-clause-sem
+pub mod Hour
+pub mod HourProofs
+pub from Rattle.lift.crate.proofs.HourProofs use
+    hour-drift-returns-clause-sem, hour-part-returns-clause-sem
 
 pub from Rattle.lift.crate.proofs.PotV3GridProofs use
     pot-gt_pinned_g0-returns-clause-sem,

@@ -1,0 +1,53 @@
+-- The contracts of src/hour.rt that need a hand: where a tick is left out or counted later, the
+-- number of those left out changes.
+from RattleGenerated.Prelude use ThisTarget
+mod HourProofs {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ◌+◌, ◌≤◌
+from Rattle.lift.crate.needs {𝓁} use
+    hour-drift-returns-clause-sem-goal, hour-part-returns-clause-sem-goal
+from Rattle.lift.crate.proofs.Hour use drifted, parted
+from Rattle.lift.specs.Hour use lesser, longest, top
+from Rattle.lift.types use hour-Hour as Hour
+from RattleGenerated.Prelude use cond, false, true, ◌≡◌
+from std.Logic use inl, inr
+from std.Path use refl, ◌∙◌
+
+pub hour-drift-returns-clause-sem : hour-drift-returns-clause-sem-goal
+hour-drift-returns-clause-sem k =
+    let h = k.args.h.now in
+    let w = k.args.w.now in
+    let far = k.saturating_add-hi in
+    let room : k.after-if-bounded.bounded ≡ true →
+            (h.bounded ≡ true) × (h.hi + (w.most + cond w.feeds 514 0) ≤ far.result) =
+        λ bound. elim k.after-if-bounded.branch [
+            inl y ↦ (y.if-bounded.is, elim k.most.ensures.sem [
+                inl full ↦ absurd
+                    (omega only (full, far.ensures.bounds, far.range, y.if-hi-ne4294967295.is))
+              | inr many ↦
+                    grind_qf only (many, far.ensures.value, y.if-hi-ne4294967295.is) ])
+          | inr n ↦ absurd (grind only (bound, n.bounded-is)) ] in
+    let g : Hour = record {
+        ticks = h.ticks; lo = k.saturating_add-lo.result; hi = far.result;
+        bounded = k.after-if-bounded.bounded; late = true; loan = w.feeds; soon = 2; seen = false
+    } in
+    drifted h w g refl refl
+        (omega only (k.least.ensures.sem, k.saturating_add-lo.ensures.bounds)) room refl omega refl
+
+pub hour-part-returns-clause-sem : hour-part-returns-clause-sem-goal
+hour-part-returns-clause-sem k =
+    let h = k.args.h.now in
+    let roof : k.lesser-near.result ≡ lesser (top h) (longest h.loan) =
+        k.lesser-near.ensures.sem ∙ rw (k.top.ensures.sem, k.longest.ensures.sem) refl in
+    let near : Hour = record {
+        ticks = h.ticks; lo = h.lo; hi = k.lesser-near.result; bounded = true; late = false;
+        loan = h.loan; soon = h.soon; seen = h.seen
+    } in
+    let far : Hour = record {
+        ticks = k.saturating_add-ticks.result; lo = k.saturating_sub-lo.result;
+        hi = k.saturating_sub-hi.result; bounded = h.bounded; late = true; loan = h.loan;
+        soon = h.soon; seen = h.seen
+    } in
+    parted h near far refl refl roof refl refl refl
+        (omega only k.saturating_add-ticks.ensures.bounds) k.saturating_sub-lo.ensures.value
+        k.saturating_sub-hi.ensures.value refl refl refl refl refl
