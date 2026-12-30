@@ -746,6 +746,40 @@ class FrameCounterTests(unittest.TestCase):
                     # Bit 0: the length is not 0. Bit 6 is the frame interrupt of the first sequence.
                     self.assertEqual([int(v, 16) & 1 for v in out], [1] * (1 + left) + [0] * (3 - left))
 
+    # A second write to $4017 around the last step of the first one's sequence: what $4015 has behind it, and how many
+    # half frames a length of 10 lasts from there on. The nine columns are writes a cycle apart, and the two rows are for
+    # a first write on either half of the APU's cycle. They are what the 2A03's transistor netlist does (tools/hwtests,
+    # "MODE CHANGES"); **not checked on a console**. The ROM that tests/test_hwtests.py runs has the other modes and steps.
+    MODE_CHANGES = {
+        (0x00, 0x00): ("0109 0109 0109 4108 4108 4108 4108 4108 4108",
+                       "0109 0109 0109 0109 4108 4108 4108 4108 4108"),
+        (0x00, 0x80): ("0108 0108 0108 0108 0108 4107 4107 4107 4107",
+                       "0108 0108 0108 0108 0108 0108 4107 4107 4107"),
+        (0x40, 0x00): ("0109 0109 0109 4108 4108 4108 4108 0108 0108",
+                       "0109 0109 0109 0109 4108 4108 4108 4108 0108"),
+        (0x40, 0x80): ("0108 0108 0108 0108 0108 0107 0107 0107 0107",
+                       "0108 0108 0108 0108 0108 0108 0107 0107 0107"),
+        (0x80, 0x00): ("0108 0108 0108 4107 4107 0108 0108 0108 0108",
+                       "0108 0108 0108 0108 4107 4107 0108 0108 0108"),
+        (0x80, 0x80): ("0107 0107 0107 0107 0107 0107 0107 0107 0107",
+                       "0107 0107 0107 0107 0107 0107 0107 0107 0107"),
+    }
+
+    def test_4017_mode_changes_before_the_reset(self):
+        """The old sequence runs on until the reset, two or three cycles after the write, but already in the new mode."""
+        for (old, new), rows in self.MODE_CHANGES.items():
+            for late, want in enumerate(rows):
+                got = []
+                for k in range(9):
+                    out = run_apu([
+                        "w 4015 01", "w 4000 00", "w 4003 00",
+                        f"c {2 - late}", f"w 4017 {old:02x}", f"c {29829 - 3 + k}", f"w 4017 {new:02x}", "c 8", "r",
+                    ] + ["w 4017 c0", "c 6", "r"] * 12)
+                    left = [int(v, 16) & 1 for v in out].index(0)
+                    got.append("%s%02X" % (out[0].upper(), left))
+                with self.subTest(old=hex(old), new=hex(new), late=late):
+                    self.assertEqual(" ".join(got), want)
+
     def test_4017_inhibit_clears_irq(self):
         out = run_apu([
             "w 4017 00",

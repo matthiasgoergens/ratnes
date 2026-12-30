@@ -180,11 +180,10 @@ transition system.
   independent bytes `d1` and `d2`, and `ApuEvent::EvDmcSupply` wraps a single
   byte; an even more general event trace carrying independent byte pairs for
   `EvDmcSupply` follows immediately from the same lemma.
-- `FrameCounter::cycle ≤ 41566` remains unstated as a struct invariant because
-  `FrameCounter::clock` transiently sets `cycle` to `29830`/`37282`/`33254`/
-  `41566` before calling `step_ntsc`/`step_pal`, and `load_frame` checks
-  `cycle > 41566` uniformly across all four modes. The round-trip theorem
-  therefore includes `f.cycle ≤ 41566` explicitly in `FrameValid`/`ApuValid`.
+- `FrameCounter` keeps `cycle ≤ cond pal 41565 37281` (`cycle_bound`), the last cycle of the five-step
+  sequence, in both modes: a write to `$4017` that turns a five-step sequence into one of four steps
+  counts at once, while the counter only restarts 2 or 3 cycles later. `load_frame`, `decode_frame` and
+  `FrameValid` ask for the same.
 
 ## Savestate codec (`crates/apu/src/state.rt`, GitHub issue #11)
 
@@ -220,8 +219,8 @@ two groups of checks that were not yet invariants of the type:
     to `0` at `29830` (NTSC 4-step), `37282` (NTSC 5-step), `33254` (PAL
     4-step), and `41566` (PAL 5-step), so valid resting values satisfy
     `cycle ≤ cond pal (cond five_step 41565 33253) (cond five_step 37281 29829)`.
-  - `load_frame` and `decode_frame`/`FrameValid` now enforce that exact
-    per-mode maximum; `FrameCounter` carries it as `pub ghost cycle_bound`; and
+    (Since 2026-12-30 the bound is the five-step one in both modes: see `cycle_bound` above.)
+  - `load_frame` and `decode_frame`/`FrameValid` enforce the maximum; `FrameCounter` carries it as `pub ghost cycle_bound`; and
     the private `step_ntsc`/`step_pal` helpers take the incremented candidate
     `next_cycle` and write `self.cycle` once at the end so `cycle_bound` holds
     at every call boundary without changing behaviour on any reachable state.

@@ -88,6 +88,9 @@ for a byte (`request-steady`, `request-comes`). `crates/quick` calls `many`.
     keeping `apu_irq` gated by `!irq_inhibit`. Pinned by AccuracyCoin `Frame Counter IRQ`
     tests J–M (passing; see [compare-probes.md](compare-probes.md) `p07_frame_irq_inhibit`)
     and `tests/test_apu.py::test_4017_inhibit_sets_status_flag_on_29828_29829_without_irq`.
+  - **A second `$4017` write just before or in those cycles:** `frame_raises`, `frame_held_flag` and `drop` in
+    `frame_write` say what the new mode and inhibit bit do before the counter restarts; the rule and where it
+    comes from are in [pinning.md](pinning.md) ("The cycles between a `$4017` write and its reset").
   - **PAL (`UNPINNED` with inhibit set):** `frame_step_pal` mirrors NTSC on `33252`/`33253`
     /`33254` (checked synthetically in `tests/test_apu22.py`). `pal_apu_tests/07.irq_flag_timing.a`
     only tests `$4017 = $00`, and `03.irq_flag.a` does not probe cycles `33252`/`33253`.
