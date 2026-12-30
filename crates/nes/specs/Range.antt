@@ -28,7 +28,7 @@ from Rattle.cpu.types use Pins
 from Rattle.nes.specs.Clock use is_dendy, is_pal, ppu_div, timing_spec
 from Rattle.nes.specs.CpuView use access_at, is_ppu_status_read_for_spec, lines_moment
 from Rattle.nes.specs.Dma use
-    dma_advance_dmc_trigger, dma_finish_dmc_read, dma_finish_oam_read,
+    dma_advance_dmc_trigger, dma_finish_dmc_read, dma_finish_oam_read, dma_loads_early,
     dma_note_dmc_output_empty, dma_power_on, dma_record_bus, dma_reset,
     dma_start_dmc_abort, dma_start_dmc_disable, dma_start_dmc_enable_delay,
     dma_start_dmc_load, dma_start_dmc_reload, dma_start_oam, dma_step,
@@ -389,14 +389,14 @@ read_dma_bus_spec_ranged_valid n dma_addr cpu_addr input is_dmc hn hb =
   let rp = ports_read_port n1.ports (reg - 22) input.pads in
   let val22 = bit_or (bit_and ext 224) rp.1 in
   let hval22 : val22 < 256 = bit_or_lt_256 _ _ (bit_and_lt_right ext 224 256 omega) (bit_and_lt_right _ 1 256 omega) in
-  let h_next_apu = cond-p is_dmc (apu_dmc_supply n1.apu ext) n1.apu ApuByteValid (apu_dmc_supply_keeps_valid n1.apu ext h1.5 hext) h1.5 in
+  let h_next_apu = cond-p is_dmc (apu_dmc_supply n1.apu ext (dma_loads_early n1.dma)) n1.apu ApuByteValid (apu_dmc_supply_keeps_valid n1.apu ext (dma_loads_early n1.dma) h1.5 hext) h1.5 in
   let hib22 = cond-p is_dmc val22 n1.internal_bus (λ (b : ℕ). b < 256) hval22 h1.1 in
   let hib = cond-p is_dmc ext n1.internal_bus (λ (b : ℕ). b < 256) hext h1.1 in
   cond-p (apu_active && eqb reg 21) _ _
     ReadDmaOk
     (cond-p is_dmc _ _
       ReadDmaOk
-      ((hext, h1.1, h1.2, h1.3, h1.4, apu_dmc_supply_keeps_valid ra.0 ext hra_s hext, h1.6), hre.1, hext)
+      ((hext, h1.1, h1.2, h1.3, h1.4, apu_dmc_supply_keeps_valid ra.0 ext (dma_loads_early n1.dma) hra_s hext, h1.6), hre.1, hext)
       ((hval21, h1.1, h1.2, h1.3, h1.4, hra_s, h1.6), hre.1, hval21))
     (cond-p (apu_active && (eqb reg 22 || eqb reg 23)) _ _
       ReadDmaOk

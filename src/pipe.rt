@@ -34,6 +34,7 @@ struct Options {
     reset_wiring: Option<String>,
     reset_dot_offset: Option<String>,
     power_on_get_first: Option<String>,
+    power_on_dmc_reload: Option<String>,
     power_on_dot_offset: Option<String>,
     movie: Option<String>,
     force: bool,
@@ -95,7 +96,8 @@ pub fn command(args: &[String]) -> ExitCode {
         None => {
             crate::say("usage: ratnes pipe ROM [--region ntsc|pal|dendy] [--power-on-palette zero|blargg-nes] [--ppu-warmup on|off] [--ppu 2c02g|2c02e|2c03] [--oam-addr-copies on|off] [--slow-rise on|off] \
                 [--console nes-001|nes-101|famicom|av-famicom]
-                [--reset-wiring front-loader|ignored] [--reset-dot-offset N] [--power-on-get-first 0|1] [--power-on-dot-offset N]");
+                [--reset-wiring front-loader|ignored] [--reset-dot-offset N] [--power-on-get-first 0|1] [--power-on-dot-offset N]
+                [--power-on-unexpected-dmc-reload 0|1]");
             crate::say(" [--movie FILE] [--force] [--record FILE.rnm] [--save-ram FILE] [--fds-bios FILE]\n");
             return ExitCode::FAILURE;
         }
@@ -117,6 +119,7 @@ fn parse_args(args: &[String]) -> Option<Options> {
     let mut opts = Options {
         rom: String::new(), region: None, power_on_palette: None, ppu_warmup: None, ppu: None, oam_addr_copies: None, slow_rise: None, console: None, reset_wiring: None, reset_dot_offset: None,
         power_on_get_first: None,
+        power_on_dmc_reload: None,
         power_on_dot_offset: None, movie: None, force: false, record: None, save_ram: None, fds_bios: None,
     };
     let mut i = 0;
@@ -124,7 +127,7 @@ fn parse_args(args: &[String]) -> Option<Options> {
         let arg = &args[i];
         if arg == "--force" {
             opts.force = true;
-        } else if arg == "--region" || arg == "--power-on-palette" || arg == "--power-on-get-first"
+        } else if arg == "--region" || arg == "--power-on-palette" || arg == "--power-on-get-first" || arg == "--power-on-unexpected-dmc-reload"
             || arg == "--ppu-warmup" || arg == "--ppu" || arg == "--oam-addr-copies" || arg == "--slow-rise" || arg == "--console" || arg == "--reset-wiring"
             || arg == "--reset-dot-offset" || arg == "--power-on-dot-offset" || arg == "--movie"
             || arg == "--record" || arg == "--save-ram" || arg == "--fds-bios" {
@@ -152,6 +155,8 @@ fn parse_args(args: &[String]) -> Option<Options> {
                 opts.reset_dot_offset = Some(args[i].clone());
             } else if arg == "--power-on-get-first" {
                 opts.power_on_get_first = Some(args[i].clone());
+            } else if arg == "--power-on-unexpected-dmc-reload" {
+                opts.power_on_dmc_reload = Some(args[i].clone());
             } else if arg == "--power-on-dot-offset" {
                 opts.power_on_dot_offset = Some(args[i].clone());
             } else if arg == "--movie" {
@@ -279,7 +284,8 @@ fn power_on_option(options: &Options, movie: &Option<Movie>) -> Result<PowerOn, 
         Some(m) => crate::run::to_nes_power_on(m.header.power_on),
         None => PowerOn::default(),
     };
-    Ok(crate::run::apply_phase_overrides(power_on, phase))
+    let power_on = crate::run::apply_phase_overrides(power_on, phase);
+    crate::run::apply_dmc_reload(power_on, options.power_on_dmc_reload.as_deref())
 }
 
 /// What a write to the PPU does while the CPU's byte is still on its way: `--oam-addr-copies` and

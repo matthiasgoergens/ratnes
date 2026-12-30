@@ -412,18 +412,27 @@ jump-fits short k s h =
 -- ---- The DMC ----
 
 -- `dmc_clock_output_unit` with what it decides by named: whether the byte in the shift register is
--- used up, the sample buffer, and the new output level, shift register and count of bits.
-abbrev unit_body : Bool → Option ℕ → dmc-Dmc → ℕ → ℕ → ℕ → dmc-Dmc
-unit_body rolls buffer d level shifted bits =
+-- used up, whether the sample buffer's byte came too late to be seen, the buffer, and the new output
+-- level, shift register and count of bits.
+abbrev unit_body : Bool → Bool → Option ℕ → dmc-Dmc → ℕ → ℕ → ℕ → dmc-Dmc
+unit_body rolls unseen buffer d level shifted bits =
   cond rolls
     (elim buffer [
-      Some byte ↦ record d {
-        output_level = level;
-        shift_register = byte;
-        bits_remaining = 8;
-        sample_buffer = None;
-        silence = false;
-      }
+      Some byte ↦ cond unseen
+        (record d {
+          output_level = level;
+          shift_register = shifted;
+          bits_remaining = 8;
+          silence = true;
+          unseen = false;
+        })
+        (record d {
+          output_level = level;
+          shift_register = byte;
+          bits_remaining = 8;
+          sample_buffer = None;
+          silence = false;
+        })
     | None ↦ record d {
         output_level = level;
         shift_register = shifted;
@@ -446,68 +455,73 @@ unit_bits d = cond (ltb 0 d.bits_remaining) (d.bits_remaining - 1) d.bits_remain
 
 unit-is : (d : dmc-Dmc) →
   dmc_clock_output_unit d
-    ≡ unit_body (eqb (unit_bits d) 0) d.sample_buffer d (unit_level d) (d.shift_register / 2)
-        (unit_bits d)
+    ≡ unit_body (eqb (unit_bits d) 0) d.unseen d.sample_buffer d (unit_level d)
+        (d.shift_register / 2) (unit_bits d)
 unit-is _ = refl
 
-body-set : (rolls : Bool) (buffer : Option ℕ) (d : dmc-Dmc) (l s b k : ℕ) →
-  unit_body rolls buffer (record d { timer_counter = k }) l s b
-    ≡ record (unit_body rolls buffer d l s b) { timer_counter = k }
-body-set true (Some _) _ _ _ _ _ = refl
-body-set true None _ _ _ _ _ = refl
-body-set false _ _ _ _ _ _ = refl
+body-set : (rolls unseen : Bool) (buffer : Option ℕ) (d : dmc-Dmc) (l s b k : ℕ) →
+  unit_body rolls unseen buffer (record d { timer_counter = k }) l s b
+    ≡ record (unit_body rolls unseen buffer d l s b) { timer_counter = k }
+body-set true true (Some _) _ _ _ _ _ = refl
+body-set true false (Some _) _ _ _ _ _ = refl
+body-set true _ None _ _ _ _ _ = refl
+body-set false _ _ _ _ _ _ _ = refl
 
 pub unit-set : (k : ℕ) (d : dmc-Dmc) →
   dmc_clock_output_unit (record d { timer_counter = k })
     ≡ record (dmc_clock_output_unit d) { timer_counter = k }
 unit-set k d =
-  body-set (eqb (unit_bits d) 0) d.sample_buffer d (unit_level d) (d.shift_register / 2)
+  body-set (eqb (unit_bits d) 0) d.unseen d.sample_buffer d (unit_level d) (d.shift_register / 2)
     (unit_bits d) k
 
-body-rate : (rolls : Bool) (buffer : Option ℕ) (d : dmc-Dmc) (l s b : ℕ) →
-  dmc_rate_value (unit_body rolls buffer d l s b) ≡ dmc_rate_value d
-body-rate true (Some _) _ _ _ _ = refl
-body-rate true None _ _ _ _ = refl
-body-rate false _ _ _ _ _ = refl
+body-rate : (rolls unseen : Bool) (buffer : Option ℕ) (d : dmc-Dmc) (l s b : ℕ) →
+  dmc_rate_value (unit_body rolls unseen buffer d l s b) ≡ dmc_rate_value d
+body-rate true true (Some _) _ _ _ _ = refl
+body-rate true false (Some _) _ _ _ _ = refl
+body-rate true _ None _ _ _ _ = refl
+body-rate false _ _ _ _ _ _ = refl
 
 pub unit-rate : (d : dmc-Dmc) → dmc_rate_value (dmc_clock_output_unit d) ≡ dmc_rate_value d
 unit-rate d =
-  body-rate (eqb (unit_bits d) 0) d.sample_buffer d (unit_level d) (d.shift_register / 2)
+  body-rate (eqb (unit_bits d) 0) d.unseen d.sample_buffer d (unit_level d) (d.shift_register / 2)
     (unit_bits d)
 
 -- The output unit changes only its own parts: what `g` reads of the rest stays.
 body-keeps :
   {A : Type 0} (g : dmc-Dmc → A) →
-  ((d : dmc-Dmc) (l s b : ℕ) (buffer : Option ℕ) (silence : Bool) →
+  ((d : dmc-Dmc) (l s b : ℕ) (buffer : Option ℕ) (silence unseen : Bool) →
     g (record d {
       output_level = l;
       shift_register = s;
       bits_remaining = b;
       sample_buffer = buffer;
       silence = silence;
+      unseen = unseen;
     }) ≡ g d) →
-  (rolls : Bool) (buffer : Option ℕ) (d : dmc-Dmc) (l s b : ℕ) →
-  g (unit_body rolls buffer d l s b) ≡ g d
-body-keeps _ h true (Some byte) d l _ _ = h d l byte 8 None false
-body-keeps _ h true None d l s _ = h d l s 8 d.sample_buffer true
-body-keeps _ h false _ d l s b = h d l s b d.sample_buffer d.silence
+  (rolls unseen : Bool) (buffer : Option ℕ) (d : dmc-Dmc) (l s b : ℕ) →
+  g (unit_body rolls unseen buffer d l s b) ≡ g d
+body-keeps _ h true true (Some _) d l s _ = h d l s 8 d.sample_buffer true false
+body-keeps _ h true false (Some byte) d l _ _ = h d l byte 8 None false d.unseen
+body-keeps _ h true _ None d l s _ = h d l s 8 d.sample_buffer true d.unseen
+body-keeps _ h false _ _ d l s b = h d l s b d.sample_buffer d.silence d.unseen
 
 pub units-keep :
   {A : Type 0} (g : dmc-Dmc → A) →
-  ((d : dmc-Dmc) (l s b : ℕ) (buffer : Option ℕ) (silence : Bool) →
+  ((d : dmc-Dmc) (l s b : ℕ) (buffer : Option ℕ) (silence unseen : Bool) →
     g (record d {
       output_level = l;
       shift_register = s;
       bits_remaining = b;
       sample_buffer = buffer;
       silence = silence;
+      unseen = unseen;
     }) ≡ g d) →
   (n : ℕ) (d : dmc-Dmc) → g (times dmc_clock_output_unit n d) ≡ g d
 units-keep _ _ zero _ = refl
 units-keep g h (suc n) d =
   units-keep g h n (dmc_clock_output_unit d)
-  ∙ body-keeps g h (eqb (unit_bits d) 0) d.sample_buffer d (unit_level d) (d.shift_register / 2)
-      (unit_bits d)
+  ∙ body-keeps g h (eqb (unit_bits d) 0) d.unseen d.sample_buffer d (unit_level d)
+      (d.shift_register / 2) (unit_bits d)
 
 -- The DMC after `n` clocks of its timer.
 abbrev pub dmc_after : ℕ → dmc-Dmc → dmc-Dmc
@@ -530,7 +544,7 @@ abbrev idle : dmc-Dmc → ℕ → dmc-Dmc
 idle d b = record d { bits_remaining = b; sample_buffer = None; shift_register = 0; silence = true }
 
 body-idle : (rolls : Bool) (d : dmc-Dmc) (b nb : ℕ) →
-  unit_body rolls None (idle d b) d.output_level 0 nb ≡ idle d (cond rolls 8 nb)
+  unit_body rolls d.unseen None (idle d b) d.output_level 0 nb ≡ idle d (cond rolls 8 nb)
 body-idle true _ _ _ = refl
 body-idle false _ _ _ = refl
 
@@ -889,13 +903,14 @@ clocks-odd (suc n) a = clocks-odd n (apu_clock a) ∙ parity-next n a.odd_cycle
 pub timers-keep :
   {A : Type 0} (g : dmc-Dmc → A) →
   ((d : dmc-Dmc) (t : ℕ) → g (record d { timer_counter = t }) ≡ g d) →
-  ((d : dmc-Dmc) (l s b : ℕ) (buffer : Option ℕ) (silence : Bool) →
+  ((d : dmc-Dmc) (l s b : ℕ) (buffer : Option ℕ) (silence unseen : Bool) →
     g (record d {
       output_level = l;
       shift_register = s;
       bits_remaining = b;
       sample_buffer = buffer;
       silence = silence;
+      unseen = unseen;
     }) ≡ g d) →
   (n : ℕ) (d : dmc-Dmc) → g (times dmc_clock_timer n d) ≡ g d
 timers-keep g ht hu n d =
@@ -1141,7 +1156,7 @@ irq-after n a =
     frames-keep (λ (g : frame-FrameCounter). g.irq_inhibit) (λ _ _ _ _ _ _ _. refl) n a.odd_cycle
       a.frame in
   let flag : (times dmc_clock_timer n a.dmc).irq_flag ≡ a.dmc.irq_flag =
-    timers-keep (λ (d : dmc-Dmc). d.irq_flag) (λ _ _. refl) (λ _ _ _ _ _ _. refl) n a.dmc in
+    timers-keep (λ (d : dmc-Dmc). d.irq_flag) (λ _ _. refl) (λ _ _ _ _ _ _ _. refl) n a.dmc in
   ap₂ line (clocks-frame n a) (clocks-dmc n a)
   ∙ (λ i. (f.irq_flag && not (inhibit i)) || flag i)
 
@@ -1291,19 +1306,20 @@ unit-counts d c e =
   let bits : unit_bits d ≡ suc c = grind_qf (e) in
   let more : eqb (unit_bits d) 0 ≡ false =
     (eqb-eq-false_iff (unit_bits d) 0).1 (λ z. absurd (omega (z, bits))) in
-  λ i. unit_body (more i) d.sample_buffer d (unit_level d) (d.shift_register / 2) (bits i)
+  λ i. unit_body (more i) d.unseen d.sample_buffer d (unit_level d) (d.shift_register / 2) (bits i)
 
--- With one bit to go, or none, it empties it.
-unit-takes : (d : dmc-Dmc) → d.bits_remaining ≤ 1 → (dmc_clock_output_unit d).sample_buffer ≡ None
-unit-takes d h =
+-- With one bit to go, or none, it empties it, unless the byte came too late to be seen.
+unit-takes : (d : dmc-Dmc) → d.unseen ≡ false → d.bits_remaining ≤ 1 →
+  (dmc_clock_output_unit d).sample_buffer ≡ None
+unit-takes d seen h =
   let last : eqb (unit_bits d) 0 ≡ true = grind_qf (h) in
-  let body = λ (rolls : Bool).
-    unit_body rolls d.sample_buffer d (unit_level d) (d.shift_register / 2) (unit_bits d) in
-  ap (λ r. (body r).sample_buffer) last
+  let body = λ (rolls unseen : Bool).
+    unit_body rolls unseen d.sample_buffer d (unit_level d) (d.shift_register / 2) (unit_bits d) in
+  ap₂ (λ r u. (body r u).sample_buffer) last seen
   ∙ body-takes d.sample_buffer d (unit_level d) (d.shift_register / 2) (unit_bits d) refl
   where
     body-takes : (buffer : Option ℕ) (q : dmc-Dmc) (l s b : ℕ) → q.sample_buffer ≡ buffer →
-      (unit_body true buffer q l s b).sample_buffer ≡ None
+      (unit_body true false buffer q l s b).sample_buffer ≡ None
     body-takes (Some _) _ _ _ _ _ = refl
     body-takes None _ _ _ _ e = e
 
@@ -1349,14 +1365,18 @@ buffer-holds (suc n) d h =
   let next = lasts-next d omega in
   buffer-holds n (dmc_clock_timer d) (omega (h, next.0)) ∙ next.1
 
--- … and is empty after one more.
-pub buffer-empties : (d : dmc-Dmc) →
+-- Once a byte can be seen, it stays so.
+stays-seen : (d : dmc-Dmc) → d.unseen ≡ false → (dmc_clock_timer d).unseen ≡ false
+stays-seen d h = grind_qf (h)
+
+-- … and is empty after one more, if the byte didn't come too late to be seen.
+pub buffer-empties : (d : dmc-Dmc) → d.unseen ≡ false →
   (times dmc_clock_timer (suc (buffer_lasts d)) d).sample_buffer ≡ None
 buffer-empties d = go (buffer_lasts d) d refl
   where
-    go : (n : ℕ) (q : dmc-Dmc) → buffer_lasts q ≡ n →
+    go : (n : ℕ) (q : dmc-Dmc) → buffer_lasts q ≡ n → q.unseen ≡ false →
       (times dmc_clock_timer (suc n) q).sample_buffer ≡ None
-    go zero q e =
+    go zero q e seen =
       let bits = q.bits_remaining in
       let rate = dmc_rate_value q in
       let few : bits ≤ 1 =
@@ -1370,22 +1390,23 @@ buffer-empties d = go (buffer_lasts d) d refl
       ap (λ (r : dmc-Dmc). r.sample_buffer)
         (clock-again (record (dmc_clock_output_unit q) { timer_counter = rate - 1 })
           (λ j. record q { timer_counter = j }) q.timer_counter (omega (e)))
-      ∙ unit-takes q few
-    go (suc n) q e = go n (dmc_clock_timer q) (omega (e, (lasts-next q omega).0))
+      ∙ unit-takes q seen few
+    go (suc n) q e seen =
+      go n (dmc_clock_timer q) (omega (e, (lasts-next q omega).0)) (stays-seen q seen)
 
 -- An empty buffer stays empty: only the console fills it.
 unit-stays : (d : dmc-Dmc) → d.sample_buffer ≡ None → (dmc_clock_output_unit d).sample_buffer ≡ None
 unit-stays d none =
   let rolls = eqb (unit_bits d) 0 in
   let body = λ (buffer : Option ℕ).
-    unit_body rolls buffer d (unit_level d) (d.shift_register / 2) (unit_bits d) in
+    unit_body rolls d.unseen buffer d (unit_level d) (d.shift_register / 2) (unit_bits d) in
   ap (λ b. (body b).sample_buffer) none
-  ∙ body-stays rolls d (unit_level d) (d.shift_register / 2) (unit_bits d) none
+  ∙ body-stays rolls d.unseen d (unit_level d) (d.shift_register / 2) (unit_bits d) none
   where
-    body-stays : (rolls : Bool) (q : dmc-Dmc) (l s b : ℕ) → q.sample_buffer ≡ None →
-      (unit_body rolls None q l s b).sample_buffer ≡ None
-    body-stays true _ _ _ _ e = e
-    body-stays false _ _ _ _ e = e
+    body-stays : (rolls unseen : Bool) (q : dmc-Dmc) (l s b : ℕ) → q.sample_buffer ≡ None →
+      (unit_body rolls unseen None q l s b).sample_buffer ≡ None
+    body-stays true _ _ _ _ _ e = e
+    body-stays false _ _ _ _ _ e = e
 
 pub buffer-stays-empty : (n : ℕ) (d : dmc-Dmc) → d.sample_buffer ≡ None →
   (times dmc_clock_timer n d).sample_buffer ≡ None
@@ -1408,9 +1429,9 @@ request-after : (n : ℕ) (a : Apu) (buffer : Option ℕ) →
   apu_dmc_request (apu_clocks n a) ≡ ask buffer a.dmc.bytes_remaining a.dmc.current_address
 request-after n a buffer same =
   let bytes =
-    timers-keep (λ (d : dmc-Dmc). d.bytes_remaining) (λ _ _. refl) (λ _ _ _ _ _ _. refl) n a.dmc in
+    timers-keep (λ (d : dmc-Dmc). d.bytes_remaining) (λ _ _. refl) (λ _ _ _ _ _ _ _. refl) n a.dmc in
   let address =
-    timers-keep (λ (d : dmc-Dmc). d.current_address) (λ _ _. refl) (λ _ _ _ _ _ _. refl) n a.dmc in
+    timers-keep (λ (d : dmc-Dmc). d.current_address) (λ _ _. refl) (λ _ _ _ _ _ _ _. refl) n a.dmc in
   ap (λ (d : dmc-Dmc). ask d.sample_buffer d.bytes_remaining d.current_address) (clocks-dmc n a)
   ∙ (λ i. ask (same i) (bytes i) (address i))
 
@@ -1421,11 +1442,11 @@ pub request-steady : (a : Apu) (k : ℕ) → k ≤ buffer_lasts a.dmc →
 request-steady a k le = request-after k a a.dmc.sample_buffer (buffer-holds k a.dmc le)
 
 -- That too goes as far as it can: with one more clock the DMC asks for the next byte.
-pub request-comes : (a : Apu) → 0 < a.dmc.bytes_remaining →
+pub request-comes : (a : Apu) → a.dmc.unseen ≡ false → 0 < a.dmc.bytes_remaining →
   apu_dmc_request (apu_clocks (suc (buffer_lasts a.dmc)) a) ≡ Some a.dmc.current_address
-request-comes a more =
+request-comes a seen more =
   let some : ltb 0 a.dmc.bytes_remaining ≡ true = (ltb-eq-true_iff 0 a.dmc.bytes_remaining).1 more in
-  request-after (suc (buffer_lasts a.dmc)) a None (buffer-empties a.dmc)
+  request-after (suc (buffer_lasts a.dmc)) a None (buffer-empties a.dmc seen)
   ∙ ap (λ b. cond b (Some a.dmc.current_address) None) some
 
 -- ---- Both ----
