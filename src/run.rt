@@ -358,7 +358,7 @@ fn resolve_overrides(options: &Options, loaded_movie: Option<&Movie>) -> Result<
         None => None,
     };
     let palette = resolve_power_on_palette(palette_cli, movie_palette);
-    let ppu_warmup = parse_ppu_warmup(options.ppu_warmup.as_deref())?;
+    let named_warmup = parse_ppu_warmup(options.ppu_warmup.as_deref())?;
     let chip = match parse_ppu_chip(options.ppu.as_deref())? {
         Some(named) => Some(named),
         // A header that names a Vs. System has the RGB PPU from `vs::power_on`; `--panel` asks for one.
@@ -369,6 +369,7 @@ fn resolve_overrides(options: &Options, loaded_movie: Option<&Movie>) -> Result<
     let reset = parse_reset_overrides(
         options.console.as_deref(), has_microphone(loaded_movie), options.reset_wiring.as_deref(),
         options.reset_dot_offset.as_deref())?;
+    let ppu_warmup = warmup_of(named_warmup, reset);
     if options.vaus.is_some() && reset.pads.wired {
         crate::say("ratnes: --vaus cannot be used with --console famicom\n");
         return Err(());
@@ -763,7 +764,14 @@ pub(crate) struct ResetOverrides {
     pub wired: Option<bool>,
     /// Which of its dots the PPU restarts at (`Nes::set_reset_dot_offset`).
     pub dot_offset: Option<u8>,
+    /// What the model says of the PPU's warm-up, if it is another than the NES-001's (`console::Model::warmup`).
+    pub warmup: Option<bool>,
     pub pads: crate::console::Pads,
+}
+
+/// The PPU's warm-up: what `--ppu-warmup` says, or else the console's model.
+pub(crate) fn warmup_of(named: Option<bool>, reset: ResetOverrides) -> Option<bool> {
+    if named.is_some() { named } else { reset.warmup }
 }
 
 pub(crate) fn parse_reset_overrides(
@@ -774,14 +782,18 @@ pub(crate) fn parse_reset_overrides(
 ) -> Result<ResetOverrides, ()> {
     let mut wired = parse_reset_wiring(wiring)?;
     let mut pads = crate::console::standard_pads();
+    let mut warmup = None;
     if let Some(model) = crate::console::choose(console, microphone)? {
         pads = model.pads;
+        if !model.warmup {
+            warmup = Some(false);
+        }
         if wired.is_none() {
             wired = Some(model.reset_wired);
         }
     }
     let dot_offset = parse_dot_offset("--reset-dot-offset", dot)?;
-    Ok(ResetOverrides { wired, dot_offset, pads })
+    Ok(ResetOverrides { wired, dot_offset, warmup, pads })
 }
 
 /// Why a recording would not replay as it was, or `None`: a movie has no field for these. It can name a Famicom
@@ -793,7 +805,7 @@ pub(crate) fn not_in_a_movie(
     oam_addr_copies: Option<bool>,
     slow_rise: Option<bool>,
 ) -> Option<&'static str> {
-    if ppu_warmup == Some(false) {
+    if ppu_warmup == Some(false) && reset.warmup != Some(false) {
         Some("--ppu-warmup off")
     } else if chip.is_some() {
         Some("--ppu")
@@ -804,7 +816,13 @@ pub(crate) fn not_in_a_movie(
     } else if reset.dot_offset.is_some() {
         Some("--reset-dot-offset")
     } else if reset.pads.wired {
-        if reset.wired == Some(true) { Some("--reset-wiring front-loader and --console famicom") } else { None }
+        if reset.wired == Some(true) {
+            Some("--reset-wiring front-loader and --console famicom")
+        } else if ppu_warmup == Some(true) {
+            Some("--ppu-warmup on and --console famicom")
+        } else {
+            None
+        }
     } else if reset.pads != crate::console::standard_pads() {
         Some("a --console other than nes-001 and famicom")
     } else if reset.wired == Some(false) {
