@@ -107,7 +107,7 @@ from Rattle.lift.specs.TypedGate use
 from Rattle.lift.specs.TypedLaw use Lawful
 from Rattle.lift.specs.TypedPrice use toll_to
 from Rattle.lift.specs.Typed use Pair
-from Rattle.lift.specs.RingGate use Has, Held, Marked
+from Rattle.lift.specs.RingGate use Has, Held as MembersHeld, Marked
 from Rattle.lift.specs.Ring use whole
 from Rattle.lift.types use typed-One as One, typed-Row as Row, typed_gate-Gate as Gate, typed_price-Term as Term
 
@@ -2664,7 +2664,7 @@ ring_gate-all_hold = record {
 abbrev pub ring_gate-ahead {𝓁} : ring_gate-ahead-given {𝓁, _}
 ring_gate-ahead = record {
     loop-i = λ now. Booked now.prg.now now.o.now.table.cert.goals now.cache
-        × Held now.prg.now now.d.now now.o.now now.marks.old;
+        × MembersHeld now.prg.now now.d.now now.o.now now.marks.old;
     loop-i-measure = λ now. now.o.end - now.i;
 }
 
