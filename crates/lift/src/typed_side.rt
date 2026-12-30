@@ -70,6 +70,20 @@ fn kept(t: &Table, a: &Row, w: &AbsState, k: usize, f: One) -> bool
     typed::narrower(&t.sets, g.p, f.p)
 }
 
+// So many facts from place i on are those that row a lists from place k on,
+// about bytes that the case left alone. Neighbouring rows differ in very few
+// of their many facts, so this is where most of them are looked at.
+fn standing(a: &Row, w: &AbsState, fs: &[One], i: usize, k: usize) -> usize {
+    let mut n: usize = 0;
+    while i + n < fs.len() && k + n < a.ones.len() {
+        let f = fs[i + n];
+        let g = a.ones[k + n];
+        if g.p != f.p || g.c != f.c || !typed_step::untouched(w, f.c) { return n; }
+        n += 1;
+    }
+    n
+}
+
 // The facts fs hold after the case. Since row a the bytes that v does not
 // mark have changed at most as the list us says.
 fn facts_ok(
@@ -86,6 +100,8 @@ fn facts_ok(
     let mut i: usize = 0;
     let mut k: usize = 0;
     while i < fs.len() {
+        let n = standing(a, w, fs, i, k);
+        if n > 0 { i += n; k += n; continue; }
         let f = fs[i];
         if k < a.ones.len() && a.ones[k].c < f.c { k = typed_hint::skip(&a.ones, k + 1, f.c); }
         if !kept(t, a, w, k, f)

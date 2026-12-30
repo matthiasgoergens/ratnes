@@ -516,6 +516,27 @@ fn types_ok(
     true
 }
 
+// The first place from k on where the list has f, or its length.
+fn seek(ts: &[Two], k: usize, f: Two) -> usize {
+    let mut j = k;
+    while j < ts.len() {
+        let e = ts[j];
+        if e.c == f.c && e.d == f.d && e.r == f.r { return j; }
+        j += 1;
+    }
+    j
+}
+
+// Row a has f at place k, and the case left both bytes alone. If row a knew
+// both of them, it would say nothing by f.
+fn stood(a: &Row, w: &AbsState, k: usize, f: Two) -> bool {
+    if k >= a.twos.len() { return false; }
+    let e = a.twos[k];
+    if e.c != f.c || e.d != f.d || e.r != f.r { return false; }
+    if typed::peek(&a.st, f.c).mask == 0xFF && typed::peek(&a.st, f.d).mask == 0xFF { return false; }
+    untouched(w, f.c) && untouched(w, f.d)
+}
+
 pub(crate) fn twos_ok(
     prg: &[u8], t: &Table, a: &Row, w: &AbsState, d: &AbsState, e: &Row, how: u8, r: &AbsState,
     ts: &[Two],
@@ -528,11 +549,14 @@ pub(crate) fn twos_ok(
     }
 {
     let mut i: usize = 0;
+    let mut k: usize = 0;
     while i < ts.len() {
         let f = ts[i];
+        i += 1;
+        let at = seek(&a.twos, k, f);
+        if stood(a, w, at, f) { k = at + 1; continue; }
         let both = typed::peek(r, f.c).mask == 0xFF && typed::peek(r, f.d).mask == 0xFF;
         if !both && !two_ok(prg, t, a, w, d, e, how, f) { return false; }
-        i += 1;
     }
     true
 }
