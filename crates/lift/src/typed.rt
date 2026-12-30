@@ -239,6 +239,10 @@ pub(crate) fn narrower(sets: &[u8], p: u32, q: u32) -> bool
     p == q || subset(sets, (p as usize) * 256, sets, (q as usize) * 256)
 }
 
+// A fact of the list us says that cell c doesn't have the value v. The search
+// needs the list in the order of the cells. In any other list it can miss a
+// fact. Then a value too many is looked at, never one too few, so a wrong book
+// is refused as before.
 pub(crate) fn barred(t: &Table, us: &[One], c: u16, v: u8) -> bool
     ensures sem {
         result ≡ true → (s : specs.LState) → specs.typed.Ones t.now us.now s →
