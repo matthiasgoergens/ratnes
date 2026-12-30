@@ -765,7 +765,7 @@ class RouteTests(unittest.TestCase):
                 self.assertGreater(int(rows[1][1]), route.HOLDS)
                 self.assertEqual(rows[2][0], "0")
                 self.assertGreater(int(rows[2][1]), 750) # the rest goes to chance
-                self.assertNotIn("1", [k for k, _ in rows[2:]]) # the same for a whole layer
+                self.assertLess(int(dict(rows[2:]).get("1", 0)), 150) # the same for a whole layer
             else:
                 self.assertLess(int(rows[1][1]), route.HOLDS)
 

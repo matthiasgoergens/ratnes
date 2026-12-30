@@ -10,7 +10,7 @@
  * Small regression trees, one after another, each for what those before have left over, tell the target from the bytes: gradient
  * boosting (Friedman 2001, https://doi.org/10.1214/aos/1013203451). A beam only compares states of one layer. So the mean
  * of each layer is taken away from what is left, before each tree. Then a byte that all states of a layer share, such as a counter of
- * frames, explains nothing.
+ * frames, explains nothing by itself. Below a cut by another byte it may get a little by chance.
  *
  * Every fifth stretch of layers is held out: no tree sees it. It says whether the trees know anything.
  *
