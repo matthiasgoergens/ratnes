@@ -487,12 +487,6 @@ Two patterns appear in the repo:
   *Fix:* do not run tight edit-compile loops; batch changes and use `tools/prove.sh` (which runs
   on GitHub Actions) for proof iteration.
 
-- **Non-wrapping `u64` counter waiting in `crates/ppu`.**
-  *Symptom:* `crates/ppu/src/lib.rt:262` still has `self.vblanks += 1;` inside a `#[partial]`
-  function.
-  *Fix:* when removing `#[partial]` from `Ppu::tick`, change it to `wrapping_add(1)` (matching
-  `timing::finish_frame`) or prove a bound.
-
 ## Changing behaviour in a proved crate
 
 When you are fixing NES behaviour rather than writing proofs:
@@ -551,7 +545,7 @@ with the current repository on the following points:
    not total yet and that `tools/ppucheck` and `tools/statecheck` have no `proofs/` folder. Both
    are now outdated in the repository: `crates/cart` is `#![total]` with 0 `#[partial]`, and
    commit `c6f1d06` added `tools/ppucheck/proofs/Lib.antt` and `tools/statecheck/proofs/Lib.antt`.
-   However, the 17 `#[partial]` marks in `crates/ppu/src/` have not yet been removed.
+   The 17 `#[partial]` marks that `crates/ppu/src/` had then are gone too.
 5. **Status of `docs/savestate-format.md`.** `report-proof-cpu.md` states that
    `docs/savestate-format.md:116` still documents CPU `step` as `(<= 6)`. Commit `f2fed21` already
    updated it to `step` (`<= 7`).

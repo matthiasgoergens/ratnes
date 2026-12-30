@@ -2778,6 +2778,16 @@ unchanged startup model and the upper witness remain separate.
 This is a bound for a larger family of modeled initial conditions,
 without a claim about how a specific controller powers up.
 
+"Implied by the victory predicate" is a real limit: `R1.victory` has
+three tests, the third of them for World 8-4, so `R1Seeded.Bound` and
+`R1Segment.lower` say nothing about a movie that finishes elsewhere.
+`R1Shifted` has the wider statement. `R1Shifted.lower` takes the
+`Chain` that `liftcheck` proves with `initial_shifts=any` and gives,
+for every pair of shift bytes, a bound on every legal run at whose
+frame end the listed goals hold, whichever goals those are;
+`R1Shifted.single` does so for one certificate. The goals must lie
+outside the stack page, as `liftcheck` demands anyway.
+
 ### Combining independent checkpoint bounds
 
 `R1ByteMask.unite` takes eight lower bounds on single-bit conditions
