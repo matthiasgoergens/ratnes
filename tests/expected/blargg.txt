@@ -17,7 +17,7 @@ apu_test/rom_singles/5-len_timing.nes	pass
 apu_test/rom_singles/6-irq_flag_timing.nes	pass
 apu_test/rom_singles/7-dmc_basics.nes	pass
 apu_test/rom_singles/8-dmc_rates.nes	pass
-cpu_dummy_writes/cpu_dummy_writes_oam.nes	pass
+cpu_dummy_writes/cpu_dummy_writes_oam.nes	fail 05
 cpu_dummy_writes/cpu_dummy_writes_ppumem.nes	pass
 cpu_exec_space/test_cpu_exec_space_apu.nes	pass
 cpu_exec_space/test_cpu_exec_space_ppuio.nes	pass

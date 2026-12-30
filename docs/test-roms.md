@@ -160,6 +160,16 @@ All other MMC3 test ROMs (`1-clocking`, `2-details`, `3-A12_clocking`,
 `4-scanline_timing`, `5-MMC3`, `6.MMC3_rev_B`, etc.) run under the default
 `sharp-b` revision (Sharp MMC3B/C).
 
+## A test that a console fails
+
+`cpu_dummy_writes_oam.nes` checks the two writes of opcodes like `INC` through `$2004`. It expects the first write to put the old value back
+into `OAM[0]`. Its readme says that a console fails, and gives unreliable reads of OAM as the cause. But on
+2 April 2012 infiniteneslives [reported](https://forums.nesdev.org/viewtopic.php?t=8738&start=30) runs on a console in which the
+test's own check of OAM reads passed ("OK"), and then all 42 opcodes failed, with the final error 5. That is what the PPU's late
+store gives ([semantics-ppu.md](semantics-ppu.md), under "`$2004`, written with rendering off"): the first write
+already stores the new value. ratnes shows the same: "OK", 42 failed opcodes, error 5. Emulators that store at once pass the test.
+We count it as a failure in all figures, since that is the program's verdict.
+
 ## Suites in `nes-test-roms`
 
 | Suite | What it checks | How it reports | ROMs | Pass | Fail | Unsupp. | Unjudged |
@@ -176,7 +186,7 @@ All other MMC3 test ROMs (`1-clocking`, `2-details`, `3-A12_clocking`,
 | `blargg_ppu_tests_2005.09.15b` | Legacy PPU palette, OAM, VBL, VRAM tests | `--screen` hex code (`$01` = pass; `power_up_palette` with `--power-on-palette blargg-nes`) | 5 | 5 | 0 | 0 | 0 |
 | `branch_timing_tests` | Branch timing and page crossing | `--screen` text verdict | 3 | 3 | 0 | 0 | 0 |
 | `cpu_dummy_reads` | 6502 dummy reads | `--screen` text verdict | 1 | 1 | 0 | 0 | 0 |
-| `cpu_dummy_writes` | 6502 dummy writes | `$6000` RAM protocol | 2 | 2 | 0 | 0 | 0 |
+| `cpu_dummy_writes` | 6502 dummy writes | `$6000` RAM protocol; the OAM version [fails here as it does on a console](#a-test-that-a-console-fails) | 2 | 1 | 1 | 0 | 0 |
 | `cpu_exec_space` | Executing code from PPU/APU space | `$6000` RAM protocol | 2 | 2 | 0 | 0 | 0 |
 | `cpu_interrupts_v2` | NMI, IRQ, BRK, CLI latency & overlap | `$6000` RAM protocol | 6 | 6 | 0 | 0 | 0 |
 | `cpu_reset` | CPU state & RAM after reset | `$6000` RAM protocol | 2 | 2 | 0 | 0 | 0 |
