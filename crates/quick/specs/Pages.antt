@@ -10,8 +10,8 @@ from Rattle.cart.specs.Cart use cart_cpu_read, cart_cpu_write
 from Rattle.cart.specs.Places use
     cart_ram_place, cart_rom_place, has_mmc1a, hollow, large_seen, low_read, page_of, paged_whole_sided,
     ram_open, ram_place_page, ram_read, ram_write, ram_writes, rom_paged, rom_place_page, rom_read,
-    same_hollow, same_ram_open, same_ram_place, same_ram_writes, same_rom_paged, same_rom_place
-from Rattle.cart.specs.Sides use Like, cooldown, two_sided, worked
+    hollow_stays, same_hollow, same_ram_open, same_ram_place, same_ram_writes, same_rom_paged, same_rom_place
+from Rattle.cart.specs.Sides use Like, cooldown, read_stays, two_sided, worked
 from Rattle.cart.types use Board, Cart, Rom
 from Rattle.cpu.specs.Block use Env, env, nowhere, paged, plain, put_wram, takes
 from Rattle.cpu.specs.Plain use
@@ -233,12 +233,10 @@ nothing :
   (c : Cart) (m : Map) → Covered c → Table c m
   → (k : Cart) (a : ℕ) → Like c k
   → nowhere m a ≡ true
-  → cart_cpu_read k a ≡ None
+  → (cart_cpu_read k a ≡ None) × (read_stays k.board a ≡ true)
 nothing c m hc ht k a hk h =
-  low_read k k.board a
-    (same_rom_paged c k hk ∙ hc.0)
-    (same_hollow c k hk ∙ sym ht.3 ∙ nowhere_hollow m a h)
-    (nowhere_is m a h).1
+  let empty : hollow k.board ≡ true = same_hollow c k hk ∙ sym ht.3 ∙ nowhere_hollow m a h in
+  (low_read k k.board a (same_rom_paged c k hk ∙ hc.0) empty (nowhere_is m a h).1, hollow_stays k.board a empty)
 
 -- ============================================================================
 -- Writes

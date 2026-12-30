@@ -40,7 +40,7 @@ from Rattle.cart.specs.ManyParts use cart_beside, cart_beside_append
 from Rattle.cart.specs.Sides use
     Kept, addr_unheard, cart_beside_none, chr_seen, in_patterns, kept_addr, kept_beside, kept_none,
     kept_on, kept_read_state, kept_two_sided, kept_write_cart, maps_tables, mmc3_unheard, own_tables,
-    pattern_seen, read_leaves, seen_through, taken_then, to_patterns, two_sided, uncounted, unheard, unmapped,
+    pattern_seen, read_leaves, read_stays, seen_through, taken_then, to_patterns, two_sided, uncounted, unheard, unmapped,
     with_pattern, with_table, write_is
 from Rattle.cart.types use
     Board, Cart, Mirroring, Rom, board-Arrangement as Arrangement, board-action53-Action53 as Action53,
@@ -773,23 +773,36 @@ write_swaps (OnClocks n) c addr byte t = swap_clocks n c addr byte t
 -- Reads
 -- ============================================================================
 
+-- None of them has the Namco 163's port.
+pub apart_stays : (c : Cart) (addr : ℕ) → cart_read_apart c addr ≡ true → read_stays c.board addr ≡ true
+apart_stays c addr t =
+    elim c.board as (λ (k : Board). board_read_apart k addr ≡ true → read_stays k addr ≡ true) [
+        Board.Ntbank _ ↦ λ bad. absurd (cc only (bad))
+        | _ ↦ λ _. refl
+    ] t
+
 -- On these boards a read by itself does nothing.
 pub read_swaps : (m : Move) (c : Cart) (addr bus : ℕ) → cart_read_apart c addr ≡ true
     → moved m (cart_cpu_read_ack c addr bus) ≡ cart_cpu_read_ack (moved m c) addr bus
 read_swaps m c addr bus t =
     let two : two_sided c.board ≡ true = read_two_sided c addr t in
-    ap (moved m) (read_leaves c addr bus two)
-    ∙ sym (read_leaves (moved m c) addr bus (kept_two_sided c (moved m c) (kept_moved m c two) two))
+    let then : cart_read_apart (moved m c) addr ≡ true =
+        kept_read_apart c (moved m c) addr (kept_moved m c two) t in
+    ap (moved m) (read_leaves c addr bus two (apart_stays c addr t))
+    ∙ sym (read_leaves (moved m c) addr bus (kept_two_sided c (moved m c) (kept_moved m c two) two)
+        (apart_stays (moved m c) addr then))
 
 pub read_shows : (c : Cart) (addr bus a : ℕ) (ciram : List ℕ) → cart_read_apart c addr ≡ true
     → cart_ppu_read_val (cart_cpu_read_ack c addr bus) a ciram ≡ cart_ppu_read_val c a ciram
 read_shows c addr bus a ciram t =
-    ap (λ (z : Cart). cart_ppu_read_val z a ciram) (read_leaves c addr bus (read_two_sided c addr t))
+    ap (λ (z : Cart). cart_ppu_read_val z a ciram)
+        (read_leaves c addr bus (read_two_sided c addr t) (apart_stays c addr t))
 
 pub read_stores : (c : Cart) (addr bus a v : ℕ) (ciram : List ℕ) → cart_read_apart c addr ≡ true
     → cart_ppu_write_ciram (cart_cpu_read_ack c addr bus) a v ciram ≡ cart_ppu_write_ciram c a v ciram
 read_stores c addr bus a v ciram t =
-    ap (λ (z : Cart). cart_ppu_write_ciram z a v ciram) (read_leaves c addr bus (read_two_sided c addr t))
+    ap (λ (z : Cart). cart_ppu_write_ciram z a v ciram)
+        (read_leaves c addr bus (read_two_sided c addr t) (apart_stays c addr t))
 
 -- ============================================================================
 -- What the program finds, while the picture chip is behind

@@ -19,8 +19,8 @@ from Rattle.apu.specs use
 from Rattle.apu.specs.Dmc use dmc_is_active
 from Rattle.apu.types use Apu, Levels
 from Rattle.cart.specs.Apart use
-    OnAddr, OnClocks, OnRead, OnWrite, cart_read_apart, cart_write_apart, kept_read, kept_write_apart,
-    apart_two_sided, out_leaves, write_shows, write_stores, write_swaps, write_two_sided, write_uncounted,
+    OnAddr, OnClocks, OnRead, OnWrite, apart_stays, cart_read_apart, cart_write_apart, kept_read,
+    kept_read_apart, kept_write_apart, apart_two_sided, out_leaves, write_shows, write_stores, write_swaps, write_two_sided, write_uncounted,
     written_irq, written_kept
 from Rattle.cart.specs.ApartChips use mmc3_shuts
 from Rattle.cart.specs.ApartPages use written_few, written_length
@@ -523,7 +523,8 @@ found-cart nes a v input two h t =
       let same : there ≡ byte =
         ap (λ (o : Option ℕ). elim o as (λ _. ℕ) [ Some b ↦ b | None ↦ nes.bus ]) (kept_read nes.cart x.cart a k t) in
       let left : cart_cpu_read_ack x.cart a there ≡ x.cart =
-        read_leaves x.cart a there (kept_two_sided nes.cart x.cart k two) in
+        read_leaves x.cart a there (kept_two_sided nes.cart x.cart k two)
+          (apart_stays x.cart a (kept_read_apart nes.cart x.cart a k t)) in
       rw (h2, h3, h4, h0, h1, h) (λ i.
         ( record (done (rest_as nes x) r (λ (c : Cart). c)) {
             cart = left i;

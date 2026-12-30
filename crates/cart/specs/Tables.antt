@@ -17,6 +17,7 @@
 -- - https://www.nesdev.org/wiki/VRC6#PPU_Banking_Style_($B003)
 -- - https://www.nesdev.org/wiki/VRC7
 -- - https://www.nesdev.org/wiki/INES_Mapper_068
+-- - https://www.nesdev.org/wiki/INES_Mapper_019
 -- - https://www.nesdev.org/wiki/CNROM#Security_CNROM
 -- - https://www.nesdev.org/wiki/Category:Discrete_logic_mappers
 
@@ -103,10 +104,23 @@ paged_tables_sided kind h =
 
 -- Of the boards that map the nametables page by page those that can only choose from the console's 2 KiB,
 -- and those that chose from it. (The others may have pattern memory there.)
+-- The Namco 163 can have the console's 2 KiB in the pattern tables too.
+abbrev pub n163_tables : Ntbank → Bool
+n163_tables b =
+    not (ntbank_in_ciram b 0) && not (ntbank_in_ciram b 1)
+    && not (ntbank_in_ciram b 2) && not (ntbank_in_ciram b 3)
+    && not (ntbank_in_ciram b 4) && not (ntbank_in_ciram b 5)
+    && not (ntbank_in_ciram b 6) && not (ntbank_in_ciram b 7)
+
+abbrev pub n163_names : Ntbank → Bool
+n163_names b =
+    ntbank_in_ciram b 8 && ntbank_in_ciram b 9 && ntbank_in_ciram b 10 && ntbank_in_ciram b 11
+
 abbrev pub ntbank_tabled : Ntbank → Bool
 ntbank_tabled b =
     elim b.kind [
-        NtbankKind.Vrc6a ↦ eqb (bit_and b.mode 16) 0
+        NtbankKind.N163 ↦ n163_tables b && n163_names b
+        | NtbankKind.Vrc6a ↦ eqb (bit_and b.mode 16) 0
         | NtbankKind.Vrc6b ↦ eqb (bit_and b.mode 16) 0
         | NtbankKind.Vrc7 ↦ true
         | NtbankKind.Vrc7a ↦ true
@@ -301,6 +315,32 @@ low_window a small =
         λ i. cond (near i) (bit_and (a / 1024) 15 - 4) (bit_and (a / 1024) 15) in
     (is ∙ same, ap (λ (s : ℕ). leb 8 s) is ∙ under)
 
+all_eight :
+    (p : ℕ → Bool)
+    → (p 0 && p 1 && p 2 && p 3 && p 4 && p 5 && p 6 && p 7) ≡ true
+    → (s : ℕ) → s < 8 → p s ≡ true
+all_eight p h s few = elim s as (λ (n : ℕ). n < 8 → p n ≡ true) [
+    | zero ↦ λ _. grind only (h)
+    | suc zero ↦ λ _. grind only (h)
+    | suc (suc zero) ↦ λ _. grind only (h)
+    | suc (suc (suc zero)) ↦ λ _. grind only (h)
+    | suc (suc (suc (suc zero))) ↦ λ _. grind only (h)
+    | suc (suc (suc (suc (suc zero)))) ↦ λ _. grind only (h)
+    | suc (suc (suc (suc (suc (suc zero))))) ↦ λ _. grind only (h)
+    | suc (suc (suc (suc (suc (suc (suc zero)))))) ↦ λ _. grind only (h)
+    | suc (suc (suc (suc (suc (suc (suc (suc n))))))) ↦ λ bad. absurd (omega (bad))
+] few
+
+all_four :
+    (p : ℕ → Bool) → (p 8 && p 9 && p 10 && p 11) ≡ true → (j : ℕ) → j < 4 → p (8 + j) ≡ true
+all_four p h j few = elim j as (λ (n : ℕ). n < 4 → p (8 + n) ≡ true) [
+    | zero ↦ λ _. grind only (h)
+    | suc zero ↦ λ _. grind only (h)
+    | suc (suc zero) ↦ λ _. grind only (h)
+    | suc (suc (suc zero)) ↦ λ _. grind only (h)
+    | suc (suc (suc (suc n))) ↦ λ bad. absurd (omega (bad))
+] few
+
 ntbank_patterns :
     (b : Ntbank) (chr ram ciram : List ℕ) (a : ℕ) → ntbank_tabled b ≡ true → a < 8192
     → ntbank_ppu_read b chr ram ciram a ≡ read_chr chr ram 1024 (ntbank_page b (bit_and (a / 1024) 7)) a
@@ -315,7 +355,14 @@ ntbank_patterns b chr ram ciram a h small =
     elim b.kind as (λ (k : NtbankKind). let u = record b { kind = k } in
         ntbank_tabled u ≡ true
         → ntbank_ppu_read u chr ram ciram a ≡ read_chr chr ram 1024 (ntbank_page u (bit_and (a / 1024) 7)) a) [
-        NtbankKind.Vrc6a ↦ λ _.
+        NtbankKind.N163 ↦ λ both.
+            let u : Ntbank = record b { kind = NtbankKind.N163 } in
+            let few : s < 8 = omega (at.0, bit_and-two-pow-sub-one 3 (a / 1024)) in
+            let away : not (ntbank_in_ciram u s) ≡ true =
+                all_eight (λ (n : ℕ). not (ntbank_in_ciram u n)) (both_first (n163_tables u) (n163_names u) both)
+                    s few in
+            subst (from u) (sym (off_is (ntbank_in_ciram u s) away)) (off u)
+        | NtbankKind.Vrc6a ↦ λ _.
             let u : Ntbank = record b { kind = NtbankKind.Vrc6a } in
             subst (from u) (sym (ap (λ (t : Bool). t && eqb (bit_and b.mode 16) 0) at.1)) (off u)
         | NtbankKind.Vrc6b ↦ λ _.
@@ -691,7 +738,12 @@ ntbank_names b chr ram ciram a h low high =
         ntbank_tabled u ≡ true
         → ntbank_ppu_read u chr ram ciram a
             ≡ get_or ciram (ntbank_ciram_at (ntbank_page u s) a) 0) [
-        NtbankKind.Vrc6a ↦ λ own. on (record b { kind = NtbankKind.Vrc6a }) (λ i. far i && own i)
+        NtbankKind.N163 ↦ λ both.
+            let u : Ntbank = record b { kind = NtbankKind.N163 } in
+            let few : a / 1024 % 4 < 4 = omega in
+            on u (ap (ntbank_in_ciram u) (high_window a low high)
+                ∙ all_four (ntbank_in_ciram u) (both_second (n163_tables u) (n163_names u) both) (a / 1024 % 4) few)
+        | NtbankKind.Vrc6a ↦ λ own. on (record b { kind = NtbankKind.Vrc6a }) (λ i. far i && own i)
         | NtbankKind.Vrc6b ↦ λ own. on (record b { kind = NtbankKind.Vrc6b }) (λ i. far i && own i)
         | NtbankKind.Vrc7 ↦ λ _. on (record b { kind = NtbankKind.Vrc7 }) far
         | NtbankKind.Vrc7a ↦ λ _. on (record b { kind = NtbankKind.Vrc7a }) far

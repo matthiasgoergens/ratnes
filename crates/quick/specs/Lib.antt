@@ -48,12 +48,12 @@ pub from Rattle.cart.specs.Hush use cart_hush, hush_fits, mmc3_quiet
 pub from Rattle.cart.specs.ManyParts use cart_mixes
 pub from Rattle.cart.specs.Places use
     cart_rom_place, fcg_ram_open, hollow, latch_spread, lower_fixed, mmc1_first, mmc1_last, mmc1_outer,
-    mmc1_place, mmc1_ram_open, mmc24_place, paged_mute, paged_ram_open, paged_roomy, paged_whole,
+    mmc1_place, mmc1_ram_open, mmc24_place, ntbank_mute, ntbank_ram_writes, paged_mute, paged_ram_open, paged_roomy, paged_whole,
     ram_open, ram_writes, rom_paged, snrom_seen, upper_fixed
 pub from Rattle.cart.specs.Sides use chr_seen, cooldown, cooling, latch_sided, ntbank_sided, two_sided
 pub from Rattle.cart.specs.Tables use
     board_name_place, cart_chr_place, chr_bank, chr_unit, four_screens, latch_table_bank, latch_tables, latch_unit,
-    mmc1_table_bank, ntbank_tabled, paged_tabled, pattern_memory, tabled
+    mmc1_table_bank, n163_names, n163_tables, ntbank_tabled, paged_tabled, pattern_memory, tabled
 pub from Rattle.cpu.specs.Block use env, left
 pub from Rattle.nes.specs use nes_run_frame_post, timing_spec
 pub from Rattle.nes.specs.Apart use sounds, waits

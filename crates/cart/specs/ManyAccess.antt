@@ -382,7 +382,7 @@ pub vrc7_kind : (b : Ntbank) (addr byte : ℕ) → (ntbank_write_vrc7 b addr byt
 vrc7_kind b addr byte = grind_qf
 
 -- $4800-$4FFF, where the 163 has its RAM, is before $6000.
-data_port : (addr : ℕ) → 24576 ≤ addr → addr < 65536 → eqb (bit_and addr 63488) 18432 ≡ false
+pub data_port : (addr : ℕ) → 24576 ≤ addr → addr < 65536 → eqb (bit_and addr 63488) 18432 ≡ false
 data_port addr high small =
     elim (either (eqb (bit_and addr 63488) 18432)) [
         inl there ↦

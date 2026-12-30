@@ -37,7 +37,7 @@ from Rattle.cart.specs.Cart use
 from Rattle.cart.specs.Iterate use if_false, iterate_none, iterate_one
 from Rattle.cart.specs.Many use cart_clocks_none, cart_clocks_step
 from Rattle.cart.specs.ManyCounters use mmc1_clocks_eq, mmc3_clocks, mmc3_clocks_is
-from Rattle.cart.specs.ManyAccess use cart_split_fits
+from Rattle.cart.specs.ManyAccess use cart_split_fits, data_port
 from Rattle.cart.specs.ManyInner use inner_none
 from Rattle.cart.specs.ManyLate use cart_sounded_none
 from Rattle.cart.specs.ManyMmc5 use mmc5_clocks_is, mmc5_own_clock
@@ -85,7 +85,8 @@ paged_sided kind =
 abbrev pub ntbank_sided : NtbankKind → Bool
 ntbank_sided kind =
     elim kind [
-        NtbankKind.Vrc6a ↦ true
+        NtbankKind.N163 ↦ true
+        | NtbankKind.Vrc6a ↦ true
         | NtbankKind.Vrc6b ↦ true
         | NtbankKind.Vrc7 ↦ true
         | NtbankKind.Vrc7a ↦ true
@@ -192,17 +193,41 @@ pub paged_unwatching : (b : Paged) (n : ℕ) → paged_sided b.kind ≡ true
     → cond (paged_rambo b) (rambo_clocks n b) b ≡ b
 paged_unwatching b n s = if_false (rambo_clocks n b) b (paged_plain b s)
 
+-- Whether a read at `a` leaves all that is on the board as it is. The Namco 163 has a port to its RAM that
+-- can move on with each read.
+-- https://www.nesdev.org/wiki/Namco_163_audio
+abbrev pub ntbank_stays : NtbankKind → ℕ → Bool
+ntbank_stays kind a = elim kind [ NtbankKind.N163 ↦ leb 24576 a && ltb a 65536 | _ ↦ true ]
+
+abbrev pub read_stays : Board → ℕ → Bool
+read_stays board a = elim board [ Board.Ntbank b ↦ ntbank_stays b.kind a | _ ↦ true ]
+
+pub high_stays : (b : Board) (a : ℕ) → 24576 ≤ a → a < 65536 → read_stays b a ≡ true
+high_stays b a low high =
+    let both : (leb 24576 a && ltb a 65536) ≡ true = grind (low, high) in
+    elim b as (λ (k : Board). read_stays k a ≡ true) [
+        Board.Ntbank u ↦ elim u.kind as (λ (k : NtbankKind). ntbank_stays k a ≡ true) [
+            NtbankKind.N163 ↦ both
+            | _ ↦ refl
+        ]
+        | _ ↦ refl
+    ]
+
 ntbank_unmoved : (b : Ntbank) (vram : List ℕ) (a v : ℕ) → ntbank_sided b.kind ≡ true
+    → ntbank_stays b.kind a ≡ true
     → (ntbank_cpu_read_ack b a v ≡ b) × (ntbank_cpu_read_vram b vram a ≡ vram)
-ntbank_unmoved b vram a v s =
-    elim b.kind as (λ (k : NtbankKind). ntbank_sided k ≡ true
+ntbank_unmoved b vram a v s stays =
+    elim b.kind as (λ (k : NtbankKind). ntbank_sided k ≡ true → ntbank_stays k a ≡ true
         → (ntbank_cpu_read_ack (record b { kind = k }) a v ≡ record b { kind = k })
             × (ntbank_cpu_read_vram (record b { kind = k }) vram a ≡ vram)) [
-        NtbankKind.N163 ↦ λ bad. absurd (cc only (bad))
-        | NtbankKind.Unrom512 ↦ λ bad. absurd (cc only (bad))
-        | NtbankKind.Gtrom ↦ λ bad. absurd (cc only (bad))
-        | _ ↦ λ _. (refl, refl)
-    ] s
+        NtbankKind.N163 ↦ λ _ h.
+            let low : 24576 ≤ a = grind (h) in
+            let high : a < 65536 = grind (h) in
+            (refl, if_false _ _ (data_port a low high))
+        | NtbankKind.Unrom512 ↦ λ bad _. absurd (cc only (bad))
+        | NtbankKind.Gtrom ↦ λ bad _. absurd (cc only (bad))
+        | _ ↦ λ _ _. (refl, refl)
+    ] s stays
 
 -- Only an MMC5 has a split screen.
 pub sided_split : (c : Cart) → two_sided c.board ≡ true → cart_split_fits c
@@ -354,16 +379,17 @@ worked_irq x work c =
     ]
 
 -- A read does nothing to these boards, nor does what the program writes elsewhere.
-pub read_leaves : (c : Cart) (a v : ℕ) → two_sided c.board ≡ true → cart_cpu_read_ack c a v ≡ c
-read_leaves c a v t =
-    elim c.board as (λ (k : Board). two_sided k ≡ true
+pub read_leaves : (c : Cart) (a v : ℕ) → two_sided c.board ≡ true → read_stays c.board a ≡ true
+    → cart_cpu_read_ack c a v ≡ c
+read_leaves c a v t stays =
+    elim c.board as (λ (k : Board). two_sided k ≡ true → read_stays k a ≡ true
         → cart_cpu_read_ack (record c { board = k }) a v ≡ record c { board = k }) [
-        Board.Paged b ↦ λ s. ap (λ (x : Paged). record c { board = Board.Paged x }) (paged_unmoved b a s)
-        | Board.Fme7 _ ↦ λ _. refl
-        | Board.Ntbank b ↦ λ s. let still = ntbank_unmoved b c.vram a v s in
+        Board.Paged b ↦ λ s _. ap (λ (x : Paged). record c { board = Board.Paged x }) (paged_unmoved b a s)
+        | Board.Fme7 _ ↦ λ _ _. refl
+        | Board.Ntbank b ↦ λ s h. let still = ntbank_unmoved b c.vram a v s h in
             λ i. record c { board = Board.Ntbank (still.0 i); vram = still.1 i }
-        | _ ↦ λ s. cc only (s)
-    ] t
+        | _ ↦ λ s _. cc only (s)
+    ] t stays
 
 pub snoop_leaves : (c : Cart) (a v : ℕ) → two_sided c.board ≡ true → cart_snoop_vram c a v ≡ c.vram
 snoop_leaves c a v t =

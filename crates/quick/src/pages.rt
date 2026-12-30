@@ -76,8 +76,8 @@ fn paged_whole(b: &Paged) -> bool
     }
 }
 
-/// The VRC6, the VRC7 and the Sunsoft 4. Another of this family has a register that a read moves on, and some have a chip
-/// that the program can rewrite.
+/// The Namco 163, the VRC6, the VRC7 and the Sunsoft 4. Some others of this family have a chip that the program
+/// can rewrite.
 /// https://www.nesdev.org/wiki/VRC6
 /// https://www.nesdev.org/wiki/VRC7
 /// https://www.nesdev.org/wiki/INES_Mapper_068
@@ -86,8 +86,8 @@ fn ntbank_sided(b: &Ntbank) -> bool
     ensures sem { result ≡ specs.ntbank_sided b.now.kind }
 {
     match b.kind {
-        NtbankKind::Vrc6a | NtbankKind::Vrc6b | NtbankKind::Vrc7 | NtbankKind::Vrc7a | NtbankKind::Vrc7b
-        | NtbankKind::Sunsoft4 => true,
+        NtbankKind::N163 | NtbankKind::Vrc6a | NtbankKind::Vrc6b | NtbankKind::Vrc7 | NtbankKind::Vrc7a
+        | NtbankKind::Vrc7b | NtbankKind::Sunsoft4 => true,
         _ => false,
     }
 }
@@ -129,6 +129,18 @@ fn hollow(board: &Board) -> bool
 {
     match board {
         Board::Paged(b) => paged_mute(b),
+        Board::Ntbank(b) => ntbank_mute(b),
+        _ => true,
+    }
+}
+
+/// The Namco 163's RAM and its counter answer there.
+/// https://www.nesdev.org/wiki/INES_Mapper_019
+fn ntbank_mute(b: &Ntbank) -> bool
+    ensures sem { result ≡ specs.ntbank_mute b.now.kind }
+{
+    match b.kind {
+        NtbankKind::N163 => false,
         _ => true,
     }
 }
@@ -393,8 +405,19 @@ fn ram_writes(board: &Board) -> bool
         Board::Latch(b) => !latch_spread(b),
         Board::Paged(b) => b.ram_writable(),
         Board::Fme7(b) => b.prg0_ctrl & 0xC0 == 0xC0,
-        Board::Ntbank(b) => b.ram_readable(),
+        Board::Ntbank(b) => ntbank_ram_writes(b),
         _ => true,
+    }
+}
+
+/// The Namco 163 guards each 2 KiB of its RAM. This says that none of them is guarded.
+/// https://www.nesdev.org/wiki/INES_Mapper_019
+fn ntbank_ram_writes(b: &Ntbank) -> bool
+    ensures sem { result ≡ specs.ntbank_ram_writes b.now }
+{
+    match b.kind {
+        NtbankKind::N163 => b.byte(15) == 0x40,
+        _ => b.ram_readable(),
     }
 }
 

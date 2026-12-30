@@ -77,14 +77,31 @@ fn paged_tabled(b: &Paged) -> bool
 /// https://www.nesdev.org/wiki/VRC6#PPU_Banking_Style_($B003)
 /// https://www.nesdev.org/wiki/VRC7
 /// https://www.nesdev.org/wiki/INES_Mapper_068
+/// https://www.nesdev.org/wiki/INES_Mapper_019
 fn ntbank_tabled(b: &Ntbank) -> bool
     ensures sem { result ≡ specs.ntbank_tabled b.now }
 {
     match b.kind {
+        NtbankKind::N163 => n163_tables(b) && n163_names(b),
         NtbankKind::Vrc6a | NtbankKind::Vrc6b | NtbankKind::Sunsoft4 => b.mode & 0x10 == 0,
         NtbankKind::Vrc7 | NtbankKind::Vrc7a | NtbankKind::Vrc7b => true,
         _ => false,
     }
+}
+
+/// Whether the Namco 163 has all of its pattern tables in pattern memory.
+fn n163_tables(b: &Ntbank) -> bool
+    ensures sem { result ≡ specs.n163_tables b.now }
+{
+    !b.in_ciram(0) && !b.in_ciram(1) && !b.in_ciram(2) && !b.in_ciram(3) && !b.in_ciram(4) && !b.in_ciram(5)
+        && !b.in_ciram(6) && !b.in_ciram(7)
+}
+
+/// Whether it has all of its nametables in the console's 2 KiB.
+fn n163_names(b: &Ntbank) -> bool
+    ensures sem { result ≡ specs.n163_names b.now }
+{
+    b.in_ciram(8) && b.in_ciram(9) && b.in_ciram(10) && b.in_ciram(11)
 }
 
 fn four_screens(cart: &Cart) -> bool
