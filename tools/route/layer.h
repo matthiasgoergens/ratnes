@@ -159,7 +159,11 @@ FN void expand(ROMQ RtRom *rom, FROM RtState *from, RtState *mid, RtState *s, PA
     c.fork = 1;
     rt_begin(&c);
     for (;;) {
+#ifdef __OPENCL_VERSION__
+        u32 e = rt_go_on(&c, go ? s : first);
+#else
         u32 e = rt_go(&c);
+#endif
         if (go == 0u) {
             how = e;
 #ifdef __OPENCL_VERSION__

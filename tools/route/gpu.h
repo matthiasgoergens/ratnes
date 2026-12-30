@@ -77,7 +77,7 @@ static void gpu_run(Gpu *g, cl_kernel k, size_t n, const char *how, ...) {
     if (rest) cl_ok(g->EnqueueNDRangeKernel(g->queue, k, 1, &most, &rest, 0, 0, 0, 0), "choose");
 }
 
-static cl_program gpu_kept(Gpu *g, cl_context ctx, cl_device_id dev, const char *path) {
+static cl_program gpu_kept(Gpu *g, cl_context ctx, cl_device_id dev, const char *path, const char *how) {
     FILE *f = fopen(path, "rb");
     if (!f) return 0;
     fseek(f, 0, SEEK_END);
@@ -90,7 +90,7 @@ static cl_program gpu_kept(Gpu *g, cl_context ctx, cl_device_id dev, const char 
     const unsigned char *bs[1] = {b};
     cl_program p = all && size ? g->CreateProgramWithBinary(ctx, 1, &dev, &size, bs, &one, &e) : 0;
     free(b);
-    return p && !e && !one && !g->BuildProgram(p, 1, &dev, "-cl-std=CL1.2", 0, 0) ? p : 0;
+    return p && !e && !one && !g->BuildProgram(p, 1, &dev, how, 0, 0) ? p : 0;
 }
 static void gpu_keep(Gpu *g, cl_program p, const char *path) {
     size_t size = 0;
@@ -114,6 +114,11 @@ static cl_program gpu_program(Gpu *g, cl_context ctx, cl_device_id dev, const ch
     if (fread(text, 1, size, f) != size) die("cannot read the kernel text");
     text[size] = 0;
     fclose(f);
+    /* A card from NVIDIA gives a lane as many registers as it can use, and then has room for few lanes at a time. The text may begin
+     * with a limit: https://registry.khronos.org/OpenCL/extensions/nv/cl_nv_compiler_options.txt */
+    char how[64] = "-cl-std=CL1.2";
+    u32 most = 0;
+    if (sscanf(text, "/* registers: %u */", &most) == 1 && most && !strncmp(name, "NVIDIA", 6)) snprintf(how, sizeof how, "-cl-std=CL1.2 -cl-nv-maxrregcount=%u", most);
     /* What the driver made of a text is kept beside it, under a name made of the text, the card and the driver. */
     char driver[256] = "", kept[4096];
     g->GetDeviceInfo(dev, CL_DRIVER, sizeof driver - 1, driver, 0);
@@ -121,11 +126,11 @@ static cl_program gpu_program(Gpu *g, cl_context ctx, cl_device_id dev, const ch
     for (size_t i = 0; i < size; i++) h = (h ^ (u8)text[i]) * 0x100000001B3ull;
     for (size_t i = 0; i < sizeof name; i++) h = ((h ^ (u8)name[i]) * 0x100000001B3ull ^ (u8)driver[i]) * 0x100000001B3ull;
     snprintf(kept, sizeof kept, "%s.%016llx", path, (unsigned long long)h);
-    cl_program p = gpu_kept(g, ctx, dev, kept);
+    cl_program p = gpu_kept(g, ctx, dev, kept, how);
     if (!p) {
         const char *texts[1] = {text};
         p = g->CreateProgramWithSource(ctx, 1, texts, &size, &e); cl_ok(e, "take the kernels");
-        if (g->BuildProgram(p, 1, &dev, "-cl-std=CL1.2", 0, 0)) {
+        if (g->BuildProgram(p, 1, &dev, how, 0, 0)) {
             static char log[1 << 16];
             g->GetProgramBuildInfo(p, dev, CL_LOG, sizeof log - 1, log, 0);
             fprintf(stderr, "%.4000s\n", log);
