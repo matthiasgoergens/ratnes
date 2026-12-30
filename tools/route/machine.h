@@ -83,6 +83,11 @@ typedef uint64_t u64;
 #ifndef RT_MEETS
 #define RT_MEETS 0
 #endif
+/* A block that writes to a register or to the board gives the write to one more case of the card's switch, this one. So the
+ * code for it is there once, and the lanes stay in the switch. 0: such writes are the interpreter's. */
+#ifndef RT_STORE
+#define RT_STORE 0
+#endif
 #define RT_HAND (2048u + RT_WRAM + 13u + RT_BOARD) /* bytes that rt_hand_out writes */
 #define RT_CHR_RAM (RT_CHR == 0)
 
@@ -96,7 +101,8 @@ typedef struct {
 #endif
 } RtRom;
 #define RT_STIR 255u
-#define RT_POLL 2u
+#define RT_LOOK 1u
+#define RT_POLL 2u /* 3 to 6: also counts its turns with INX, DEX, INY or DEY and gives up at 0 */
 
 #if RT_PLAIN
 /* Plain bytes, and between two frames nothing else than what the program can see. */
@@ -1590,12 +1596,12 @@ FN u32 rt_run(Ctx *c) {
         if (!s->oam && c->fork != 2u && rt_blocks(c, &r, UNTIL)) {
             w.at = RT_NEVER;
             if (c->err) { c->err_at |= r.pc << 16; break; }
-#if RT_MEETS
-            if (c->at) continue;
-#endif
             ask = dmc_next(s); stop = quiet_until(c);
 #if RT_IRQ
             low = irq_from(c);
+#endif
+#if RT_MEETS
+            if (c->at) continue;
 #endif
             if (r.cyc > stop) {
                 const u32 n = due(c, r.cyc, 0);
@@ -1675,7 +1681,7 @@ FN u32 rt_run(Ctx *c) {
 #if RT_PLAIN
                 if (two) c->lines = (u8)first_read(c, before, by >> 8, r.cyc - 2u);
                 if ((ad & 0xE007u) == 0x2002u && s->turn && place != RT_NEVER) /* does a loop wait for this hit? */
-                    for (u32 i = 3; i < 9u; i++) if (c->rom->wait[place + i] == RT_POLL && r.cyc < hit_near(s)) { r.cyc = hit_near(s); break; }
+                    for (u32 i = 3; i < 9u; i++) if (c->rom->wait[place + i] - RT_POLL < 5u && r.cyc < hit_near(s)) { r.cyc = hit_near(s); break; }
 #else
                 u32 f = 0, more = 0;
                 const u32 n = r.cyc - start, sample = s->next;
@@ -1760,6 +1766,7 @@ FN u32 rt_run(Ctx *c) {
             u32 till = UNTIL;
             if (!mark) w.at = RT_NEVER;
 #if RT_PLAIN
+            else if (mark - RT_POLL - 1u < 4u) w.at = RT_NEVER; /* $2002 has both of its answers soon, or the count ends it */
             else if (mark == RT_STIR) rt_fail(c, RT_UNMODELLED, at);
             else {
                 /* The frame ends when a turn has changed nothing. With $2002 it takes both of its answers. */
@@ -1773,10 +1780,16 @@ FN u32 rt_run(Ctx *c) {
             else if (till != RT_NEVER) {
                 /* The same registers at the same place, and nothing written since: the program goes round for
                  * as long as nobody else changes the memory it looks at, so whole turns can be left out. */
-                const u32 r0 = r.a | r.x << 8 | r.y << 16 | r.sp << 24, r1 = r.nz | r.cf << 9 | r.vf << 10 | r.id << 11, turn = mark == RT_STIR ? 12u : r.cyc - w.cyc;
-                if (mark == RT_STIR || (w.at == at && w.r0 == r0 && w.r1 == r1 && !w.wrote)) {
-                    if (mark == RT_POLL && till > r.cyc + 2u * turn) { const u32 then = status_changes(c); if (then < till) till = then; }
-                    const u32 k = till > r.cyc + turn + 16u ? (till - r.cyc - 16u) / turn : 0u;
+                u32 r0 = r.a | r.x << 8 | r.y << 16 | r.sp << 24;
+                const u32 r1 = r.nz | r.cf << 9 | r.vf << 10 | r.id << 11, turn = mark == RT_STIR ? 12u : r.cyc - w.cyc;
+                /* A loop with a time limit counts in X or Y, up or down, and ends at 0. So many turns come before that: */
+                const u32 way = mark - RT_POLL - 1u, counts = way < 4u, unit = way > 1u ? 0x10000u : 0x100u, step = way & 1u ? 0u - unit : unit;
+                const u32 at_most = !counts ? RT_NEVER : way & 1u ? (way > 1u ? r.y : r.x) - 1u : 255u - (way > 1u ? r.y : r.x);
+                if (mark == RT_STIR || (w.at == at && w.r0 + (counts ? step : 0u) == r0 && w.r1 == r1 && !w.wrote)) {
+                    if (mark != RT_LOOK && mark != RT_STIR && till > r.cyc + 2u * turn) { const u32 then = status_changes(c); if (then < till) till = then; }
+                    u32 k = till > r.cyc + turn + 16u ? (till - r.cyc - 16u) / turn : 0u;
+                    if (k > at_most) k = at_most;
+                    if (counts) { r0 += step * k; r.x = r0 >> 8 & 0xFFu; r.y = r0 >> 16 & 0xFFu; }
                     if (mark == RT_STIR) stir(s->ram[c->rom->prg[place - 5u]], &s->ram[c->rom->prg[place - 3u]], &r.cf, k);
                     r.cyc += turn * k;
                 }

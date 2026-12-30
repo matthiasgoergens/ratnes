@@ -401,20 +401,20 @@ class Build:
         seen = translate.seen_in(self.tries(self.dir, '--cover', '--once', once), len(self.game.prg))
         with open(once, 'rb') as f: once = f.read()
         self.translated = True
-        t = translate.Translator(self.game, seen)
+        t = translate.Translator(self.game, seen, plain=self.lifted)
         t.run()
         tmp = os.path.join(self.dir, 'blocks.new')
         t.write(tmp)
         os.replace(tmp, os.path.join(self.dir, 'blocks.inc'))
         self.image = os.path.join(self.dir, 'lifted.bin')
         with open(self.image, 'wb') as f: f.write(self.game.image() + t.index())
-        t = translate.Translator(self.game, seen, 200, once=True)
+        t = translate.Translator(self.game, seen, 200, once=True, plain=self.lifted)
         t.run()
         # what a card has to interpret costs it dearly, but its compiler takes half a minute for all: only a long search gets that back
         n = self.q.numbers
         far = n['width'] * len(self.q.pads) * n['frames']
         self.hot = t.keep(0.9999, int(os.environ.get('ROUTE_LINES', 16000 if far > 2e9 and self.lifted else 8000 if far > 3e8 else 2000)), once if os.environ.get('ROUTE_MEETS') != '0' else b'')
-        self.meets = t.meets
+        self.meets, self.store = t.meets, len(t.text) + 1
         print('translated for the card: %.1f %% of the instructions in %d lines, %d blocks' % (100 * self.hot[0], self.hot[1], len(t.text)), file=sys.stderr)
         self.card = os.path.join(self.dir, 'card')
         os.makedirs(self.card, exist_ok=True)
@@ -579,7 +579,7 @@ class Build:
 
     def kernels(self):
         """The file with the text of the card's kernels."""
-        text = ('#define RT_LIFTED\n#define RT_MEETS %d\n' % self.meets if self.translated else '') + ('#define RT_PLAIN 1\n' + ('#define RT_OWN 1\n' if self.own else '') if self.lifted else '')
+        text = ('#define RT_LIFTED\n#define RT_MEETS %d\n#define RT_STORE %d\n' % (self.meets, self.store) if self.translated else '') + ('#define RT_PLAIN 1\n' + ('#define RT_OWN 1\n' if self.own else '') if self.lifted else '')
         text += inlined(os.path.join(HERE, 'layer.cl'), [self.goal()] + ([self.card] if self.translated else []) + [self.dir, HERE])
         kernel = os.path.join(self.bin, 'kernel-%s.cl' % digest(text)) # gpu.h keeps what the card's compiler makes of it beside it
         with open(kernel + '.%d' % os.getpid(), 'w') as f: f.write(text)
