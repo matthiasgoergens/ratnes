@@ -319,6 +319,11 @@ class RouteTests(unittest.TestCase):
         for seed in (0, 1, 2, 3, 4, 5, 6, 7, 33, 48):
             self.machine(heard_game(seed), seed, (seed % 3, seed // 2 % 2))
 
+    def test_reads_where_nothing_answers_are_those_of_ratnes(self):
+        # in 7 a sample's byte comes in the very cycle in which the channel needs it
+        for seed in range(10):
+            self.machine(open_game(seed), seed, (seed % 3, seed // 2 % 2))
+
     def test_the_board_s_interrupts_are_those_of_ratnes(self):
         for seed in range(16):
             self.machine(counted_game(seed), seed, (seed % 3, seed // 2 % 2))

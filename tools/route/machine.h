@@ -787,6 +787,13 @@ SLOW void dmc_ticks(RtState *s, u32 upto) {
     }
 }
 
+/* Does the sample channel ask for a byte in one of the cycles up to `upto`? The ticks after that have to wait: the byte
+ * may come before them. */
+FN u32 asks(RtState *s, u32 upto) {
+    while (s->request == RT_NEVER && s->tick <= upto) dmc_ticks(s, s->tick);
+    return s->request <= upto;
+}
+
 /* The next cycle in which the sample channel asks for a byte, if nobody writes to it. */
 FN u32 dmc_next(const RtState *s) {
     if (s->request != RT_NEVER) return s->request;
@@ -869,7 +876,7 @@ SLOW u32 sprite_dma(RtState *s, u32 at) {
  * one of its first `upto` cycles: how many cycles that adds, and in `*from` the cycle that waits.
  * `tail` is the number of cycles at the instruction's end that are writes. */
 SLOW u32 stall(RtState *s, u32 op, u32 tail, u32 at, u32 n, u32 upto, u32 *from) {
-    dmc_ticks(s, at + upto - 1u);
+    if (!asks(s, at + upto - 1u)) return 0;
     u32 t = s->request < at ? at : s->request;
     for (;; t++) {
         const u32 k = t - at;
@@ -1312,8 +1319,7 @@ SLOW void take_irq(Ctx *c, Regs *r) {
     if (s->oam) { r->cyc += sprite_dma(s, r->cyc); s->oam = 0; }
     const u32 at = r->cyc;
     u32 from = 0, more = 0;
-    dmc_ticks(s, at + 6u);
-    if (s->request < at + 7u) more = stall(s, 0u, 0u, at, 7u, 7u, &from);
+    if (asks(s, at + 6u)) more = stall(s, 0u, 0u, at, 7u, 7u, &from);
     const u32 push = at + 2u + (more && from < at + 2u ? more : 0u), nmi = nmi_instead(c, push + 1u);
     PUSH_AT(r->pc >> 8, push); PUSH_AT(r->pc, push + 1u); PUSH_AT(FLAGS_OF(r), push + 2u);
     r->id |= FI;
@@ -1586,8 +1592,7 @@ FN u32 rt_run(Ctx *c) {
         if (UNLIKELY(r.cyc > ask)) {
             u32 from = 0, more = 0;
             const u32 len = r.cyc - start;
-            dmc_ticks(s, r.cyc - 1u);
-            if (s->request < r.cyc) more = stall(s, b0, tail, start, len, len, &from);
+            if (asks(s, r.cyc - 1u)) more = stall(s, b0, tail, start, len, len, &from);
 #ifdef RT_LATE
             for (u32 i = 0; i < nw; i++) if (more && w_cyc[i] >= from) w_cyc[i] += more;
 #endif
@@ -1657,8 +1662,7 @@ FN void take_nmi(Ctx *c) {
     s->p |= FI;
     s->pc = (u16)(rt_read(c, 0xFFFAu, at) | rt_read(c, 0xFFFBu, at) << 8);
     s->cyc += 7u;
-    dmc_ticks(s, s->cyc - 1u);
-    if (s->request < s->cyc) s->cyc += stall(s, 0u, 0u, at, 7u, 7u, &from);
+    if (asks(s, s->cyc - 1u)) s->cyc += stall(s, 0u, 0u, at, 7u, 7u, &from);
 }
 
 /* Shifts all times by whole pairs of cycles (2 cycles are 6 dots) so that equal machines have equal bytes. */
