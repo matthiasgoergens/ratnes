@@ -7,6 +7,8 @@ use crate::MIN_TICK_GAP;
 use crate::state::LState;
 use crate::typed_fast;
 
+ghost { from std.Option use some };
+
 ghost { from native.List use get_or, set };
 
 pub const TB_FALSE: u8 = 0;
