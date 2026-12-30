@@ -869,6 +869,9 @@ pub from Rattle.lift.crate.proofs.StepProofs use
     step-step_stack_brk-returns-clause-sem,
     step-step_zp_modes-returns-clause-sem
 pub from Rattle.lift.crate.proofs.AbsDomainProofs use
+    abs-impl-AbsState-block_subsumes-loop-j-preserved,
+    abs-impl-AbsState-block_subsumes-returns-clause-sem,
+    abs-impl-AbsState-block_subsumes-returns-then-alike-clause-sem,
     abs-impl-AbsState-contains_concrete-loop-i-preserved,
     abs-impl-AbsState-ram_at-returns-clause-sem,
     abs-impl-AbsState-set_ram-returns-clause-sem,

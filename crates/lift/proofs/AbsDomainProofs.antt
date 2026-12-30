@@ -9,6 +9,9 @@ from Rattle.lift.crate.needs {𝓁} use
     abs-impl-AbsState-contains_concrete-loop-i-preserved-goal,
     abs-impl-AbsState-ram_at-returns-clause-sem-goal,
     abs-impl-AbsState-set_ram-returns-clause-sem-goal,
+    abs-impl-AbsState-block_subsumes-loop-j-preserved-goal,
+    abs-impl-AbsState-block_subsumes-returns-clause-sem-goal,
+    abs-impl-AbsState-block_subsumes-returns-then-alike-clause-sem-goal,
     abs-impl-AbsState-subsumes-loop-i-preserved-goal,
     abs-impl-AbsState-subsumes-returns-clause-sem-goal,
     abs_bus-impl-AbsBus-write-returns-clause-sem-goal,
@@ -38,6 +41,7 @@ from native.List use get_or, get_or-set-ne, get_or-set_same, length, length-set,
 from std.Bool use Bool, cond, false, true
 from std.Logic use inl, inr
 from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+from RattleGenerated.Prelude use ◌⊎◌
 
 pub abs-impl-AbsState-ram_at-returns-clause-sem : abs-impl-AbsState-ram_at-returns-clause-sem-goal
 abs-impl-AbsState-ram_at-returns-clause-sem known =
@@ -53,18 +57,49 @@ abs-impl-AbsState-set_ram-returns-clause-sem known =
     known.idx.is ∙ bit_and_2047_eq_mod2048 known.args.addr in
   grind_qf only (known.end-self, hidx)
 
+pub abs-impl-AbsState-block_subsumes-returns-then-alike-clause-sem :
+    abs-impl-AbsState-block_subsumes-returns-then-alike-clause-sem-goal
+abs-impl-AbsState-block_subsumes-returns-then-alike-clause-sem known _ c low high v inside =
+  let (mask, val) = known.alike.ensures.sem known.if-alike.is c low high in
+  (inside.0, grind_qf only (mask, val, inside.1))
+
+pub abs-impl-AbsState-block_subsumes-loop-j-preserved : abs-impl-AbsState-block_subsumes-loop-j-preserved-goal
+abs-impl-AbsState-block_subsumes-loop-j-preserved known =
+  let (hle, hprev) = known.loop-j.invariant in
+  let sup = known.args.self.now in
+  let sub = known.args.sub.now in
+  let hv1 = get_or_of_get_elem? sup.ram_val known.loop-j.j known.element-self-ram_val.value 0 known.element-self-ram_val.is in
+  let hm1 = get_or_of_get_elem? sup.ram_mask known.loop-j.j known.element-self-ram_mask.value 0 known.element-self-ram_mask.is in
+  let hv2 = get_or_of_get_elem? sub.ram_val known.loop-j.j known.element-sub-ram_val.value 0 known.element-sub-ram_val.is in
+  let hm2 = get_or_of_get_elem? sub.ram_mask known.loop-j.j known.element-sub-ram_mask.value 0 known.element-sub-ram_mask.is in
+  ( omega (known.loop-j-test.is, known.j.is)
+  , λ c low high v inside.
+      elim (same_or_not c known.loop-j.j) [
+        | inl heq ↦
+            byte_subsumes_sound
+              (record { val = get_or sup.ram_val c 0; mask = get_or sup.ram_mask c 0; })
+              (record { val = get_or sub.ram_val c 0; mask = get_or sub.ram_mask c 0; })
+              (grind_qf only (heq, hv1, hm1, hv2, hm2, known.subsumes.ensures.sem, known.if-not-subsumes.is))
+              v inside
+        | inr hne ↦ hprev c low (omega (high, hne, known.j.is)) v inside
+      ]
+  )
+
+pub abs-impl-AbsState-block_subsumes-returns-clause-sem : abs-impl-AbsState-block_subsumes-returns-clause-sem-goal
+abs-impl-AbsState-block_subsumes-returns-clause-sem known _ c low high =
+  known.loop-j.invariant.1 c low (omega (high, known.loop-j-test.is))
+
 pub abs-impl-AbsState-subsumes-loop-i-preserved : abs-impl-AbsState-subsumes-loop-i-preserved-goal
 abs-impl-AbsState-subsumes-loop-i-preserved known =
-  let (hile, hprev) = known.loop-i.invariant in
-  let hv1 = get_or_of_get_elem? known.args.self.now.ram_val known.loop-i.i known.element-self-ram_val.value 0 known.element-self-ram_val.is in
-  let hm1 = get_or_of_get_elem? known.args.self.now.ram_mask known.loop-i.i known.element-self-ram_mask.value 0 known.element-self-ram_mask.is in
-  let hv2 = get_or_of_get_elem? known.args.sub.now.ram_val known.loop-i.i known.element-sub-ram_val.value 0 known.element-sub-ram_val.is in
-  let hm2 = get_or_of_get_elem? known.args.sub.now.ram_mask known.loop-i.i known.element-sub-ram_mask.value 0 known.element-sub-ram_mask.is in
-  ( omega (known.loop-i-test.is, known.i.is)
-  , λ k hk.
-      elim (same_or_not k known.loop-i.i) [
-        | inl heq ↦ grind_qf only (heq, hv1, hm1, hv2, hm2, known.subsumes.ensures.sem, known.if-not-subsumes.is)
-        | inr hne ↦ hprev k (omega (hk, hne, known.i.is))
+  let old = known.loop-i.invariant in
+  ( omega only (known.i.is, old.0, old.1, known.loop-i-test.is)
+  , omega only (known.i.is, old.1)
+  , λ c low high v inside.
+      let cases : (c < known.loop-i.i) ⊎ (known.loop-i.i ≤ c) = omega in
+      elim cases [
+        | inl under ↦ old.2 c low under v inside
+        | inr over ↦
+            known.block_subsumes.ensures.sem known.if-not-block_subsumes.is c over (omega (high, known.i.is)) v inside
       ]
   )
 
@@ -72,7 +107,7 @@ pub abs-impl-AbsState-subsumes-returns-clause-sem : abs-impl-AbsState-subsumes-r
 abs-impl-AbsState-subsumes-returns-clause-sem known _ st hst =
   let hnon = known.non_ram_subsumes.ensures.sem in
   let hnt = known.if-not-non_ram_subsumes.is in
-  let (_, hram_sub) = known.loop-i.invariant in
+  let (_, _, hram_sub) = known.loop-i.invariant in
   let h2048 = known.loop-i-test.is in
   let sup = known.args.self.now in
   let sub = known.args.sub.now in
@@ -88,10 +123,7 @@ abs-impl-AbsState-subsumes-returns-clause-sem known _ st hst =
     , known.ranges.self-ram_mask-length
     , hlen_r
     , λ k hk.
-        byte_subsumes_sound
-          (record { val = get_or sup.ram_val k 0; mask = get_or sup.ram_mask k 0; })
-          (record { val = get_or sub.ram_val k 0; mask = get_or sub.ram_mask k 0; })
-          (hram_sub k (omega (hk, h2048)))
+        hram_sub k (omega (hk)) (omega (hk, h2048))
           (get_or st.ram k 0)
           (hram k hk)
     )

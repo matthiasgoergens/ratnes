@@ -45,7 +45,7 @@ pub from Cert use
     MemberH, MemberMatches, MemberOk, MemberSplitValid, MemberStateMatches,
     MemberStructOk, MemberSubsumesAbs, MemberToAbsSound, NodeCoveredByCert,
     NodeInListSubsumed, NodeMatches, NodeSatisfies, NodeSubsumes,
-    PushInterruptStackSound, ReadExactCodeSound, RefineTriboolOk, RegsInList,
+    PushInterruptStackSound, RamCovers, ReadExactCodeSound, RefineTriboolOk, RegsInList,
     SetSplitByteSound, StateInAbs, StepOutMatches, StepOutsLeafValid,
     StraightRunClosed, abs_bit_known, abs_bus_finish,
     abs_bus_finish_any, abs_bus_init, abs_bus_read, abs_bus_read_pure,

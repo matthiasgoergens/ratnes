@@ -242,6 +242,13 @@ abs_non_ram_subsumes sup sub =
 abbrev pub AbsStateSubsumes : RtAbsState → RtAbsState → Type 0
 AbsStateSubsumes sup sub = (st : LState) → StateInAbs sub st → StateInAbs sup st
 
+-- Every value that sub allows for a byte of RAM from i up to k, sup allows too.
+abbrev pub RamCovers : RtAbsState → RtAbsState → ℕ → ℕ → Type 0
+RamCovers sup sub i k =
+  (c : ℕ) → i ≤ c → c < k → (v : ℕ) →
+  byte_in_abs (record { val = get_or sub.ram_val c 0; mask = get_or sub.ram_mask c 0; }) v →
+  byte_in_abs (record { val = get_or sup.ram_val c 0; mask = get_or sup.ram_mask c 0; }) v
+
 abbrev pub CostInBound : RtCostBound → Bool → ℕ → Type 0
 CostInBound cb started cost =
   (started ≡ false → (cb.has_cf ≡ true) × (cb.cf ≤ cost))

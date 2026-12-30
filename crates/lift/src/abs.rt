@@ -5,6 +5,7 @@
 
 use crate::MIN_TICK_GAP;
 use crate::state::LState;
+use crate::typed_fast;
 
 ghost { from native.List use get_or, set };
 
@@ -403,12 +404,29 @@ impl AbsState {
         }
         let mut i: usize = 0;
         while i < 2048 {
-            let sup_b = AbsByte { val: self.ram_val[i], mask: self.ram_mask[i] };
-            let sub_b = AbsByte { val: sub.ram_val[i], mask: sub.ram_mask[i] };
+            if !self.block_subsumes(sub, i) {
+                return false;
+            }
+            i += 32;
+        }
+        true
+    }
+
+    // The same for the 32 bytes of RAM from i on. Two states of one loop differ
+    // in few bytes, so most blocks are equal and are compared in one piece.
+    fn block_subsumes(&self, sub: &AbsState, i: usize) -> bool
+        requires inside { i + 32 ≤ 2048 }
+        ensures sem { result ≡ true → specs.RamCovers self.now sub.now i (i + 32) }
+    {
+        if typed_fast::alike(self, sub, i) { return true; }
+        let mut j: usize = i;
+        while j < i + 32 {
+            let sup_b = AbsByte { val: self.ram_val[j], mask: self.ram_mask[j] };
+            let sub_b = AbsByte { val: sub.ram_val[j], mask: sub.ram_mask[j] };
             if !sup_b.subsumes(sub_b) {
                 return false;
             }
-            i += 1;
+            j += 1;
         }
         true
     }
@@ -438,10 +456,10 @@ impl AbsState {
         }
         let mut i: usize = 0;
         while i < 2048 {
-            if self.ram_val[i] != other.ram_val[i] || self.ram_mask[i] != other.ram_mask[i] {
+            if !typed_fast::alike(self, other, i) {
                 return false;
             }
-            i += 1;
+            i += 32;
         }
         true
     }

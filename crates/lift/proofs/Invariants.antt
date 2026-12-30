@@ -115,7 +115,7 @@ from Rattle.cpu.specs.Instructions use Mem, Op, Regs, op_tag
 from Rattle.lift.crate.given use
     abs-impl-AbsState-contains_concrete-given,
     abs-impl-AbsState-same_core-given,
-    abs-impl-AbsState-subsumes-given,
+    abs-impl-AbsState-subsumes-given, abs-impl-AbsState-block_subsumes-given,
     abs_bus-impl-AbsBus-write_ram_masked-given,
     abs_bus-impl-AbsBus-write_ram_range-given,
     abs_step-abs_apply_mem_known-given,
@@ -177,7 +177,7 @@ from Rattle.lift.crate.given use
     pot-gcd_u16-given
 from Rattle.lift.specs.Cert use
     CostInBound, EdgeBytes, BusInAbs, GoalsValid, InputLeavesOk, ListEmbed, ListPrefix, MemberOk, MemberMatches,
-    MemberStructOk, NodeMatches, NodeSatisfies, RegsInList, StateInAbs,
+    MemberStructOk, NodeMatches, NodeSatisfies, RamCovers, RegsInList, StateInAbs,
     StepOutMatches, abs_bus_release_oe, abs_byte_subsumes_b, byte_in_abs,
     decode_goals_spec, effective_ram,
     next_started, ram_in_abs, regs_in_abs, tb_in, tick_cost, with_ram
@@ -224,19 +224,19 @@ from std.Path use ◌≡◌
 
 abbrev pub abs-impl-AbsState-subsumes {𝓁} : abs-impl-AbsState-subsumes-given {𝓁, _}
 abs-impl-AbsState-subsumes = record {
-  loop-i = λ now.
-    (now.i ≤ 2048)
-    × ((k : ℕ) → k < now.i
-       → abs_byte_subsumes_b
-           (record { val = get_or now.self.now.ram_val k 0; mask = get_or now.self.now.ram_mask k 0; })
-           (record { val = get_or now.sub.now.ram_val k 0; mask = get_or now.sub.now.ram_mask k 0; })
-         ≡ true);
+  loop-i = λ now. (now.i ≤ 2048) × (now.i % 32 ≡ 0) × RamCovers now.self.now now.sub.now 0 now.i;
   loop-i-measure = λ now. 2048 - now.i;
+}
+
+abbrev pub abs-impl-AbsState-block_subsumes {𝓁} : abs-impl-AbsState-block_subsumes-given {𝓁, _}
+abs-impl-AbsState-block_subsumes = record {
+  loop-j = λ now. (now.j ≤ now.i + 32) × RamCovers now.self.now now.sub.now now.i now.j;
+  loop-j-measure = λ now. (now.i + 32) - now.j;
 }
 
 abbrev pub abs-impl-AbsState-same_core {𝓁} : abs-impl-AbsState-same_core-given {𝓁, _}
 abs-impl-AbsState-same_core = record {
-  loop-i = λ now. now.i ≤ 2048;
+  loop-i = λ now. (now.i ≤ 2048) × (now.i % 32 ≡ 0);
   loop-i-measure = λ now. 2048 - now.i;
 }
 
