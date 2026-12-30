@@ -1,0 +1,541 @@
+-- For how long an MMC5 asks for no interrupt from the middle of a line of the picture on (`src/rises.rt`).
+--
+-- `QuietMmc5.antt` counts the lines that can begin from dot 0 of a line on. The rest of a line has room for no
+-- more of them: at most three reads come before the next one of a pattern, and after that as many as in every
+-- other line (`mid-starts`). The reads of eight dots go to the same tables as those of the first eight, so the
+-- argument for the line's start holds from any column on (`later-follow`).
+--
+-- From most dots the count goes up to dot 257 or to the line's end (`rest-hushed`): what the sprite unit
+-- has done so far plays no part in it. From dots 1 and 2 it goes on into the lines that follow
+-- (`late-hushed`). `mmc5_quiet_hushed` has both, for what the code finds out (`Quiet5`).
+--
+-- References:
+-- - https://www.nesdev.org/wiki/MMC5#Scanline_Detection_and_Scanline_IRQ
+-- - https://www.nesdev.org/wiki/PPU_rendering#Line-by-line_timing
+
+from Prim.Native.Nat use suc, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≤◌
+from Rattle.cart.specs.Boards use mmc5_vram_flag
+from Rattle.cart.specs.Cart use cart_irq, cart_ppu_addr, cart_ppu_read_state
+from Rattle.cart.specs.LineMmc5 use Framed, Silent, Unasked, unasked_beside, unasked_irq, unasked_own, waiting
+from Rattle.cart.specs.ManyParts use cart_beside
+from Rattle.cart.specs.Range use ByteList
+from Rattle.cart.specs.Sides use two_sided
+from Rattle.cart.specs.Sound use mmc5_sound_irq
+from Rattle.cart.types use Board, Cart, board-mmc5-Mmc5 as Mmc5
+from Rattle.nes.specs.Along use given_few, given_first, given_grows, holds_through, hushed_along
+from Rattle.nes.specs.Hushed use Hushed
+from Rattle.nes.specs.Woven use between, due, given
+from Rattle.nes.types use Nes
+from Rattle.ppu.specs.Choice use and_false, cond_off, cond_on, elim_bool
+from Rattle.ppu.specs.Commute use iter_dot, settled_is_idle
+from Rattle.ppu.specs.Evaluation use found_on
+from Rattle.ppu.specs.Hears use Follow, Follows, Placed, Small, Walks, found_small, patterned, shows
+from Rattle.ppu.specs.HearsWithin use
+    Clearing, Judged, Midway, evaluation_from_second, leaves_from, walk_end, walk_from, walk_seen
+from Rattle.ppu.specs.Many use decay_dots_zero, settled
+from Rattle.ppu.specs.Units use judge_dots
+from Rattle.ppu.specs.Crowded use evaluation
+from Rattle.ppu.specs.Whole use Ready
+from Rattle.ppu.specs.Woven use clocked, grown, woven_dot, woven_dot_add, woven_tick, woven_ticks_are_dots
+from Rattle.ppu.types use Ppu, Video
+from Rattle.quick.specs.QuietMmc5 use
+    Ahead, Beside, Keeps, Lags, Runs5, beside-unasked, both-follow, idle-of, keeps-more, keeps-unasked, lags-slow,
+    lines-quiet, mmc5_lines_hushed
+from Rattle.quick.specs.WaitsMmc5 use Slow, apart, most, most-first, most-third, next_read, parity, reads_done
+from RattleGenerated.Prelude use Bool, List, bit_and, eqb, false, leb, ltb, refl, true, ◌&&◌
+from native.Bool use
+    eqb-eq-false_iff, eqb-eq-true_iff, leb-eq-false_iff, leb-eq-true_iff, ltb-eq-false_iff, ltb-eq-true_iff
+from native.List use length
+from std.Logic use inl, inr, ◌≢◌, ◌⊎◌
+from std.Path use ap, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- Columns are alike ----
+
+-- What the dots of a line do is the same eight dots later.
+kinds :
+  (s d : ℕ) → 8 * s < d → (shows d ≡ shows (d - 8 * s)) × (patterned d ≡ patterned (d - 8 * s))
+kinds s d h =
+  let y = d - 8 * s in
+  let split : d ≡ 8 * s + y = omega (h) in
+  let turn : bit_and d 1 ≡ bit_and y 1 = omega (parity d, parity y, split) in
+  let part : (d - 1) % 8 ≡ (y - 1) % 8 = omega (split, h) in
+  ((λ i. eqb (turn i) 1), ap (leb 4) part)
+
+-- `Beside` for the dots after the first `back` of the line, as if the line began there.
+abbrev Later : (ℕ → ℕ) → (from back : ℕ) → List ℕ → ℕ → ℕ → Cart → Cart → Type 0
+Later m from back v k d c e = (back < d) × Beside m from v k (d - back) c e
+
+later-follow :
+  (m : ℕ → ℕ) → Slow m → (from s : ℕ) (v : List ℕ) (k : ℕ) (ciram : List ℕ) → ByteList ciram →
+  Follows (Later m from (8 * s) v k) (λ d. clocked m (d - 8 * s)) ciram
+later-follow m slow from s v k ciram bytes d c e a h1 h2 h ha =
+  let back = 8 * s in
+  let y = d - back in
+  let first : 1 ≤ y = omega (h.0) in
+  let inside : y < 341 = omega (h2) in
+  let kind = kinds s d h.0 in
+  let one = both-follow m slow from v k ciram bytes y c e a first inside h.1 ha in
+  let next : suc y ≡ suc d - back = omega (h.0) in
+  let on : back < suc d = omega (h.0) in
+  let e0 = clocked m y e in
+  let At : ℕ → Cart → Cart → Type 0 = λ n c1 e1. Beside m from v k n c1 e1 in
+  ( (λ shown. (on, subst (λ n. At n (cart_ppu_addr c a) (cart_ppu_addr e0 a)) next (one.0 (sym kind.0 ∙ shown))))
+  , (λ reads place.
+      let near : Placed y a = ((λ e1. place.0 (kind.1 ∙ e1)), (λ e1. place.1 (kind.1 ∙ e1))) in
+      let r = one.1 (sym kind.0 ∙ reads) near in
+      ( r.0
+      , (λ e1. r.1 (sym kind.1 ∙ e1))
+      , (on, subst (λ n. At n (cart_ppu_read_state c a) (cart_ppu_read_state e0 a)) next r.2))))
+
+-- ---- Where the count starts ----
+
+-- The cycles `m`, counted from dot `x` on.
+abbrev moved : (ℕ → ℕ) → ℕ → ℕ → ℕ
+moved m x j = m (j - x)
+
+moved-lags : (m : ℕ → ℕ) → Lags m → (x : ℕ) → Lags (moved m x)
+moved-lags m lags x =
+  ( (λ d.
+      elim_bool (ltb d x)
+        (λ e.
+          let before : d < x = (ltb-eq-true_iff d x).0 e in
+          let same : m (d - x) ≡ m (suc d - x) = ap m (omega (before)) in
+          omega (same))
+        (λ e.
+          let past : x ≤ d = (ltb-eq-false_iff d x).0 e in
+          let same : m (suc (d - x)) ≡ m (suc d - x) = ap m (omega (past)) in
+          let up : m (d - x) ≤ m (suc (d - x)) = lags.0 (d - x) in
+          omega (same, up)))
+  , (λ d.
+      let i = d - x + 4 - (d + 4 - x) in
+      let same : m (d + 4 - x + i) ≡ m (d - x + 4) = ap m omega in
+      let up : m (d + 4 - x) ≤ m (d + 4 - x + i) = grown m lags.0 i (d + 4 - x) in
+      let few : m (d - x + 4) ≤ m (d - x) + 2 = lags.1 (d - x) in
+      omega (same, up, few)))
+
+-- What the board `b` has to have at dot `y` of eight, with `k` lines for the lines that follow: right after
+-- the first read of a pattern no equal reads are counted.
+abbrev Midst : (ℕ → ℕ) → List ℕ → (k y : ℕ) → Mmc5 → Cart → Type 0
+Midst m v k y b c =
+  (c.board ≡ Board.Mmc5 b) × Framed 3 (k + 3) b c.vram × Silent (k + 3) b c.vram × (c.vram ≡ v)
+  × (6 < y → b.nt_match_count ≡ 0) × (b.m2_idle + m 3 ≤ m 0 + 2)
+
+mid-starts :
+  (m : ℕ → ℕ) → Lags m → (v : List ℕ) (k y : ℕ) (b : Mmc5) (c : Cart) → 1 ≤ y → y ≤ 8 → Midst m v k y b c →
+  Beside (moved m y) y v k y c c
+mid-starts m lags v k y b c h1 h8 h =
+  let r = reads_done y in
+  let mm = moved m y in
+  let f = h.1 in
+  let few : b.nt_match_count ≤ most r =
+    elim_bool (ltb r 3)
+      (λ e.
+        let three : 3 ≡ most r = sym (most-first r ((ltb-eq-true_iff r 3).0 e)) in
+        subst (λ (u : ℕ). b.nt_match_count ≤ u) three f.1)
+      (λ e.
+        let many : 3 ≤ r = (ltb-eq-false_iff r 3).0 e in
+        let late : 6 < y = omega (many) in
+        let last : r % 4 ≡ 3 = omega (many, h8) in
+        let zero_now : 0 ≡ most r = sym (most-third r many last) in
+        let none : b.nt_match_count ≤ 0 = omega (h.4 late) in
+        subst (λ (u : ℕ). b.nt_match_count ≤ u) zero_now none) in
+  let frame : Framed (most r) (3 - r) b c.vram = (f.0, few, omega (f.2), f.3) in
+  let keeps : Keeps v (most r) (k + (3 - r)) c =
+    (b, h.0, (f.0, few, omega (f.2), f.3), (h.2.0, λ j less. h.2.1 j (omega (less))), h.3) in
+  let is : c ≡ waiting c b b.m2_idle = λ i. record c { board = h.0 i } in
+  let start : m (y - y) ≡ m 0 = ap m omega in
+  let first : m 1 ≤ m 2 = lags.0 1 in
+  let second : m 2 ≤ m 3 = lags.0 2 in
+  let bound : b.m2_idle + mm (next_read y) ≤ mm y + 2 =
+    elim_bool (shows y)
+      (λ on.
+        let there : next_read y ≡ y + 2 = cond_on (shows y) (y + 2) (y + 1) on in
+        let to : m (next_read y - y) ≡ m 2 = ap m (omega (there)) in
+        omega (h.5, start, second, to))
+      (λ off.
+        let there : next_read y ≡ y + 1 = cond_off (shows y) (y + 2) (y + 1) off in
+        let to : m (next_read y - y) ≡ m 1 = ap m (omega (there)) in
+        omega (h.5, start, first, second, to)) in
+  ((b, b.m2_idle, h.0, is, frame, bound, (λ _ late. absurd (omega (late)))), keeps)
+
+-- ---- The rest of a line ----
+
+-- What a walk from dot `x`, which is dot `y` of eight, says of the cartridges.
+abbrev Rest : (ℕ → ℕ) → (y k : ℕ) → List ℕ → Ppu → Cart → Video → ℕ → Type 0
+Rest m y k v p c vid n =
+  let r = iter_dot n p c vid in
+  let s = woven_dot (clocked m) n p c vid in
+  (s.0 ≡ r.0) × (s.2 ≡ r.2) × Beside (moved m y) y v k (y + n) r.1 s.1
+
+-- The steps of the board at dot `x` and the ones after it.
+abbrev steps_from : (ℕ → ℕ) → (y s : ℕ) → ℕ → Cart → Cart
+steps_from m y s d = clocked (moved m y) (d - 8 * s)
+
+from-walk :
+  (m : ℕ → ℕ) (x s y k : ℕ) (v : List ℕ) (p : Ppu) (c : Cart) (vid : Video) (n : ℕ) → x ≡ 8 * s + y →
+  Walks (Later (moved m y) y (8 * s) v k) (steps_from m y s) x n p c c vid → Rest m y k v p c vid n
+from-walk m x s y k v p c vid n is h =
+  let r = iter_dot n p c vid in
+  let here : (j : ℕ) → x + j - 8 * s - y ≡ j = λ j. omega (is) in
+  let next : (j : ℕ) → suc (x + j - 8 * s) - y ≡ suc j = λ j. omega (is) in
+  let same : woven_dot (λ j. steps_from m y s (x + j)) n p c vid ≡ woven_dot (clocked m) n p c vid =
+    λ i. woven_dot (λ j z. cart_beside (m (next j i) - m (here j i)) z) n p c vid in
+  let there : x + n - 8 * s ≡ y + n = omega (is) in
+  let s0 = woven_dot (λ j. steps_from m y s (x + j)) n p c vid in
+  let b : Beside (moved m y) y v k (y + n) r.1 s0.1 =
+    subst (λ t. Beside (moved m y) y v k t r.1 s0.1) there h.2.1 in
+  ( (λ i. (sym same i).0) ∙ h.0
+  , (λ i. (sym same i).2) ∙ h.1
+  , subst (λ (z : Ppu × Cart × Video). Beside (moved m y) y v k (y + n) r.1 z.1) same b)
+
+-- The cartridge before dot `x`.
+from-start :
+  (m : ℕ → ℕ) → Lags m → (v : List ℕ) (x s y k : ℕ) (b : Mmc5) (c : Cart) → x ≡ 8 * s + y → 1 ≤ y → y ≤ 8 →
+  Midst m v k y b c → Later (moved m y) y (8 * s) v k x c c
+from-start m lags v x s y k b c is h1 h8 h =
+  let back : y ≡ x - 8 * s = omega (is) in
+  let on : 8 * s < x = omega (is, h1) in
+  (on, subst (λ t. Beside (moved m y) y v k t c c) back (mid-starts m lags v k y b c h1 h8 h))
+
+-- Which dots `n` are the rest of what.
+abbrev Within : ℕ → ℕ → Type 0
+Within x n = ((1 ≤ x) × (x + n ≤ 257)) ⊎ ((321 ≤ x) × (x < 340) × (x + n ≤ 341))
+
+within-less : (x n t : ℕ) → n ≤ t → Within x t → Within x n
+within-less x n t few h =
+  elim h [ inl a ↦ inl (a.0, omega (a.1, few)) | inr b ↦ inr (b.0, b.1, omega (b.2, few)) ]
+
+rest-quiet :
+  (m : ℕ → ℕ) → Lags m → (line : Bool) (v : List ℕ) → mmc5_sound_irq v ≡ line →
+  (x s y k : ℕ) (b : Mmc5) (p : Ppu) (c : Cart) (vid : Video) → x ≡ 8 * s + y → 1 ≤ y → y ≤ 8 →
+  Midst m v k y b c → ByteList p.ciram → Midway p x → (n : ℕ) → Within x n →
+  Unasked line (woven_dot (clocked m) n p c vid).1
+rest-quiet m lags line v says x s y k b p c vid is h1 h8 h names mid n within =
+  let slow = lags-slow (moved m y) (moved-lags m lags y) in
+  let alike = Later (moved m y) y (8 * s) v k in
+  let own = steps_from m y s in
+  let ok : Follows alike own p.ciram = later-follow (moved m y) slow y s v k p.ciram names in
+  let start : alike x c c = from-start m lags v x s y k b c is h1 h8 h in
+  let w : Walks alike own x n p c c vid =
+    elim within
+      [ inl a ↦ walk_seen alike own p ok c c vid x n a.0 a.1 start mid
+      | inr a ↦ walk_end alike own p ok c c vid x n a.0 a.1 a.2 start mid
+      ] in
+  let r = from-walk m x s y k v p c vid n is w in
+  beside-unasked line (moved m y) y v k (y + n) (iter_dot n p c vid).1 (woven_dot (clocked m) n p c vid).1 says r.2
+
+-- ---- From dots 1 and 2 on ----
+
+-- What the picture chip has at dot 1 or 2 of a line for whole lines from there on.
+abbrev Begun : Ppu → Type 0
+Begun p =
+  Ready p × (1 ≤ p.dot) × (p.dot ≤ 2) × (p.dot ≡ 2 → Clearing p) × (p.addr_latch < 256) × (p.bg.latch_nt < 256)
+
+begun-judged : (p : Ppu) → Begun p → Judged p p.dot
+begun-judged p h =
+  let ready = h.0 in
+  elim_bool (eqb p.dot 2)
+    (λ e.
+      let second : p.dot ≡ 2 = (eqb-eq-true_iff p.dot 2).0 e in
+      subst (Judged p) (sym second) (evaluation_from_second p ready (h.3 second)))
+    (λ e.
+      let ne = (eqb-eq-false_iff p.dot 2).0 e in
+      let first : p.dot ≡ 1 = omega (h.1, h.2, ne) in
+      subst (Judged p) (sym first) (evaluation p ready.0 ready.1 ready.3 ready.4 ready.5 ready.6))
+
+begun-midway : (p : Ppu) → Begun p → p.scanline < 240 → Midway p p.dot
+begun-midway p h low =
+  let quiet : (eqb p.dot 1 && p.spr.counting_reset_pending) ≡ false =
+    (λ i. eqb p.dot 1 && h.0.2 i) ∙ and_false (eqb p.dot 1) in
+  (h.0.0, h.0.1, low, refl, h.4, h.5, quiet)
+
+-- What the rest of the line leaves, with `left` lines after it.
+rest-ends :
+  (m : ℕ → ℕ) → Lags m → (v : List ℕ) (left : ℕ) (b : Mmc5) (p : Ppu) (c : Cart) (vid : Video) →
+  Midst m v (3 * left) p.dot b c → ByteList p.ciram → Small p.oam → Begun p → p.scanline + suc left ≤ 240 →
+  let n = 341 - p.dot in
+  let r = iter_dot n p c vid in
+  let s = woven_dot (clocked m) n p c vid in
+  (s ≡ r) × Ahead (λ d. m (n + d)) v left r.0 r.1
+rest-ends m lags v left b p c vid h names sprites begun low =
+  let x = p.dot in
+  let n = 341 - x in
+  let k = 3 * left in
+  let slow = lags-slow (moved m x) (moved-lags m lags x) in
+  let alike = Later (moved m x) x (8 * 0) v k in
+  let own = steps_from m x 0 in
+  let line : p.scanline < 240 = omega (low) in
+  let mid = begun-midway p begun line in
+  let judged = begun-judged p begun in
+  let is : x ≡ 8 * 0 + x = omega in
+  let h8 : x ≤ 8 = omega (begun.2) in
+  let h257 : x ≤ 257 = omega (begun.2) in
+  let all : x + n ≡ 341 = omega (begun.2) in
+  let inside : x + n ≤ 341 = omega (all) in
+  let ok : Follows alike own p.ciram = later-follow (moved m x) slow x 0 v k p.ciram names in
+  let start : alike x c c = from-start m lags v x 0 x k b c is begun.1 h8 h in
+  let w =
+    from-walk m x 0 x k v p c vid n is
+      (walk_from alike own p ok c c vid x n begun.1 h257 inside start mid judged (found_small p sprites)) in
+  let r = iter_dot n p c vid in
+  let s = woven_dot (clocked m) n p c vid in
+  let last : Beside (moved m x) x v k 341 r.1 s.1 = subst (λ t. Beside (moved m x) x v k t r.1 s.1) all w.2 in
+  let together = last.0 in
+  let early : x < 341 = omega (begun.2) in
+  let gone : s.1 ≡ r.1 = apart (moved m x) x r.1 s.1 early together in
+  let next : Follow p r.0 = leaves_from p c vid x begun.1 h257 mid judged begun.0.7 in
+  let read = (together.6 refl early).1 in
+  let idle : idle-of r.1.board ≡ 0 = ap idle-of together.2 ∙ read in
+  let few : 2 ≤ 3 = omega in
+  let room : k ≤ k + 0 = omega in
+  let zeroth : m (n + 0) ≡ m n = ap m omega in
+  let fourth : m (n + 3 + 1) ≡ m (n + 4) = ap m omega in
+  let up : m (n + 3) ≤ m (n + 3 + 1) = grown m lags.0 1 (n + 3) in
+  let two : m (n + 4) ≤ m n + 2 = lags.1 n in
+  let bound : idle-of r.1.board + m (n + 3) ≤ m (n + 0) + 2 = omega (idle, zeroth, fourth, up, two) in
+  ( (λ i. (w.0 i, gone i, w.1 i))
+  , ( next.0
+    , next.2
+    , omega (low, next.1)
+    , subst ByteList (sym next.3) names
+    , subst Small (sym next.4) sprites
+    , keeps-more v 2 3 (k + 0) k r.1 few room last.1
+    , bound))
+
+-- The rest of the line and `left` lines more.
+late-quiet :
+  (m : ℕ → ℕ) → Lags m → (line : Bool) (v : List ℕ) → mmc5_sound_irq v ≡ line →
+  (left : ℕ) (b : Mmc5) (p : Ppu) (c : Cart) (vid : Video) →
+  Midst m v (3 * left) p.dot b c → ByteList p.ciram → Small p.oam → Begun p → p.scanline + suc left ≤ 240 →
+  (n : ℕ) → n ≤ 341 - p.dot + 341 * left → Unasked line (woven_dot (clocked m) n p c vid).1
+late-quiet m lags line v says left b p c vid h names sprites begun low n few =
+  let x = p.dot in
+  let t = 341 - x in
+  let k = 3 * left in
+  let slow = lags-slow (moved m x) (moved-lags m lags x) in
+  let on_screen : p.scanline < 240 = omega (low) in
+  let mid = begun-midway p begun on_screen in
+  let is : x ≡ 8 * 0 + x = omega in
+  let h8 : x ≤ 8 = omega (begun.2) in
+  let h257 : x ≤ 257 = omega (begun.2) in
+  elim_bool (leb n t)
+    (λ e.
+      let less : n ≤ t = (leb-eq-true_iff n t).0 e in
+      let inside : x + n ≤ 341 = omega (less, begun.2) in
+      let alike = Later (moved m x) x (8 * 0) v k in
+      let own = steps_from m x 0 in
+      let ok : Follows alike own p.ciram = later-follow (moved m x) slow x 0 v k p.ciram names in
+      let start : alike x c c = from-start m lags v x 0 x k b c is begun.1 h8 h in
+      let r =
+        from-walk m x 0 x k v p c vid n is
+          (walk_from alike own p ok c c vid x n begun.1 h257 inside start mid (begun-judged p begun)
+            (found_small p sprites)) in
+      beside-unasked line (moved m x) x v k (x + n) (iter_dot n p c vid).1 (woven_dot (clocked m) n p c vid).1 says
+        r.2)
+    (λ e.
+      let past : t < n = omega ((leb-eq-false_iff n t).0 e) in
+      let i = n - t in
+      let split : t + i ≡ n = omega (past) in
+      let next = rest-ends m lags v left b p c vid h names sprites begun low in
+      let r = iter_dot t p c vid in
+      let later : ℕ → ℕ = λ d. m (t + d) in
+      let turn : (d : ℕ) → t + suc d ≡ suc (t + d) = λ d. omega in
+      let ahead : (d : ℕ) → t + (d + 4) ≡ t + d + 4 = λ d. omega in
+      let lags1 : Lags later =
+        ( (λ d. omega (lags.0 (t + d), ap m (turn d)))
+        , (λ d. omega (lags.1 (t + d), ap m (ahead d)))) in
+      let fits : i ≤ 341 * left = omega (split, few) in
+      let rest = lines-quiet left later lags1 line v says r.0 r.1 r.2 next.1 i fits in
+      let all : woven_dot (clocked m) (t + i) p c vid ≡ woven_dot (clocked later) i r.0 r.1 r.2 =
+        woven_dot_add (clocked m) t i p c vid
+        ∙ (λ j. let z = next.0 j in woven_dot (λ d. clocked m (t + d)) i z.0 z.1 z.2)
+        ∙ (λ j. woven_dot (λ d z. cart_beside (m (sym (turn d) j) - m (t + d)) z) i r.0 r.1 r.2) in
+      subst (λ (j : ℕ). Unasked line (woven_dot (clocked m) j p c vid).1) split
+        (subst (λ (z : Ppu × Cart × Video). Unasked line z.1) (sym all) rest))
+
+-- ---- In cycles ----
+
+-- What holds of the cartridge in each of the next `t` dots holds in the cycles that end in them.
+dots-hushed :
+  (t cycles : ℕ) (nes : Nes) → two_sided nes.cart.board ≡ true → Unasked (cart_irq nes.cart) nes.cart →
+  settled nes.ppu ≡ true → Runs5 nes → cycles ≤ due nes.region nes.clock.ppu_wait t →
+  ((vid : Video) (n : ℕ) → n ≤ t →
+    Unasked (cart_irq nes.cart) (woven_dot (clocked (given nes.region nes.clock.ppu_wait)) n nes.ppu nes.cart vid).1) →
+  Hushed cycles cycles (cart_irq nes.cart) nes
+dots-hushed t cycles nes sides now still runs few quiet =
+  let c : Cart = nes.cart in
+  let p : Ppu = nes.ppu in
+  let r = nes.region in
+  let wait = nes.clock.ppu_wait in
+  let line = cart_irq c in
+  let ticks : (vid : Video) (n : ℕ) → n ≤ t → Unasked line (woven_tick (between r wait) n p c vid).1 = λ vid n less.
+    let one : (woven_tick (between r wait) n p c vid).1 ≡ (woven_dot (between r wait) n p c vid).1 =
+      ap (λ (q : Ppu). (woven_tick (between r wait) n q c vid).1) (sym (decay_dots_zero p))
+      ∙ ap (λ (y : Ppu × Cart × Video). y.1)
+          (woven_ticks_are_dots (between r wait) n 0 p c vid (settled_is_idle p still)) in
+    subst (Unasked line) (sym one) (quiet vid n less) in
+  hushed_along (Unasked line) cycles cycles line nes sides (unasked_irq line) (unasked_own line) now
+    (holds_through (Unasked line) t cycles nes (λ j. unasked_beside j line) runs.0 runs.1 runs.2 runs.3 few ticks)
+
+-- What the board `b` has: it is in its frame with room for `lines` lines, none of them is the one that `$5203`
+-- names, and it has counted at most one cycle since the last read.
+-- https://www.nesdev.org/wiki/MMC5#Scanline_Detection_and_Scanline_IRQ
+abbrev Counts5 : (lines : ℕ) → Mmc5 → Cart → Type 0
+Counts5 lines b c =
+  (c.board ≡ Board.Mmc5 b) × Framed 3 lines b c.vram × Silent lines b c.vram × (b.m2_idle ≤ 1)
+
+-- Where that suits dot `y` of eight.
+counts-midst :
+  (nes : Nes) (lines k y : ℕ) (b : Mmc5) → Counts5 lines b nes.cart → k + 3 ≤ lines →
+  (6 < y → b.nt_match_count ≡ 0) → Runs5 nes →
+  Midst (given nes.region nes.clock.ppu_wait) nes.cart.vram k y b nes.cart
+counts-midst nes lines k y b h few calm runs =
+  let f = h.1 in
+  ( h.0
+  , (f.0, f.1, omega (f.2, few), f.3)
+  , (h.2.0, λ j less. h.2.1 j (omega (less, few)))
+  , refl
+  , calm
+  , omega (h.3, given_first nes.region nes.clock.ppu_wait runs.3))
+
+counts-unasked : (lines : ℕ) (b : Mmc5) (c : Cart) → Counts5 lines b c → Unasked (cart_irq c) c
+counts-unasked lines b c h =
+  (b, h.0, h.2.0, sym (unasked_irq (mmc5_sound_irq c.vram) c (b, h.0, h.2.0, refl)))
+
+-- An MMC5 in the middle of a line of the picture asks for no interrupt before dot 257, or before the line's
+-- end, if none of its next three lines is the one that `$5203` names, and they don't end the frame.
+rest-hushed :
+  (dots cycles : ℕ) (b : Mmc5) (nes : Nes) →
+  two_sided nes.cart.board ≡ true → Counts5 3 b nes.cart →
+  Midway nes.ppu nes.ppu.dot → Within nes.ppu.dot dots →
+  (6 ≤ (nes.ppu.dot - 1) % 8 → b.nt_match_count ≡ 0) → ByteList nes.ppu.ciram → Runs5 nes →
+  cycles ≤ due nes.region nes.clock.ppu_wait dots →
+  Hushed cycles cycles (cart_irq nes.cart) nes
+rest-hushed dots cycles b nes sides board mid within calm names runs few =
+  let c : Cart = nes.cart in
+  let p : Ppu = nes.ppu in
+  let line = cart_irq c in
+  let m : ℕ → ℕ = given nes.region nes.clock.ppu_wait in
+  let lags : Lags m = (given_grows nes.region nes.clock.ppu_wait, given_few nes.region nes.clock.ppu_wait runs.3) in
+  let x = p.dot in
+  let s = (x - 1) / 8 in
+  let y = (x - 1) % 8 + 1 in
+  let some : 1 ≤ x = elim within [ inl a ↦ a.0 | inr a ↦ omega (a.0) ] in
+  let is : x ≡ 8 * s + y = omega (some) in
+  let h1 : 1 ≤ y = omega in
+  let h8 : y ≤ 8 = omega in
+  let three : 0 + 3 ≤ 3 = omega in
+  let calm1 : 6 < y → b.nt_match_count ≡ 0 = λ e. calm (omega (e)) in
+  let midst = counts-midst nes 3 0 y b board three calm1 runs in
+  let now = counts-unasked 3 b c board in
+  let says : mmc5_sound_irq c.vram ≡ line = now.3 in
+  dots-hushed dots cycles nes sides now mid.0 runs few
+    (λ vid n less.
+      rest-quiet m lags line c.vram says x s y 0 b p c vid is h1 h8 midst names mid n
+        (within-less x n dots less within))
+
+-- At dot 1 or 2 of a line of the picture it asks for none in the rest of the line and `left` lines more, if
+-- none of its next `3 * (left + 1)` lines is that one, and they don't end the frame.
+late-hushed :
+  (lines cycles : ℕ) (b : Mmc5) (nes : Nes) → 0 < lines →
+  two_sided nes.cart.board ≡ true → Counts5 (3 * lines) b nes.cart →
+  Begun nes.ppu → nes.ppu.scanline + lines ≤ 240 → ByteList nes.ppu.ciram → Small nes.ppu.oam → Runs5 nes →
+  cycles ≤ due nes.region nes.clock.ppu_wait (341 * lines - nes.ppu.dot) →
+  Hushed cycles cycles (cart_irq nes.cart) nes
+late-hushed lines cycles b nes some sides board begun low names sprites runs few =
+  let c : Cart = nes.cart in
+  let p : Ppu = nes.ppu in
+  let line = cart_irq c in
+  let m : ℕ → ℕ = given nes.region nes.clock.ppu_wait in
+  let lags : Lags m = (given_grows nes.region nes.clock.ppu_wait, given_few nes.region nes.clock.ppu_wait runs.3) in
+  let left = lines - 1 in
+  let room : 3 * left + 3 ≤ 3 * lines = omega (some) in
+  let calm : 6 < p.dot → b.nt_match_count ≡ 0 = λ e. absurd (omega (e, begun.2)) in
+  let midst = counts-midst nes (3 * lines) (3 * left) p.dot b board room calm runs in
+  let now = counts-unasked (3 * lines) b c board in
+  let says : mmc5_sound_irq c.vram ≡ line = now.3 in
+  let low1 : p.scanline + suc left ≤ 240 = omega (some, low) in
+  dots-hushed (341 * lines - p.dot) cycles nes sides now begun.0.0 runs few
+    (λ vid n less.
+      let few1 : n ≤ 341 - p.dot + 341 * left = omega (less, some, begun.2) in
+      late-quiet m lags line c.vram says left b p c vid midst names sprites begun low1 n few1)
+
+-- ---- What the code finds out ----
+
+-- That the frame has room for `3 * lines` more lines of the board `b`, and none of them is the one that `$5203`
+-- names.
+abbrev pub Free5 : ℕ → Mmc5 → Type 0
+Free5 lines b =
+  (b.scanline_counter + 3 * lines < 240) × ((k : ℕ) → k < 3 * lines → b.scanline_counter + suc k ≢ b.irq_scanline)
+
+-- That the chip is in one of a line's first three dots with nothing left over from before.
+abbrev pub Begins5 : Ppu → Type 0
+Begins5 p =
+  (p.dot ≤ 2) × (p.rendering_active ≡ true) × (settled p ≡ true) × (p.oam_addr ≡ 0) × (p.spr.oam2_addr ≡ 0)
+  × (p.spr.oam2_overflow ≡ false) × (p.spr.counting_reset_pending ≡ false) × (p.dot ≡ 2 → Clearing p)
+
+-- That the next `dots` dots are in the line's first 256 or its last 20, and that the count of equal reads
+-- starts where it should.
+abbrev pub Rests5 : Mmc5 → Ppu → ℕ → Type 0
+Rests5 b p dots = Midway p p.dot × Within p.dot dots × (6 ≤ (p.dot - 1) % 8 → b.nt_match_count ≡ 0)
+
+-- One or the other, for `dots` dots.
+abbrev pub Quiet5 : Mmc5 → Ppu → ℕ → Type 0
+Quiet5 b p dots =
+  ((lines : ℕ) × (0 < lines) × Free5 lines b × (p.scanline + lines ≤ 240) × Begins5 p × (dots ≡ 341 * lines - p.dot))
+  ⊎ (Free5 1 b × Rests5 b p dots)
+
+-- What the code has of the board and the console besides.
+abbrev pub Around5 : Mmc5 → Nes → Type 0
+Around5 b nes =
+  (two_sided nes.cart.board ≡ true) × (nes.cart.board ≡ Board.Mmc5 b) × Framed 3 3 b nes.cart.vram
+  × (mmc5_vram_flag nes.cart.vram 1024 ≡ false) × (b.m2_idle ≤ 1)
+  × ByteList nes.ppu.ciram × Small nes.ppu.oam × (nes.ppu.addr_latch < 256) × (nes.ppu.bg.latch_nt < 256)
+  × (length nes.ppu.spr.secondary_oam ≡ 32) × (length nes.ppu.pixel.out ≡ 2)
+
+begins-hushed :
+  (lines dots cycles : ℕ) (b : Mmc5) (nes : Nes) → 0 < lines → Around5 b nes → Free5 lines b →
+  nes.ppu.scanline + lines ≤ 240 → Begins5 nes.ppu → dots ≡ 341 * lines - nes.ppu.dot → Runs5 nes →
+  cycles ≤ due nes.region nes.clock.ppu_wait dots →
+  Hushed cycles cycles (cart_irq nes.cart) nes
+begins-hushed lines dots cycles b nes some around free low begins count runs few =
+  let p : Ppu = nes.ppu in
+  let f = around.2 in
+  let ready : Ready p =
+    (begins.2, begins.1, begins.6, begins.3, begins.4, begins.5, around.9, around.10) in
+  let fits : ℕ → Type 0 = λ n. cycles ≤ due nes.region nes.clock.ppu_wait n in
+  elim_bool (eqb p.dot 0)
+    (λ e.
+      let first : p.dot ≡ 0 = (eqb-eq-true_iff p.dot 0).0 e in
+      let whole : dots ≡ 341 * lines = omega (count, first) in
+      let keeps : Keeps nes.cart.vram 3 (3 * lines) nes.cart =
+        (b, around.1, (f.0, f.1, free.0, f.3), (around.3, free.1), refl) in
+      let idle : idle-of nes.cart.board ≤ 1 = omega (around.4, ap idle-of around.1) in
+      mmc5_lines_hushed lines cycles nes around.0 keeps idle ready first low around.5 around.6 runs
+        (subst fits whole few))
+    (λ e.
+      let ne = (eqb-eq-false_iff p.dot 0).0 e in
+      let later : 1 ≤ p.dot = omega (ne) in
+      let board : Counts5 (3 * lines) b nes.cart =
+        (around.1, (f.0, f.1, free.0, f.3), (around.3, free.1), around.4) in
+      let begun : Begun p = (ready, later, begins.0, begins.7, around.7, around.8) in
+      late-hushed lines cycles b nes some around.0 board begun low around.5 around.6 runs (subst fits count few))
+
+pub mmc5_quiet_hushed :
+  (dots cycles : ℕ) (b : Mmc5) (nes : Nes) → Around5 b nes → Quiet5 b nes.ppu dots → Runs5 nes →
+  cycles ≤ due nes.region nes.clock.ppu_wait dots →
+  Hushed cycles cycles (cart_irq nes.cart) nes
+mmc5_quiet_hushed dots cycles b nes around quiet runs few =
+  let f = around.2 in
+  elim quiet [
+    inl a ↦ begins-hushed a.0 dots cycles b nes a.1 around a.2 a.3 a.4 a.5 runs few
+    | inr a ↦
+      let free = a.0 in
+      let rests = a.1 in
+      let board : Counts5 3 b nes.cart =
+        ( around.1
+        , (f.0, f.1, omega (free.0), f.3)
+        , (around.3, λ k less. free.1 k (omega (less)))
+        , around.4) in
+      rest-hushed dots cycles b nes around.0 board rests.0 rests.1 rests.2 around.5 runs few
+  ]
