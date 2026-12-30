@@ -54,7 +54,7 @@ from std.List use ◌++◌
 from std.Logic use inl, inr
 from std.Path use ap, subst, sym, ◌∙◌
 
-cond_split : (b : Bool) → (b ≡ true) ⊎ (b ≡ false)
+pub cond_split : (b : Bool) → (b ≡ true) ⊎ (b ≡ false)
 cond_split true = inl refl
 cond_split false = inr refl
 
@@ -439,7 +439,7 @@ clocked t input n5 = record n5 {
 }
 
 -- From the last dot on.
-abbrev ending : Nes → BusOwner → Input → (byte : ℕ) → (nmi cart_irq_v : Bool) → (Nes × Output) → Done
+abbrev pub ending : Nes → BusOwner → Input → (byte : ℕ) → (nmi cart_irq_v : Bool) → (Nes × Output) → Done
 ending old owner input byte nmi cart_irq_v r5 =
   let n5 = r5.0 in
   closing old owner input input.reset byte (irq_seen owner (apu_irq old.apu) n5.apu || cart_irq_v) nmi r5.1
