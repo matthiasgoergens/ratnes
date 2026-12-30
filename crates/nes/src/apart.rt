@@ -40,7 +40,7 @@ pub fn silent(nes: &mut Nes, pins: Pins, input: Input, odd: bool, irq: bool)
     let nmi = nes.ppu.nmi();
     let data = access(nes, pins, input);
     nes.ports.tick(odd, input.pads);
-    cart::many::apart(&mut nes.cart, 1);
+    cart::many::own(&mut nes.cart, 1);
     count(nes);
     nes.cpu.clock(data, Lines { irq, nmi, rdy: true, reset: false });
 }
@@ -54,7 +54,7 @@ pub fn sounding(nes: &mut Nes, pins: Pins, input: Input)
     let data = access(nes, pins, input);
     let irq = nes.apu.irq() || nes.cart.irq();
     nes.ports.tick(nes.apu.odd_cycle, input.pads);
-    cart::many::apart(&mut nes.cart, 1);
+    cart::many::own(&mut nes.cart, 1);
     count(nes);
     let asked = nes.apu.dmc_request();
     let full = nes.apu.dmc.sample_buffer.is_some();

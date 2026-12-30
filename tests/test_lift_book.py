@@ -641,6 +641,111 @@ class CopyTests(BookCase):
                 self.refuses_row(2, name, 4)
 
 
+class CarryTests(BookCase):
+    """The checker has a short way for what the row before says in the same words. It may
+    be taken only if the instruction writes none of the bytes, and only if that row really
+    says it: a pair says nothing in a row that knows both bytes."""
+    U, V = 0x240, 0x241     # nothing writes them
+
+    def setUp(self):
+        super().setUp()
+        self.rom = with_moves(self.rom)
+        self.book.contracts.append(moves_contract())
+
+    def rows_to(self, last):
+        """A new contract, and its entry and rows up to the one with this name."""
+        k = self.book.contracts[2] = moves_contract()
+        return k, [k.entry, *k.rows[:k.at(last) + 1]]
+
+    def test_fact_of_a_byte_that_is_written(self):
+        for cell, last, after in ((KEPT, "store", "index"), (MOVED, "last", "exit")):
+            with self.subTest(cell=hex(cell)):
+                k, rows = self.rows_to(last)
+                for r in rows:
+                    r.ones = [u for u in r.ones if u[0] != cell]
+                    say(r, cell, ONE_OR_TWO)
+                to = k.exits[0] if after == "exit" else k.row(after)
+                to.ones = [u for u in to.ones if u[0] != cell]
+                say(to, cell, ONE_OR_TWO)
+                self.refuses_row(2, last, 4)
+
+    def test_pair_of_a_byte_that_is_written(self):
+        for turned in (False, True):
+            pair = (self.V, KEPT, SAME) if turned else (KEPT, self.V, SAME)
+            with self.subTest(turned=turned):
+                k, rows = self.rows_to("store")
+                for r in rows:
+                    r.twos.append(pair)
+                self.accepts(self.run_it(), 3)
+                k.row("index").twos.append(pair)
+                self.refuses_row(2, "store", 4)
+
+    def test_pair_stays(self):
+        pair = (self.U, self.V, SAME)
+        for known in ((), (self.U,), (self.V,)):
+            with self.subTest(known=known):
+                k, rows = self.rows_to("last")
+                for r in rows:
+                    r.twos.insert(0, pair)
+                    r.ram.update({c: exact(2) for c in known})
+                self.accepts(self.run_it(), 3)
+                k.row("index").twos.remove(pair)
+                self.refuses_row(2, "index", 4)
+
+    def test_pair_says_nothing_beside_two_known_bytes(self):
+        pair = (self.U, self.V, SAME)
+        for u, forgets in ((1, ()), (1, (self.U,)), (1, (self.V,)), (1, (self.U, self.V)),
+                           (2, (self.U,)), (2, (self.V,)), (2, (self.U, self.V))):
+            with self.subTest(u=u, forgets=forgets):
+                k, rows = self.rows_to("last")
+                for r in rows:
+                    r.twos.insert(0, pair)
+                    r.ram.update({self.U: exact(u), self.V: exact(2)})
+                for r in k.rows[k.at("indexed"):]:
+                    for c in forgets:
+                        del r.ram[c]
+                if u == 2 or not forgets:
+                    self.accepts(self.run_it(), 3)
+                else:
+                    self.refuses_row(2, "index", 4)
+
+
+class OrderTests(BookCase):
+    """The facts of a row belong in the order of the cells. In another order a right book
+    may be refused, but a wrong one may not be accepted."""
+
+    def result(self, change, turned):
+        self.book = make_book()
+        change(self.book)
+        for r in self.book.contracts[0].rows:
+            if any(c == CELL_X for c, _ in r.ones):
+                r.ones = sorted([*r.ones, (TURN, UP_TO_3), (0x7FF, ANY_BYTE)], reverse=turned)
+        return self.run_it()
+
+    def test_order(self):
+        def sets(which, values):
+            return lambda b: b.sets.__setitem__(which, values)
+
+        def none(b):
+            b.contracts[0].row("count").cuts = []
+
+        self.accepts(self.result(lambda b: None, False), 3)
+        turned = self.result(lambda b: None, True)
+        if turned.returncode:
+            self.assertIn(UNCOVERED, turned.stderr)
+        for name, change in (
+            ("3 is missing", sets(FROM_1_TO_3, {1, 2})),
+            ("2 is missing", sets(ONE_OR_TWO, {1})),
+            ("4 goes round", sets(ONE_OR_TWO, {1, 2, 4})),
+            ("no split", none),
+        ):
+            for back in (False, True):
+                with self.subTest(name, turned=back):
+                    result = self.result(change, back)
+                    self.assertEqual((result.returncode, result.stdout), (1, ""))
+                    self.assertIn(UNCOVERED, result.stderr)
+
+
 class LinkTests(BookCase):
     def test_wrong_destinations(self):
         # Too few, too many, power-on itself, no such member. The member of all

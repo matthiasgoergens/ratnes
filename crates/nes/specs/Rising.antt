@@ -14,7 +14,7 @@ from Rattle.cart.specs.Cart use cart_irq
 from Rattle.cart.specs.Hush use Hush, Mmc3Needs, hush_beside, hush_line, hush_raised
 from Rattle.cart.specs.Iterate use iterate_same
 from Rattle.cart.specs.ManyCounters use mmc3_clocks, mmc3_clocks_is
-from Rattle.cart.specs.ManyParts use cart_apart, cart_beside
+from Rattle.cart.specs.ManyParts use cart_beside
 from Rattle.cart.specs.Sides use
     Kept, kept_beside, kept_none, kept_two_sided, kept_uncounted, uncounted, uncounted_irq, uncounted_sided,
     worked, worked_irq, worked_own

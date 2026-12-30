@@ -19,18 +19,18 @@ from Rattle.apu.specs use
 from Rattle.apu.specs.Dmc use dmc_is_active
 from Rattle.apu.types use Apu, Levels
 from Rattle.cart.specs.Apart use
-    OnAddr, OnClocks, OnRead, OnWrite, cart_read_apart, cart_write_apart, kept_read, kept_write_apart,
-    apart_two_sided, out_leaves, write_shows, write_stores, write_swaps, write_two_sided, write_uncounted,
+    OnAddr, OnClocks, OnRead, OnWrite, apart_stays, cart_read_apart, cart_write_apart, kept_read,
+    kept_read_apart, kept_write_apart, apart_two_sided, out_leaves, write_shows, write_stores, write_swaps, write_two_sided, write_uncounted,
     written_irq, written_kept
 from Rattle.cart.specs.ApartChips use mmc3_shuts
 from Rattle.cart.specs.ApartPages use written_few, written_length
 from Rattle.cart.specs.Cart use
     cart_cpu_clock, cart_cpu_read_ack, cart_cpu_write, cart_irq, cart_ppu_addr, cart_ppu_read_state,
     cart_ppu_read_val, cart_ppu_write_cart, cart_ppu_write_ciram, cart_snoop_vram
-from Rattle.cart.specs.ManyParts use cart_apart, cart_beside
+from Rattle.cart.specs.ManyParts use cart_beside
 from Rattle.cart.specs.Sides use
-    Kept, clock_parts, cooldown, kept_addr, kept_beside, kept_none, kept_on, kept_read_state, kept_two_sided,
-    kept_write_cart, own_clock, own_counts, read_leaves, snoop_leaves, two_sided, uncounted,
+    Kept, cart_own, clock_parts, cooldown, kept_addr, kept_beside, kept_none, kept_on, kept_read_state, kept_two_sided,
+    kept_write_cart, own_clock, read_leaves, snoop_leaves, two_sided, uncounted,
     uncounted_irq, worked, worked_irq, worked_own
 from Rattle.cart.types use Board, Cart
 from Rattle.cpu.types use Cpu, Lines, Pins
@@ -523,7 +523,8 @@ found-cart nes a v input two h t =
       let same : there ≡ byte =
         ap (λ (o : Option ℕ). elim o as (λ _. ℕ) [ Some b ↦ b | None ↦ nes.bus ]) (kept_read nes.cart x.cart a k t) in
       let left : cart_cpu_read_ack x.cart a there ≡ x.cart =
-        read_leaves x.cart a there (kept_two_sided nes.cart x.cart k two) in
+        read_leaves x.cart a there (kept_two_sided nes.cart x.cart k two)
+          (apart_stays x.cart a (kept_read_apart nes.cart x.cart a k t)) in
       rw (h2, h3, h4, h0, h1, h) (λ i.
         ( record (done (rest_as nes x) r (λ (c : Cart). c)) {
             cart = left i;
@@ -1085,10 +1086,6 @@ served_holds own beside line nes pins two t hush =
 -- All of it
 -- ============================================================================
 
--- On these boards nothing of the clock is left to the sound chip's part.
-pub own_apart : (c : Cart) → two_sided c.board ≡ true → own_clock c ≡ cart_apart 1 c
-own_apart c two = own_counts c two
-
 -- What is left to do for the cycle when `r` is the console after its access, but for the picture chip's
 -- dots. `next` is the processor after it.
 abbrev pub ended : (r : Nes) → (next : Cpu) → Input → Nes
@@ -1099,7 +1096,7 @@ ended r next input = record r {
   };
   cpu = next;
   apu = apu_clock r.apu;
-  cart = cart_apart 1 r.cart;
+  cart = cart_own 1 r.cart;
   ports = ports_tick r.ports r.apu.odd_cycle input.pads;
   dma = dmc_told r.dma r.apu (apu_clock r.apu);
 }
@@ -1153,7 +1150,6 @@ step_apart own k line x out input pins nmi next (two, some, hush, hreset, hidle,
   let held : beside x r.0 s next input ≡ ended (done x r.0 s) next input = λ i.
     record (ended (done x r.0 s) next input) {
       reset_held = sym hheld i;
-      cart = own_apart (s c) two2 i;
     } in
   let whole : beside x r.0 s next input ≡ ended r.0 next input =
     held ∙ ap (λ (n : Nes). ended n next input) (sym here) in
@@ -1272,7 +1268,7 @@ passed r next odd input = record r {
     cycles = (r.counters.cycles + 1) % 2 ^ 64;
   };
   cpu = next;
-  cart = cart_apart 1 r.cart;
+  cart = cart_own 1 r.cart;
   ports = ports_tick r.ports odd input.pads;
 }
 

@@ -5,7 +5,7 @@ mod Lag ⦃this_target : ThisTarget⦄ where
 
 from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≤◌, ◌^◌
 from Rattle.apu.specs.Many use apu_clocks, clocks-odd
-from Rattle.cart.specs.ManyParts use cart_apart, cart_beside
+from Rattle.cart.specs.ManyParts use cart_beside
 from Rattle.cart.specs.Sides use cart_after, cooling
 from Rattle.cart.types use Cart
 from Rattle.cpu.specs.Block use Env, env, left, paged
@@ -840,7 +840,7 @@ lag-follow-returns-clause-sem known =
     grind only (known.byte_at-value.ensures.sem, known.deref.ensures.value, known.deref-2.ensures.value) in
   let wrote : Bool = known.args.ran.wrote && leb 8192 known.args.ran.last in
   let cart : known.borrow-remember_write.new ≡ cart_after n wrote nes.cart.prg_ram nes.cart =
-    grind only (known.remember_write.ensures.sem, known.apart.ensures.sem, known.after-if-wrote.branch) in
+    grind only (known.remember_write.ensures.sem, known.own.ensures.sem, known.after-if-wrote.branch) in
   known.end-nes
   ∙ (λ i. record nes {
       counters = record nes.counters { master = master i; cycles = cycles i };
