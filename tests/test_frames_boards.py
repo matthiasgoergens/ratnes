@@ -136,8 +136,9 @@ def noise(size, seed):
     return random.Random(seed).getrandbits(8 * size).to_bytes(size, "little")
 
 
-def board_rom(mapper, submapper, prg_kib, chr_kib, registers, ends=()):
-    """`registers` are up to 32 of (address, free bits of it, free bits of the value, others of the value)."""
+def board_rom(mapper, submapper, prg_kib, chr_kib, registers, ends=(), ram=7):
+    """`registers` are up to 32 of (address, free bits of it, free bits of the value, others of the value). `ram`
+    is the header's number for the program's RAM: 7 for 8 KiB, 9 for 32."""
     lines = [tuple(r) for r in registers]
     assert 0 < len(lines) <= 32
     lines = (lines * 32)[:32]
@@ -167,11 +168,11 @@ def board_rom(mapper, submapper, prg_kib, chr_kib, registers, ends=()):
     for bank in range(prg_kib // 8):
         prg[bank * 8192 + BANK_CALLS:bank * 8192 + BANK_CALLS + 3] = bytes([0xA9, bank & 0xFF, 0x60])
         prg[bank * 8192 + CODE:(bank + 1) * 8192] = code
-    # NES 2.0, with 8 KiB of RAM for the program, and as much for the patterns if they have no ROM.
+    # NES 2.0, with 8 KiB of RAM for the patterns if they have no ROM.
     # https://www.nesdev.org/wiki/NES_2.0
     header = bytes([
         0x4E, 0x45, 0x53, 0x1A, prg_kib // 16, chr_kib // 8, (mapper & 0x0F) << 4, (mapper & 0xF0) | 0x08,
-        submapper << 4 | mapper >> 8, 0, 7, 0 if chr_kib else 7, 0, 0, 0, 0,
+        submapper << 4 | mapper >> 8, 0, ram, 0 if chr_kib else 7, 0, 0, 0, 0,
     ])
     return header + bytes(prg) + noise(chr_kib * 1024, mapper + 1)
 
@@ -335,7 +336,7 @@ def seven(line):
 # https://www.nesdev.org/wiki/VRC7
 SUNSOFT = [(0x8000, 0xFF, 0xFF, 0), (0xA000, 0xFF, 0xFF, 0)] * 10
 CHIPS = {
-    "FME-7": (69, 0, 256, 256, SUNSOFT, [(0x8000, 13), (0xA000, 0x81)]),
+    "FME-7": (69, 0, 256, 256, SUNSOFT, [(0x8000, 13), (0xA000, 0x81)], 9),
     "FME-7 with the 5B's sound": (69, 0, 256, 256, SUNSOFT + [(0xC000, 0xFF, 0xFF, 0), (0xE000, 0xFF, 0xFF, 0)] * 4,
                                   [(0x8000, 13), (0xA000, 0x81)]),
     "VRC6a": (24, 0, 256, 256, six(1, 2), [(0xF000, 0x20), (0xF002, 0)]),
