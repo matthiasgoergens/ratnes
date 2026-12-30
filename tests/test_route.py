@@ -117,16 +117,20 @@ def open_game(seed):
     return harness.ines(bytes(prg), bytes(0x2000))
 
 
-def counted_game(seed):
+def counted_game(seed, reads=False):
     """An MMC3 game. Its NMI handler sets the board's counter, and the interrupt handler sets it again for a second one
     further down, or writes to the picture chip in the middle of the picture: another table for the tiles or the sprites,
     rendering off or on, another address. Tables, sprites of 16 rows from both tables, latches, the time at which
     everything happens and the banks depend on the seed, on the pads and on $34, which a loop stirs until the next
-    interrupt. $61 counts interrupts."""
+    interrupt. $61 counts interrupts. `reads`: the interrupt handler reads $2007 three times while the picture is drawn, at
+    times that depend on $34, and puts what it got into $0340 to $0342. Sprite 0 is out of the way."""
     rnd = random.Random(seed)
     lda_sta = lambda v, reg: bytes([0xA9, v, 0x8D, reg & 0xFF, reg >> 8])
     on = lambda bit, name, code: [bytes([0xA5, 0x04, 0x29, bit]), (0xF0, name)] + code + [(name,)]
     ctrl = 0x80 | rnd.choice([0x08, 0x08, 0x10, 0x20, 0x30, 0x18, 0x00])
+    if reads:
+        ctrl = 0x80 | rnd.choice([0x08, 0x10, 0x20, 0x30])
+    names = [lda_sta(0x20, 0x2006), lda_sta(0, 0x2006), h("A0 08"), ("names",), h("BD 80 FE 8D 07 20 E8"), (0xD0, "names"), h("88"), (0xD0, "names"), h("2C 02 20")] if reads else []
     reset = asm(0xE000, [
         h("78 D8 A2 FF 9A A9 00 8D 00 20 8D 01 20 AA"), ("ram",), h("95 00 CA"), (0xD0, "ram"),
         lda_sta(0x40, 0x4017), lda_sta(0, 0xE000), lda_sta(0x80, 0xA001), lda_sta(rnd.randrange(2), 0xA000),
@@ -134,12 +138,14 @@ def counted_game(seed):
         h("A2 00"), ("banks",), h("8E 00 80 BD 00 FF 8D 01 80 E8 E0 08"), (0xD0, "banks"),
         # sprites: a table of bytes; many of the tiles of one table only
         h("A2 00"), ("oam",), h("BD 00 FE 9D 00 02 E8"), (0xD0, "oam"),
-        lda_sta(0, 0x2003), lda_sta(2, 0x4014), lda_sta(0x1E, 0x2001), lda_sta(ctrl, 0x2000), h("58")] + rnd.choice([
+        lda_sta(0, 0x2003), lda_sta(2, 0x4014)] + names + [lda_sta(0x1E, 0x2001), lda_sta(ctrl, 0x2000), h("58")] + rnd.choice([
         [("idle",), h("A5 1A 65 34 85 34"), (0x4C, "idle")],
         [("idle",), h("A5 1A"), ("same",), h("C5 1A"), (0xF0, "same"), h("E6 35"), (0x4C, "idle")]]))
     palette = [lda_sta(0x3F, 0x2006), lda_sta(0, 0x2006), h("A5 34 8D 07 20 8D 07 20"), lda_sta(rnd.choice([0, 0x10, 0x3F]), 0x2006), lda_sta(0, 0x2006), h("AD 02 20 A5 34"),
                rnd.choice([h("29 0F"), h("29 00"), h("EA EA")]), h("8D 05 20"), h("A5 1A") + rnd.choice([h("29 07"), h("29 00"), h("EA EA")]) + h("8D 05 20")]
     latch = [bytes([0xA9, rnd.choice([0, 1, 20, 60, 100, 180, 239, 240])]) if rnd.random() < 0.6 else h("A5 34"), h("8D 00 C0 8D 01 C0"), h("8D 00 E0") if rnd.random() < 0.5 else h("EA"), h("8D 01 E0")]
+    if reads:
+        latch = [h("A5 34 29 7F 69 10 8D 00 C0 8D 01 C0 8D 00 E0 8D 01 E0")]
     first, second = (palette, latch) if rnd.random() < 0.5 else (latch, palette)
     nmi = asm(0xE200, [
         h("48 8A 48 98 48 E6 1A"), lda_sta(0, 0x2003), h("A5 04 29 03 A8"), lda_sta(2, 0x4014)] + first
@@ -149,7 +155,7 @@ def counted_game(seed):
         + on(0x80, "a", [h("A6 34 BD 01 02 49 01 9D 01 02")])
         + on(0x40, "b", [lda_sta(0, 0x2001)])
         + on(0x08, "u", [lda_sta(0x1E, 0x2001)])
-        + on(0x02, "l", [h("A5 34 29 FC AA FE 00 02")])
+        + on(0x02, "l", [h("A5 34 09 04 29 FC AA FE 00 02" if reads else "A5 34 29 FC AA FE 00 02")])
         + on(0x01, "r", [lda_sta(6, 0x8000), h("A5 34 29 03 8D 01 80 20 00 80"), lda_sta(0x46, 0x8000), h("A5 34 29 03 8D 01 80 20 00 C0"), lda_sta(6, 0x8000)])
         # Start: what is left of the handler lets interrupts in
         + on(0x10, "t", [h("58 E6 36 A2 40"), ("more",), h("CA"), (0xD0, "more")])
@@ -158,17 +164,22 @@ def counted_game(seed):
         lda_sta(ctrl ^ rnd.choice([0x08, 0x10, 0x18, 0x20]), 0x2000), lda_sta(0, 0x2001), lda_sta(0x1E, 0x2001), lda_sta(0x10, 0x2006) + lda_sta(0x40, 0x2006),
         h("A5 34 8D 05 20 8D 05 20"), h("AD 02 20 85 62")])
     after = rnd.choice([lda_sta(ctrl, 0x2000), lda_sta(0x1E, 0x2001), h("EA")])
+    if reads:
+        look = lambda n: [h("A5 34 29 1F AA"), ("wait%d" % n,), h("CA"), (0x10, "wait%d" % n), h("A5 34 4A"), (0x90, "odd%d" % n), ("odd%d" % n,), h("AD 07 20 8D") + bytes([0x40 + n, 3]) + h("65 34 85 34")]
+        middle = [h("8A 48 A5 34 29 2F 8D 06 20 A5 34 8D 06 20")] + look(0) + look(1) + look(2) + [h("68 AA")]
     irq = asm(0xE400, [
         h("48 8D 00 E0 E6 61 A5 61 4A"), (0x90, "even"),
-        rnd.choice([lda_sta(rnd.randrange(60), 0xC000), h("A5 34 29 1F 8D 00 C0"), h("EA")]), rnd.choice([h("8D 01 C0"), h("EA EA EA")]), h("8D 01 E0"), middle, (0x4C, "end"),
-        ("even",), h("A5 34 69 07 85 34"), after, ("end",), h("68 40")])
+        rnd.choice([lda_sta(rnd.randrange(60), 0xC000), h("A5 34 29 1F 8D 00 C0"), h("EA")]), rnd.choice([h("8D 01 C0"), h("EA EA EA")]), h("8D 01 E0")] + (middle if reads else [middle]) + [(0x4C, "end"),
+        ("even",), h("A5 34 69 07 85 34"), h("EA") if reads else after, ("end",), h("68 40")])
     banks = b"".join((bytes([0xA5, 0x34, 0x69, 17 * n + 1, 0x9D, 0x00, 0x03, 0xE6, 0x60 + (n & 3), 0x60])).ljust(0x2000, bytes([n])) for n in range(7))
     last = bytearray(rnd.randrange(256) for _ in range(0x2000))
     tiles = rnd.choice([lambda: rnd.randrange(256), lambda: rnd.randrange(256) | 1, lambda: rnd.randrange(256) & 0xFE, lambda: 1 if rnd.random() < 0.9 else 0])
     sprites = b"".join(bytes([rnd.choice([rnd.randrange(256), rnd.randrange(60, 90), 0xF8]), tiles(), rnd.randrange(4), rnd.randrange(256)]) for _ in range(64))
+    if reads:
+        sprites = b"\xF8" + sprites[1:2] + bytes(v if n % 4 != 2 else v | rnd.choice([0, 0x80]) for n, v in enumerate(sprites[2:], 2))
     for at, code in ((0xE000, reset), (0xE200, nmi), (0xE400, irq), (0xFE00, sprites), (0xFF00, bytes([0, 2, 4, 5, 6, 7, 0, 1])), (0xFFFA, h("00 E2 00 E0 00 E4"))):
         last[at - 0xE000:at - 0xE000 + len(code)] = code
-    return harness.ines(banks + bytes(last), bytes(rnd.choice([0, 0, 0x18, 0xFF]) for _ in range(0x2000)), mapper=4)
+    return harness.ines(banks + bytes(last), bytes(rnd.randrange(256) if reads else rnd.choice([0, 0, 0x18, 0xFF]) for _ in range(0x2000)), mapper=4)
 
 
 START = 12
@@ -479,6 +490,11 @@ class RouteTests(unittest.TestCase):
     def test_the_board_s_interrupts_are_those_of_ratnes(self):
         for seed in range(16):
             self.machine(counted_game(seed), seed, (seed % 3, seed // 2 % 2))
+
+    def test_reads_while_the_picture_is_drawn_are_those_of_ratnes(self):
+        # in 14 an interrupt comes so late that a read falls below the picture, which the planner refuses
+        for seed in range(14):
+            self.machine(counted_game(seed, reads=True), seed, (seed % 3, seed // 2 % 2))
 
     def test_the_sound_chip_s_counters_are_those_of_the_chip(self):
         """The programs whose results a simulation of the 2A03's netlist has recorded: tests/test_apu_edges.py."""

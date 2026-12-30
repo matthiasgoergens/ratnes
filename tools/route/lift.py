@@ -64,6 +64,16 @@ class Game:
         self.marks = self.waits()
         self.prg, self.sliced = prg, sliced
 
+    def without_reads(self):
+        """For plain.h, which has no picture chip: a load from $2007 with the next one right behind it, whose byte nobody uses,
+        reads the program instead. It takes as long."""
+        prg = bytearray(self.prg)
+        for load in 0xAD, 0xAE, 0xAC:
+            for p in places(self.prg, bytes([load, 0x07, 0x20])):
+                after = self.decode(p + 3) if self.decode(p) else None
+                if after and OPS[after[0]] == OPS[load]: prg[p + 1:p + 3] = b'\xFA\xFF'
+        self.prg = bytes(prg)
+
     # -- places: offsets into the program. A place can answer at more than one address if banks move.
 
     def slots(self, p):
