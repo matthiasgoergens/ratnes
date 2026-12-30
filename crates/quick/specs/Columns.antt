@@ -16,13 +16,12 @@ from Rattle.cart.specs.Cart use cart_ppu_read_val
 from Rattle.cart.specs.Tables use pattern_memory
 from Rattle.cart.types use Cart
 from Rattle.ppu.specs.Background use at_addr, nt_addr
-from Rattle.ppu.specs.Choice use elim_bool, leb_no, leb_yes, ltb_no, ltb_yes
+from Rattle.ppu.specs.Choice use elim_bool, ltb_yes
 from Rattle.ppu.specs.Columns use column_colors, tile_addr, tile_addr_high
 from Rattle.ppu.specs.Plain use column_read
-from Rattle.ppu.specs.Tiles use
-    Tile, fetched_palette, right_edge, right_of, right_run, row_tile, tile_at, tile_of
+from Rattle.ppu.specs.Tiles use Tile, fetched_palette, right_of, row_tile, tile_at, tile_of
 from Rattle.ppu.types use Ppu, line-Column as Column
-from Rattle.quick.specs.Draw use Each, Filled, at, code, column_code, over, row_code, two_bits, visible
+from Rattle.quick.specs.Draw use Each, Filled, Laid, at, code, column_code, over, two_bits, visible
 from Rattle.quick.specs.Look use Sees, name_place, pattern_place, tables_in
 from Rattle.quick.types use look-Look as Look
 from RattleGenerated.Prelude use
@@ -256,15 +255,15 @@ column_codes p c w name attr lo hi colors same hc i =
 -- The row
 -- ============================================================================
 
--- One more column in the row.
-pub filled_next :
-  (p : Ppu) (c : Cart) (n : ℕ) (old new : List ℕ) (eight : ℕ → ℕ)
-  → Filled p c n old
+-- One more tile in a row, where those before it stay.
+pub laid_next :
+  (ts us : ℕ → Tile) (n : ℕ) (old new : List ℕ) (eight : ℕ → ℕ)
+  → Laid ts n old
+  → ((k : ℕ) → k < n + 2 → ts k ≡ us k)
   → Each new (over (8 * n + 16) eight (at old))
-  → ((i : ℕ) → eight i ≡ code (tile_at p (right_of p.v n) c) i)
-  → Filled p c (suc n) new
-unfolding row_tile
-filled_next p c n old new eight h put is j hj =
+  → ((i : ℕ) → eight i ≡ code (us (suc (suc n))) i)
+  → Laid us (suc n) new
+laid_next ts us n old new eight h same put is j hj =
   let first : ℕ = 8 * n + 16 in
   elim_bool (leb first j)
     (λ e.
@@ -275,8 +274,23 @@ filled_next p c n old new eight h put is j hj =
       put j
       ∙ (λ i. cond (e i && below i) (eight (j - first)) (at old j))
       ∙ is (j - first)
-      ∙ ap (code (tile_at p (right_of p.v n) c)) pixel
-      ∙ ap (λ (t : ℕ). code (row_tile p c t) (j % 8)) (sym tile))
+      ∙ ap (code (us (suc (suc n)))) pixel
+      ∙ ap (λ (t : ℕ). code (us t) (j % 8)) (sym tile))
     (λ e.
       let before : j < first = grind (e) in
-      put j ∙ (λ i. cond (e i && ltb j (first + 8)) (eight (j - first)) (at old j)) ∙ h j before)
+      let few : j / 8 < n + 2 = omega (before) in
+      put j
+      ∙ (λ i. cond (e i && ltb j (first + 8)) (eight (j - first)) (at old j))
+      ∙ h j before
+      ∙ ap (λ (t : Tile). code t (j % 8)) (same (j / 8) few))
+
+-- One more column in the row.
+pub filled_next :
+  (p : Ppu) (c : Cart) (n : ℕ) (old new : List ℕ) (eight : ℕ → ℕ)
+  → Filled p c n old
+  → Each new (over (8 * n + 16) eight (at old))
+  → ((i : ℕ) → eight i ≡ code (tile_at p (right_of p.v n) c) i)
+  → Filled p c (suc n) new
+unfolding row_tile
+filled_next p c n old new eight h put is =
+  laid_next (row_tile p c) (row_tile p c) n old new eight h (λ _ _. refl) put is

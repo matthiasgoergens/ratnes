@@ -6,22 +6,25 @@ from Rattle.nes.specs.Picture use dots, picture
 from Rattle.nes.specs.Woven use Stands, between
 from Rattle.ppu.specs.Counters use sprites_show
 from Rattle.ppu.specs.Many use iter_tick
+from Rattle.ppu.specs.Varied use Real, columns_cart, given_tile, sight, sprites_cart
 from Rattle.ppu.specs.Watch use column_turns, joined_sprites
 from Rattle.ppu.specs.Woven use woven_tick
 from Rattle.quick.crate.given use
     clocks-line-given, copy-fill-given, dots-one_by_one-given, dots-ticks-given, draw-border-given, draw-paint-given,
     draw-sprites-given, lag-counted-given, lag-dots-given, lag-one_by_one-given, lag-picture-given,
     lag-partway-given, lag-settle_ports-given, line-after-given, line-columns-given, line-halves-given, line-lines-given,
-    rises-one_half-given, run_frame-given
+    reads-after-given, reads-columns-given, rises-one_half-given, run_frame-given
 from Rattle.quick.specs.Behind use Ahead, Reached, real, to_go, told
 from Rattle.quick.specs.Clocks use begun, flags, past, steps
 from Rattle.quick.specs.Copy use byte_of, filled
-from Rattle.quick.specs.Counting use Counted, Halves
-from Rattle.quick.specs.Draw use Each, Filled, Part, border_value, paint_value
+from Rattle.quick.specs.Counting use Halves
+from Rattle.quick.specs.Draw use Each, Filled, Laid, Part, border_value, paint_value
+from Rattle.quick.specs.Gather use FirstColumns, FirstSprites
 from Rattle.quick.specs.Heard use Quiet
 from Rattle.quick.specs.Lag use flip, ports_run
 from Rattle.quick.specs.Line use Patterned
 from Rattle.quick.specs.Look use Sees
+from Rattle.quick.specs.Reads use Known, brought
 from RattleGenerated.Prelude use bit_and
 from native.Bool use eqb
 from native.List use get_or
@@ -111,6 +114,29 @@ line-halves = record {
   loop-i-measure = λ now. 8 - now.i;
 }
 
+-- The columns before column `i` have been fetched, and are in the row.
+abbrev pub reads-columns {𝓁} : reads-columns-given {𝓁, _}
+reads-columns = record {
+  loop-i = λ now.
+    (now.i ≤ 32)
+    × FirstColumns now.i (brought now.bytes) now.args.ppu.now now.args.cart.old
+    × (now.cart.old
+      ≡ columns_cart now.args.ppu.now.v now.args.ppu.now.ctrl_out now.args.ppu.now.ciram now.i now.args.cart.old)
+    × Real (brought now.bytes)
+    × Laid (given_tile now.args.ppu.now (brought now.bytes)) now.i now.row.old.codes;
+  loop-i-measure = λ now. 32 - now.i;
+}
+
+-- The sprites before sprite `i` have been fetched.
+abbrev pub reads-after {𝓁} : reads-after-given {𝓁, _}
+reads-after = record {
+  loop-i = λ now.
+    (now.i ≤ 8)
+    × FirstSprites now.i now.lo now.hi now.v now.args.ppu.old now.args.cart.old
+    × (now.cart.old ≡ sprites_cart now.v now.args.ppu.old.v (sight now.args.ppu.old) now.i now.args.cart.old);
+  loop-i-measure = λ now. 8 - now.i;
+}
+
 -- Every line leaves the cartridge one whose pages are still known.
 abbrev pub line-lines {𝓁} : line-lines-given {𝓁, _}
 line-lines = record {
@@ -183,8 +209,7 @@ lag-counted = record {
     (now.done ≤ now.left)
     × (picture (now.left - now.done) (now.nes.old, now.out.old)
       ≡ picture now.left (now.args.nes.old, now.args.out.old))
-    × Sees now.look now.nes.old.cart
-    × Counted now.nes.old.cart;
+    × Known now.look now.nes.old.cart;
   loop-done-measure = λ now. now.left - now.done;
 }
 

@@ -1,0 +1,291 @@
+-- The reads of a line one after the other, as `src/reads.rt` makes them.
+--
+-- `crates/ppu/specs/Varied.antt` says what the chip's fetches bring if the cartridge gets nothing but their
+-- addresses in the chip's order (`BringsPicture`, `BringsLoads`). Here is one step after another: a read
+-- (`read_got`), a column (`column_got`, `columns_more`), a sprite (`sprite_got`, `sprites_more`), and all that
+-- comes from dot 257 on (`loads_made`). The bytes lie in lists, by the number of their column (`listed`).
+--
+-- References:
+-- - https://www.nesdev.org/wiki/PPU_rendering#Line-by-line_timing
+-- - https://www.nesdev.org/wiki/PPU_scrolling#Tile_and_attribute_fetching
+
+from Prim.Native.Nat use suc, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌/◌, ◌<◌, ◌^◌
+from Rattle.cart.specs.Cart use cart_ppu_addr, cart_ppu_read_state, cart_ppu_read_val
+from Rattle.cart.types use Cart
+from Rattle.ppu.specs.Background use at_addr, nt_addr
+from Rattle.ppu.specs.Choice use cond_holds, elim_bool
+from Rattle.ppu.specs.Columns use Column, fetched, fits_bus
+from Rattle.ppu.specs.Line use next_start
+from Rattle.ppu.specs.Loads use SpriteBytes, entry_of, sprite_addr
+from Rattle.ppu.specs.Plain use first_read
+from Rattle.ppu.specs.Tiles use right_of, right_zero
+from Rattle.ppu.specs.Varied use
+    BringsLoads, Brought, Real, column_from, columns_cart, columns_cart_next, columns_cart_none, sight,
+    sprite_fetch, sprites_cart, sprites_cart_next
+from Rattle.ppu.types use Ppu
+from RattleGenerated.Prelude use List, bit_and, bit_or, cond, eqb, false, length, ltb, not, refl
+from native.Bits use bit_and-le_right, bit_or-lt-two-pow
+from native.Bool use eqb-eq-false_iff, eqb-eq-true_iff, ltb-eq-false_iff, ltb-eq-true_iff
+from native.List use get_or, get_or-set-ne, get_or-set_same, set
+from std.Logic use ◌≢◌
+from std.Path use ap, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- One read ----
+
+pub read_got :
+  (a byte : ℕ) (ciram : List ℕ) (c c1 c2 : Cart) → a < 16384 → c1 ≡ cart_ppu_addr c a →
+  byte ≡ cart_ppu_read_val c1 a ciram → c2 ≡ cart_ppu_read_state c1 (bit_and a 16383) →
+  (byte, c2) ≡ fetched a ciram c
+read_got a byte ciram c c1 c2 small shown value left =
+  let first : byte ≡ cart_ppu_read_val (cart_ppu_addr c a) a ciram =
+    value ∙ ap (λ (x : Cart). cart_ppu_read_val x a ciram) shown in
+  let second : c2 ≡ cart_ppu_read_state (cart_ppu_addr c a) a =
+    left ∙ ap (cart_ppu_read_state c1) (fits_bus a small) ∙ ap (λ (x : Cart). cart_ppu_read_state x a) shown in
+  λ i. (first i, second i)
+
+-- ---- A column ----
+
+-- The half of the pattern tables that the background has while `$2000` is `ctrl`.
+-- https://www.nesdev.org/wiki/PPU_registers#PPUCTRL
+abbrev pub table_of : ℕ → ℕ
+table_of ctrl = cond (not (eqb (bit_and ctrl 16) 0)) 4096 0
+
+abbrev low-place : (v ctrl name : ℕ) → ℕ
+low-place v ctrl name = bit_or (bit_or (table_of ctrl) ((name * 16) % 65536)) (bit_and (v / 4096) 7)
+
+pub column_got :
+  (v ctrl : ℕ) (ciram : List ℕ) (c c1 c2 c3 c4 : Cart) (name attr at lo hi : ℕ) →
+  (name, c1) ≡ fetched (nt_addr v) ciram c →
+  (attr, c2) ≡ fetched (at_addr v) ciram c1 →
+  at ≡ bit_or (bit_or (table_of ctrl) ((name * 16) % 65536)) (bit_and (v / 4096) 7) →
+  (lo, c3) ≡ fetched (bit_and at 16383) ciram c2 →
+  (hi, c4) ≡ fetched (bit_and ((at + 8) % 65536) 16383) ciram c3 →
+  ((name, attr, lo, hi), c4) ≡ column_from v ctrl ciram c
+column_got v ctrl ciram c c1 c2 c3 c4 name attr at lo hi g1 g2 place g3 g4 =
+  let r1 = fetched (nt_addr v) ciram c in
+  let r2 = fetched (at_addr v) ciram r1.1 in
+  let here : at ≡ low-place v ctrl r1.0 = place ∙ (λ i. low-place v ctrl (g1 i).0) in
+  let r3 = fetched (bit_and (low-place v ctrl r1.0) 16383) ciram r2.1 in
+  let r4 = fetched (bit_and ((low-place v ctrl r1.0 + 8) % 65536) 16383) ciram r3.1 in
+  let e2 : (attr, c2) ≡ r2 = g2 ∙ (λ i. fetched (at_addr v) ciram (g1 i).1) in
+  let e3 : (lo, c3) ≡ r3 = g3 ∙ (λ i. fetched (bit_and (here i) 16383) ciram (e2 i).1) in
+  let e4 : (hi, c4) ≡ r4 = g4 ∙ (λ i. fetched (bit_and ((here i + 8) % 65536) 16383) ciram (e3 i).1) in
+  λ i. (((g1 i).0, (e2 i).0, (e3 i).0, (e4 i).0), (e4 i).1)
+
+-- ---- Columns in a list ----
+
+-- What columns have brought whose bytes lie in these four lists.
+abbrev pub listed : (name attr lo hi : List ℕ) → Brought
+listed name attr lo hi i = (get_or name i 0, get_or attr i 0, get_or lo i 0, get_or hi i 0)
+
+-- With another column in place `n`.
+abbrev pub listed_with : (n : ℕ) (name attr lo hi : List ℕ) → Column → Brought
+listed_with n name attr lo hi k = listed (set name n k.0) (set attr n k.1) (set lo n k.2) (set hi n k.3)
+
+pub listed_new :
+  (n : ℕ) (name attr lo hi : List ℕ) (k : Column) →
+  n < length name → n < length attr → n < length lo → n < length hi → listed_with n name attr lo hi k n ≡ k
+listed_new n name attr lo hi k h0 h1 h2 h3 =
+  let e0 = get_or-set_same name n k.0 0 h0 in
+  let e1 = get_or-set_same attr n k.1 0 h1 in
+  let e2 = get_or-set_same lo n k.2 0 h2 in
+  let e3 = get_or-set_same hi n k.3 0 h3 in
+  λ i. (e0 i, e1 i, e2 i, e3 i)
+
+pub listed_old :
+  (n i : ℕ) (name attr lo hi : List ℕ) (k : Column) → i < n →
+  listed name attr lo hi i ≡ listed_with n name attr lo hi k i
+listed_old n i name attr lo hi k less =
+  let ne : n ≢ i = λ e. omega (e, less) in
+  let e0 = get_or-set-ne name n i k.0 0 ne in
+  let e1 = get_or-set-ne attr n i k.1 0 ne in
+  let e2 = get_or-set-ne lo n i k.2 0 ne in
+  let e3 = get_or-set-ne hi n i k.3 0 ne in
+  λ j. (sym e0 j, sym e1 j, sym e2 j, sym e3 j)
+
+-- Bytes stay bytes.
+small-with :
+  (n i x : ℕ) (xs : List ℕ) → n < length xs → x < 256 → get_or xs i 0 < 256 → get_or (set xs n x) i 0 < 256
+small-with n i x xs inside new old =
+  elim_bool (eqb n i)
+    (λ e.
+      let same : n ≡ i = (eqb-eq-true_iff n i).0 e in
+      let here : x ≡ get_or (set xs n x) i 0 =
+        sym (get_or-set_same xs n x 0 inside) ∙ ap (λ (j : ℕ). get_or (set xs n x) j 0) same in
+      subst (λ (y : ℕ). y < 256) here new)
+    (λ e.
+      let ne : n ≢ i = (eqb-eq-false_iff n i).0 e in
+      subst (λ (y : ℕ). y < 256) (sym (get_or-set-ne xs n i x 0 ne)) old)
+
+pub listed_real :
+  (n : ℕ) (name attr lo hi : List ℕ) (k : Column) → n < length lo → n < length hi → k.2 < 256 → k.3 < 256 →
+  Real (listed name attr lo hi) → Real (listed_with n name attr lo hi k)
+listed_real n name attr lo hi k h2 h3 low high real i =
+  (small-with n i k.2 lo h2 low (real i).0, small-with n i k.3 hi h3 high (real i).1)
+
+-- ---- One column after another ----
+
+-- That the first `n` columns of the line that `p` starts bring `ks`.
+abbrev pub FirstColumns : ℕ → Brought → Ppu → Cart → Type 0
+FirstColumns n ks p c =
+  (i : ℕ) → i < n →
+  (column_from (right_of p.v i) p.ctrl_out p.ciram (columns_cart p.v p.ctrl_out p.ciram i c)).0 ≡ ks i
+
+pub columns_none : (ks : Brought) (p : Ppu) (c : Cart) → FirstColumns 0 ks p c
+columns_none _ _ _ _ h = absurd (omega (h))
+
+pub columns_more :
+  (n : ℕ) (p : Ppu) (c c1 c2 : Cart) (ks us : Brought) (k : Column) →
+  FirstColumns n ks p c → c1 ≡ columns_cart p.v p.ctrl_out p.ciram n c →
+  (k, c2) ≡ column_from (right_of p.v n) p.ctrl_out p.ciram c1 →
+  ((i : ℕ) → i < n → ks i ≡ us i) → us n ≡ k →
+  FirstColumns (suc n) us p c × (c2 ≡ columns_cart p.v p.ctrl_out p.ciram (suc n) c)
+columns_more n p c c1 c2 ks us k before there got old new =
+  let from : Cart → (Column × Cart) = column_from (right_of p.v n) p.ctrl_out p.ciram in
+  let all : (k, c2) ≡ from (columns_cart p.v p.ctrl_out p.ciram n c) = got ∙ ap from there in
+  let Has : ℕ → Type 0 = λ i.
+    (column_from (right_of p.v i) p.ctrl_out p.ciram (columns_cart p.v p.ctrl_out p.ciram i c)).0 ≡ us i in
+  ( λ i hi.
+      elim_bool (ltb i n)
+        (λ e.
+          let less : i < n = (ltb-eq-true_iff i n).0 e in
+          before i less ∙ old i less)
+        (λ e.
+          let same : n ≡ i = omega (hi, (ltb-eq-false_iff i n).0 e) in
+          let here : Has n = (λ j. (sym all j).0) ∙ sym new in
+          subst Has same here)
+  , (λ j. (all j).1) ∙ sym (columns_cart_next p.v p.ctrl_out p.ciram n c)
+  )
+
+-- ---- A sprite ----
+
+-- `v` as the first address of sprite `i` still has it.
+-- https://www.nesdev.org/wiki/PPU_scrolling#At_dot_257_of_each_scanline
+abbrev pub held_v : (old v i : ℕ) → ℕ
+held_v old v i = cond (eqb i 0) old v
+
+first-on-bus : (u v : ℕ) → first_read u v < 16384
+first-on-bus u v =
+  let high : bit_and (nt_addr v) 16128 < 2 ^ 14 = omega (bit_and-le_right (nt_addr v) 16128) in
+  let low : bit_and (nt_addr u) 255 < 2 ^ 14 = omega (bit_and-le_right (nt_addr u) 255) in
+  bit_or-lt-two-pow 14 (bit_and (nt_addr v) 16128) (bit_and (nt_addr u) 255) high low
+
+pub sprite_got :
+  (v i : ℕ) (q : Ppu) (c c1 c2 c3 c4 c5 : Cart) (shown name at a unused lo hi : ℕ) →
+  shown ≡ nt_addr (held_v q.v v i) → name ≡ nt_addr v → c1 ≡ cart_ppu_addr c shown →
+  at ≡ bit_or (bit_and name 16128) (bit_and shown 255) → c2 ≡ cart_ppu_read_state c1 (bit_and at 16383) →
+  (unused, c3) ≡ fetched name q.ciram c2 →
+  a ≡ sprite_addr q (entry_of q i) →
+  (lo, c4) ≡ fetched (bit_and a 16383) q.ciram c3 →
+  (hi, c5) ≡ fetched (bit_and (a + 8) 16383) q.ciram c4 →
+  let r = sprite_fetch v q.v (sight q) i c in
+  (lo ≡ r.0.1) × (hi ≡ r.0.2) × (c5 ≡ r.1)
+sprite_got v i q c c1 c2 c3 c4 c5 shown name at a unused lo hi e1 e2 e3 e4 e5 g1 e6 g2 g3 =
+  let u = held_v q.v v i in
+  let first = first_read u v in
+  let b = sprite_addr q (entry_of q i) in
+  let x1 = cart_ppu_addr c (nt_addr u) in
+  let there : at ≡ first = e4 ∙ (λ j. bit_or (bit_and (e2 j) 16128) (bit_and (e1 j) 255)) in
+  let k1 : c1 ≡ x1 = e3 ∙ ap (cart_ppu_addr c) e1 in
+  let bus : bit_and at 16383 ≡ first =
+    ap (λ (y : ℕ). bit_and y 16383) there ∙ fits_bus first (first-on-bus u v) in
+  let k2 : c2 ≡ cart_ppu_read_state x1 first = e5 ∙ (λ j. cart_ppu_read_state (k1 j) (bus j)) in
+  let r1 = fetched (nt_addr v) q.ciram (cart_ppu_read_state x1 first) in
+  let m1 : (unused, c3) ≡ r1 = g1 ∙ (λ j. fetched (e2 j) q.ciram (k2 j)) in
+  let r2 = fetched (bit_and b 16383) q.ciram r1.1 in
+  let m2 : (lo, c4) ≡ r2 = g2 ∙ (λ j. fetched (bit_and (e6 j) 16383) q.ciram (m1 j).1) in
+  let r3 = fetched (bit_and (b + 8) 16383) q.ciram r2.1 in
+  let m3 : (hi, c5) ≡ r3 = g3 ∙ (λ j. fetched (bit_and (e6 j + 8) 16383) q.ciram (m2 j).1) in
+  ((λ j. (m2 j).0), (λ j. (m3 j).0), (λ j. (m3 j).1))
+
+-- ---- One sprite after another ----
+
+-- That `lo` and `hi` have what the first `n` sprites bring.
+abbrev pub FirstSprites : ℕ → List ℕ → List ℕ → ℕ → Ppu → Cart → Type 0
+FirstSprites n lo hi v q c =
+  (i : ℕ) → i < n →
+  let r = sprite_fetch v q.v (sight q) i (sprites_cart v q.v (sight q) i c) in
+  (r.0.1 ≡ get_or lo i 0) × (r.0.2 ≡ get_or hi i 0)
+
+pub sprites_none : (lo hi : List ℕ) (v : ℕ) (q : Ppu) (c : Cart) → FirstSprites 0 lo hi v q c
+sprites_none _ _ _ _ _ _ h = absurd (omega (h))
+
+pub sprites_more :
+  (n : ℕ) (lo hi : List ℕ) (a b v : ℕ) (q : Ppu) (c c1 c2 : Cart) → n < length lo → n < length hi →
+  FirstSprites n lo hi v q c → c1 ≡ sprites_cart v q.v (sight q) n c →
+  (let r = sprite_fetch v q.v (sight q) n c1 in (a ≡ r.0.1) × (b ≡ r.0.2) × (c2 ≡ r.1)) →
+  FirstSprites (suc n) (set lo n a) (set hi n b) v q c × (c2 ≡ sprites_cart v q.v (sight q) (suc n) c)
+sprites_more n lo hi a b v q c c1 c2 h1 h2 before there got =
+  let from : Cart → (SpriteBytes × Cart) = sprite_fetch v q.v (sight q) n in
+  let k : Cart = sprites_cart v q.v (sight q) n c in
+  let Has : ℕ → Type 0 = λ i.
+    let r = sprite_fetch v q.v (sight q) i (sprites_cart v q.v (sight q) i c) in
+    (r.0.1 ≡ get_or (set lo n a) i 0) × (r.0.2 ≡ get_or (set hi n b) i 0) in
+  ( λ i hi1.
+      elim_bool (ltb i n)
+        (λ e.
+          let less : i < n = (ltb-eq-true_iff i n).0 e in
+          let ne : n ≢ i = λ e1. omega (e1, less) in
+          let old = before i less in
+          (old.0 ∙ sym (get_or-set-ne lo n i a 0 ne), old.1 ∙ sym (get_or-set-ne hi n i b 0 ne)))
+        (λ e.
+          let same : n ≡ i = omega (hi1, (ltb-eq-false_iff i n).0 e) in
+          let first : (from k).0.1 ≡ a = sym (got.0 ∙ (λ j. (from (there j)).0.1)) in
+          let second : (from k).0.2 ≡ b = sym (got.1 ∙ (λ j. (from (there j)).0.2)) in
+          let here : Has n =
+            (first ∙ sym (get_or-set_same lo n a 0 h1), second ∙ sym (get_or-set_same hi n b 0 h2)) in
+          subst Has same here)
+  , got.2 ∙ (λ j. (from (there j)).1) ∙ sym (sprites_cart_next v q.v (sight q) n c)
+  )
+
+-- ---- From dot 257 on ----
+
+-- The next line's first two columns.
+abbrev pub both : Column → Column → Brought
+both a b i = cond (eqb i 0) a b
+
+pub both_real :
+  (a b : Column) → (a.2 < 256) × (a.3 < 256) → (b.2 < 256) × (b.3 < 256) → Real (both a b)
+both_real a b ha hb i = cond_holds (λ (k : Column). (k.2 < 256) × (k.3 < 256)) (eqb i 0) a b ha hb
+
+-- `BringsLoads`, with `v` for the next line's.
+abbrev LoadsFrom : ℕ → Ppu → Cart → List ℕ → List ℕ → Brought → (first second : ℕ) → (over : Cart) → Type 0
+LoadsFrom v q c lo hi ms first second over =
+  let c1 = sprites_cart v q.v (sight q) 8 c in
+  let a = nt_addr (right_of v 2) in
+  let r1 = fetched a q.ciram (columns_cart v q.ctrl_out q.ciram 2 c1) in
+  let r2 = fetched a q.ciram r1.1 in
+  ((i : ℕ) → i < 8 →
+    let r = sprite_fetch v q.v (sight q) i (sprites_cart v q.v (sight q) i c) in
+    (r.0.1 ≡ get_or lo i 0) × (r.0.2 ≡ get_or hi i 0))
+  × ((i : ℕ) → i < 2 →
+      (column_from (right_of v i) q.ctrl_out q.ciram (columns_cart v q.ctrl_out q.ciram i c1)).0 ≡ ms i)
+  × (r1.0 ≡ first) × (r2.0 ≡ second) × (r2.1 ≡ over)
+
+pub loads_made :
+  (v : ℕ) (q : Ppu) (c c1 c2 c3 c4 over : Cart) (lo hi : List ℕ) (a b : Column) (first second : ℕ) →
+  v ≡ next_start false q.t q.v → v < 32768 →
+  FirstSprites 8 lo hi v q c → c1 ≡ sprites_cart v q.v (sight q) 8 c →
+  (a, c2) ≡ column_from v q.ctrl_out q.ciram c1 →
+  (b, c3) ≡ column_from (right_of v 1) q.ctrl_out q.ciram c2 →
+  (first, c4) ≡ fetched (nt_addr (right_of v 2)) q.ciram c3 →
+  (second, over) ≡ fetched (nt_addr (right_of v 2)) q.ciram c4 →
+  BringsLoads q c lo hi (both a b) first second over
+loads_made v q c c1 c2 c3 c4 over lo hi a b first second start small sprites there g1 g2 g3 g4 =
+  let ms = both a b in
+  let p : Ppu = record q { v = v } in
+  let k = sprites_cart v q.v (sight q) 8 c in
+  let from : ℕ → Cart → (Column × Cart) = λ u. column_from u q.ctrl_out q.ciram in
+  let zero_steps : c1 ≡ columns_cart v q.ctrl_out q.ciram 0 k =
+    there ∙ sym (columns_cart_none v q.ctrl_out q.ciram k) in
+  let one =
+    columns_more 0 p k c1 c2 ms ms a (columns_none ms p k) zero_steps
+      (g1 ∙ ap (λ (u : ℕ). from u c1) (sym (right_zero v small))) (λ _ _. refl) refl in
+  let two = columns_more 1 p k c2 c3 ms ms b one.0 one.1 g2 (λ _ _. refl) refl in
+  let at = nt_addr (right_of v 2) in
+  let r1 = fetched at q.ciram (columns_cart v q.ctrl_out q.ciram 2 k) in
+  let e1 : (first, c4) ≡ r1 = g3 ∙ ap (fetched at q.ciram) two.1 in
+  let e2 : (second, over) ≡ fetched at q.ciram r1.1 = g4 ∙ (λ j. fetched at q.ciram (e1 j).1) in
+  let made : LoadsFrom v q c lo hi ms first second over =
+    (sprites, two.0, (λ j. (sym e1 j).0), (λ j. (sym e2 j).0), (λ j. (sym e2 j).1)) in
+  subst (λ (u : ℕ). LoadsFrom u q c lo hi ms first second over) start made
