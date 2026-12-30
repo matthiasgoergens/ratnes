@@ -1,0 +1,722 @@
+-- The contracts of src/act.rt. The lemmas say what the machine does; what is left here is that the
+-- code computes the place and the counts that they name.
+from RattleGenerated.Prelude use ThisTarget
+mod ActProofs {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use bit_and, ℕ, ◌%◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.cpu.specs.Instructions use
+    Instr, Mem, Op, Regs, apply_read, apply_rmw, branch_tag, branch_target, decode_official, is_rmw,
+    is_store, mode_tag, op_tag, pull_s, push_s, stack_addr, store_byte, u16_of, wrap16_add
+from Rattle.cpu.specs.Ops use branch_cond, flag_i
+from Rattle.lift.crate.needs {𝓁} use
+    act-act-returns-clause-sem-goal, act-branch-returns-clause-sem-goal,
+    act-branch-returns-then-taken-eq0-clause-sem-goal, act-call-returns-clause-sem-goal,
+    act-console-returns-clause-sem-goal, act-console-returns-then-a-eq16405-clause-sem-goal,
+    act-control-returns-clause-sem-goal,
+    act-dispatch-returns-clause-sem-goal, act-dispatch-returns-then-mode-eq0-clause-sem-goal,
+    act-dispatch-returns-then-mode-eq1-clause-sem-goal,
+    act-dispatch-returns-then-mode-lt25-clause-sem-goal, act-drop_at-returns-clause-sem-goal,
+    act-drop_at-returns-then-i-lt10240-clause-sem-goal, act-flow-returns-clause-sem-goal,
+    act-give_back-returns-clause-sem-goal, act-immediate-returns-clause-sem-goal,
+    act-implied-returns-clause-sem-goal, act-jump-returns-clause-sem-goal,
+    act-jump_far-returns-clause-sem-goal, act-load-add-2-allowed-goal, act-load-add-allowed-goal,
+    act-load-returns-clause-sem-goal, act-memory-returns-clause-sem-goal,
+    act-memory-returns-then-kind-eq0-clause-sem-goal,
+    act-memory-returns-then-kind-eq1-clause-sem-goal, act-modify-add-2-allowed-goal,
+    act-modify-add-allowed-goal, act-modify-returns-clause-sem-goal, act-pull-returns-clause-sem-goal,
+    act-push-returns-clause-sem-goal, act-resume-returns-clause-sem-goal,
+    act-store-add-2-allowed-goal, act-store-add-allowed-goal, act-store-returns-clause-sem-goal,
+    act-tune-returns-clause-sem-goal, act-tune-returns-then-loud-clause-sem-goal,
+    act-word-returns-clause-sem-goal
+from Rattle.lift.crate.proofs.AbsProofs use abs_bit_known_sound
+from Rattle.lift.crate.proofs.ActDrop use
+    bit-is, lands-cartridge, lands-chip, lands-console, passes, stays-loud, steers, turns
+from Rattle.lift.crate.proofs.ActFlow use
+    behind-call, behind-fall, behind-far, behind-immediate, behind-implied, behind-jump, behind-pull,
+    behind-push, behind-resume, behind-return, behind-taken
+from Rattle.lift.crate.proofs.ActMem use behind-load, behind-modify, behind-store
+from Rattle.lift.crate.proofs.Aim use also, exact, some-same
+from Rattle.lift.crate.proofs.OpsProofs use branch_cond_op_tag_eq, op_of_tag_id, test_bit_4
+from Rattle.lift.crate.proofs.R1Clock use cases-bit
+from Rattle.lift.specs.Act use
+    Controlled, Dropped, Follows, Glance, Goes, Sent, Took, kind_of, quiet
+from Rattle.lift.specs.Bank use Mmc1Ram, mmc1_ram_answers
+from Rattle.lift.specs.Cert use abs_bit_known, abs_set_bit_tb, byte_in_abs, regs_in_abs, tb_in
+from Rattle.lift.specs.Code use safe_code
+from Rattle.lift.specs.Interp use decode_result_ok, no_zpy_rmw, op_of_tag
+from Rattle.lift.specs.Machine use LState, Pads, cpu_trace_instr, is_apu_status, is_ppu_ctrl
+from Rattle.lift.specs.Spot use byte_at, cell, filled, look
+from Rattle.lift.specs.Trail use mute
+from Rattle.lift.types use
+    abs-AbsByte as Byte, abs-AbsRegs as File, act-Act as Tally, spot-Spot as Spot
+from RattleGenerated.Prelude use
+    Bool, List, cond, eqb, false, leb, ltb, not, true, ◌&&◌, ◌≡◌, ◌≢◌, ◌||◌
+from native.Bits use bit_and-two-pow, test_bit
+from std.Logic use inl, inr
+from std.Option use none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌
+
+-- ============================================================================
+-- From the names of the lemmas to those of the code
+-- ============================================================================
+
+named : (img : List ℕ) (view : Byte) (s : LState) (r : Mmc1Ram) (pads : Pads) (m : Mem) (k : Instr)
+    (d0 d1 : ℕ) (q q2 : Spot) (a b w : Tally) → q2 ≡ q → b ≡ a → some b ≡ some w →
+    Goes img view q a s r pads m k d0 d1 → Goes img view q2 w s r pads m k d0 d1
+named img view s r pads m k d0 d1 q q2 a b w place count is all =
+    subst (λ y. Goes img view q2 y s r pads m k d0 d1) (sym count ∙ some-same is)
+        (subst (λ y. Goes img view y a s r pads m k d0 d1) (sym place) all)
+
+same-bytes : (b : Byte) (v n : ℕ) → b.val ≡ v → b.mask ≡ n → b ≡ record { val = v; mask = n }
+same-bytes b v n one two = ap (λ x. record b { val = x }) one ∙ ap (λ x. record b { val = v; mask = x }) two
+
+same-op : (op : Op) (n : ℕ) → op_tag op ≡ n → op_of_tag n ≡ op
+same-op op n number = ap op_of_tag (sym number) ∙ op_of_tag_id op
+
+two-up : (s : ℕ) → (s + 2) % 256 ≡ pull_s (pull_s s)
+two-up s = omega
+
+three-up : (s : ℕ) → (s + 3) % 256 ≡ pull_s (pull_s (pull_s s))
+three-up s = omega
+
+one-down : (s : ℕ) → (s + 256 - 1) % 256 ≡ push_s s
+one-down s = omega
+
+two-down : (s : ℕ) → (s + 256 - 2) % 256 ≡ push_s (push_s s)
+two-down s = omega
+
+-- The registers behind the bytes of an instruction.
+moved-on : (f : File) (r : Regs) (n next : ℕ) → regs_in_abs f r → f.pc_known ≡ true →
+    next ≡ (f.pc + n) % 65536 →
+    regs_in_abs (record f { pc = next }) (record r { pc = wrap16_add r.pc n })
+moved-on f r n next fits known same =
+    (fits.0, fits.1, fits.2, fits.3, fits.4, λ _. ap (λ a. wrap16_add a n) (fits.5 known) ∙ sym same)
+
+-- ============================================================================
+-- Loads
+-- ============================================================================
+
+pub act-load-add-allowed : act-load-add-allowed-goal
+act-load-add-allowed k over =
+    let few = k.aim-w.ensures.small k.in-Some.field-0 k.in-Some.is in
+    absurd (omega only (over, few.0))
+
+pub act-load-add-2-allowed : act-load-add-2-allowed-goal
+act-load-add-2-allowed k over =
+    let few = k.aim-w.ensures.small k.in-Some.field-0 k.in-Some.is in
+    absurd (omega only (over, few.1))
+
+pub act-load-returns-clause-sem : act-load-returns-clause-sem-goal
+act-load-returns-clause-sem k w is s r pads m i d0 d1 hit sees there number =
+    let p = k.args.p.old in
+    let img = k.args.img.now in
+    let view = k.args.view in
+    let a = k.in-Some.field-0 in
+    let looks : k.after-if-sure.looks ≡ (a.sure && not (mute a.at)) = elim k.after-if-sure.branch [
+        inl y ↦ grind only (y.if-sure.is, y.mute.ensures.sem, y.if-not-mute.is, y.looks-is)
+      | inr n ↦ elim n.not-then-sure.branch [
+          inl l ↦ grind only (l.if-sure.is, n.looks-is)
+        | inr d ↦ grind only (d.if-sure.is, d.mute.ensures.sem, d.if-not-mute.is, n.looks-is) ] ] in
+    let v = k.if-looks.v in
+    let byte : v ≡ cond (a.sure && not (mute a.at)) view
+            (cond a.sure (look p img a.at) (record { val = 0; mask = 0 })) = elim k.if-looks.branch [
+        inl y ↦
+          let on : (a.sure && not (mute a.at)) ≡ true = sym looks ∙ y.if-looks.is in
+          y.v-is ∙ rw on refl
+      | inr n ↦
+          let off : (a.sure && not (mute a.at)) ≡ false = sym looks ∙ n.if-looks.is in
+          n.v-is ∙ elim n.if-sure-else-looks.branch [
+              inl y ↦ y.v-is ∙ y.peek-v.ensures.sem ∙ rw (off, y.if-sure-else-looks.is) refl
+            | inr z ↦
+                let blank = z.unknown-v.ensures.sem in
+                z.v-is ∙ same-bytes z.unknown-v.result 0 0 blank.0 blank.1
+                    ∙ rw (off, z.if-sure-else-looks.is) refl ] ] in
+    let flag : k.if-looks-2.p-up ≡ cond (a.sure && not (mute a.at)) 0 p.up = elim k.if-looks-2.branch [
+        inl y ↦
+          let on : (a.sure && not (mute a.at)) ≡ true = sym looks ∙ y.if-looks-2.is in
+          y.p-up-is ∙ rw on refl
+      | inr n ↦
+          let off : (a.sure && not (mute a.at)) ≡ false = sym looks ∙ n.if-looks-2.is in
+          n.p-up-is ∙ rw off refl ] in
+    let R = k.read_one-regs.result in
+    let next : k.wrapping_add-pc.result ≡ (p.regs.pc + a.width) % 65536 =
+        grind_qf only k.wrapping_add-pc.ensures.value in
+    let start = record s.regs { pc = wrap16_add s.regs.pc a.width } in
+    let file = moved-on p.regs s.regs a.width k.wrapping_add-pc.result hit.0 k.requires.code.0 next in
+    let regs : (x : ℕ) → byte_in_abs v x → regs_in_abs R (apply_read start i.op x) = λ x fits.
+        subst (λ o. regs_in_abs R (apply_read start o x)) (same-op i.op k.args.op number)
+            (k.read_one-regs.ensures.sem start x file fits) in
+    let t : Tally = record {
+        least = a.least + 1; most = a.most + 1; feeds = false; looks = k.after-if-sure.looks;
+        sets = false; tunes = false } in
+    named img view s r pads m i d0 d1 (record p { regs = R; up = k.if-looks-2.p-up; held = 0 }) k.args.p.new
+        (record t { looks = a.sure && not (mute a.at) }) t w k.end-p (ap (λ b. record t { looks = b }) looks) is
+        (behind-load img p s r pads m i d0 d1 k.args.way a view v R k.if-looks-2.p-up k.requires.code hit
+            sees there (k.aim-w.ensures.sem a k.in-Some.is) byte flag regs)
+
+-- ============================================================================
+-- Stores
+-- ============================================================================
+
+pub act-control-returns-clause-sem : act-control-returns-clause-sem-goal
+act-control-returns-clause-sem k _ =
+    let p = k.args.p.old in
+    let v = k.args.v in
+    let one = k.set.result in
+    let known : abs_bit_known v 7 ≡ cond one 1 0 = elim k.not-then-b-ne1.branch [
+        inl y ↦ grind only (k.bit_known-b.ensures.sem, y.if-b-ne1.is, k.set.is)
+      | inr n ↦ grind only (k.bit_known-b.ensures.sem, n.if-b-ne0.is, k.set.is) ] in
+    let steady = k.after-if-set in
+    elim steady.branch [
+      inl y ↦
+        subst (λ q. Controlled p v q) (sym k.end-p)
+            (steers p v one steady.p-due steady.p-held known
+                (y.p-due-is ∙ y.tb_or-due.ensures.sem ∙ rw (y.if-set.is, y.if-not-on.is) refl)
+                (y.p-held-is ∙ y.tb_not-held.ensures.sem ∙ rw (y.if-set.is, y.if-not-on.is) refl))
+    | inr n ↦
+        let calm : (one && not p.on) ≡ false = elim n.not-then-set.branch [
+            inl l ↦ rw l.if-set.is refl
+          | inr u ↦ rw (u.if-set.is, u.if-not-on.is) refl ] in
+        subst (λ q. Controlled p v q) (sym k.end-p)
+            (steers p v one steady.p-due steady.p-held known (n.p-due-is ∙ rw calm refl)
+                (n.p-held-is ∙ rw calm refl)) ]
+
+pub act-tune-returns-then-loud-clause-sem : act-tune-returns-then-loud-clause-sem-goal
+act-tune-returns-then-loud-clause-sem k _ =
+    let p = k.args.p.old in
+    subst (λ q. Sent p 16405 k.args.v q) (sym k.end-p) (stays-loud p k.args.v k.if-loud.is)
+
+pub act-tune-returns-clause-sem : act-tune-returns-clause-sem-goal
+act-tune-returns-clause-sem k _ =
+    let p = k.args.p.old in
+    let v = k.args.v in
+    let one = k.set.result in
+    let known : abs_bit_known v 4 ≡ cond one 1 0 = elim k.not-then-b-ne1.branch [
+        inl y ↦ grind only (k.bit_known-b.ensures.sem, y.if-b-ne1.is, k.set.is)
+      | inr n ↦ grind only (k.bit_known-b.ensures.sem, n.if-b-ne0.is, k.set.is) ] in
+    subst (λ q. Sent p 16405 v q) (sym k.end-p) (turns p v one k.if-loud.is known)
+
+pub act-console-returns-then-a-eq16405-clause-sem : act-console-returns-then-a-eq16405-clause-sem-goal
+act-console-returns-then-a-eq16405-clause-sem k ok =
+    let at : 16405 ≡ k.args.a = grind only k.if-a-eq16405.is in
+    subst (λ a. Sent k.args.p.old a k.args.v k.args.p.new) at (k.tune.ensures.sem ok)
+
+pub act-console-returns-clause-sem : act-console-returns-clause-sem-goal
+act-console-returns-clause-sem k _ =
+    let p = k.args.p.old in
+    let a = k.args.a in
+    let v = k.args.v in
+    let dark : is_ppu_ctrl a ≡ false = elim k.not-then-a-lt16384.branch [
+        inl y ↦ grind only y.if-a-lt16384.is
+      | inr n ↦ grind only n.if-a-eq0.is ] in
+    let far : is_apu_status a ≡ false = grind only k.if-a-eq16405.is in
+    subst (λ q. Sent p a v q) (sym k.end-p) (passes p a v dark far)
+
+pub act-drop_at-returns-then-i-lt10240-clause-sem : act-drop_at-returns-then-i-lt10240-clause-sem-goal
+act-drop_at-returns-then-i-lt10240-clause-sem k _ =
+    let p = k.args.p.old in
+    let a = k.args.a in
+    let v = k.args.v in
+    let place : k.args.p.new ≡ record (filled p (cell a) v) { held = 0 } =
+        k.end-p ∙ ap (λ (y : Spot). record y { held = 0 })
+            (k.put.ensures.sem ∙ ap (λ i. filled p i v) k.cell-i.ensures.sem) in
+    let inside : cell a < 10240 = subst (λ n. n < 10240) k.cell-i.ensures.sem k.if-i-lt10240.is in
+    subst (λ q. Dropped p a v q) (sym place)
+        (elim (cases-bit (ltb a 8192)) [
+          inl low ↦ lands-console p a v (grind only low)
+        | inr high ↦ elim (cases-bit (leb 24576 a && ltb a 32768)) [
+            inl here ↦
+              let floor : 24576 ≤ a = grind only here in
+              let deep : 2048 ≤ cell a = rw (high, here) (omega only floor) in
+              let answers : mmc1_ram_answers p.chip ≡ true = elim k.not-then-i-ge2048.branch [
+                  inl y ↦ absurd (omega only (deep, k.cell-i.ensures.sem, y.if-i-ge2048.is))
+                | inr n ↦ sym n.answers.ensures.sem ∙ n.if-not-answers.is ] in
+              lands-cartridge p a v floor (grind only here) answers
+          | inr out ↦
+              let none : cell a ≡ 10240 = rw (high, out) refl in
+              absurd (omega only (none, inside)) ] ])
+
+pub act-drop_at-returns-clause-sem : act-drop_at-returns-clause-sem-goal
+act-drop_at-returns-clause-sem k _ =
+    let p = k.args.p.old in
+    let whole : k.args.v.mask ≡ 255 = grind_qf only (k.is_exact.ensures.sem, k.if-not-is_exact.is) in
+    subst (λ q. Dropped p k.args.a k.args.v q) (sym k.end-p)
+        (lands-chip p k.args.a k.args.v k.borrow-write_port.new k.if-a-lt32768.is whole
+            k.write_port.ensures.sem)
+
+pub act-store-add-allowed : act-store-add-allowed-goal
+act-store-add-allowed k over =
+    let few = k.aim-w.ensures.small k.in-Some.field-0 k.in-Some.is in
+    absurd (omega only (over, few.0))
+
+pub act-store-add-2-allowed : act-store-add-2-allowed-goal
+act-store-add-2-allowed k over =
+    let few = k.aim-w.ensures.small k.in-Some.field-0 k.in-Some.is in
+    absurd (omega only (over, few.1))
+
+pub act-store-returns-clause-sem : act-store-returns-clause-sem-goal
+act-store-returns-clause-sem k view w is s r pads m i d0 d1 hit sees there number =
+    let p = k.args.p.old in
+    let img = k.args.img.now in
+    let a = k.in-Some.field-0 in
+    let v = k.abs_store_byte-v.result in
+    let next : k.wrapping_add-pc.result ≡ (p.regs.pc + a.width) % 65536 =
+        grind_qf only k.wrapping_add-pc.ensures.value in
+    let R = record p.regs { pc = k.wrapping_add-pc.result } in
+    let file = moved-on p.regs s.regs a.width k.wrapping_add-pc.result hit.0 k.requires.code.0 next in
+    let fits : byte_in_abs v (store_byte s.regs i.op) =
+        subst (λ o. byte_in_abs v (store_byte s.regs o)) (same-op i.op k.args.op number)
+            (k.abs_store_byte-v.ensures.sem s.regs hit.0) in
+    let sets : k.after-if-at-ge8192.sets ≡ is_ppu_ctrl a.at = elim k.after-if-at-ge8192.branch [
+        inl y ↦ grind only (y.if-at-ge8192.is, y.if-at-lt16384.is, y.if-at-eq0.is, y.sets-is)
+      | inr n ↦ elim n.not-then-at-ge8192.branch [
+          inl l ↦ grind only (l.if-at-ge8192.is, n.sets-is)
+        | inr far ↦ elim far [
+            inl l ↦ grind only (l.if-at-lt16384.is, n.sets-is)
+          | inr u ↦ grind only (u.if-at-eq0.is, n.sets-is) ] ] ] in
+    let t : Tally = record {
+        least = a.least + 1; most = a.most + 1; feeds = eqb a.at 16404; looks = false;
+        sets = k.after-if-at-ge8192.sets; tunes = eqb a.at 16405 } in
+    named img view s r pads m i d0 d1 k.args.p.new k.args.p.new (record t { sets = is_ppu_ctrl a.at }) t w refl
+        (ap (λ b. record t { sets = b }) sets) is
+        (behind-store img view p s r pads m i d0 d1 k.args.way a v R k.args.p.new k.requires.code hit sees
+            there (k.aim-w.ensures.sem a k.in-Some.is) k.if-not-sure.is fits file
+            (k.drop_at.ensures.sem k.if-not-drop_at.is))
+
+-- ============================================================================
+-- Both
+-- ============================================================================
+
+pub act-modify-add-allowed : act-modify-add-allowed-goal
+act-modify-add-allowed k over =
+    let few = k.aim-w.ensures.small k.in-Some.field-0 k.in-Some.is in
+    absurd (omega only (over, few.0))
+
+pub act-modify-add-2-allowed : act-modify-add-2-allowed-goal
+act-modify-add-2-allowed k over =
+    let few = k.aim-w.ensures.small k.in-Some.field-0 k.in-Some.is in
+    absurd (omega only (over, few.1))
+
+-- In the console's RAM the place knows the cell.
+low-look : (p : Spot) (img : List ℕ) (a : ℕ) → a < 8192 → look p img a ≡ byte_at p (cell a)
+low-look p img a low =
+    let rom : leb 32768 a ≡ false = grind only low in
+    let port : (eqb a 16406 || eqb a 16407) ≡ false = grind only low in
+    let place : cell a ≡ a % 2048 = grind only low in
+    let small : cell a < 2048 = omega only place in
+    let on : (ltb (cell a) 2048 || (ltb (cell a) 10240 && mmc1_ram_answers p.chip)) ≡ true =
+        grind only small in
+    rw (rom, port, on) refl
+
+pub act-modify-returns-clause-sem : act-modify-returns-clause-sem-goal
+act-modify-returns-clause-sem k view w is s r pads m i d0 d1 hit sees there number =
+    let p = k.args.p.old in
+    let img = k.args.img.now in
+    let a = k.in-Some.field-0 in
+    let low = k.if-at-ge8192.is in
+    let out = k.rmw_one-regs.result in
+    let next : k.wrapping_add-pc.result ≡ (p.regs.pc + a.width) % 65536 =
+        grind_qf only k.wrapping_add-pc.ensures.value in
+    let start = record s.regs { pc = wrap16_add s.regs.pc a.width } in
+    let file = moved-on p.regs s.regs a.width k.wrapping_add-pc.result hit.0 k.requires.code.0 next in
+    let old : k.byte.result ≡ look p img a.at =
+        k.byte.ensures.sem ∙ ap (byte_at p) k.cell-i.ensures.sem ∙ sym (low-look p img a.at low) in
+    let fits : byte_in_abs k.byte.result (m a.at) =
+        subst (λ b. byte_in_abs b (m a.at)) (sym old) (sees a.at (omega only low)) in
+    let both : (let got = apply_rmw start i.op (m a.at) in
+            regs_in_abs out.0 got.0 × byte_in_abs out.1 got.1) =
+        subst (λ o. regs_in_abs out.0 (apply_rmw start o (m a.at)).0
+                × byte_in_abs out.1 (apply_rmw start o (m a.at)).1) (same-op i.op k.args.op number)
+            (k.rmw_one-regs.ensures.sem start (m a.at) file fits) in
+    let p2 = record p { regs = out.0 } in
+    let place : k.args.p.new ≡ record (filled p (cell a.at) out.1) { regs = out.0; held = 0 } =
+        k.end-p ∙ ap (λ (y : Spot). record y { held = 0 })
+            (k.put.ensures.sem ∙ ap (λ n. filled p2 n out.1) k.cell-i.ensures.sem) in
+    let t : Tally = record {
+        least = a.least + 3; most = a.most + 3; feeds = false; looks = false; sets = false;
+        tunes = false } in
+    named img view s r pads m i d0 d1 (record (filled p (cell a.at) out.1) { regs = out.0; held = 0 })
+        k.args.p.new t t w place refl is
+        (behind-modify img view p s r pads m i d0 d1 k.args.way a out.1 out.0 k.requires.code hit sees there
+            (k.aim-w.ensures.sem a k.in-Some.is) k.if-not-sure.is low both)
+
+-- ============================================================================
+-- All that work on memory
+-- ============================================================================
+
+last-kind : (op : Op) (n : ℕ) → kind_of op ≡ n → n ≢ 0 → n ≢ 1 → kind_of op ≡ 2
+last-kind op n same not0 not1 = elim (cases-bit (is_store op)) [
+    inl on ↦
+      let one : kind_of op ≡ 1 = rw on refl in
+      absurd (not1 (sym same ∙ one))
+  | inr off ↦ elim (cases-bit (is_rmw op)) [
+      inl both ↦ rw (off, both) refl
+    | inr plain ↦
+        let zero : kind_of op ≡ 0 = rw (off, plain) refl in
+        absurd (not0 (sym same ∙ zero)) ] ]
+
+pub act-memory-returns-then-kind-eq0-clause-sem : act-memory-returns-then-kind-eq0-clause-sem-goal
+act-memory-returns-then-kind-eq0-clause-sem k w is s r pads m i d0 d1 hit sees tag number =
+    let there = k.sort-way.ensures.sem i tag k.if-way-eq8.is in
+    k.load.ensures.sem w is s r pads m i d0 d1 hit sees
+        (there.0, there.1, there.2 ∙ k.if-kind-eq0.is) number
+
+pub act-memory-returns-then-kind-eq1-clause-sem : act-memory-returns-then-kind-eq1-clause-sem-goal
+act-memory-returns-then-kind-eq1-clause-sem k w is s r pads m i d0 d1 hit sees tag number =
+    let there = k.sort-way.ensures.sem i tag k.if-way-eq8.is in
+    k.store.ensures.sem k.args.view w is s r pads m i d0 d1 hit sees
+        (there.0, there.1, there.2 ∙ k.if-kind-eq1.is) number
+
+pub act-memory-returns-clause-sem : act-memory-returns-clause-sem-goal
+act-memory-returns-clause-sem k w is s r pads m i d0 d1 hit sees tag number =
+    let there = k.sort-way.ensures.sem i tag k.if-way-eq8.is in
+    k.modify.ensures.sem k.args.view w is s r pads m i d0 d1 hit sees
+        (there.0, there.1,
+         last-kind i.op k.sort-way.result.1 there.2 k.if-kind-eq0.is k.if-kind-eq1.is) number
+
+-- ============================================================================
+-- Registers alone
+-- ============================================================================
+
+pub act-implied-returns-clause-sem : act-implied-returns-clause-sem-goal
+act-implied-returns-clause-sem k img view w is s r pads m i d0 d1 hit sees tag number =
+    let p = k.args.p.old in
+    let R = k.imp_one-regs.result in
+    named img view s r pads m i d0 d1 (record p { regs = R; held = 0 }) k.args.p.new (quiet 2)
+        k.quiet.result w k.end-p k.quiet.ensures.sem is
+        (behind-implied img view p s r pads m i d0 d1 k.args.op R k.requires.code hit tag number
+            k.imp_one-regs.ensures.sem)
+
+pub act-immediate-returns-clause-sem : act-immediate-returns-clause-sem-goal
+act-immediate-returns-clause-sem k view w is s r pads m i d0 d1 hit sees tag number =
+    let p = k.args.p.old in
+    let R = k.read_one-regs.result in
+    named k.args.img.now view s r pads m i d0 d1 (record p { regs = R; held = 0 }) k.args.p.new (quiet 2)
+        k.quiet.result w k.end-p k.quiet.ensures.sem is
+        (behind-immediate k.args.img.now view p s r pads m i d0 d1 k.args.op k.peek-v.result R k.requires.code
+            hit sees tag number k.peek-v.ensures.sem k.read_one-regs.ensures.sem)
+
+-- ============================================================================
+-- Branches and jumps
+-- ============================================================================
+
+-- What the place says of the flag that a branch asks for.
+flag-is : (op : Op) (n t p : ℕ) (one : Bool) → op_tag op ≡ n → tb_in t (branch_cond n p) →
+    t ≡ cond one 1 0 → branch_cond (branch_tag op) p ≡ one
+flag-is op n t p one number told same =
+    sym (branch_cond_op_tag_eq op p) ∙ ap (λ o. branch_cond o p) number
+        ∙ bit-is t (branch_cond n p) one told same
+
+pub act-branch-returns-then-taken-eq0-clause-sem : act-branch-returns-then-taken-eq0-clause-sem-goal
+act-branch-returns-then-taken-eq0-clause-sem k view w is s r pads m i d0 d1 hit sees tag number =
+    let p = k.args.p.old in
+    let told = k.abs_branch_taken-taken in
+    let flag = flag-is i.op k.args.op told.result s.regs.p false number (told.ensures.sem s.regs.p hit.0.4)
+        k.if-taken-eq0.is in
+    let place : k.args.p.new ≡ record p { regs = record p.regs { pc = p.regs.pc + 2 }; held = 0 } =
+        k.end-p ∙ ap (λ n. record p { regs = record p.regs { pc = n }; held = 0 }) k.next.is in
+    named k.args.img.now view s r pads m i d0 d1
+        (record p { regs = record p.regs { pc = p.regs.pc + 2 }; held = 0 }) k.args.p.new (quiet 2)
+        k.quiet.result w place k.quiet.ensures.sem is
+        (behind-fall k.args.img.now view p s r pads m i d0 d1 k.requires.code hit tag flag)
+
+pub act-branch-returns-clause-sem : act-branch-returns-clause-sem-goal
+act-branch-returns-clause-sem k view w is s r pads m i d0 d1 hit sees tag number =
+    let p = k.args.p.old in
+    let img = k.args.img.now in
+    let told = k.abs_branch_taken-taken in
+    let flag = flag-is i.op k.args.op told.result s.regs.p true number (told.ensures.sem s.regs.p hit.0.4)
+        k.if-taken-ne1.is in
+    let b = k.peek-b.result in
+    let to = k.branch_target-to.result in
+    let whole : b.mask ≡ 255 = grind_qf only (k.is_exact.ensures.sem, k.if-not-is_exact.is) in
+    let at : k.next.result - 1 ≡ p.regs.pc + 1 = omega only k.next.is in
+    let small : k.next.result - 1 < 65536 = omega only k.next.range in
+    let byte : m (p.regs.pc + 1) ≡ b.val =
+        ap m (sym at) ∙ exact p img m (k.next.result - 1) b sees small k.peek-b.ensures.sem whole in
+    let target : to ≡ branch_target (p.regs.pc + 2) (m (p.regs.pc + 1)) =
+        k.branch_target-to.ensures.sem ∙ ap (λ n. branch_target n b.val) k.next.is
+            ∙ ap (branch_target (p.regs.pc + 2)) (sym byte) in
+    let cycles : k.if-div-div.value ≡ cond (eqb (to / 256) ((p.regs.pc + 2) / 256)) 3 4 =
+        elim k.if-div-div.branch [
+          inl y ↦ grind only (y.if-div-div.is, y.value-is, k.next.is)
+        | inr n ↦ grind only (n.if-div-div.is, n.value-is, k.next.is) ] in
+    named img view s r pads m i d0 d1 (record p { regs = record p.regs { pc = to }; held = 0 }) k.args.p.new
+        (quiet (cond (eqb (to / 256) ((p.regs.pc + 2) / 256)) 3 4)) k.quiet-2.result w k.end-p
+        (k.quiet-2.ensures.sem ∙ ap quiet cycles) is
+        (behind-taken img view p s r pads m i d0 d1 to k.requires.code hit tag flag target k.if-to-lt24576.is
+            k.branch_target-to.range)
+
+pub act-word-returns-clause-sem : act-word-returns-clause-sem-goal
+act-word-returns-clause-sem k a is m sees =
+    let p = k.args.p.now in
+    let img = k.args.img.now in
+    let x = k.peek-x.result in
+    let y = k.peek-y.result in
+    elim k.after-if-is_exact.branch [
+      inl t ↦
+        let one : x.mask ≡ 255 = grind_qf only (k.is_exact.ensures.sem, t.if-is_exact.is) in
+        let two : y.mask ≡ 255 =
+            grind_qf only (t.is_exact-then-is_exact.ensures.sem, t.if-is_exact-then-is_exact.is) in
+        let low = exact p img m k.args.lo x sees k.ranges.lo k.peek-x.ensures.sem one in
+        let high = exact p img m k.args.hi y sees k.ranges.hi k.peek-y.ensures.sem two in
+        sym (some-same (sym t.value-is ∙ is)) ∙ t.u16_of.ensures.sem
+            ∙ ap (λ n. u16_of n y.val) (sym low) ∙ ap (u16_of (m k.args.lo)) (sym high)
+    | inr n ↦ absurd (grind only (is, n.value-is)) ]
+
+pub act-jump-returns-clause-sem : act-jump-returns-clause-sem-goal
+act-jump-returns-clause-sem k view op w is s r pads m i d0 d1 hit sees tag number =
+    let p = k.args.p.old in
+    let to = k.in-Some.field-0 in
+    named k.args.img.now view s r pads m i d0 d1 (record p { regs = record p.regs { pc = to }; held = 0 })
+        k.args.p.new (quiet 3) k.quiet.result w k.end-p k.quiet.ensures.sem is
+        (behind-jump k.args.img.now view p s r pads m i d0 d1 to k.requires.code hit tag
+            (k.word-to.ensures.sem to k.in-Some.is m sees) k.if-to-lt24576.is)
+
+pub act-jump_far-returns-clause-sem : act-jump_far-returns-clause-sem-goal
+act-jump_far-returns-clause-sem k view op w is s r pads m i d0 d1 hit sees tag number =
+    let p = k.args.p.old in
+    let at = k.in-Some.field-0 in
+    let next = k.second.result in
+    let to = k.in-Some-word.field-0 in
+    let second : next ≡ at - at % 256 + (at % 256 + 1) % 256 =
+        k.second.is ∙ ap (λ n. at - n + (n + 1) % 256) k.low.is in
+    let dark : mute at ≡ true = sym k.mute.ensures.sem ∙ k.if-not-mute.is in
+    let dim : mute next ≡ true = sym k.mute-else-not-mute.ensures.sem ∙ k.if-not-mute-else-not-mute.is in
+    named k.args.img.now view s r pads m i d0 d1 (record p { regs = record p.regs { pc = to }; held = 0 })
+        k.args.p.new (quiet 5) k.quiet.result w k.end-p k.quiet.ensures.sem is
+        (behind-far k.args.img.now view p s r pads m i d0 d1 at next to k.requires.code hit tag
+            (k.word-at.ensures.sem at k.in-Some.is m sees) second dark dim
+            (k.word-to.ensures.sem to k.in-Some-word.is m sees) k.if-to-lt24576.is)
+
+-- ============================================================================
+-- The stack
+-- ============================================================================
+
+pub act-call-returns-clause-sem : act-call-returns-clause-sem-goal
+act-call-returns-clause-sem k view op w is s r pads m i d0 d1 hit sees tag number =
+    let p = k.args.p.old in
+    let n = p.regs.s.val in
+    let to = k.in-Some.field-0 in
+    let b1 = k.exact.result in
+    let b2 = k.exact-2.result in
+    let sp = k.exact-s.result in
+    let whole : p.regs.s.mask ≡ 255 = grind_qf only (k.is_exact.ensures.sem, k.if-not-is_exact.is) in
+    let first : k.back.result - 1 ≡ p.regs.pc + 1 = omega only k.back.is in
+    let target : to ≡ u16_of (m (p.regs.pc + 1)) (m (p.regs.pc + 2)) =
+        k.word-to.ensures.sem to k.in-Some.is m sees
+            ∙ ap (λ a. u16_of (m a) (m k.back.result)) first
+            ∙ ap (λ a. u16_of (m (p.regs.pc + 1)) (m a)) k.back.is in
+    let half1 : (k.back.result / 256) % 256 ≡ (p.regs.pc + 2) / 256 =
+        omega only (k.back.is, k.back.range) in
+    let half2 : (k.back.result % 256) % 256 ≡ (p.regs.pc + 2) % 256 = omega only k.back.is in
+    let up = same-bytes b1 ((p.regs.pc + 2) / 256) 255 (k.exact.ensures.sem.0 ∙ half1) k.exact.ensures.sem.1 in
+    let down = same-bytes b2 ((p.regs.pc + 2) % 256) 255 (k.exact-2.ensures.sem.0 ∙ half2)
+        k.exact-2.ensures.sem.1 in
+    let one : k.wrapping_sub.result ≡ (n + 256 - 1) % 256 = grind_qf only k.wrapping_sub.ensures.value in
+    let two : k.wrapping_sub-2.result ≡ (n + 256 - 2) % 256 = grind_qf only k.wrapping_sub-2.ensures.value in
+    let pointer = same-bytes sp (push_s (push_s n)) 255 (k.exact-s.ensures.sem.0 ∙ two ∙ two-down n)
+        k.exact-s.ensures.sem.1 in
+    let under : k.stack_addr-2.result ≡ stack_addr (push_s n) =
+        k.stack_addr-2.ensures.sem ∙ ap stack_addr (one ∙ one-down n) in
+    let first_put : k.borrow-put.new ≡ filled p (stack_addr n) b1 =
+        k.put.ensures.sem ∙ ap (λ a. filled p a b1) k.stack_addr.ensures.sem in
+    let both_put : k.borrow-put-2.new ≡ filled (filled p (stack_addr n) b1) (stack_addr (push_s n)) b2 =
+        k.put-2.ensures.sem ∙ ap (λ (y : Spot). filled y k.stack_addr-2.result b2) first_put
+            ∙ ap (λ a. filled (filled p (stack_addr n) b1) a b2) under in
+    let q = record (filled (filled p (stack_addr n) b1) (stack_addr (push_s n)) b2) {
+        regs = record p.regs { s = sp; pc = to }; held = 0 } in
+    let place : k.args.p.new ≡ q =
+        k.end-p ∙ ap (λ (y : Spot). record y { regs = record y.regs { s = sp; pc = to }; held = 0 }) both_put in
+    named k.args.img.now view s r pads m i d0 d1 q k.args.p.new (quiet 6) k.quiet.result w place
+        k.quiet.ensures.sem is
+        (behind-call k.args.img.now view p s r pads m i d0 d1 to b1 b2 sp k.requires.code hit tag whole target
+            k.if-to-lt24576.is up down pointer)
+
+pub act-give_back-returns-clause-sem : act-give_back-returns-clause-sem-goal
+act-give_back-returns-clause-sem k view op w is s r pads m i d0 d1 hit sees tag number =
+    let p = k.args.p.old in
+    let n = p.regs.s.val in
+    let at = k.in-Some.field-0 in
+    let sp = k.exact-s.result in
+    let whole : p.regs.s.mask ≡ 255 = grind_qf only (k.is_exact.ensures.sem, k.if-not-is_exact.is) in
+    let one : k.wrapping_add.result ≡ pull_s n = grind_qf only k.wrapping_add.ensures.value in
+    let two : k.wrapping_add-2.result ≡ (n + 2) % 256 = grind_qf only k.wrapping_add-2.ensures.value in
+    let last : k.wrapping_add-3.result ≡ (n + 2) % 256 = grind_qf only k.wrapping_add-3.ensures.value in
+    let low = k.stack_addr.ensures.sem ∙ ap stack_addr one in
+    let high = k.stack_addr-2.ensures.sem ∙ ap stack_addr (two ∙ two-up n) in
+    let target : at ≡ u16_of (m (stack_addr (pull_s n))) (m (stack_addr (pull_s (pull_s n)))) =
+        k.word-at.ensures.sem at k.in-Some.is m sees
+            ∙ ap (λ a. u16_of (m a) (m k.stack_addr-2.result)) low
+            ∙ ap (λ a. u16_of (m (stack_addr (pull_s n))) (m a)) high in
+    let pointer = same-bytes sp (pull_s (pull_s n)) 255 (k.exact-s.ensures.sem.0 ∙ last ∙ two-up n)
+        k.exact-s.ensures.sem.1 in
+    named k.args.img.now view s r pads m i d0 d1
+        (record p { regs = record p.regs { s = sp; pc = at + 1 }; held = 0 }) k.args.p.new (quiet 6)
+        k.quiet.result w k.end-p k.quiet.ensures.sem is
+        (behind-return k.args.img.now view p s r pads m i d0 d1 at sp k.requires.code hit tag whole target
+            k.if-at-lt24576.is k.if-at-eq65535.is pointer)
+
+pub act-resume-returns-clause-sem : act-resume-returns-clause-sem-goal
+act-resume-returns-clause-sem k view op w is s r pads m i d0 d1 hit sees tag number =
+    let p = k.args.p.old in
+    let n = p.regs.s.val in
+    let to = k.in-Some.field-0 in
+    let sp = k.exact-s.result in
+    let flags = k.byte-flags.result in
+    let st = k.set_bit_tb-p.result in
+    let whole : p.regs.s.mask ≡ 255 = grind_qf only (k.is_exact.ensures.sem, k.if-not-is_exact.is) in
+    let one : k.wrapping_add.result ≡ pull_s n = grind_qf only k.wrapping_add.ensures.value in
+    let two : k.wrapping_add-2.result ≡ (n + 2) % 256 = grind_qf only k.wrapping_add-2.ensures.value in
+    let three : k.wrapping_add-3.result ≡ (n + 3) % 256 = grind_qf only k.wrapping_add-3.ensures.value in
+    let last : k.wrapping_add-4.result ≡ (n + 3) % 256 = grind_qf only k.wrapping_add-4.ensures.value in
+    let byte = k.byte-flags.ensures.sem ∙ ap (byte_at p) (k.stack_addr.ensures.sem ∙ ap stack_addr one) in
+    let low = k.stack_addr-2.ensures.sem ∙ ap stack_addr (two ∙ two-up n) in
+    let high = k.stack_addr-3.ensures.sem ∙ ap stack_addr (three ∙ three-up n) in
+    let target : to ≡ u16_of (m (stack_addr (pull_s (pull_s n)))) (m (stack_addr (pull_s (pull_s (pull_s n))))) =
+        k.word-to.ensures.sem to k.in-Some.is m sees
+            ∙ ap (λ a. u16_of (m a) (m k.stack_addr-3.result)) low
+            ∙ ap (λ a. u16_of (m (stack_addr (pull_s (pull_s n)))) (m a)) high in
+    let pointer = same-bytes sp (pull_s (pull_s (pull_s n))) 255 (k.exact-s.ensures.sem.0 ∙ last ∙ three-up n)
+        k.exact-s.ensures.sem.1 in
+    let bits : st ≡ abs_set_bit_tb (abs_set_bit_tb flags 5 1) 4 0 =
+        k.set_bit_tb-p.ensures.sem ∙ ap (λ b. abs_set_bit_tb b 4 0) k.set_bit_tb.ensures.sem in
+    named k.args.img.now view s r pads m i d0 d1
+        (record p { regs = record p.regs { s = sp; p = st; pc = to }; held = 0 }) k.args.p.new (quiet 6)
+        k.quiet.result w k.end-p k.quiet.ensures.sem is
+        (behind-resume k.args.img.now view p s r pads m i d0 d1 to sp flags st k.requires.code hit sees tag
+            whole (byte, target, pointer) k.if-to-lt24576.is bits)
+
+pub act-push-returns-clause-sem : act-push-returns-clause-sem-goal
+act-push-returns-clause-sem k img view w is s r pads m i d0 d1 hit sees tag number =
+    let p = k.args.p.old in
+    let n = p.regs.s.val in
+    let b = k.abs_push_val.result in
+    let sp = k.exact-s.result in
+    let whole : p.regs.s.mask ≡ 255 = grind_qf only (k.is_exact.ensures.sem, k.if-not-is_exact.is) in
+    let one : k.wrapping_sub.result ≡ (n + 256 - 1) % 256 = grind_qf only k.wrapping_sub.ensures.value in
+    let pointer = same-bytes sp (push_s n) 255 (k.exact-s.ensures.sem.0 ∙ one ∙ one-down n)
+        k.exact-s.ensures.sem.1 in
+    let put : k.borrow-put.new ≡ filled p (stack_addr n) b =
+        k.put.ensures.sem ∙ ap (λ a. filled p a b) k.stack_addr.ensures.sem in
+    let q = record (filled p (stack_addr n) b) {
+        regs = record p.regs { s = sp; pc = p.regs.pc + 1 }; held = 0 } in
+    let place : k.args.p.new ≡ q =
+        k.end-p ∙ ap (λ (y : Spot).
+            record y { regs = record y.regs { s = sp; pc = y.regs.pc + 1 }; held = 0 }) put in
+    named img view s r pads m i d0 d1 q k.args.p.new (quiet 3) k.quiet.result w place k.quiet.ensures.sem is
+        (behind-push img view p s r pads m i d0 d1 b sp k.requires.code hit tag whole
+            (k.abs_push_val.ensures.sem s.regs i.op hit.0 number) pointer)
+
+pub act-pull-returns-clause-sem : act-pull-returns-clause-sem-goal
+act-pull-returns-clause-sem k img view w is s r pads m i d0 d1 hit sees tag number =
+    let p = k.args.p.old in
+    let n = p.regs.s.val in
+    let sp = k.exact-s.result in
+    let v = k.byte-v.result in
+    let R = k.pull_one-regs.result in
+    let whole : p.regs.s.mask ≡ 255 = grind_qf only (k.is_exact.ensures.sem, k.if-not-is_exact.is) in
+    let one : k.wrapping_add-s.result ≡ pull_s n = grind_qf only k.wrapping_add-s.ensures.value in
+    let pointer = same-bytes sp (pull_s n) 255 (k.exact-s.ensures.sem.0 ∙ one) k.exact-s.ensures.sem.1 in
+    let byte = k.byte-v.ensures.sem ∙ ap (byte_at p) (k.stack_addr.ensures.sem ∙ ap stack_addr one) in
+    named img view s r pads m i d0 d1 (record p { regs = R; held = 0 }) k.args.p.new (quiet 4) k.quiet.result w
+        k.end-p k.quiet.ensures.sem is
+        (behind-pull img view p s r pads m i d0 d1 k.args.op sp v R k.requires.code hit sees tag number whole
+            pointer byte k.pull_one-regs.ensures.sem)
+
+-- ============================================================================
+-- All of them
+-- ============================================================================
+
+pub act-flow-returns-clause-sem : act-flow-returns-clause-sem-goal
+act-flow-returns-clause-sem k view w is s r pads m i d0 d1 hit sees tag number =
+    elim k.match-mode.branch [
+      inl y ↦ y.branch.ensures.sem view w (sym y.value-is ∙ is) s r pads m i d0 d1 hit sees
+        (tag.0 ∙ y.in_25.is, tag.1) number
+    | inr a ↦ elim a [
+      inl y ↦ y.jump.ensures.sem view k.args.op w (sym y.value-is ∙ is) s r pads m i d0 d1 hit sees
+        (tag.0 ∙ y.in_26.is, tag.1) number
+    | inr b ↦ elim b [
+      inl y ↦ y.jump_far.ensures.sem view k.args.op w (sym y.value-is ∙ is) s r pads m i d0 d1 hit sees
+        (tag.0 ∙ y.in_27.is, tag.1) number
+    | inr c ↦ elim c [
+      inl y ↦ y.call.ensures.sem view k.args.op w (sym y.value-is ∙ is) s r pads m i d0 d1 hit sees
+        (tag.0 ∙ y.in_28.is, tag.1) number
+    | inr d ↦ elim d [
+      inl y ↦ y.give_back.ensures.sem view k.args.op w (sym y.value-is ∙ is) s r pads m i d0 d1 hit sees
+        (tag.0 ∙ y.in_29.is, tag.1) number
+    | inr e ↦ elim e [
+      inl y ↦ y.resume.ensures.sem view k.args.op w (sym y.value-is ∙ is) s r pads m i d0 d1 hit sees
+        (tag.0 ∙ y.in_30.is, tag.1) number
+    | inr f ↦ elim f [
+      inl y ↦ y.push.ensures.sem k.args.img.now view w (sym y.value-is ∙ is) s r pads m i d0 d1 hit sees
+        (tag.0 ∙ y.in_31.is, tag.1) number
+    | inr g ↦ elim g [
+      inl y ↦ y.pull.ensures.sem k.args.img.now view w (sym y.value-is ∙ is) s r pads m i d0 d1 hit sees
+        (tag.0 ∙ y.in_32.is, tag.1) number
+    | inr z ↦ absurd (grind only (is, z.value-is))
+    ] ] ] ] ] ] ] ]
+
+pub act-dispatch-returns-then-mode-eq0-clause-sem : act-dispatch-returns-then-mode-eq0-clause-sem-goal
+act-dispatch-returns-then-mode-eq0-clause-sem k w is s r pads m i d0 d1 hit sees tag number =
+    k.implied.ensures.sem k.args.img.now k.args.view w is s r pads m i d0 d1 hit sees
+        (tag.0 ∙ k.if-mode-eq0.is, tag.1) number
+
+pub act-dispatch-returns-then-mode-eq1-clause-sem : act-dispatch-returns-then-mode-eq1-clause-sem-goal
+act-dispatch-returns-then-mode-eq1-clause-sem k w is s r pads m i d0 d1 hit sees tag number =
+    k.immediate.ensures.sem k.args.view w is s r pads m i d0 d1 hit sees
+        (tag.0 ∙ k.if-mode-eq1.is, tag.1) number
+
+pub act-dispatch-returns-then-mode-lt25-clause-sem : act-dispatch-returns-then-mode-lt25-clause-sem-goal
+act-dispatch-returns-then-mode-lt25-clause-sem k = k.memory.ensures.sem
+
+pub act-dispatch-returns-clause-sem : act-dispatch-returns-clause-sem-goal
+act-dispatch-returns-clause-sem k = k.flow.ensures.sem k.args.view
+
+-- The flag that keeps an IRQ away.
+-- https://www.nesdev.org/wiki/Status_flags
+masked : (f : Byte) (p : ℕ) → byte_in_abs f p → abs_bit_known f 2 ≡ 1 → flag_i p ≡ true
+masked f p fits known =
+    let bit : test_bit p 2 ≡ true =
+        bit-is (abs_bit_known f 2) (test_bit p 2) true (abs_bit_known_sound f 2 p omega fits) known in
+    let row : bit_and p (2 ^ 2) ≡ cond (test_bit p 2) (2 ^ 2) 0 = bit_and-two-pow 2 p in
+    let same : test_bit p 2 ≡ flag_i p = grind_qf only row ∙ test_bit_4 p in
+    sym same ∙ bit
+
+pub act-act-returns-clause-sem : act-act-returns-clause-sem-goal
+act-act-returns-clause-sem k w is s r m hit sees =
+    let p = k.args.p.old in
+    let img = k.args.img.now in
+    let view = k.args.view in
+    let q = k.args.p.new in
+    let known = k.if-not-pc_known.is in
+    let low = k.if-pc-lt24576.is in
+    let high = k.if-pc-gt65533.is in
+    let b = k.peek-code.result in
+    let whole : b.mask ≡ 255 = grind_qf only (k.is_exact.ensures.sem, k.if-not-is_exact.is) in
+    let at : s.regs.pc ≡ p.regs.pc = hit.0.5 known in
+    let byte : m s.regs.pc ≡ b.val =
+        ap m at ∙ exact p img m p.regs.pc b sees (omega only high) k.peek-code.ensures.sem whole in
+    let irq = masked p.regs.p s.regs.p hit.0.4 (sym k.bit_known.ensures.sem ∙ k.if-bit_known-ne1.is) in
+    let pair = k.in-Some.field-0 in
+    let told : decode_result_ok b.val (some pair) ≡ true =
+        subst (λ o. decode_result_ok b.val o ≡ true) k.in-Some.is k.decode_official-mode.ensures.sem in
+    let none_held : Pads = record { pad0 = 0; pad1 = 0 } in
+    elim (decode_official b.val) as (λ o. decode_official b.val ≡ o →
+        (i : Instr) × (decode_official (m s.regs.pc) ≡ some i) × (safe_code s.regs m i ≡ true)
+        × Took (cpu_trace_instr s.regs m i) w
+        × ((pads : Pads) (d0 d1 : ℕ) → Glance view s.regs m i → Follows img q s r pads m i d0 d1)) [
+      | none ↦ λ h. absurd (grind_qf only (told, h))
+      | some i ↦ λ h.
+          let mode : mode_tag i.mode i.op ≡ pair.0 = grind_qf only (told, h) in
+          let number : op_tag i.op ≡ pair.1 = grind_qf only (told, h) in
+          let calm : no_zpy_rmw i = grind_qf only (told, h) in
+          let all : (pads : Pads) (d0 d1 : ℕ) → Goes img view q w s r pads m i d0 d1 = λ pads d0 d1.
+              k.dispatch.ensures.sem w is s r pads m i d0 d1 hit sees (mode, calm) number in
+          let once = all none_held 0 0 in
+          let start : leb 24576 s.regs.pc ≡ true = grind only (at, low) in
+          let end : leb s.regs.pc 65533 ≡ true = grind only (at, high) in
+          let safe : safe_code s.regs m i ≡ true =
+              also (also (also (also start end) irq) (ap not once.0)) (ap not once.1) in
+          (i, ap decode_official byte ∙ h, safe, once.2, λ pads d0 d1. (all pads d0 d1).3)
+    ] refl

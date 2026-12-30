@@ -1,0 +1,187 @@
+-- The contracts of src/aim.rt.
+from RattleGenerated.Prelude use ThisTarget
+mod AimProofs {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Rattle.lift.crate.needs {𝓁} use
+    aim-aim-returns-then-way-eq0-clause-sem-goal, aim-aim-returns-then-way-eq1-clause-sem-goal,
+    aim-aim-returns-then-way-eq3-clause-sem-goal, aim-aim-returns-then-way-eq4-clause-sem-goal,
+    aim-aim-returns-then-way-eq5-clause-sem-goal, aim-aim-returns-then-way-eq7-clause-sem-goal,
+    aim-by_pointer-returns-clause-sem-goal, aim-by_pointer-returns-then-is_exact-clause-sem-goal,
+    aim-indexed-returns-clause-sem-goal, aim-zero_x-returns-clause-sem-goal
+from Prim.Native.Nat use ◌%◌, ◌+◌, ◌-◌
+from Rattle.cpu.specs.Instructions use abs_addr, izy_base, page_crossed, u16_of, wrap16_add
+from Rattle.lift.crate.proofs.AbsProofs use byte_in_abs_exact_eq
+from Rattle.lift.crate.proofs.Aim use
+    base-small, by-pointer, detour, exact, half, high-up, longer, operand, own, pointer, some-same,
+    to-plain, to-plain-x, to-plain-y, to-zero, to-zero-x, top
+from Rattle.lift.specs.Aim use Indexed, Leads, ZeroX
+from Rattle.lift.specs.Cert use abs_bit_known
+from Rattle.lift.specs.Interp use unfixed_addr
+from Rattle.lift.specs.Trail use extra, mute
+from RattleGenerated.Prelude use length, true, ◌≡◌, ◌||◌
+from std.Logic use inl, inr
+from std.Path use ap, refl, subst, sym, ◌∙◌
+
+pub aim-zero_x-returns-clause-sem : aim-zero_x-returns-clause-sem-goal
+aim-zero_x-returns-clause-sem k v fits =
+    let whole : k.args.x.mask ≡ 255 = grind_qf only (k.is_exact.ensures.sem, k.if-not-is_exact.is) in
+    let same : v ≡ k.args.x.val = byte_in_abs_exact_eq k.args.x v whole fits in
+    (refl, refl, refl, grind_qf only same)
+
+-- The index is known.
+pub aim-indexed-returns-clause-sem : aim-indexed-returns-clause-sem-goal
+aim-indexed-returns-clause-sem k w is x fits =
+    let base = k.args.base in
+    let i = k.args.i in
+    let always = k.args.always in
+    let whole : i.mask ≡ 255 = grind_qf only (k.is_exact.ensures.sem, k.if-not-is_exact.is) in
+    let same : x ≡ i.val = byte_in_abs_exact_eq i x whole fits in
+    let sum : k.sum.result ≡ base % 256 + x = omega only (k.sum.is, k.low.is, same) in
+    let bend : (always || page_crossed base x) ≡ k.after-if-always.detour =
+        elim k.after-if-always.branch [
+          inl y ↦ elim y.after-if-always-2.branch [
+              inl a ↦ grind only (a.if-always-2.is, y.detour-is)
+            | inr b ↦ grind only (b.if-always-2.is, b.if-sum-ge256.is, y.detour-is, sum, fits.0) ]
+        | inr n ↦ grind only (n.if-always-2.is, n.if-sum-ge256.is, n.detour-is, sum, fits.0) ] in
+    let calm : (always || page_crossed base x) ≡ true → mute (unfixed_addr base x) ≡ true = λ on.
+        elim k.not-then-detour.branch [
+          inl n ↦ absurd (grind only (on, bend, n.if-detour.is))
+        | inr y ↦
+            let at : unfixed_addr base x ≡ base - k.low.result + k.sum.result % 256 =
+                half base x k.ranges.base fits.0 ∙ omega only (k.low.is, sum) in
+            ap mute at ∙ sym y.mute.ensures.sem ∙ y.if-not-mute.is ] in
+    let many = longer always base x in
+    let count : k.if-detour-2.n ≡ k.args.reads + length (extra always base x) =
+        elim k.if-detour-2.branch [
+          inl y ↦ grind only (many, bend, y.if-detour-2.is, y.n-is, y.n.is)
+        | inr n ↦ grind only (many, bend, n.if-detour-2.is, n.n-is) ] in
+    let short : x % 256 ≡ x = omega only fits.0 in
+    let at : wrap16_add base (x % 256) ≡ k.wrapping_add.result =
+        grind_qf only (k.wrapping_add.ensures.value, same, short) in
+    (detour always base x calm, grind only (is, count), grind only (is, count), grind only is,
+     grind only (is, at))
+
+-- ============================================================================
+-- The pointer
+-- ============================================================================
+
+pub aim-by_pointer-returns-then-is_exact-clause-sem : aim-by_pointer-returns-then-is_exact-clause-sem-goal
+aim-by_pointer-returns-then-is_exact-clause-sem k w is r m regs sees =
+    let lo = k.peek-lo.result in
+    let hi = k.peek-hi.result in
+    let one : lo.mask ≡ 255 = grind_qf only (k.is_exact.ensures.sem, k.if-is_exact.is) in
+    let two : hi.mask ≡ 255 =
+        grind_qf only (k.is_exact-then-is_exact.ensures.sem, k.if-is_exact-then-is_exact.is) in
+    let base : izy_base m k.args.b ≡ u16_of lo.val hi.val =
+        pointer k.args.p.now k.args.img.now m k.args.b lo hi sees k.ranges.b
+            k.peek-lo.ensures.sem k.peek-hi.ensures.sem one two in
+    subst (λ n. Indexed n r.y 4 2 k.args.always w) (k.u16_of.ensures.sem ∙ sym base)
+        (k.indexed.ensures.sem w is r.y regs.2)
+
+pub aim-by_pointer-returns-clause-sem : aim-by_pointer-returns-clause-sem-goal
+aim-by_pointer-returns-clause-sem k w is r m regs sees =
+    let b = k.args.b in
+    let base = izy_base m b in
+    let bit : abs_bit_known k.peek-hi.result 7 ≡ 1 =
+        grind_qf only (k.bit_known.ensures.sem, k.if-bit_known-ne1.is) in
+    let high = top k.args.p.now k.args.img.now m b k.peek-hi.result sees k.peek-hi.ensures.sem bit in
+    high-up k.args.always base r.y w high (base-small m b) regs.2.0 (grind only is)
+        (elim k.if-always.branch [
+            inl y ↦ grind only (is, y.if-always.is, y.value-is)
+          | inr n ↦ grind only (is, n.if-always.is, n.value-is) ])
+        (grind only is) (grind only is)
+
+-- ============================================================================
+-- All ways
+-- ============================================================================
+
+pub aim-aim-returns-then-way-eq0-clause-sem : aim-aim-returns-then-way-eq0-clause-sem-goal
+aim-aim-returns-then-way-eq0-clause-sem k w is r m md regs sees tag =
+    let p = k.args.p.now in
+    let img = k.args.img.now in
+    let mine = own p r k.requires.code regs in
+    let b = k.peek-b1.result in
+    let whole : b.mask ≡ 255 = grind_qf only (k.is_exact.ensures.sem, k.if-not-is_exact.is) in
+    let byte : m (wrap16_add r.pc 1) ≡ b.val =
+        ap m mine.0 ∙ exact p img m (p.regs.pc + 1) b sees k.add.passed k.peek-b1.ensures.sem whole in
+    let same : record { at = b.val; sure = true; least = 2; most = 2; width = 2 } ≡ w = some-same is in
+    subst (λ x. Leads r m md k.args.always x) same
+        (to-zero r m md k.args.always p.regs.pc b.val (tag ∙ k.if-way-eq0.is) mine byte
+            k.peek-b1.range-val)
+
+pub aim-aim-returns-then-way-eq1-clause-sem : aim-aim-returns-then-way-eq1-clause-sem-goal
+aim-aim-returns-then-way-eq1-clause-sem k w is r m md regs sees tag =
+    let p = k.args.p.now in
+    let img = k.args.img.now in
+    let mine = own p r k.requires.code regs in
+    let b = k.peek-b1.result in
+    let whole : b.mask ≡ 255 = grind_qf only (k.is_exact.ensures.sem, k.if-not-is_exact.is) in
+    let byte : m (wrap16_add r.pc 1) ≡ b.val =
+        ap m mine.0 ∙ exact p img m (p.regs.pc + 1) b sees k.add.passed k.peek-b1.ensures.sem whole in
+    let same : k.zero_x.result ≡ w = some-same is in
+    to-zero-x r m md k.args.always p.regs.pc b.val w (tag ∙ k.if-way-eq1.is) mine byte
+        (subst (ZeroX b.val r.x) same (k.zero_x.ensures.sem r.x regs.1))
+
+-- Three bytes: the address stands in the instruction.
+pub aim-aim-returns-then-way-eq3-clause-sem : aim-aim-returns-then-way-eq3-clause-sem-goal
+aim-aim-returns-then-way-eq3-clause-sem k w is r m md regs sees tag =
+    let p = k.args.p.now in
+    let img = k.args.img.now in
+    let mine = own p r k.requires.code regs in
+    let whole : k.peek-b1.result.mask ≡ 255 =
+        grind_qf only (k.is_exact.ensures.sem, k.if-not-is_exact.is) in
+    let more : k.peek-b2.result.mask ≡ 255 =
+        grind_qf only (k.is_exact-2.ensures.sem, k.if-not-is_exact-2.is) in
+    let word : abs_addr (m (wrap16_add r.pc 1)) (m (wrap16_add r.pc 2)) ≡ k.u16_of-base.result =
+        operand p img m r k.peek-b1.result k.peek-b2.result sees mine k.add.passed k.add-2.passed
+            k.peek-b1.ensures.sem k.peek-b2.ensures.sem whole more ∙ sym k.u16_of-base.ensures.sem in
+    let a = k.u16_of-base.result in
+    let same : record { at = a; sure = true; least = 3; most = 3; width = 3 } ≡ w = some-same is in
+    subst (λ x. Leads r m md k.args.always x) same
+        (to-plain r m md k.args.always p.regs.pc a (tag ∙ k.if-way-eq3.is) mine word)
+
+pub aim-aim-returns-then-way-eq4-clause-sem : aim-aim-returns-then-way-eq4-clause-sem-goal
+aim-aim-returns-then-way-eq4-clause-sem k w is r m md regs sees tag =
+    let p = k.args.p.now in
+    let img = k.args.img.now in
+    let mine = own p r k.requires.code regs in
+    let whole : k.peek-b1.result.mask ≡ 255 =
+        grind_qf only (k.is_exact.ensures.sem, k.if-not-is_exact.is) in
+    let more : k.peek-b2.result.mask ≡ 255 =
+        grind_qf only (k.is_exact-2.ensures.sem, k.if-not-is_exact-2.is) in
+    let word : abs_addr (m (wrap16_add r.pc 1)) (m (wrap16_add r.pc 2)) ≡ k.u16_of-base.result =
+        operand p img m r k.peek-b1.result k.peek-b2.result sees mine k.add.passed k.add-2.passed
+            k.peek-b1.ensures.sem k.peek-b2.ensures.sem whole more ∙ sym k.u16_of-base.ensures.sem in
+    to-plain-x r m md k.args.always p.regs.pc w (tag ∙ k.if-way-eq4.is) mine
+        (subst (λ a. Indexed a r.x 3 3 k.args.always w) (sym word)
+            (k.indexed.ensures.sem w is r.x regs.1))
+
+pub aim-aim-returns-then-way-eq5-clause-sem : aim-aim-returns-then-way-eq5-clause-sem-goal
+aim-aim-returns-then-way-eq5-clause-sem k w is r m md regs sees tag =
+    let p = k.args.p.now in
+    let img = k.args.img.now in
+    let mine = own p r k.requires.code regs in
+    let whole : k.peek-b1.result.mask ≡ 255 =
+        grind_qf only (k.is_exact.ensures.sem, k.if-not-is_exact.is) in
+    let more : k.peek-b2.result.mask ≡ 255 =
+        grind_qf only (k.is_exact-2.ensures.sem, k.if-not-is_exact-2.is) in
+    let word : abs_addr (m (wrap16_add r.pc 1)) (m (wrap16_add r.pc 2)) ≡ k.u16_of-base.result =
+        operand p img m r k.peek-b1.result k.peek-b2.result sees mine k.add.passed k.add-2.passed
+            k.peek-b1.ensures.sem k.peek-b2.ensures.sem whole more ∙ sym k.u16_of-base.ensures.sem in
+    to-plain-y r m md k.args.always p.regs.pc w (tag ∙ k.if-way-eq5.is) mine
+        (subst (λ a. Indexed a r.y 3 3 k.args.always w) (sym word)
+            (k.indexed-then-way-eq5.ensures.sem w is r.y regs.2))
+
+pub aim-aim-returns-then-way-eq7-clause-sem : aim-aim-returns-then-way-eq7-clause-sem-goal
+aim-aim-returns-then-way-eq7-clause-sem k w is r m md regs sees tag =
+    let p = k.args.p.now in
+    let img = k.args.img.now in
+    let mine = own p r k.requires.code regs in
+    let b = k.peek-b1.result in
+    let whole : b.mask ≡ 255 = grind_qf only (k.is_exact.ensures.sem, k.if-not-is_exact.is) in
+    let byte : m (wrap16_add r.pc 1) ≡ b.val =
+        ap m mine.0 ∙ exact p img m (p.regs.pc + 1) b sees k.add.passed k.peek-b1.ensures.sem whole in
+    by-pointer r m md k.args.always p.regs.pc w (tag ∙ k.if-way-eq7.is) mine
+        (omega only (byte, k.peek-b1.range-val))
+        (subst (λ n. Indexed (izy_base m n) r.y 4 2 k.args.always w) (sym byte)
+            (k.by_pointer.ensures.sem w is r m regs sees))

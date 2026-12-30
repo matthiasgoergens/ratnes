@@ -1,0 +1,218 @@
+-- Lemmas on the places of the walker (specs/Spot.antt): what an instruction finds in memory, and
+-- what one store changes.
+-- https://www.nesdev.org/wiki/CPU_memory_map
+from Prim.Native.Nat use ℕ, ◌%◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.cart.specs.Boards use mmc1_cpu_read_for
+from Rattle.core.specs.Lemmas.Unsafe.Elements use same_or_not
+from Rattle.cpu.specs.Instructions use Mem
+from Rattle.lift.crate.proofs.AbsProofs use bit_and_255_eq, byte_in_abs_unknown, byte_subsumes_sound
+from Rattle.lift.crate.proofs.BankView use beside-ram, opened, rom-length, view-read
+from Rattle.lift.crate.proofs.R1Clock use cases-bit
+from Rattle.lift.specs.Bank use Mmc1Ram, beside, byte_of, mmc1_ram, mmc1_ram_answers, rom_view, view
+from Rattle.lift.specs.Cert use abs_regs_subsumes, byte_in_abs, regs_in_abs, tb_in
+from Rattle.lift.specs.Code use Stored, ram_known
+from Rattle.lift.specs.Machine use LState, MemAgrees, Pads
+from Rattle.lift.specs.Spot use
+    Filled, In, Sees, Wider, Wired, Within, byte_at, cell, content, filled, look
+from Rattle.lift.types use abs-AbsByte as Byte, abs-AbsRegs as File, spot-Spot as Spot
+from RattleGenerated.Prelude use
+    Bool, List, None, Some, [], cond, eqb, false, leb, length, ltb, true, ◌&&◌, ◌∷◌, ◌≡◌
+from native.List use get_or, get_or-append_right, get_or-set-ne, get_or-set_same, length-set, set
+from std.List use ◌++◌
+from std.Logic use inl, inr
+from std.Path use ap, refl, subst, sym, ◌∙◌
+
+-- ============================================================================
+-- What an instruction finds
+-- ============================================================================
+
+-- The flag in the image says that the RAM behind it is known.
+flagged : (rom ram : List ℕ) → length rom ≡ 32768 → ram_known (beside rom (Some ram)) ≡ true
+flagged rom ram size =
+    let end : 32768 - length rom ≡ 0 = omega only size in
+    let flag : get_or (rom ++ (256 ∷ ram)) 32768 0 ≡ 256 =
+        get_or-append_right rom (256 ∷ ram) 0 32768 (omega only size)
+            ∙ ap (λ i. get_or (256 ∷ ram) i 0) end in
+    rw flag refl
+
+shown : (img : List ℕ) (r : Mmc1Ram) → r.known ≡ true → mmc1_ram_answers r.regs.chip ≡ true →
+    view mmc1_ram img r ≡ beside (rom_view mmc1_ram img r) (Some r.ram)
+shown img r known on =
+    let both : (r.known && mmc1_ram_answers r.regs.chip) ≡ true =
+        ap (λ c. c && mmc1_ram_answers r.regs.chip) known ∙ on in
+    opened mmc1_ram img r
+        ∙ ap (λ b. beside (rom_view mmc1_ram img r) (cond b (Some r.ram) None)) both
+
+-- What a test gives that comes out true.
+picked : {A : Type 0} {b : Bool} {x y : A} → b ≡ true → cond b x y ≡ x
+picked on = rw on refl
+
+in-rom : (p : Spot) (img : List ℕ) (s : LState) (r : Mmc1Ram) (pads : Pads) (m : Mem) (a : ℕ) →
+    Wired p.chip r → MemAgrees (view mmc1_ram img r) s pads m → a < 65536 → leb 32768 a ≡ true →
+    byte_in_abs (look p img a) (m a)
+in-rom p img s r pads m a (chip, first, _, _) agree small high =
+    let fit = agree a small in
+    let low : 32768 ≤ a = grind only high in
+    let back : 32768 + (a - 32768) ≡ a = omega only low in
+    let rom : m a ≡ byte_of (mmc1_cpu_read_for p.chip img [] false false false a) =
+        fit.2 (grind only (high, small)) ∙ view-read mmc1_ram img r a low small
+            ∙ ap (λ c. byte_of (mmc1_cpu_read_for c img [] false false r.regs.first (32768 + (a - 32768)))) chip
+            ∙ ap (λ b. byte_of (mmc1_cpu_read_for p.chip img [] false false b (32768 + (a - 32768)))) first
+            ∙ ap (λ i. byte_of (mmc1_cpu_read_for p.chip img [] false false false i)) back in
+    let at : look p img a
+            ≡ record { val = byte_of (mmc1_cpu_read_for p.chip img [] false false false a); mask = 255 } =
+        picked high in
+    subst (λ b. byte_in_abs b (m a)) (sym at) (fit.0, bit_and_255_eq (m a) fit.0 ∙ rom)
+
+in-console : (p : Spot) (img : List ℕ) (s : LState) (r : Mmc1Ram) (pads : Pads) (m : Mem) (a : ℕ) →
+    Filled p s.ram r.ram → MemAgrees (view mmc1_ram img r) s pads m → a < 65536 → a < 8192 →
+    byte_in_abs (look p img a) (m a)
+in-console p img s r pads m a (_, _, all) agree small low =
+    let i = a % 2048 in
+    let short : i < 2048 = omega only low in
+    let here : cell a ≡ i = grind only low in
+    let same : content s.ram r.ram i ≡ m a =
+        grind only short ∙ sym ((agree a small).1 (grind only low)) in
+    let at : look p img a ≡ byte_at p i = grind only (low, here, short) in
+    subst (λ b. byte_in_abs b (m a)) (sym at)
+        (subst (byte_in_abs (byte_at p i)) same (all i (omega only short)))
+
+in-cartridge : (p : Spot) (img : List ℕ) (s : LState) (r : Mmc1Ram) (m : Mem) (a : ℕ) →
+    Filled p s.ram r.ram → Wired p.chip r → Stored (view mmc1_ram img r) m →
+    24576 ≤ a → a < 32768 → mmc1_ram_answers p.chip ≡ true → byte_in_abs (look p img a) (m a)
+in-cartridge p img s r m a (_, _, all) (chip, _, known, _) code low high on =
+    let i = a - 22528 in
+    let here : cell a ≡ i = grind only (low, high) in
+    let at : look p img a ≡ byte_at p i = grind only (low, high, here, on) in
+    let fact = all i (omega only (low, high)) in
+    let rom = rom_view mmc1_ram img r in
+    let size = rom-length mmc1_ram img r in
+    let whole = shown img r known (ap mmc1_ram_answers chip ∙ on) in
+    let flag : ram_known (view mmc1_ram img r) ≡ true = ap ram_known whole ∙ flagged rom r.ram size in
+    let place : a + 8193 ≡ 32769 + (a - 24576) = omega only low in
+    let far : ltb i 2048 ≡ false = grind only low in
+    let deep : i - 2048 ≡ a - 24576 = omega only low in
+    let cellar : content s.ram r.ram i ≡ get_or r.ram (a - 24576) 0 =
+        rw far (ap (λ j. get_or r.ram j 0) deep) in
+    let raw : get_or (view mmc1_ram img r) (a + 8193) 0 ≡ content s.ram r.ram i =
+        ap (λ xs. get_or xs (a + 8193) 0) whole ∙ ap (λ j. get_or (beside rom (Some r.ram)) j 0) place
+            ∙ beside-ram rom r.ram (a - 24576) size ∙ sym cellar in
+    let found : m a ≡ content s.ram r.ram i =
+        code a (omega only high) (grind only (low, high, flag)) ∙ grind only (high, flag, raw, fact.0) in
+    subst (λ b. byte_in_abs b (m a)) (sym at) (subst (byte_in_abs (byte_at p i)) (sym found) fact)
+
+-- Any state of the place, and any memory that agrees with it.
+pub sees : (p : Spot) (img : List ℕ) (s : LState) (r : Mmc1Ram) (pads : Pads) (m : Mem) →
+    In p s r → MemAgrees (view mmc1_ram img r) s pads m → Stored (view mmc1_ram img r) m →
+    Sees p img m
+sees p img s r pads m (_, all, wired, _) agree code a small =
+    let fit = agree a small in
+    elim (cases-bit (leb 32768 a)) [
+      inl rom ↦ in-rom p img s r pads m a wired agree small rom
+    | inr below ↦ elim (cases-bit (ltb a 8192)) [
+        inl ram ↦ in-console p img s r pads m a all agree small (grind only ram)
+      | inr over ↦ elim (cases-bit (eqb a 16406)) [
+          inl one ↦ rw (below, one) (fit.0, (fit.3 one).0)
+        | inr first ↦ elim (cases-bit (eqb a 16407)) [
+            inl two ↦ rw (below, first, two) (fit.0, (fit.4 two).0)
+          | inr none ↦ elim (cases-bit (leb 24576 a && mmc1_ram_answers p.chip)) [
+              inl on ↦ in-cartridge p img s r m a all wired code
+                  (grind only on) (grind only below) (grind only on)
+            | inr shut ↦
+                let at : look p img a ≡ record { val = 0; mask = 0 } =
+                    grind only (below, over, first, none, shut) in
+                subst (λ b. byte_in_abs b (m a)) (sym at) (byte_in_abs_unknown (m a) fit.0) ] ] ] ] ]
+
+-- A bit that is known to be `one`.
+pub known-bit : (t : ℕ) (b one : Bool) → b ≡ one → t ≡ cond one 1 0 → tb_in t b
+known-bit t b one same value = grind_qf only (same, value)
+
+-- ============================================================================
+-- One store
+-- ============================================================================
+
+pub wrote-console : (ram extra : List ℕ) (i v j : ℕ) → length ram ≡ 2048 → i < 2048 →
+    content (set ram i v) extra j ≡ cond (eqb j i) v (content ram extra j)
+wrote-console ram extra i v j size low = elim (same_or_not j i) [
+    inl same ↦
+        let there = get_or-set_same ram i v 0 (omega only (size, low)) in
+        let near : ltb i 2048 ≡ true = grind only low in
+        subst (λ n. content (set ram i v) extra n ≡ cond (eqb n i) v (content ram extra n)) (sym same)
+            (rw near (there ∙ grind))
+  | inr other ↦
+        let there = get_or-set-ne ram i j v 0 (λ eq. other (sym eq)) in
+        let off : eqb j i ≡ false = grind only other in
+        rw off (ap (λ x. cond (ltb j 2048) x (get_or extra (j - 2048) 0)) there) ]
+
+pub wrote-cartridge : (ram extra : List ℕ) (i v j : ℕ) → length extra ≡ 8192 → i < 8192 →
+    content ram (set extra i v) j ≡ cond (eqb j (i + 2048)) v (content ram extra j)
+wrote-cartridge ram extra i v j size low = elim (same_or_not j (i + 2048)) [
+    inl same ↦
+        let there = get_or-set_same extra i v 0 (omega only (size, low)) in
+        let far : ltb (i + 2048) 2048 ≡ false = grind only low in
+        let deep : i + 2048 - 2048 ≡ i = omega only low in
+        subst (λ n. content ram (set extra i v) n ≡ cond (eqb n (i + 2048)) v (content ram extra n))
+            (sym same)
+            (rw far (ap (λ k. get_or (set extra i v) k 0) deep ∙ there ∙ grind))
+  | inr other ↦ elim (cases-bit (ltb j 2048)) [
+        inl near ↦ rw near (grind only (near, other))
+      | inr far ↦
+            let over : 2048 ≤ j = grind only far in
+            let there = get_or-set-ne extra i (j - 2048) v 0 (λ eq. other (omega only (eq, over))) in
+            let off : eqb j (i + 2048) ≡ false = grind only other in
+            rw (off, far) there ] ]
+
+-- A byte of memory changes, and the place learns what it is now.
+pub stored : (p : Spot) (i v : ℕ) (b : Byte) (ram extra ram2 extra2 : List ℕ) → i < 10240 →
+    byte_in_abs b v → Filled p ram extra →
+    ((j : ℕ) → j < 10240 → content ram2 extra2 j ≡ cond (eqb j i) v (content ram extra j)) →
+    Filled (filled p i b) ram2 extra2
+stored p i v b ram extra ram2 extra2 low fits (vals, masks, all) change =
+    (length-set p.val i b.val ∙ vals, length-set p.mask i b.mask ∙ masks, λ j small.
+        elim (same_or_not j i) [
+          inl same ↦
+            let val : get_or (set p.val i b.val) j 0 ≡ b.val =
+                ap (λ n. get_or (set p.val i b.val) n 0) same
+                    ∙ get_or-set_same p.val i b.val 0 (omega only (low, vals)) in
+            let mask : get_or (set p.mask i b.mask) j 0 ≡ b.mask =
+                ap (λ n. get_or (set p.mask i b.mask) n 0) same
+                    ∙ get_or-set_same p.mask i b.mask 0 (omega only (low, masks)) in
+            let now : content ram2 extra2 j ≡ v = change j small ∙ grind only same in
+            rw (val, mask, now) fits
+        | inr other ↦
+            let val = get_or-set-ne p.val i j b.val 0 (λ eq. other (sym eq)) in
+            let mask = get_or-set-ne p.mask i j b.mask 0 (λ eq. other (sym eq)) in
+            let now : content ram2 extra2 j ≡ content ram extra j = change j small ∙ grind only other in
+            rw (val, mask, now) (all j small) ])
+
+-- The place learns more of a byte, and memory stays as it is.
+pub learned : (p : Spot) (i : ℕ) (b : Byte) (ram extra : List ℕ) → i < 10240 →
+    byte_in_abs b (content ram extra i) → Filled p ram extra → Filled (filled p i b) ram extra
+learned p i b ram extra low fits all =
+    stored p i (content ram extra i) b ram extra ram extra low fits all (λ j small.
+        elim (same_or_not j i) [ inl same ↦ grind only same | inr other ↦ grind only other ])
+
+-- ============================================================================
+-- Places that hold more
+-- ============================================================================
+
+pub same-file : (p q : File) (s : LState) → abs_regs_subsumes p q ≡ true → regs_in_abs q s.regs →
+    regs_in_abs p s.regs
+same-file p q s ok (a, x, y, sp, st, pc) =
+    (byte_subsumes_sound p.a q.a (grind_qf only ok) s.regs.a a,
+     byte_subsumes_sound p.x q.x (grind_qf only ok) s.regs.x x,
+     byte_subsumes_sound p.y q.y (grind_qf only ok) s.regs.y y,
+     byte_subsumes_sound p.s q.s (grind_qf only ok) s.regs.s sp,
+     byte_subsumes_sound p.p q.p (grind_qf only ok) s.regs.p st,
+     λ known. grind_qf only (ok, known, pc))
+
+pub wider-filled : (p q : Spot) (ram extra : List ℕ) → length p.val ≡ 10240 → length p.mask ≡ 10240 →
+    Wider p q 10240 → Filled q ram extra → Filled p ram extra
+wider-filled p q ram extra vals masks wide (_, _, all) =
+    (vals, masks, λ i small. wide i small (content ram extra i) (all i small))
+
+pub all-in : (p : Spot) → Within p p
+all-in p s r hit = hit
+
+pub chain : (p q r : Spot) → Within p q → Within q r → Within p r
+chain p q r first next s c hit = next s c (first s c hit)

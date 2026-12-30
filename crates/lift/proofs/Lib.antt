@@ -1137,6 +1137,160 @@ pub mod BankStaleRun
 pub mod BankStale
 pub mod BankAwake
 pub mod BankTight
+pub mod BankSampleTimer
+pub mod BankSampleBus
+pub mod BankSampleTurn
+pub mod BankSampleStep
+pub mod BankSampleRun
+pub mod BankSample
+pub mod BankWide
+pub mod Trail
+pub mod TrailRows
+pub mod TrailChip
+pub mod Spot
+pub mod SpotProofs
+pub from Rattle.lift.crate.proofs.SpotProofs use
+    spot-cell-returns-then-a-lt8192-clause-sem,
+    spot-cells_cover-add-i-allowed,
+    spot-cells_cover-add-i-ends,
+    spot-cells_cover-byte-2-requires-clause-small,
+    spot-cells_cover-byte-requires-clause-small,
+    spot-cells_cover-loop-i-init,
+    spot-cells_cover-loop-i-preserved,
+    spot-cells_cover-loop-i-smaller,
+    spot-cells_cover-returns-clause-sem,
+    spot-cells_cover-returns-then-not-subsumes-clause-sem,
+    spot-covers-returns-clause-sem,
+    spot-cut-returns-clause-sem,
+    spot-cut_flag-returns-clause-sem,
+    spot-impl-Spot-byte-returns-clause-sem
+pub mod Aim
+pub mod AimProofs
+pub from Rattle.lift.crate.proofs.AimProofs use
+    aim-aim-returns-then-way-eq0-clause-sem,
+    aim-aim-returns-then-way-eq1-clause-sem,
+    aim-aim-returns-then-way-eq3-clause-sem,
+    aim-aim-returns-then-way-eq4-clause-sem,
+    aim-aim-returns-then-way-eq5-clause-sem,
+    aim-aim-returns-then-way-eq7-clause-sem,
+    aim-by_pointer-returns-clause-sem,
+    aim-by_pointer-returns-then-is_exact-clause-sem,
+    aim-indexed-returns-clause-sem,
+    aim-zero_x-returns-clause-sem
+pub mod Act
+pub mod ActDrop
+pub mod ActMem
+pub mod ActFlow
+pub mod ActProofs
+pub from Rattle.lift.crate.proofs.ActProofs use
+    act-act-returns-clause-sem,
+    act-branch-returns-clause-sem,
+    act-branch-returns-then-taken-eq0-clause-sem,
+    act-call-returns-clause-sem,
+    act-console-returns-clause-sem,
+    act-console-returns-then-a-eq16405-clause-sem,
+    act-control-returns-clause-sem,
+    act-dispatch-returns-clause-sem,
+    act-dispatch-returns-then-mode-eq0-clause-sem,
+    act-dispatch-returns-then-mode-eq1-clause-sem,
+    act-dispatch-returns-then-mode-lt25-clause-sem,
+    act-drop_at-returns-clause-sem,
+    act-drop_at-returns-then-i-lt10240-clause-sem,
+    act-flow-returns-clause-sem,
+    act-give_back-returns-clause-sem,
+    act-immediate-returns-clause-sem,
+    act-implied-returns-clause-sem,
+    act-jump-returns-clause-sem,
+    act-jump_far-returns-clause-sem,
+    act-load-add-2-allowed,
+    act-load-add-allowed,
+    act-load-returns-clause-sem,
+    act-memory-returns-clause-sem,
+    act-memory-returns-then-kind-eq0-clause-sem,
+    act-memory-returns-then-kind-eq1-clause-sem,
+    act-modify-add-2-allowed,
+    act-modify-add-allowed,
+    act-modify-returns-clause-sem,
+    act-pull-returns-clause-sem,
+    act-push-returns-clause-sem,
+    act-resume-returns-clause-sem,
+    act-store-add-2-allowed,
+    act-store-add-allowed,
+    act-store-returns-clause-sem,
+    act-tune-returns-clause-sem,
+    act-tune-returns-then-loud-clause-sem,
+    act-word-returns-clause-sem
+pub mod Hour
+pub mod Table
+pub mod TableProofs
+pub from Rattle.lift.crate.proofs.TableProofs use table-lay-loop-j-preserved
+pub mod HourProofs
+pub from Rattle.lift.crate.proofs.HourProofs use
+    hour-drift-returns-clause-sem,
+    hour-drift-returns-then-before-clause-sem,
+    hour-drift-returns-then-behind-clause-sem,
+    hour-drift_brisk-returns-clause-sem,
+    hour-drift_calm-returns-clause-sem,
+    hour-enter-returns-clause-sem,
+    hour-enter-returns-then-loud-clause-sem,
+    hour-lag-returns-clause-sem,
+    hour-land-returns-clause-sem,
+    hour-land-returns-then-before-clause-sem,
+    hour-land-returns-then-behind-clause-sem,
+    hour-part-returns-clause-sem,
+    hour-part-returns-clause-whole,
+    hour-pass-returns-clause-sem,
+    hour-pass-returns-then-before-clause-sem,
+    hour-pass-returns-then-behind-clause-sem,
+    hour-rest-returns-clause-sem,
+    hour-rest-returns-then-loud-clause-sem,
+    hour-rouse-returns-clause-sem,
+    hour-spans-returns-clause-sem
+pub mod Vector
+pub mod VectorProofs
+pub from Rattle.lift.crate.proofs.VectorProofs use
+    vector-begin-returns-clause-sem, vector-interrupt-returns-clause-sem
+pub mod WalkStep
+pub mod WalkStepProofs
+pub from Rattle.lift.crate.proofs.WalkStepProofs use
+    walk-enters-returns-clause-sem,
+    walk-enters-returns-then-barred-clause-sem,
+    walk-enters-returns-then-not-may_enter-clause-sem,
+    walk-glide-returns-clause-sem,
+    walk-lands-returns-clause-sem,
+    walk-lands-returns-then-looks-clause-sem,
+    walk-lands-returns-then-not-may_tick-clause-sem,
+    walk-rests-returns-clause-sem,
+    walk-rests-returns-then-not-may_rest-clause-sem,
+    walk-step-returns-clause-sem
+pub mod WalkAll
+pub mod WalkProofs
+pub from Rattle.lift.crate.proofs.WalkProofs use
+    walk-book-returns-clause-sem,
+    walk-count-returns-clause-sem,
+    walk-followed-returns-clause-sem,
+    walk-followed-returns-then-current-clause-sem,
+    walk-halve-returns-clause-sem,
+    walk-halve_flag-returns-clause-sem,
+    walk-holds-returns-clause-cell,
+    walk-holds-returns-clause-sem,
+    walk-line-returns-clause-sem,
+    walk-masked-returns-clause-sem,
+    walk-onward-returns-clause-sem,
+    walk-relax-returns-clause-sem,
+    walk-run-loop-i-init,
+    walk-run-loop-i-preserved,
+    walk-run-returns-clause-sem,
+    walk-script-loop-i-init,
+    walk-script-loop-i-preserved,
+    walk-script-returns-clause-sem,
+    walk-settled-returns-clause-sem,
+    walk-settled-returns-then-past-clause-sem,
+    walk-verify-loop-me-init,
+    walk-verify-loop-me-preserved,
+    walk-verify-returns-clause-sem
+pub mod Beat
+pub mod WalkBounded
 
 pub from Rattle.lift.crate.proofs.PotV3GridProofs use
     pot-gt_pinned_g0-returns-clause-sem,
