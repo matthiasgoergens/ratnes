@@ -56,7 +56,7 @@ FN void key_of(const RtState *s, u32 pad, u32 key[2]) {
 #if RT_WRAM
     SUM_UP(s->wram, RT_WRAM / 8u, SEEK_WRAM_MASK[i + k])
 #endif
-#if SEEK_PICTURE
+#if SEEK_PICTURE && !RT_PLAIN
     SUM_UP(s->nt, sizeof(s->nt) / 8u, ~(u64)0)
 #endif
     sum[0] ^= s->b[0] | (u32)s->b[1] << 8 | (u32)s->b[2] << 16 | (u32)s->b[3] << 24;

@@ -3,7 +3,7 @@
  *
  *   reduce ROM.bin START.pads RUNS FRAMES SEED PAD,PAD,.. bold|safe THREADS < CALLS
  *
- * CALLS has the place of a JSR on each line, in the order to try them. A call is replaced by three NOPs. It
+ * With RT_PLAIN, START is a file of beam --hand. CALLS has the place of a JSR on each line, in the order to try them. A call is replaced by three NOPs. It
  * stays out if RUNS random ways to press the pads, FRAMES long from the end of START, still show the same:
  * `safe` compares all memory that the question doesn't ignore, `bold` only its score, goal, dead and niche.
  * Prints the places that can go, one a line, and on stderr the instructions a frame before and after.
@@ -80,8 +80,14 @@ int main(int argc, char **argv) {
     if (!inputs || !runs || !frames || !threads || threads > 256) return 2;
     Ctx c;
     unsigned a, b;
+#if RT_PLAIN
+    static u8 given[RT_HAND + 1];
+    if (!rt_hand_in(&begin, given, fread(given, 1, sizeof given, f))) { fprintf(stderr, "reduce: the start is not for this game\n"); return 2; }
+    (void)c; (void)a; (void)b;
+#else
     if (rt_init(&c, &rom, &begin, 0, 0, 0)) return 2;
     for (int first = 1; fscanf(f, "%x %x", &a, &b) == 2; first = 0) if (!first) { rt_context(&c, &rom, &begin, a, b); if (rt_frame(&c)) { fprintf(stderr, "reduce: the start stops\n"); return 2; } }
+#endif
     way = malloc(2u * runs * frames); want = calloc((size_t)runs * frames, 8);
     for (u32 r = 0; r < runs; r++) {
         u32 left = 0, pad = 0;

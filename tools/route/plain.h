@@ -1,0 +1,107 @@
+/*
+ * plain.h: the program alone, without clock, picture and sound: machine.h with RT_PLAIN. For searches in
+ * games that do their work once a frame and then wait for the next.
+ *
+ * A step begins with the NMI and ends where the program waits: in a loop that only looks at memory. What it
+ * does in between is what the whole machine does as long as the frame's work fits into the frame; if it
+ * takes longer the step ends with RT_LONG and the search drops it. Reads of $2002 give the vertical blank
+ * flag once and sprite 0's in turns, so every loop that waits for one of them goes on at once. The time of
+ * that hit is a guess from the sprite's height; it only matters for RT_LONG. Writes to picture and sound
+ * are left out. Reading them back, or a number that a waiting loop stirs, ends the step with RT_UNMODELLED.
+ *
+ * So this is a lift, and an untrusted one: route.py compares it with the whole machine before each search,
+ * and what is found counts when the whole machine has played it.
+ */
+#ifndef ROUTE_PLAIN_H
+#define ROUTE_PLAIN_H
+
+#define FRAME_CYCLES 29780u
+
+FN u32 rt_read(Ctx *c, u32 a, u32 cyc);
+FN u32 rt_run(Ctx *c);
+
+/* What the rest of machine.h asks of the clock, the picture and the sample channel. */
+FN void draw(Ctx *c, u32 m) { (void)c; (void)m; }
+FN void plan(Ctx *c) { c->cut = c->see = FRAME_CYCLES; }
+FN u32 quiet_until(const Ctx *c) { return c->cut; }
+FN u32 dmc_next(const RtState *s) { (void)s; return RT_NEVER; }
+FN u32 sprite_dma(RtState *s, u32 at) { (void)s; return 513u + (at & 1u); }
+FN u32 due(Ctx *c, u32 cyc, u32 early) { (void)cyc; (void)early; rt_fail(c, RT_LONG, 0); return 2; }
+
+FN u32 read_status(Ctx *c, u32 cyc) {
+    RtState *s = c->s;
+    const u32 v = (u32)s->flag << 7 | (u32)s->turn << 6;
+    (void)cyc;
+    s->flag = 0;
+    s->turn ^= 1u;
+    return v;
+}
+/* The cycle in which sprite 0 is hit, from the NMI on: 21 lines to the picture, and a sprite is a line late. */
+FN u32 hit_near(const RtState *s) { return (22u + s->high) * 341u / 3u; }
+FN u32 read_data(Ctx *c, u32 cyc) { (void)cyc; rt_fail(c, RT_UNMODELLED, 0x2007u); return 0; }
+
+FN void write_board(Ctx *c, u32 a, u32 v, u32 cyc, u32 again);
+FN u32 rt_wram_on(Ctx *c);
+SLOW void write_io(Ctx *c, u32 a, u32 v, u32 cyc) {
+    RtState *s = c->s;
+    if (a >= 0x8000u) write_board(c, a, v, cyc, 0);
+    else if (a < 0x4000u) {
+        if ((a & 7u) == 1u) s->mask = (u8)v;
+        if (a & 7u) return;
+        if (s->flag && (v & ~(u32)s->ctrl & 0x80u)) rt_fail(c, RT_UNMODELLED, a); /* an NMI in the middle of the frame */
+        s->ctrl = (u8)v;
+    } else if (a == 0x4014u) { s->oam = 1; s->high = s->ram[(v & 7u) * 256u]; }
+    else if (a == 0x4016u) {
+        if ((v | s->strobe) & 1u) { s->shift[0] = c->pad[0]; s->shift[1] = c->pad[1]; }
+        if (c->fork == 1u && s->strobe && !(v & 1u)) c->fork = 2;
+        s->strobe = v & 1u;
+    } else if (a == 0x4017u) s->quiet = v >> 6 & 1u;
+#if RT_WRAM
+    else if (a >= 0x6000u && rt_wram_on(c)) RT_WRAM_AT(s, a) = (u8)v;
+#endif
+}
+
+FN void rt_begin(Ctx *c) {
+    RtState *s = c->s;
+    rt_banks(c);
+    plan(c);
+    s->cyc = 0;
+    s->flag = 1;
+    s->turn = 0;
+    if (!(s->ctrl & 0x80u)) return;
+    s->ram[0x100u | s->s--] = (u8)(s->pc >> 8);
+    s->ram[0x100u | s->s--] = (u8)s->pc;
+    s->ram[0x100u | s->s--] = (u8)((s->p & ~(u32)FB) | FU);
+    s->p |= FI;
+    s->pc = (u16)(rt_read(c, 0xFFFAu, 0) | rt_read(c, 0xFFFBu, 0) << 8);
+    s->cyc = 7;
+}
+
+FN u32 rt_go(Ctx *c) {
+    RtState *s = c->s;
+    rt_run(c);
+    if (c->err) return c->err;
+    if (c->fork == 3u) { c->fork = 0; return RT_FORKED; }
+    s->cyc = 0;
+    s->flag = s->turn = 0;
+    return RT_OK;
+}
+
+#ifndef __OPENCL_VERSION__
+/* From the bytes that the whole machine hands over: rt_hand_out. 0 if they are not for this game. */
+FN int rt_hand_in(RtState *s, const u8 *from, size_t n) {
+    if (n != RT_HAND) return 0;
+    const u8 *r = from + 2048 + RT_WRAM;
+    memset(s, 0, sizeof *s);
+    memcpy(s->ram, from, 2048);
+#if RT_WRAM
+    memcpy(s->wram, from + 2048, RT_WRAM);
+#endif
+    s->pc = (u16)(r[0] | r[1] << 8);
+    s->a = r[2]; s->x = r[3]; s->y = r[4]; s->s = r[5]; s->p = r[6]; s->ctrl = r[7]; s->mask = r[8];
+    s->strobe = r[9]; s->shift[0] = r[10]; s->shift[1] = r[11]; s->quiet = r[12];
+    memcpy(s->b, r + 13, 8);
+    return 1;
+}
+#endif
+#endif

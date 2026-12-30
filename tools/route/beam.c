@@ -3,9 +3,10 @@
  * question (spec.h, goal.h, blocks.inc). Its answers don't depend on threads or on where it runs.
  *
  *   beam ROM.bin START.pads OUT.pads --pads 82,83,80 [--width N] [--frames N] [--quota N] [--threads N]
- *        [--whole ROM.bin] [--check] [--seen MB] [--more N] [--gpu] [--every N] [--dot-offset N] [--get-first 0|1]
+ *        [--whole ROM.bin] [--check] [--hand FILE] [--seen MB] [--more N] [--gpu] [--every N] [--dot-offset N] [--get-first 0|1]
  *
  * --check only plays OUT.pads, on the whole program, and says in which frame it reaches the goal.
+ * --hand writes the machine after OUT.pads for a search with RT_PLAIN, which begins from that file instead.
  * --whole: the start is played on this program and only the search on ROM.bin, a reduced one (reduce.c).
  *
  * Each layer has two passes. The first plays every state on with every input and keeps 16 bytes of each
@@ -328,7 +329,7 @@ static void write_path(const char *path, const u8 (*start)[2], size_t before, u3
 
 int main(int argc, char **argv) {
     size_t width = 10000, frames = 1000, every = 10, more = 0, seen_mb = 256;
-    const char *whole = 0;
+    const char *whole = 0, *hand = 0;
     u32 check = 0, quota = 0, dot = 0, get = 0, use_gpu = 0;
     if (argc < 4) die("usage: beam ROM.bin START.pads OUT.pads --pads 82,83 [options]; see beam.c");
     threads = (u32)sysconf(_SC_NPROCESSORS_ONLN);
@@ -345,6 +346,7 @@ int main(int argc, char **argv) {
         else if (!strcmp(o, "--threads")) threads = (u32)atoi(v);
         else if (!strcmp(o, "--seen")) seen_mb = strtoull(v, 0, 0);
         else if (!strcmp(o, "--whole")) whole = v;
+        else if (!strcmp(o, "--hand")) hand = v;
         else if (!strcmp(o, "--more")) more = strtoull(v, 0, 0);
         else if (!strcmp(o, "--every")) every = strtoull(v, 0, 0);
         else if (!strcmp(o, "--dot-offset")) dot = (u32)atoi(v);
@@ -363,7 +365,7 @@ int main(int argc, char **argv) {
         if (!(f = fopen(whole, "rb")) || fread(&entire, sizeof entire, 1, f) != 1) die("cannot read the whole ROM file");
         fclose(f);
     }
-    if (!(f = fopen(argv[check ? 3 : 2], "r"))) die("cannot read the inputs");
+    if (!(f = fopen(argv[check || (hand && !RT_PLAIN) ? 3 : 2], "r"))) die("cannot read the inputs");
     static u8 start[1 << 20][2];
     size_t before = 0;
     for (unsigned a, b; before < 1 << 20 && fscanf(f, "%x %x", &a, &b) == 2; before++) { start[before][0] = (u8)a; start[before][1] = (u8)b; }
@@ -371,6 +373,13 @@ int main(int argc, char **argv) {
     Layer l = {0};
     RtState first;
     Ctx c;
+#if RT_PLAIN
+    static u8 given[RT_HAND + 1];
+    if (!hand || !(f = fopen(hand, "rb"))) die("a plain search begins with --hand FILE");
+    if (!rt_hand_in(&first, given, fread(given, 1, sizeof given, f))) die("the --hand file is not for this game");
+    fclose(f);
+    (void)c; (void)dot; (void)get; (void)check;
+#else
     if (rt_init(&c, &entire, &first, 0, dot, get)) die("the machine stops at power-on");
     for (size_t i = 1; i < before; i++) {
         rt_context(&c, &entire, &first, start[i][0], start[i][1]);
@@ -381,6 +390,13 @@ int main(int argc, char **argv) {
         const u32 pad = before ? start[before - 1][0] | (u32)start[before - 1][1] << 8 : 0u;
         return seek_goal(&first, pad) && !seek_dead(&first, pad) ? 0 : 1;
     }
+    if (hand) {
+        static u8 given[RT_HAND];
+        rt_hand_out(&first, given);
+        if (!(f = fopen(hand, "wb")) || fwrite(given, sizeof given, 1, f) != 1 || fclose(f)) die("cannot write the --hand file");
+        return 0;
+    }
+#endif
     Gpu *g = use_gpu ? gpu_open(width) : 0;
     if (g) gpu_put(g, &first);
     else { l.states = room(width * sizeof(RtState)); l.next = room(width * sizeof(RtState)); l.states[0] = first; }
@@ -445,7 +461,7 @@ int main(int argc, char **argv) {
     }
     const double s = now() - t0, cs = cpu_now() - c0;
     printf("%zu layers, %llu frames in %.2f s: %.0f frames/s, %.0f per second of processor time (playing on %.2f s, choosing %.2f s, playing the winners again %.2f s)\n", depth, (unsigned long long)total, s, (double)total / s, (double)total / cs, t_expand, t_choose, t_follow);
-    if (errors) printf("%llu children were dropped because the machine doesn't model what they do\n", (unsigned long long)errors);
+    if (errors) printf("%llu children were dropped because the machine doesn't model what they do%s\n", (unsigned long long)errors, RT_PLAIN ? ", or because their work doesn't fit into a frame" : "");
     if (!found) printf(l.n ? "no goal in %zu layers\n" : "no goal: nothing was left to try after %zu layers\n", depth);
     if (g) gpu_close(g);
     return found ? 0 : 1;
