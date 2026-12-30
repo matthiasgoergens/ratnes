@@ -89,7 +89,7 @@ def loop_code(loop, tables, jump):
         [0xE6, 0x16, 0xA5, 0x16] + MIX + [0xA5, 0x14, 0x45, 0x11, 0x85, 0x11]
         # A register of the board, by one of 32 lines of the table: its address, which of the address's low
         # bits are free, and which of the value's are, and the others.
-        NUMBER + [0x29, 0x1F, 0xAA]          # TAX
+        + NUMBER + [0x29, 0x1F, 0xAA]          # TAX
         + table(1, LDA) + [0x85, 0x01]
         + NUMBER + table(2, AND) + table(0, ORA) + [0x85, 0x00]
         + NUMBER + table(3, AND) + table(4, ORA)
@@ -112,7 +112,7 @@ def loop_code(loop, tables, jump):
         + one_in(8, NUMBER + [0x8D, 0x07, 0x20])
         + one_in(8, store(0x02, 0x4014))
         + NUMBER + [0x29, 0x0F, 0xAA] + NUMBER + [0x9D, 0x00, 0x40]     # $4000-$400F
-        + NUMBER + [0xAA] + again(BNE, wait)
+        + NUMBER + [0x29, 0x7F, 0xAA] + again(BNE, wait)
         + [0x4C, loop & 0xFF, loop >> 8]
     )
 
@@ -247,13 +247,16 @@ def bandai(page):
             (page | 11, 0, 0xFF, 0), (page | 12, 0, 0x0D, 2), (page | 13, 0, 0xFF, 0), (page | 13, 0, 0xDF, 0x20)])
 
 
+# After an interrupt the next one comes in 768 cycles or more. The counter starts at 0, and a latch of 0 would
+# leave the program no time.
+LATCHED = [(0x800C, 3), (0x800A, 1)]
 BANDAI = {
-    "FCG-1 and FCG-2": (16, 4, 256, 256, bandai(0x6000), [(0x600C, 5), (0x600A, 1)]),
-    "LZ93D50": (16, 5, 256, 256, bandai(0x8000), [(0x800A, 1)]),
-    "FCG or LZ93D50": (16, 0, 256, 256, bandai(0x8000) + bandai(0x6000), [(0x800A, 1)]),
-    "LZ93D50 with RAM": (153, 0, 512, 0, bandai(0x8000), [(0x800A, 1)]),
-    "LZ93D50 with a reader": (157, 0, 256, 0, bandai(0x8000), [(0x800A, 1)]),
-    "LZ93D50 with a small EEPROM": (159, 0, 256, 256, bandai(0x8000), [(0x800A, 1)]),
+    "FCG-1 and FCG-2": (16, 4, 256, 256, bandai(0x6000), [(0x600C, 3), (0x600A, 1)]),
+    "LZ93D50": (16, 5, 256, 256, bandai(0x8000), LATCHED),
+    "FCG or LZ93D50": (16, 0, 256, 256, bandai(0x8000) + bandai(0x6000), LATCHED),
+    "LZ93D50 with RAM": (153, 0, 512, 0, bandai(0x8000), LATCHED),
+    "LZ93D50 with a reader": (157, 0, 256, 0, bandai(0x8000), LATCHED),
+    "LZ93D50 with a small EEPROM": (159, 0, 256, 256, bandai(0x8000), LATCHED),
 }
 TAITO_KEYS = [(0x7EF8, 1, 0, 0xA3)] * 3
 FILES = {f"mapper {mapper}, submapper {submapper}": (mapper, submapper, prg, chr_, *rest)
@@ -269,12 +272,14 @@ FILES = {f"mapper {mapper}, submapper {submapper}": (mapper, submapper, prg, chr
                                     (0x9006, 0, 0xFF, 0)] * 3, [(0x9004, 0), (0x9003, 0x80)]),
     (67, 0, 256, 128, [(page | 0x800, 0xFF, 0xFF, 0) for page in range(0x8000, 0x10000, 0x1000)]
      + [(0xC800, 0, 0x1F, 0)] * 3 + [(0xD800, 0, 0xFF, 0x10)] * 2, [(0x8000, 0)]),
-    (73, 0, 128, 0, anywhere() + [(0xB000, 0, 3, 0x0C), (0xC000, 0, 5, 2), (0xC000, 0, 1, 2)], [(0xD000, 0)]),
+    (73, 0, 128, 0, [(0x8000, 0, 0xFF, 0), (0x9000, 0, 3, 0), (0xA000, 0, 0xFF, 0), (0xD000, 0, 0xFF, 0)]
+     + [(0xF000, 0, 0xFF, 0), (0xB000, 0, 3, 0x0C)] * 2 + [(0xC000, 0, 5, 2)] + [(0xC000, 0, 1, 2)] * 3, [(0xD000, 0)]),
     (75, 0, 128, 128, anywhere()),
     (76, 0, 128, 128, anywhere(free=1)),
     (80, 0, 256, 256, [(0x7EF0, 0x0F, 0xFF, 0)] * 4 + TAITO_KEYS),
     (82, 0, 256, 256, [(0x7EF0, 0x0F, 0xFF, 0)] * 6 + [(0x7EF7, 0, 0, 0xCA), (0x7EF8, 0, 0, 0x69),
-                       (0x7EF9, 0, 0, 0x84), (0x7EFE, 0, 1, 2), (0x7EFE, 0, 0, 3)], [(0x7EFF, 0)]),
+                       (0x7EF9, 0, 0, 0x84), (0x7EFD, 0, 0x7F, 0x80), (0x7EFE, 0, 1, 2), (0x7EFE, 0, 0, 3)],
+     [(0x7EFD, 0x40), (0x7EFF, 0)]),
     (88, 0, 128, 128, anywhere(free=1)),
     (95, 0, 128, 64, anywhere(free=1)),
     (112, 0, 128, 256, anywhere(free=1)),
