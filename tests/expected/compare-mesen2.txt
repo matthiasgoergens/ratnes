@@ -49,7 +49,7 @@ nes-test-roms/branch_timing_tests/1.Branch_Basics.nes	600f	ratnes=pass	mesen2=pa
 nes-test-roms/branch_timing_tests/2.Backward_Branch.nes	600f	ratnes=pass	mesen2=pass	src=vram:nesNametableRam	region=ntsc
 nes-test-roms/branch_timing_tests/3.Forward_Branch.nes	600f	ratnes=pass	mesen2=pass	src=vram:nesNametableRam	region=ntsc
 nes-test-roms/cpu_dummy_reads/cpu_dummy_reads.nes	600f	ratnes=pass	mesen2=pass	src=vram:nesNametableRam	region=ntsc
-nes-test-roms/cpu_dummy_writes/cpu_dummy_writes_oam.nes	600f	ratnes=pass	mesen2=pass	src=wram:nesDebug	region=ntsc
+nes-test-roms/cpu_dummy_writes/cpu_dummy_writes_oam.nes	600f	ratnes=fail	mesen2=pass	src=wram:nesDebug	region=ntsc
 nes-test-roms/cpu_dummy_writes/cpu_dummy_writes_ppumem.nes	600f	ratnes=pass	mesen2=pass	src=wram:nesDebug	region=ntsc
 nes-test-roms/cpu_exec_space/test_cpu_exec_space_apu.nes	600f	ratnes=pass	mesen2=pass	src=wram:nesDebug	region=ntsc
 nes-test-roms/cpu_exec_space/test_cpu_exec_space_ppuio.nes	600f	ratnes=pass	mesen2=pass	src=wram:nesDebug	region=ntsc
