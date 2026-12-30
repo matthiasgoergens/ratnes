@@ -1,0 +1,871 @@
+-- Four reads of the picture chip on an MMC5 (`src/tiles5.rt`).
+--
+-- The board counts the reads, and what it answers depends on the count. In the middle of a line without a
+-- split a read only moves the count on (`read_on`). So the four reads of a tile, and those of a sprite, bring
+-- what the registers say (`tile_bytes`, `sprite_byte`), and leave the board as `passed` has it. `tile_in_turns`
+-- and `sprite_in_turns` are that, beside the reads one after the other as the chip makes them.
+--
+-- Sources:
+-- - https://www.nesdev.org/wiki/MMC5#Scanline_Detection_and_Scanline_IRQ
+-- - https://www.nesdev.org/wiki/MMC5#Extended_attribute_mode
+-- - https://www.nesdev.org/wiki/PPU_scrolling#Tile_and_attribute_fetching
+-- - https://www.nesdev.org/wiki/PPU_rendering#Cycles_257-320
+
+from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≤◌, ◌^◌
+from Rattle.cart.specs.Addressing use bank_offset
+from Rattle.cart.specs.Boards use mmc5_set_vram_flag, mmc5_vram_byte, mmc5_vram_flag
+from Rattle.cart.specs.Cart use cart_ppu_read_state, cart_ppu_read_val
+from Rattle.cart.specs.LineMmc5 use Rendered
+from Rattle.cart.specs.Mmc5 use
+    mmc5_chr_bank, mmc5_chr_bank_for, mmc5_colour_byte, mmc5_end_line, mmc5_end_read, mmc5_exram_byte,
+    mmc5_match_read, mmc5_nt_source, mmc5_own_byte, mmc5_ppu_read_chr, mmc5_ppu_read_nt,
+    mmc5_ppu_read_step_board, mmc5_ppu_read_step_vram, mmc5_raw_chr, mmc5_rendering, mmc5_split_now,
+    mmc5_start_line, mmc5_start_line_vram, mmc5_starting, mmc5_table_byte
+from Rattle.cart.types use Board, Cart, board-mmc5-Mmc5 as Mmc5
+from Rattle.ppu.specs.Background use at_addr, nt_addr
+from Rattle.ppu.specs.Choice use and_false, elim_bool
+from Rattle.ppu.specs.Columns use fetched, fits_bus
+from Rattle.ppu.specs.Loads use entry_of, sprite_addr
+from Rattle.ppu.specs.Plain use first_read
+from Rattle.ppu.specs.Varied use column_from, sight, sprite_fetch
+from Rattle.ppu.types use Ppu
+from Rattle.quick.specs.Columns use attr_sum, name_sum
+from Rattle.quick.specs.Gather use column_got, held_v, sprite_got, table_of
+from RattleGenerated.Prelude use
+    Bool, List, bit_and, bit_or, cond, eqb, false, leb, length, ltb, not, refl, true, ◌&&◌, ◌≡◌, ◌⊎◌, ◌||◌
+from native.Bits use
+    bit_and-le_left, bit_and-le_right, bit_and-two-pow-sub-one, bit_and-zero, bit_and_run, mul-two-pow-bit_or
+from native.Bool use
+    eqb-eq-false_iff, eqb-eq-true_iff, leb-eq-false_iff, leb-eq-true_iff, ltb-eq-false_iff, ltb-eq-true_iff
+from native.List use get_or
+from native.Nat use mod-eq_of_lt, mod-lt
+from std.Bool use true≢false
+from std.Logic use inl, inr, ◌≢◌
+from std.Path use ap, subst, sym, ◌∙◌
+
+-- ============================================================================
+-- What the code finds
+-- ============================================================================
+
+-- ---- The bytes ----
+
+abbrev pub byte_in : List ℕ → (at : ℕ) → ℕ
+byte_in bytes at = get_or bytes at 0
+
+-- The number of the tile whose place is at `addr`.
+abbrev pub tile_name : Mmc5 → (vram ciram : List ℕ) → (addr : ℕ) → ℕ
+tile_name b vram ciram addr =
+  cond (ltb (mmc5_nt_source b addr) 2)
+    (get_or ciram (mmc5_nt_source b addr * 1024 + bit_and addr 1023) 0)
+    (mmc5_own_byte b vram addr false (eqb b.exram_mode 1))
+
+-- Its attributes, where `own` is the byte of the board's RAM that belongs to it.
+abbrev pub tile_colour : Mmc5 → (own : ℕ) → (vram ciram : List ℕ) → (addr : ℕ) → ℕ
+tile_colour b own vram ciram addr =
+  cond (eqb b.exram_mode 1) (own / 64 * 85)
+    (cond (ltb (mmc5_nt_source b addr) 2)
+      (get_or ciram (mmc5_nt_source b addr * 1024 + bit_and addr 1023) 0)
+      (mmc5_own_byte b vram addr false false))
+
+-- The bank of its pattern.
+abbrev pub tile_bank : Mmc5 → (own : ℕ) → (vram : List ℕ) → (at : ℕ) → ℕ
+tile_bank b own vram at =
+  cond (eqb b.exram_mode 1)
+    ((b.chr_hi * 64 + bit_and own 63) * 4 + bit_and (at / 1024) 3)
+    (mmc5_chr_bank_for b (not (eqb (bit_and (mmc5_vram_byte vram 1025) 1) 0)) at)
+
+-- A byte of the row at `at`: `more` is 0 for the first and 8 for the second.
+-- https://www.nesdev.org/wiki/PPU_pattern_tables
+abbrev pub row_byte : List ℕ → (bank at more : ℕ) → ℕ
+row_byte chr bank at more =
+  cond (eqb (length chr) 0) 0 (get_or chr (bank_offset (length chr) 1024 bank at + more) 0)
+
+-- Where the row is of the tile with the number `name`.
+abbrev pub tile_row : (v ctrl name : ℕ) → ℕ
+tile_row v ctrl name = bit_or (bit_or (table_of ctrl) ((name * 16) % 65536)) (bit_and (v / 4096) 7)
+
+abbrev pub tile_answers : Mmc5 → (v ctrl : ℕ) → (chr vram ciram : List ℕ) → ℕ × ℕ × ℕ × ℕ
+tile_answers b v ctrl chr vram ciram =
+  let own = mmc5_exram_byte b vram (nt_addr v) false in
+  let name = tile_name b vram ciram (nt_addr v) in
+  let at = tile_row v ctrl name in
+  let bank = tile_bank b own vram at in
+  (name, tile_colour b own vram ciram (at_addr v), row_byte chr bank at 0, row_byte chr bank at 8)
+
+abbrev pub tile_bytes : (v ctrl : ℕ) → (ciram : List ℕ) → Cart → ℕ × ℕ × ℕ × ℕ
+tile_bytes v ctrl ciram c =
+  elim c.board [
+    Board.Mmc5 b ↦ tile_answers b v ctrl c.rom.chr c.vram ciram
+    | _ ↦ (0, 0, 0, 0)
+  ]
+
+abbrev pub sprite_byte : (at more : ℕ) → Cart → ℕ
+sprite_byte at more c =
+  elim c.board [
+    Board.Mmc5 b ↦ row_byte c.rom.chr (mmc5_chr_bank_for b false at) at more
+    | _ ↦ 0
+  ]
+
+-- ---- The board after them ----
+
+abbrev pub counted_four : Mmc5 → (vram : List ℕ) → (first shown : ℕ) → Mmc5
+counted_four b vram first shown =
+  let edge = bit_and b.split_mode 31 in
+  record b {
+    ext = mmc5_exram_byte b vram first false;
+    split_reached = eqb (b.fetch / 4) edge || eqb (b.fetch / 4 + 1) edge || b.split_reached;
+    fetch = (b.fetch + 4) % 256;
+    shown = shown;
+    split_pipe = 0;
+    m2_idle = 0;
+    nt_match_count = 0;
+    last_nt_addr = 0;
+  }
+
+abbrev pub passed : (first shown : ℕ) → Cart → Cart
+passed first shown c =
+  elim c.board [
+    Board.Mmc5 b ↦ record c { board = Board.Mmc5 (counted_four b c.vram first shown) }
+    | _ ↦ c
+  ]
+
+-- ---- When it is so ----
+
+abbrev pub Banked : Cart → Type 0
+Banked c = (0 < length c.rom.chr) × (length c.rom.chr % 1024 ≡ 0)
+
+-- The chip counts the reads of a line in its frame, without a split. The last read was from a pattern, and the
+-- next is the first of four.
+abbrev pub Within : Mmc5 → List ℕ → Type 0
+Within b v =
+  Rendered v × (bit_and b.split_mode 128 ≡ 0) × (b.counting ≡ true) × (b.nt_match_count ≡ 0) × (b.fetch % 4 ≡ 2)
+
+abbrev pub InTiles : Mmc5 → Type 0
+InTiles b = (b.background ≡ true) × (b.shown % 2 ≡ 1) × (b.fetch ≤ 130) × (b.fetch ≢ 6)
+
+abbrev pub InSprites : Mmc5 → Type 0
+InSprites b = (b.background ≡ false) × (b.shown % 2 ≡ 0) × (138 ≤ b.fetch) × (b.fetch ≤ 162)
+
+abbrev pub PlainTile : Cart → Type 0
+PlainTile c = (b : Mmc5) × (c.board ≡ Board.Mmc5 b) × Banked c × Within b c.vram × InTiles b
+
+abbrev pub PlainSprite : (at : ℕ) → Cart → Type 0
+PlainSprite at c =
+  (b : Mmc5) × (c.board ≡ Board.Mmc5 b) × Banked c × Within b c.vram × InSprites b × (at < 8192) × (at % 16 < 8)
+
+-- ============================================================================
+-- One read
+-- ============================================================================
+
+-- A read that ends no line and begins none, after `x`. Where the sprites begin the background ends, which is
+-- nothing new for a chip that has it off.
+abbrev Eventless : Mmc5 → Type 0
+Eventless x =
+  (eqb x.fetch 9 ≡ false) × (eqb (bit_and x.fetch 167) 167 ≡ false)
+  × ((eqb (bit_and x.fetch 151) 135 && x.background) ≡ false)
+
+abbrev Calm : Mmc5 → List ℕ → Type 0
+Calm x v =
+  Rendered v × (bit_and x.split_mode 128 ≡ 0) × (x.counting ≡ true) × (x.nt_match_count ≤ 2) × Eventless x
+
+-- What the read at `addr` leaves in the byte that belongs to the tile.
+abbrev kept : Mmc5 → (addr : ℕ) → List ℕ → ℕ
+kept x addr v = cond (eqb (bit_and x.fetch 3) 2 && leb 8192 addr) (mmc5_exram_byte x v addr false) x.ext
+
+-- What was shown moves up by one.
+abbrev pushed : (shown now : ℕ) → ℕ
+pushed shown now = bit_and shown 3 * 2 + now
+
+abbrev one-if : Bool → ℕ
+one-if t = cond t 1 0
+
+abbrev moved : Mmc5 → (ext : ℕ) → Mmc5
+moved x ext = record x {
+  m2_idle = 0;
+  ext = ext;
+  shown = pushed x.shown (one-if x.background);
+  split_pipe = bit_and x.split_pipe 1 * 2 + 0;
+  split_reached = cond (eqb (x.fetch / 4) (bit_and x.split_mode 31)) true x.split_reached;
+  fetch = (x.fetch + 1) % 256;
+}
+
+not-starting : (x : Mmc5) → x.nt_match_count ≤ 2 → mmc5_starting x ≡ false
+not-starting x h = (eqb-eq-false_iff x.nt_match_count 3).1 (λ e. omega (e, h))
+
+inside-off : (a b c d : Bool) → (a && not true && b && c && d) ≡ false
+inside-off true _ _ _ = refl
+inside-off false _ _ _ = refl
+
+not-split : (x : Mmc5) (v : List ℕ) → bit_and x.split_mode 128 ≡ 0 → mmc5_split_now x v ≡ false
+not-split x v h =
+  let off : eqb (bit_and x.split_mode 128) 0 ≡ true = (eqb-eq-true_iff (bit_and x.split_mode 128) 0).1 h in
+  let side : Bool = cond (not (eqb (bit_and x.split_mode 64) 0)) x.split_reached (not x.split_reached) in
+  (λ i. side && not (off i) && ltb x.exram_mode 2 && not (eqb (bit_and x.shown 1) 0) && mmc5_rendering x v)
+  ∙ inside-off side (ltb x.exram_mode 2) (not (eqb (bit_and x.shown 1) 0)) (mmc5_rendering x v)
+
+shows : (x : Mmc5) (v : List ℕ) → Rendered v → mmc5_starting x ≡ false → mmc5_rendering x v ≡ true
+shows x v h starts i = h.1 i && cond (starts i) (not (h.0 i) || ltb x.scanline_counter 239) (h.0 i)
+
+-- The background that ends where it had ended.
+no-end : (t : Bool) (x : Mmc5) → (t && x.background) ≡ false → cond t (record x { background = false }) x ≡ x
+no-end true x h = λ i. record x { background = sym h i }
+no-end false x _ = refl
+
+ended-read : (x : Mmc5) → x.counting ≡ true → Eventless x →
+  mmc5_end_read x true false ≡ record x {
+    shown = pushed x.shown (one-if x.background);
+    split_pipe = bit_and x.split_pipe 1 * 2 + 0;
+    split_reached = cond (eqb (x.fetch / 4) (bit_and x.split_mode 31)) true x.split_reached;
+    fetch = (x.fetch + 1) % 256;
+  }
+ended-read x counts none =
+  let e : Mmc5 = record x {
+    shown = pushed x.shown (one-if x.background);
+    split_pipe = bit_and x.split_pipe 1 * 2 + 0;
+    split_reached = cond (eqb (x.fetch / 4) (bit_and x.split_mode 31)) true x.split_reached;
+  } in
+  let on : (nine : Bool) → Mmc5 = λ nine.
+    record e { fetch = (x.fetch + 1) % 256; counting = cond nine false x.counting } in
+  let last : (nine high : Bool) → Mmc5 = λ nine high.
+    cond high (mmc5_end_line (on nine) true)
+      (cond (eqb (bit_and x.fetch 151) 135) (record (on nine) { background = false }) (on nine)) in
+  (λ i. cond (counts i) (last (eqb x.fetch 9) (eqb (bit_and x.fetch 167) 167)) e)
+  ∙ (λ i. last (none.0 i) (none.1 i))
+  ∙ no-end (eqb (bit_and x.fetch 151) 135) (on false) none.2
+
+read_on : (x : Mmc5) (addr : ℕ) (v : List ℕ) → Calm x v →
+  (mmc5_ppu_read_step_board x addr v ≡ mmc5_match_read (moved x (kept x addr v)) addr)
+  × (mmc5_ppu_read_step_vram x addr v ≡ v)
+read_on x addr v h =
+  let starts : mmc5_starting x ≡ false = not-starting x h.3 in
+  let on : mmc5_rendering x v ≡ true = shows x v h.0 starts in
+  let whole : mmc5_split_now x v ≡ false = not-split x v h.1 in
+  let begun : (st sp : Bool) → Mmc5 = λ st sp.
+    let b1 : Mmc5 = record x {
+      m2_idle = 0;
+      ext = cond (eqb (bit_and (cond st 11 x.fetch) 3) 2 && leb 8192 addr) (mmc5_exram_byte x v addr sp) x.ext;
+    } in
+    cond st (mmc5_start_line b1 v) b1 in
+  let bytes : Bool → List ℕ = λ st. cond st (mmc5_start_line_vram x v) v in
+  let after : (st re sp : Bool) → Mmc5 = λ st re sp.
+    cond (mmc5_vram_flag (bytes st) 1027) (mmc5_end_read (begun st sp) re sp) (begun st sp) in
+  let e1 : mmc5_ppu_read_step_board x addr v ≡ mmc5_match_read (after false true false) addr =
+    λ i. mmc5_match_read (after (starts i) (on i) (whole i)) addr in
+  let e2 : after false true false ≡ mmc5_end_read (begun false false) true false =
+    λ i. cond (h.0.0 i) (mmc5_end_read (begun false false) true false) (begun false false) in
+  let e3 : mmc5_end_read (begun false false) true false ≡ moved x (kept x addr v) =
+    ended-read (begun false false) h.2 h.4 in
+  let again : Bool = mmc5_starting (mmc5_ppu_read_step_board x addr v) in
+  let drops : (st frame : Bool) → List ℕ = λ st frame.
+    cond (not frame && again) (mmc5_set_vram_flag (bytes st) 1024 0) (bytes st) in
+  ( e1 ∙ ap (λ (y : Mmc5). mmc5_match_read y addr) (e2 ∙ e3)
+  , (λ i. drops (starts i) (mmc5_vram_flag (bytes (starts i)) 1027)) ∙ (λ i. drops false (h.0.0 i))
+  )
+
+-- ---- The count of equal addresses ----
+
+-- After a read from the nametables: one of its address, or one more than before.
+named-again : (a b : Bool) → (a || not b) ≡ false → b ≡ true
+named-again false true _ = refl
+named-again false false h = absurd (true≢false h)
+named-again true _ h = absurd (true≢false h)
+
+match_name : (x : Mmc5) (addr : ℕ) → 8192 ≤ addr → addr < 12288 → x.nt_match_count ≤ 1 →
+  (n : ℕ) × (n ≤ x.nt_match_count + 1)
+  × (mmc5_match_read x addr ≡ record x { nt_match_count = n; last_nt_addr = addr })
+match_name x addr low high few =
+  let below : ltb addr 8192 ≡ false = (ltb-eq-false_iff addr 8192).1 (omega (low)) in
+  let above : leb 12288 addr ≡ false = (leb-eq-false_iff 12288 addr).1 (omega (high)) in
+  let room : ltb x.nt_match_count 3 ≡ true = (ltb-eq-true_iff x.nt_match_count 3).1 (omega (few)) in
+  let out : (o fresh more : Bool) → Mmc5 = λ o fresh more.
+    cond o (record x { nt_match_count = 0; last_nt_addr = 0 })
+      (cond fresh (record x { nt_match_count = 1; last_nt_addr = addr })
+        (cond more (record x { nt_match_count = x.nt_match_count + 1 }) x)) in
+  let fresh : Bool = eqb x.nt_match_count 0 || not (eqb addr x.last_nt_addr) in
+  elim_bool fresh
+    (λ e. (1, omega, λ i. out (below i || above i) (e i) (room i)))
+    (λ e.
+      let same : addr ≡ x.last_nt_addr =
+        (eqb-eq-true_iff addr x.last_nt_addr).0
+          (named-again (eqb x.nt_match_count 0) (eqb addr x.last_nt_addr) e) in
+      ( x.nt_match_count + 1, omega
+      , (λ i. out (below i || above i) (e i) (room i))
+        ∙ (λ i. record x { nt_match_count = x.nt_match_count + 1; last_nt_addr = sym same i })
+      ))
+
+match_pattern : (x : Mmc5) (addr : ℕ) → addr < 8192 →
+  mmc5_match_read x addr ≡ record x { nt_match_count = 0; last_nt_addr = 0 }
+match_pattern x addr low =
+  let below : ltb addr 8192 ≡ true = (ltb-eq-true_iff addr 8192).1 low in
+  let other : Mmc5 = cond (eqb x.nt_match_count 0 || not (eqb addr x.last_nt_addr))
+    (record x { nt_match_count = 1; last_nt_addr = addr })
+    (cond (ltb x.nt_match_count 3) (record x { nt_match_count = x.nt_match_count + 1 }) x) in
+  λ i. cond (below i || leb 12288 addr) (record x { nt_match_count = 0; last_nt_addr = 0 }) other
+
+-- ---- The cartridge ----
+
+abbrev onto : Cart → Mmc5 → Cart
+onto c b = record c { board = Board.Mmc5 b }
+
+left_name : (c : Cart) (x : Mmc5) (addr : ℕ) → Calm x c.vram → 8192 ≤ addr → addr < 12288 → x.nt_match_count ≤ 1 →
+  (n : ℕ) × (n ≤ x.nt_match_count + 1)
+  × (cart_ppu_read_state (onto c x) addr
+      ≡ onto c (record (moved x (kept x addr c.vram)) { nt_match_count = n; last_nt_addr = addr }))
+left_name c x addr h low high few =
+  let r = read_on x addr c.vram h in
+  let m = match_name (moved x (kept x addr c.vram)) addr low high few in
+  ( m.0, m.1
+  , (λ i. record c { board = Board.Mmc5 (r.0 i); vram = r.1 i }) ∙ (λ i. onto c (m.2 i))
+  )
+
+left_pattern : (c : Cart) (x : Mmc5) (addr : ℕ) → Calm x c.vram → addr < 8192 →
+  cart_ppu_read_state (onto c x) addr
+    ≡ onto c (record (moved x (kept x addr c.vram)) { nt_match_count = 0; last_nt_addr = 0 })
+left_pattern c x addr h low =
+  let r = read_on x addr c.vram h in
+  (λ i. record c { board = Board.Mmc5 (r.0 i); vram = r.1 i })
+  ∙ (λ i. onto c (match_pattern (moved x (kept x addr c.vram)) addr low i))
+
+-- ============================================================================
+-- What the reads bring
+-- ============================================================================
+
+-- ---- From the nametables ----
+
+in-table : (c : Cart) (x : Mmc5) (addr : ℕ) (ciram : List ℕ) → 8192 ≤ addr → addr < 12288 →
+  cart_ppu_read_val (onto c x) addr ciram ≡ mmc5_ppu_read_nt x addr ciram c.vram
+in-table c x addr ciram low high =
+  let bus : bit_and addr 16383 ≡ addr = fits_bus addr (omega (high)) in
+  let below : ltb addr 8192 ≡ false = (ltb-eq-false_iff addr 8192).1 (omega (low)) in
+  (λ i. cond (ltb (bus i) 8192) (mmc5_ppu_read_chr x c.rom.chr c.chr_ram c.vram (bus i))
+      (mmc5_ppu_read_nt x (bus i) ciram c.vram))
+  ∙ (λ i. cond (below i) (mmc5_ppu_read_chr x c.rom.chr c.chr_ram c.vram addr) (mmc5_ppu_read_nt x addr ciram c.vram))
+
+-- A byte of a nametable by what the chip makes of it: `ext` is whether it has extended attributes, and `odd`
+-- whether the read is the second of its tile.
+abbrev chosen : Mmc5 → (addr : ℕ) → (ciram v : List ℕ) → (split ext odd : Bool) → ℕ
+chosen x addr ciram v split ext odd =
+  cond (ltb (mmc5_nt_source x addr) 2 && not split && not (ext && odd))
+    (mmc5_table_byte ciram (mmc5_nt_source x addr * 1024 + bit_and addr 1023))
+    (mmc5_own_byte x v addr split ext)
+
+nametable : (x : Mmc5) (addr : ℕ) (ciram v : List ℕ) (odd : Bool) → Calm x v → addr < 12288 →
+  eqb (bit_and x.fetch 3) 3 ≡ odd →
+  mmc5_ppu_read_nt x addr ciram v ≡ chosen x addr ciram v false (eqb x.exram_mode 1 && true) odd
+nametable x addr ciram v odd h high place =
+  let starts : mmc5_starting x ≡ false = not-starting x h.3 in
+  let on : mmc5_rendering x v ≡ true = shows x v h.0 starts in
+  let whole : mmc5_split_now x v ≡ false = not-split x v h.1 in
+  let above : leb 12288 addr ≡ false = (leb-eq-false_iff 12288 addr).1 (omega (high)) in
+  (λ i. cond (above i) (bit_and addr 255)
+      (chosen x addr ciram v (whole i) (eqb x.exram_mode 1 && on i) (eqb (bit_and (cond (starts i) 11 x.fetch) 3) 3)))
+  ∙ ap (chosen x addr ciram v false (eqb x.exram_mode 1 && true)) place
+
+-- The first read of a tile.
+chosen-name : (x : Mmc5) (addr : ℕ) (ciram v : List ℕ) (s e : Bool) →
+  cond (s && not false && not ((e && true) && false))
+    (mmc5_table_byte ciram (mmc5_nt_source x addr * 1024 + bit_and addr 1023))
+    (mmc5_own_byte x v addr false (e && true))
+  ≡ cond s (get_or ciram (mmc5_nt_source x addr * 1024 + bit_and addr 1023) 0) (mmc5_own_byte x v addr false e)
+chosen-name _ _ _ _ true true = refl
+chosen-name _ _ _ _ true false = refl
+chosen-name _ _ _ _ false true = refl
+chosen-name _ _ _ _ false false = refl
+
+value_name : (c : Cart) (x : Mmc5) (addr : ℕ) (ciram : List ℕ) → Calm x c.vram → 8192 ≤ addr → addr < 12288 →
+  eqb (bit_and x.fetch 3) 3 ≡ false → cart_ppu_read_val (onto c x) addr ciram ≡ tile_name x c.vram ciram addr
+value_name c x addr ciram h low high place =
+  in-table c x addr ciram low high
+  ∙ nametable x addr ciram c.vram false h high place
+  ∙ chosen-name x addr ciram c.vram (ltb (mmc5_nt_source x addr) 2) (eqb x.exram_mode 1)
+
+not-table : (s : Bool) → (s && not false && not ((true && true) && true)) ≡ false
+not-table true = refl
+not-table false = refl
+
+-- The second. Its address is among the attributes, so extended ones take its place.
+chosen-colour : (x : Mmc5) (addr : ℕ) (ciram v : List ℕ) (s e : Bool) → eqb (bit_and addr 960) 960 ≡ true →
+  cond (s && not false && not ((e && true) && true))
+    (mmc5_table_byte ciram (mmc5_nt_source x addr * 1024 + bit_and addr 1023))
+    (mmc5_own_byte x v addr false (e && true))
+  ≡ cond e (x.ext / 64 * 85)
+      (cond s (get_or ciram (mmc5_nt_source x addr * 1024 + bit_and addr 1023) 0) (mmc5_own_byte x v addr false false))
+chosen-colour x addr ciram v s true colour =
+  let byte : ℕ = mmc5_exram_byte x v addr false in
+  let source : ℕ = mmc5_nt_source x addr in
+  let other : ℕ = cond (eqb source 2) byte
+    (cond (eqb source 3) (cond (eqb (bit_and addr 960) 960) (x.fill_color * 85) x.fill_tile) 0) in
+  let table : ℕ = mmc5_table_byte ciram (source * 1024 + bit_and addr 1023) in
+  (λ i. cond (not-table s i) table (mmc5_own_byte x v addr false true))
+  ∙ (λ i. cond (colour i && (false || true)) (mmc5_colour_byte x byte false) other)
+chosen-colour _ _ _ _ true false _ = refl
+chosen-colour _ _ _ _ false false _ = refl
+
+value_colour : (c : Cart) (x : Mmc5) (addr : ℕ) (ciram : List ℕ) → Calm x c.vram → 8192 ≤ addr → addr < 12288 →
+  bit_and addr 960 ≡ 960 → eqb (bit_and x.fetch 3) 3 ≡ true →
+  cart_ppu_read_val (onto c x) addr ciram ≡ tile_colour x x.ext c.vram ciram addr
+value_colour c x addr ciram h low high colour place =
+  in-table c x addr ciram low high
+  ∙ nametable x addr ciram c.vram true h high place
+  ∙ chosen-colour x addr ciram c.vram (ltb (mmc5_nt_source x addr) 2) (eqb x.exram_mode 1)
+      ((eqb-eq-true_iff (bit_and addr 960) 960).1 colour)
+
+-- ---- From the patterns ----
+
+-- The bank for a read of a pattern, where `tiles` is whether it is for the background.
+abbrev bank_at : Mmc5 → (vram : List ℕ) → (tiles : Bool) → (at : ℕ) → ℕ
+bank_at x vram tiles at =
+  cond (tiles && eqb x.exram_mode 1)
+    ((x.chr_hi * 64 + bit_and x.ext 63) * 4 + bit_and (at / 1024) 3)
+    (mmc5_chr_bank_for x (tiles && not (eqb (bit_and (mmc5_vram_byte vram 1025) 1) 0)) at)
+
+banks_at : (x : Mmc5) (v : List ℕ) (at : ℕ) (tiles : Bool) → Calm x v → bit_and x.split_pipe 2 ≡ 0 →
+  not (eqb (bit_and x.shown 4) 0) ≡ tiles → mmc5_chr_bank x v at ≡ bank_at x v tiles at
+banks_at x v at tiles h pipe for_tiles =
+  let on : mmc5_rendering x v ≡ true = shows x v h.0 (not-starting x h.3) in
+  let none : eqb (bit_and x.split_pipe 2) 0 ≡ true = (eqb-eq-true_iff (bit_and x.split_pipe 2) 0).1 pipe in
+  let page : ℕ = bit_and (at / 1024) 3 in
+  let big : ℕ = mmc5_vram_byte v 1025 in
+  λ i.
+    cond (on i && not (none i)) (x.split_bank * 4 + page)
+      (cond ((on i && for_tiles i) && eqb x.exram_mode 1)
+        ((x.chr_hi * 64 + bit_and x.ext 63) * 4 + page)
+        (mmc5_chr_bank_for x
+          (cond (on i) ((on i && for_tiles i) && not (eqb (bit_and big 1) 0)) (not (eqb (bit_and big 2) 0))) at))
+
+value_pattern : (c : Cart) (x : Mmc5) (at : ℕ) (ciram : List ℕ) (tiles : Bool) → Calm x c.vram →
+  0 < length c.rom.chr → at < 8192 → bit_and x.split_pipe 2 ≡ 0 → not (eqb (bit_and x.shown 4) 0) ≡ tiles →
+  cart_ppu_read_val (onto c x) at ciram
+    ≡ get_or c.rom.chr (bank_offset (length c.rom.chr) 1024 (bank_at x c.vram tiles at) at) 0
+value_pattern c x at ciram tiles h some low pipe for_tiles =
+  let bus : bit_and at 16383 ≡ at = fits_bus at (omega (low)) in
+  let below : ltb at 8192 ≡ true = (ltb-eq-true_iff at 8192).1 low in
+  let full : eqb (length c.rom.chr) 0 ≡ false = (eqb-eq-false_iff (length c.rom.chr) 0).1 (λ e. omega (e, some)) in
+  let bank : mmc5_chr_bank x c.vram at ≡ bank_at x c.vram tiles at = banks_at x c.vram at tiles h pipe for_tiles in
+  let ram : ℕ → ℕ = λ k.
+    cond (eqb (length c.chr_ram) 0) (bit_and at 255)
+      (get_or c.chr_ram (bank_offset (length c.chr_ram) 1024 k at) 0) in
+  (λ i. cond (ltb (bus i) 8192) (mmc5_ppu_read_chr x c.rom.chr c.chr_ram c.vram (bus i))
+      (mmc5_ppu_read_nt x (bus i) ciram c.vram))
+  ∙ (λ i. cond (below i) (mmc5_ppu_read_chr x c.rom.chr c.chr_ram c.vram at) (mmc5_ppu_read_nt x at ciram c.vram))
+  ∙ (λ i. cond (full i) (ram (bank i)) (get_or c.rom.chr (bank_offset (length c.rom.chr) 1024 (bank i) at) 0))
+
+-- The bank goes by the page alone.
+abbrev bank-of-page : Mmc5 → (set_b : Bool) → (page : ℕ) → ℕ
+bank-of-page b set_b page =
+  let slot = bit_and page 7 in
+  let half = bit_and slot 3 in
+  cond (eqb b.chr_mode 0)
+    (mmc5_raw_chr b (cond set_b 11 7) / 8 * 8 + slot)
+    (cond (eqb b.chr_mode 1)
+      (mmc5_raw_chr b (cond set_b 11 (cond (ltb slot 4) 3 7)) / 4 * 4 + half)
+      (cond (eqb b.chr_mode 2)
+        (mmc5_raw_chr b (cond set_b (9 + bit_and half 2) (bit_and slot 6 + 1)) / 2 * 2 + bit_and slot 1)
+        (mmc5_raw_chr b (cond set_b (8 + half) slot))))
+
+bank_beside : (x : Mmc5) (vram : List ℕ) (tiles : Bool) (at : ℕ) → at % 16 < 8 →
+  bank_at x vram tiles (at + 8) ≡ bank_at x vram tiles at
+bank_beside x vram tiles at h =
+  let page : (at + 8) / 1024 ≡ at / 1024 = omega (h) in
+  λ i.
+    cond (tiles && eqb x.exram_mode 1)
+      ((x.chr_hi * 64 + bit_and x.ext 63) * 4 + bit_and (page i) 3)
+      (bank-of-page x (tiles && not (eqb (bit_and (mmc5_vram_byte vram 1025) 1) 0)) (page i))
+
+-- Both bytes of a row are in one bank, eight apart.
+row_beside : (len bank at : ℕ) → 0 < len → len % 1024 ≡ 0 → at % 16 < 8 →
+  bank_offset len 1024 bank (at + 8) ≡ bank_offset len 1024 bank at + 8
+row_beside len bank at some whole h =
+  let banks : ℕ = len / 1024 in
+  let all : banks * 1024 ≡ len = omega (whole) in
+  let many : 0 < banks = omega (some, whole) in
+  let full : eqb banks 0 ≡ false = (eqb-eq-false_iff banks 0).1 (λ e. omega (e, many)) in
+  let r : ℕ = bank % banks in
+  let under : r < banks = mod-lt bank many in
+  let is : (a : ℕ) → bank_offset len 1024 bank a ≡ r * 1024 + a % 1024 = λ a.
+    let low : bit_and a 1023 ≡ a % 1024 = bit_and-two-pow-sub-one 10 a in
+    let fits : r * 1024 + a % 1024 < len = omega (under, all) in
+    (λ i. cond (full i) (a % len) ((r * 1024 + low i) % len)) ∙ mod-eq_of_lt fits in
+  is (at + 8) ∙ omega (h) ∙ ap (λ (y : ℕ). y + 8) (sym (is at))
+
+-- ============================================================================
+-- Where they go
+-- ============================================================================
+
+names_at : (v : ℕ) → (8192 ≤ nt_addr v) × (nt_addr v < 12288)
+names_at v = let s = name_sum v in (omega (s), omega (s))
+
+colours_at : (v : ℕ) → (8192 ≤ at_addr v) × (at_addr v < 12288) × (bit_and (at_addr v) 960 ≡ 960)
+colours_at v =
+  let s = attr_sum v in
+  (omega (s), omega (s), omega (s, bit_and_run (at_addr v) 960, bit_and-zero (at_addr v)))
+
+-- The first of a sprite's reads has the page of one place in the nametables and the rest of another.
+first_at : (u v : ℕ) → (8192 ≤ first_read u v) × (first_read u v < 12288)
+first_at u v =
+  let y : ℕ = nt_addr v in
+  let low : ℕ = bit_and (nt_addr u) 255 in
+  let small : low < 2 ^ 8 = omega (bit_and-le_right (nt_addr u) 255) in
+  let page : bit_and y 16128 ≡ y / 256 % 64 * 256 = omega (bit_and_run y 16128, bit_and-zero y) in
+  let sum : first_read u v ≡ y / 256 % 64 * 256 + low =
+    (λ i. bit_or (page i) low) ∙ mul-two-pow-bit_or 8 (y / 256 % 64) low small in
+  let n = names_at v in
+  (omega (sum, n.0, n.1), omega (sum, n.0, n.1, small))
+
+table-cases : (ctrl : ℕ) → (t : ℕ) × (t ≤ 1) × (table_of ctrl ≡ t * 4096)
+table-cases ctrl =
+  let b : Bool = not (eqb (bit_and ctrl 16) 0) in
+  elim_bool b
+    (λ e. (1, omega, λ i. cond (e i) 4096 0))
+    (λ e. (0, omega, λ i. cond (e i) 4096 0))
+
+rows_at : (v ctrl name : ℕ) → name < 256 → (tile_row v ctrl name < 8192) × (tile_row v ctrl name % 16 < 8)
+rows_at v ctrl name h =
+  let k = table-cases ctrl in
+  let t : ℕ = k.0 in
+  let f : ℕ = v / 4096 % 8 in
+  let e1 : (name * 16) % 65536 ≡ name * 16 = omega (h) in
+  let e2 : bit_and (v / 4096) 7 ≡ f = bit_and-two-pow-sub-one 3 (v / 4096) in
+  let whole : t * 4096 + name * 16 ≡ (t * 256 + name) * 16 = omega in
+  let sum : tile_row v ctrl name ≡ (t * 256 + name) * 16 + f =
+    (λ i. bit_or (bit_or (k.2 i) (e1 i)) (e2 i))
+    ∙ ap (λ (y : ℕ). bit_or y f) (mul-two-pow-bit_or 12 t (name * 16) (omega (h)) ∙ whole)
+    ∙ mul-two-pow-bit_or 4 (t * 256 + name) f omega in
+  (omega (sum, h, k.1), omega (sum))
+
+-- ============================================================================
+-- Four reads
+-- ============================================================================
+
+-- `x` after a read that leaves `ext` of the tile, and `same` equal addresses, the last of them `last`.
+abbrev stepped : Mmc5 → (ext same last : ℕ) → Mmc5
+stepped x ext same last = record (moved x ext) { nt_match_count = same; last_nt_addr = last }
+
+uneventful : (x : Mmc5) → x.fetch ≢ 9 → x.fetch < 167 → (x.fetch < 135) ⊎ (x.background ≡ false) → Eventless x
+uneventful x nine low side =
+  let f : ℕ = x.fetch in
+  let turns : Bool = eqb (bit_and f 151) 135 in
+  ( (eqb-eq-false_iff f 9).1 nine
+  , (eqb-eq-false_iff (bit_and f 167) 167).1 (λ e. omega (e, bit_and-le_left f 167, low))
+  , elim side [
+      inl tiles ↦
+        let none : turns ≡ false =
+          (eqb-eq-false_iff (bit_and f 151) 135).1 (λ e. omega (e, bit_and-le_left f 151, tiles)) in
+        λ i. none i && x.background
+      | inr off ↦ (λ i. turns && off i) ∙ and_false turns
+    ]
+  )
+
+-- What the count has to be for four reads without an event.
+abbrev Counts : Mmc5 → Type 0
+Counts b = (b.fetch % 4 ≡ 2) × (b.fetch ≢ 6) × (b.fetch ≤ 162) × ((b.fetch ≤ 130) ⊎ (b.background ≡ false))
+
+-- The place of a read among its four.
+turn : (f k : ℕ) → f % 4 ≡ k → bit_and f 3 ≡ k
+turn f k h = bit_and-two-pow-sub-one 2 f ∙ h
+
+kept-first : (x : Mmc5) (addr : ℕ) (v : List ℕ) → x.fetch % 4 ≡ 2 → 8192 ≤ addr →
+  kept x addr v ≡ mmc5_exram_byte x v addr false
+kept-first x addr v h low =
+  let two : eqb (bit_and x.fetch 3) 2 ≡ true = (eqb-eq-true_iff (bit_and x.fetch 3) 2).1 (turn x.fetch 2 h) in
+  let name : leb 8192 addr ≡ true = (leb-eq-true_iff 8192 addr).1 low in
+  λ i. cond (two i && name i) (mmc5_exram_byte x v addr false) x.ext
+
+kept-later : (x : Mmc5) (addr : ℕ) (v : List ℕ) → x.fetch % 4 ≢ 2 → kept x addr v ≡ x.ext
+kept-later x addr v h =
+  let two : eqb (bit_and x.fetch 3) 2 ≡ false =
+    (eqb-eq-false_iff (bit_and x.fetch 3) 2).1 (λ e. h (sym (bit_and-two-pow-sub-one 2 x.fetch) ∙ e)) in
+  λ i. cond (two i && leb 8192 addr) (mmc5_exram_byte x v addr false) x.ext
+
+-- The reads at `a1` and `a2` in the nametables and at `a3` and `a4` in the patterns, one after the other.
+abbrev FourReads : Cart → Mmc5 → (a1 a2 a3 a4 : ℕ) → Type 0
+FourReads c b a1 a2 a3 a4 =
+  (n : ℕ) × (m : ℕ) ×
+  (let e : ℕ = mmc5_exram_byte b c.vram a1 false in
+   let x1 : Mmc5 = stepped b e n a1 in
+   let x2 : Mmc5 = stepped x1 e m a2 in
+   let x3 : Mmc5 = stepped x2 e 0 0 in
+   let x4 : Mmc5 = stepped x3 e 0 0 in
+   Calm b c.vram × Calm x1 c.vram × Calm x2 c.vram × Calm x3 c.vram
+   × (cart_ppu_read_state (onto c b) a1 ≡ onto c x1) × (cart_ppu_read_state (onto c x1) a2 ≡ onto c x2)
+   × (cart_ppu_read_state (onto c x2) a3 ≡ onto c x3) × (cart_ppu_read_state (onto c x3) a4 ≡ onto c x4))
+
+four_reads : (c : Cart) (b : Mmc5) (a1 a2 a3 a4 : ℕ) → Within b c.vram → Counts b →
+  8192 ≤ a1 → a1 < 12288 → 8192 ≤ a2 → a2 < 12288 → a3 < 8192 → a4 < 8192 → FourReads c b a1 a2 a3 a4
+four_reads c b a1 a2 a3 a4 w k low1 high1 low2 high2 low3 low4 =
+  let v : List ℕ = c.vram in
+  let e : ℕ = mmc5_exram_byte b v a1 false in
+  let f : ℕ = b.fetch in
+  let side : (j : ℕ) → j ≤ 3 → (f + j < 135) ⊎ (b.background ≡ false) = λ j few.
+    elim k.3 [ inl tiles ↦ inl (omega (tiles, few)) | inr off ↦ inr off ] in
+  let quiet : (x : Mmc5) (j : ℕ) → j ≤ 3 → x.fetch ≡ f + j → x.background ≡ b.background → Eventless x = λ x j few at bg.
+    uneventful x (λ e9. omega (e9, at, few, k.0, k.1)) (omega (at, few, k.2))
+      (elim (side j few) [ inl tiles ↦ inl (omega (at, tiles)) | inr off ↦ inr (bg ∙ off) ]) in
+  let calm0 : Calm b v = (w.0, w.1, w.2, omega (w.3), quiet b 0 omega omega refl) in
+  let s1 = left_name c b a1 calm0 low1 high1 (omega (w.3)) in
+  let n : ℕ = s1.0 in
+  let x1 : Mmc5 = stepped b e n a1 in
+  let q1 : cart_ppu_read_state (onto c b) a1 ≡ onto c x1 =
+    s1.2 ∙ (λ i. onto c (stepped b (kept-first b a1 v k.0 low1 i) n a1)) in
+  let f1 : x1.fetch ≡ f + 1 = omega (k.2) in
+  let calm1 : Calm x1 v = (w.0, w.1, w.2, omega (s1.1, w.3), quiet x1 1 omega f1 refl) in
+  let s2 = left_name c x1 a2 calm1 low2 high2 (omega (s1.1, w.3)) in
+  let m : ℕ = s2.0 in
+  let x2 : Mmc5 = stepped x1 e m a2 in
+  let q2 : cart_ppu_read_state (onto c x1) a2 ≡ onto c x2 =
+    s2.2 ∙ (λ i. onto c (stepped x1 (kept-later x1 a2 v (λ e2. omega (e2, f1, k.0)) i) m a2)) in
+  let f2 : x2.fetch ≡ f + 2 = omega (f1, k.2) in
+  let calm2 : Calm x2 v = (w.0, w.1, w.2, omega (s2.1, s1.1, w.3), quiet x2 2 omega f2 refl) in
+  let x3 : Mmc5 = stepped x2 e 0 0 in
+  let q3 : cart_ppu_read_state (onto c x2) a3 ≡ onto c x3 =
+    left_pattern c x2 a3 calm2 low3
+    ∙ (λ i. onto c (stepped x2 (kept-later x2 a3 v (λ e2. omega (e2, f2, k.0)) i) 0 0)) in
+  let f3 : x3.fetch ≡ f + 3 = omega (f2, k.2) in
+  let calm3 : Calm x3 v = (w.0, w.1, w.2, omega, quiet x3 3 omega f3 refl) in
+  let q4 : cart_ppu_read_state (onto c x3) a4 ≡ onto c (stepped x3 e 0 0) =
+    left_pattern c x3 a4 calm3 low4
+    ∙ (λ i. onto c (stepped x3 (kept-later x3 a4 v (λ e2. omega (e2, f3, k.0)) i) 0 0)) in
+  (n, m, (calm0, calm1, calm2, calm3, q1, q2, q3, q4))
+
+-- ---- What the four leave ----
+
+-- Two reads of one kind settle what is shown.
+pushed-twice : (s k : ℕ) → k ≤ 1 → pushed (pushed s k) k ≡ s % 2 * 4 + 3 * k
+pushed-twice s k few =
+  omega (bit_and-two-pow-sub-one 2 s, bit_and-two-pow-sub-one 2 (pushed s k), few)
+
+abbrev piped : ℕ → ℕ
+piped p = bit_and p 1 * 2 + 0
+
+piped-twice : (p : ℕ) → piped (piped p) ≡ 0
+piped-twice p = omega (bit_and-two-pow-sub-one 1 (piped p))
+
+marked : (a b r : Bool) → cond b true (cond b true (cond a true (cond a true r))) ≡ (a || b || r)
+marked true true _ = refl
+marked true false _ = refl
+marked false true _ = refl
+marked false false _ = refl
+
+four_left : (b : Mmc5) (v : List ℕ) (a1 a2 n m k shown : ℕ) → b.fetch % 4 ≡ 2 → b.fetch ≤ 162 → one-if b.background ≡ k →
+  pushed (pushed b.shown k) k ≡ shown → pushed (pushed shown k) k ≡ shown →
+  let e : ℕ = mmc5_exram_byte b v a1 false in
+  stepped (stepped (stepped (stepped b e n a1) e m a2) e 0 0) e 0 0 ≡ counted_four b v a1 shown
+four_left b v a1 a2 n m k shown two low on half whole =
+  let f : ℕ = b.fetch in
+  let edge : ℕ = bit_and b.split_mode 31 in
+  let e : ℕ = mmc5_exram_byte b v a1 false in
+  let next : ℕ → ℕ = λ y. (y + 1) % 256 in
+  let g1 : next f / 4 ≡ f / 4 = omega (two, low) in
+  let g2 : next (next f) / 4 ≡ f / 4 + 1 = omega (two, low) in
+  let g3 : next (next (next f)) / 4 ≡ f / 4 + 1 = omega (two, low) in
+  let count : next (next (next (next f))) ≡ (f + 4) % 256 = omega (low) in
+  let reached : (p q r : ℕ) → Bool = λ p q r.
+    cond (eqb r edge) true (cond (eqb q edge) true (cond (eqb p edge) true
+      (cond (eqb (f / 4) edge) true b.split_reached))) in
+  let splits : reached (next f / 4) (next (next f) / 4) (next (next (next f)) / 4)
+      ≡ (eqb (f / 4) edge || eqb (f / 4 + 1) edge || b.split_reached) =
+    (λ i. reached (g1 i) (g2 i) (g3 i)) ∙ marked (eqb (f / 4) edge) (eqb (f / 4 + 1) edge) b.split_reached in
+  let now : ℕ = one-if b.background in
+  let shows4 : pushed (pushed (pushed (pushed b.shown now) now) now) now ≡ shown =
+    (λ i. pushed (pushed (pushed (pushed b.shown (on i)) (on i)) (on i)) (on i))
+    ∙ (λ i. pushed (pushed (half i) k) k) ∙ whole in
+  let pipes : piped (piped (piped (piped b.split_pipe))) ≡ 0 = piped-twice (piped (piped b.split_pipe)) in
+  λ i. record b {
+    ext = e;
+    split_reached = splits i;
+    fetch = count i;
+    shown = shows4 i;
+    split_pipe = pipes i;
+    m2_idle = 0;
+    nt_match_count = 0;
+    last_nt_addr = 0;
+  }
+
+-- ============================================================================
+-- A tile
+-- ============================================================================
+
+-- Without extended attributes the byte kept for a tile says nothing about them.
+own-plain : (b : Mmc5) (e n a addr : ℕ) (v : List ℕ) →
+  mmc5_own_byte (stepped b e n a) v addr false false ≡ mmc5_own_byte b v addr false false
+own-plain b e n a addr v =
+  let colour : Bool = eqb (bit_and addr 960) 960 in
+  let byte : ℕ = mmc5_exram_byte b v addr false in
+  let source : ℕ = mmc5_nt_source b addr in
+  let other : ℕ = cond (eqb source 2) byte (cond (eqb source 3) (cond colour (b.fill_color * 85) b.fill_tile) 0) in
+  (λ i. cond (and_false colour i) (mmc5_colour_byte (stepped b e n a) byte false) other)
+  ∙ (λ i. cond (sym (and_false colour) i) (mmc5_colour_byte b byte false) other)
+
+-- A byte of a row as the code finds it.
+row-is : (chr : List ℕ) (bank at more : ℕ) → 0 < length chr →
+  get_or chr (bank_offset (length chr) 1024 bank at + more) 0 ≡ row_byte chr bank at more
+row-is chr bank at more some =
+  let full : eqb (length chr) 0 ≡ false = (eqb-eq-false_iff (length chr) 0).1 (λ e. omega (e, some)) in
+  λ i. cond (sym full i) 0 (get_or chr (bank_offset (length chr) 1024 bank at + more) 0)
+
+-- The two reads of a row, after two others of the same kind.
+row_values : (c : Cart) (x2 x3 : Mmc5) (at : ℕ) (ciram : List ℕ) (tiles : Bool) →
+  Calm x2 c.vram → Calm x3 c.vram → Banked c → at < 8192 → at % 16 < 8 →
+  bit_and x2.split_pipe 2 ≡ 0 → bit_and x3.split_pipe 2 ≡ 0 →
+  not (eqb (bit_and x2.shown 4) 0) ≡ tiles → not (eqb (bit_and x3.shown 4) 0) ≡ tiles →
+  bank_at x3 c.vram tiles at ≡ bank_at x2 c.vram tiles at →
+  (cart_ppu_read_val (onto c x2) at ciram ≡ row_byte c.rom.chr (bank_at x2 c.vram tiles at) at 0)
+  × (cart_ppu_read_val (onto c x3) (at + 8) ciram ≡ row_byte c.rom.chr (bank_at x2 c.vram tiles at) at 8)
+row_values c x2 x3 at ciram tiles h2 h3 banked low small p2 p3 s2 s3 same =
+  let chr : List ℕ = c.rom.chr in
+  let bank : ℕ = bank_at x2 c.vram tiles at in
+  let none : bank_offset (length chr) 1024 bank at ≡ bank_offset (length chr) 1024 bank at + 0 = omega in
+  let low8 : at + 8 < 8192 = omega (low, small) in
+  ( value_pattern c x2 at ciram tiles h2 banked.0 low p2 s2
+    ∙ ap (λ (y : ℕ). get_or chr y 0) none
+    ∙ row-is chr bank at 0 banked.0
+  , value_pattern c x3 (at + 8) ciram tiles h3 banked.0 low8 p3 s3
+    ∙ (λ i. get_or chr (bank_offset (length chr) 1024 ((bank_beside x3 c.vram tiles at small ∙ same) i) (at + 8)) 0)
+    ∙ ap (λ (y : ℕ). get_or chr y 0) (row_beside (length chr) bank at banked.0 banked.1 small)
+    ∙ row-is chr bank at 8 banked.0
+  )
+
+tile-onto : (v ctrl : ℕ) (ciram : List ℕ) (c : Cart) (b : Mmc5) → Banked c → Within b c.vram → InTiles b →
+  tile_name b c.vram ciram (nt_addr v) < 256 →
+  (tile_answers b v ctrl c.rom.chr c.vram ciram, onto c (counted_four b c.vram (nt_addr v) 7))
+    ≡ column_from v ctrl ciram (onto c b)
+tile-onto v ctrl ciram c b banked w t small =
+  let vram : List ℕ = c.vram in
+  let a1 : ℕ = nt_addr v in
+  let a2 : ℕ = at_addr v in
+  let e : ℕ = mmc5_exram_byte b vram a1 false in
+  let name : ℕ = tile_name b vram ciram a1 in
+  let at : ℕ = tile_row v ctrl name in
+  let r1 = names_at v in
+  let r2 = colours_at v in
+  let r3 = rows_at v ctrl name small in
+  let low8 : at + 8 < 8192 = omega (r3.0, r3.1) in
+  let counts : Counts b = (w.4, t.3, omega (t.2), inl t.2) in
+  let s = four_reads c b a1 a2 at (at + 8) w counts r1.0 r1.1 r2.0 r2.1 r3.0 low8 in
+  let n : ℕ = s.0 in
+  let m : ℕ = s.1 in
+  let x1 : Mmc5 = stepped b e n a1 in
+  let x2 : Mmc5 = stepped x1 e m a2 in
+  let x3 : Mmc5 = stepped x2 e 0 0 in
+  let on : one-if b.background ≡ 1 = ap one-if t.0 in
+  let half : pushed (pushed b.shown 1) 1 ≡ 7 = pushed-twice b.shown 1 omega ∙ omega (t.1) in
+  let shown2 : x2.shown ≡ 7 = (λ i. pushed (pushed b.shown (on i)) (on i)) ∙ half in
+  let shown3 : x3.shown ≡ 7 = λ i. pushed (shown2 i) (on i) in
+  let pipe2 : x2.split_pipe ≡ 0 = piped-twice b.split_pipe in
+  let pipe3 : x3.split_pipe ≡ 0 = ap piped pipe2 in
+  let final = four_left b vram a1 a2 n m 1 7 w.4 (omega (t.2)) on half refl in
+  -- The four bytes.
+  let first : eqb (bit_and b.fetch 3) 3 ≡ false =
+    (eqb-eq-false_iff (bit_and b.fetch 3) 3).1 (λ e3. omega (e3, turn b.fetch 2 w.4)) in
+  let three : x1.fetch % 4 ≡ 3 = omega (w.4, t.2) in
+  let second : eqb (bit_and x1.fetch 3) 3 ≡ true =
+    (eqb-eq-true_iff (bit_and x1.fetch 3) 3).1 (turn x1.fetch 3 three) in
+  let g1 : (name, onto c x1) ≡ fetched a1 ciram (onto c b) = λ i.
+    (sym (value_name c b a1 ciram s.2.0 r1.0 r1.1 first) i, sym s.2.4 i) in
+  let colour : cart_ppu_read_val (onto c x1) a2 ciram ≡ tile_colour b e vram ciram a2 =
+    value_colour c x1 a2 ciram s.2.1 r2.0 r2.1 r2.2 second
+    ∙ (λ i. cond (eqb b.exram_mode 1) (e / 64 * 85)
+        (cond (ltb (mmc5_nt_source b a2) 2) (get_or ciram (mmc5_nt_source b a2 * 1024 + bit_and a2 1023) 0)
+          (own-plain b e n a1 a2 vram i))) in
+  let g2 : (tile_colour b e vram ciram a2, onto c x2) ≡ fetched a2 ciram (onto c x1) = λ i.
+    (sym colour i, sym s.2.5 i) in
+  let rows = row_values c x2 x3 at ciram true s.2.2 s.2.3 banked r3.0 r3.1
+    (λ i. bit_and (pipe2 i) 2) (λ i. bit_and (pipe3 i) 2)
+    (λ i. not (eqb (bit_and (shown2 i) 4) 0)) (λ i. not (eqb (bit_and (shown3 i) 4) 0)) refl in
+  let bus3 : bit_and at 16383 ≡ at = fits_bus at (omega (r3.0)) in
+  let bus4 : bit_and ((at + 8) % 65536) 16383 ≡ at + 8 =
+    ap (λ (y : ℕ). bit_and y 16383) (omega (low8)) ∙ fits_bus (at + 8) (omega (low8)) in
+  let bank : ℕ = tile_bank b e vram at in
+  let lo : ℕ = row_byte c.rom.chr bank at 0 in
+  let hi : ℕ = row_byte c.rom.chr bank at 8 in
+  let g3 : (lo, onto c x3) ≡ fetched (bit_and at 16383) ciram (onto c x2) =
+    (λ i. (sym rows.0 i, sym s.2.6 i)) ∙ (λ i. fetched (sym bus3 i) ciram (onto c x2)) in
+  let left : cart_ppu_read_state (onto c x3) (at + 8) ≡ onto c (counted_four b vram a1 7) =
+    s.2.7 ∙ (λ i. onto c (final i)) in
+  let g4 : (hi, onto c (counted_four b vram a1 7)) ≡ fetched (bit_and ((at + 8) % 65536) 16383) ciram (onto c x3) =
+    (λ i. (sym rows.1 i, sym left i)) ∙ (λ i. fetched (sym bus4 i) ciram (onto c x3)) in
+  column_got v ctrl ciram (onto c b) (onto c x1) (onto c x2) (onto c x3) (onto c (counted_four b vram a1 7))
+    name (tile_colour b e vram ciram a2) at lo hi g1 g2 refl g3 g4
+
+-- The tile at `v` in one piece is what its four reads bring and leave.
+pub tile_in_turns : (v ctrl : ℕ) (ciram : List ℕ) (c : Cart) → PlainTile c → (tile_bytes v ctrl ciram c).0 < 256 →
+  (tile_bytes v ctrl ciram c, passed (nt_addr v) 7 c) ≡ column_from v ctrl ciram c
+tile_in_turns v ctrl ciram c h small =
+  let b : Mmc5 = h.0 in
+  let is : c ≡ onto c b = λ i. record c { board = h.1 i } in
+  let name : tile_name b c.vram ciram (nt_addr v) < 256 =
+    subst (λ (z : Cart). (tile_bytes v ctrl ciram z).0 < 256) is small in
+  subst (λ (z : Cart). (tile_bytes v ctrl ciram z, passed (nt_addr v) 7 z) ≡ column_from v ctrl ciram z) (sym is)
+    (tile-onto v ctrl ciram c b h.2 h.3 h.4 name)
+
+-- ============================================================================
+-- A sprite
+-- ============================================================================
+
+sprite-onto : (v i at : ℕ) (q : Ppu) (c : Cart) (b : Mmc5) → at ≡ sprite_addr q (entry_of q i) → Banked c →
+  Within b c.vram → InSprites b → at < 8192 → at % 16 < 8 →
+  let first = first_read (held_v q.v v i) v in
+  let bank = mmc5_chr_bank_for b false at in
+  let r = sprite_fetch v q.v (sight q) i (onto c b) in
+  (row_byte c.rom.chr bank at 0 ≡ r.0.1) × (row_byte c.rom.chr bank at 8 ≡ r.0.2)
+  × (onto c (counted_four b c.vram first 0) ≡ r.1)
+sprite-onto v i at q c b place banked w t low small =
+  let vram : List ℕ = c.vram in
+  let ciram : List ℕ = q.ciram in
+  let u : ℕ = held_v q.v v i in
+  let a1 : ℕ = first_read u v in
+  let a2 : ℕ = nt_addr v in
+  let e : ℕ = mmc5_exram_byte b vram a1 false in
+  let r1 = first_at u v in
+  let r2 = names_at v in
+  let low8 : at + 8 < 8192 = omega (low, small) in
+  let counts : Counts b = (w.4, (λ e6. omega (e6, t.2)), t.3, inr t.0) in
+  let s = four_reads c b a1 a2 at (at + 8) w counts r1.0 r1.1 r2.0 r2.1 low low8 in
+  let n : ℕ = s.0 in
+  let m : ℕ = s.1 in
+  let x1 : Mmc5 = stepped b e n a1 in
+  let x2 : Mmc5 = stepped x1 e m a2 in
+  let x3 : Mmc5 = stepped x2 e 0 0 in
+  let on : one-if b.background ≡ 0 = ap one-if t.0 in
+  let half : pushed (pushed b.shown 0) 0 ≡ 0 = pushed-twice b.shown 0 omega ∙ omega (t.1) in
+  let shown2 : x2.shown ≡ 0 = (λ j. pushed (pushed b.shown (on j)) (on j)) ∙ half in
+  let shown3 : x3.shown ≡ 0 = λ j. pushed (shown2 j) (on j) in
+  let pipe2 : x2.split_pipe ≡ 0 = piped-twice b.split_pipe in
+  let pipe3 : x3.split_pipe ≡ 0 = ap piped pipe2 in
+  let final = four_left b vram a1 a2 n m 0 0 w.4 t.3 on half refl in
+  let rows = row_values c x2 x3 at ciram false s.2.2 s.2.3 banked low small
+    (λ j. bit_and (pipe2 j) 2) (λ j. bit_and (pipe3 j) 2)
+    (λ j. not (eqb (bit_and (shown2 j) 4) 0)) (λ j. not (eqb (bit_and (shown3 j) 4) 0)) refl in
+  let bus1 : bit_and a1 16383 ≡ a1 = fits_bus a1 (omega (r1.1)) in
+  let bus3 : bit_and at 16383 ≡ at = fits_bus at (omega (low)) in
+  let bus4 : bit_and (at + 8) 16383 ≡ at + 8 = fits_bus (at + 8) (omega (low8)) in
+  let bank : ℕ = mmc5_chr_bank_for b false at in
+  let unused : ℕ = cart_ppu_read_val (onto c x1) a2 ciram in
+  let lo : ℕ = row_byte c.rom.chr bank at 0 in
+  let hi : ℕ = row_byte c.rom.chr bank at 8 in
+  let g0 : onto c x1 ≡ cart_ppu_read_state (onto c b) (bit_and a1 16383) =
+    sym s.2.4 ∙ (λ j. cart_ppu_read_state (onto c b) (sym bus1 j)) in
+  let g1 : (unused, onto c x2) ≡ fetched a2 ciram (onto c x1) = λ j. (unused, sym s.2.5 j) in
+  let g2 : (lo, onto c x3) ≡ fetched (bit_and at 16383) ciram (onto c x2) =
+    (λ j. (sym rows.0 j, sym s.2.6 j)) ∙ (λ j. fetched (sym bus3 j) ciram (onto c x2)) in
+  let left : cart_ppu_read_state (onto c x3) (at + 8) ≡ onto c (counted_four b vram a1 0) =
+    s.2.7 ∙ (λ j. onto c (final j)) in
+  let g3 : (hi, onto c (counted_four b vram a1 0)) ≡ fetched (bit_and (at + 8) 16383) ciram (onto c x3) =
+    (λ j. (sym rows.1 j, sym left j)) ∙ (λ j. fetched (sym bus4 j) ciram (onto c x3)) in
+  sprite_got v i q (onto c b) (onto c b) (onto c x1) (onto c x2) (onto c x3) (onto c (counted_four b vram a1 0))
+    (nt_addr u) a2 a1 at unused lo hi refl refl refl refl g0 g1 place g2 g3
+
+-- Sprite `i`, whose row is at `at`, in one piece is what its four reads bring and leave.
+pub sprite_in_turns : (v i at : ℕ) (q : Ppu) (c : Cart) → at ≡ sprite_addr q (entry_of q i) → PlainSprite at c →
+  let r = sprite_fetch v q.v (sight q) i c in
+  (sprite_byte at 0 c ≡ r.0.1) × (sprite_byte at 8 c ≡ r.0.2)
+  × (passed (first_read (held_v q.v v i) v) 0 c ≡ r.1)
+sprite_in_turns v i at q c place h =
+  let b : Mmc5 = h.0 in
+  let is : c ≡ onto c b = λ j. record c { board = h.1 j } in
+  subst
+    (λ (z : Cart).
+      let r = sprite_fetch v q.v (sight q) i z in
+      (sprite_byte at 0 z ≡ r.0.1) × (sprite_byte at 8 z ≡ r.0.2)
+      × (passed (first_read (held_v q.v v i) v) 0 z ≡ r.1))
+    (sym is) (sprite-onto v i at q c b place h.2 h.3 h.4 h.5 h.6)

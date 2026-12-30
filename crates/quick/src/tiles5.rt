@@ -1,0 +1,266 @@
+//! A tile's four reads on an MMC5 in one piece, and a sprite's.
+//!
+//! What an MMC5 answers to the picture chip depends on the reads before: it counts them to tell the lines,
+//! the tiles and the sprites apart. But in the middle of a line without a split nothing of that turns, and
+//! four reads in a row bring what the registers say. After them the board has counted four more, and it
+//! has kept the byte of its own RAM that belongs to the tile.
+//!
+//! `plain_tile` and `plain_sprite` say when that is so. At the start of a line, where its sprites begin and
+//! at its end the board gets each read by itself (`reads::fetch`), and so it does in all lines with a split.
+//! https://www.nesdev.org/wiki/MMC5#Scanline_Detection_and_Scanline_IRQ
+//! https://www.nesdev.org/wiki/MMC5#Vertical_Split_Mode_.28.245200.29
+#![dialect(Rust)]
+
+use cart::board::bank_offset;
+use cart::board::mmc5::{vram_byte, vram_flag, Mmc5, VRAM_IN_FRAME, VRAM_RENDERING, VRAM_SPRITE_8X16};
+use cart::{Board, Cart};
+use ppu::background::{at_addr, nt_addr};
+use ppu::line::Column;
+
+/// The two bytes of a sprite's row in the pattern.
+pub struct Pattern {
+    pub lo: u8,
+    pub hi: u8,
+}
+
+/// Whether the next four reads are those of a tile in the middle of a line, on an MMC5 without a split.
+#[inline(always)]
+pub fn plain_tile(cart: &Cart) -> bool
+    ensures sem { result ≡ true → specs.PlainTile cart.now }
+{
+    match &cart.board {
+        Board::Mmc5(b) => in_tiles(cart, b),
+        _ => false,
+    }
+}
+
+/// The same with the board at hand. The tiles from the third on have the numbers from 10 on, and that of the
+/// second, 6, ends the count for the line before.
+#[inline(always)]
+fn in_tiles(cart: &Cart, b: &Mmc5) -> bool
+    requires board { specs.OnMmc5 b.now cart.now }
+    ensures sem { result ≡ true → specs.PlainTile cart.now }
+{
+    if !banked(cart) || !within(b, &cart.vram) {
+        return false;
+    }
+    b.background && b.shown % 2 == 1 && b.fetch <= 130 && b.fetch != 6
+}
+
+/// Whether the next four reads are those of a sprite whose row is at `at`, but for the last of a line.
+#[inline(always)]
+pub fn plain_sprite(cart: &Cart, at: u16) -> bool
+    ensures sem { result ≡ true → specs.PlainSprite at cart.now }
+{
+    match &cart.board {
+        Board::Mmc5(b) => in_sprites(cart, b, at),
+        _ => false,
+    }
+}
+
+#[inline(always)]
+fn in_sprites(cart: &Cart, b: &Mmc5, at: u16) -> bool
+    requires board { specs.OnMmc5 b.now cart.now }
+    ensures sem { result ≡ true → specs.PlainSprite at cart.now }
+{
+    if !banked(cart) || !within(b, &cart.vram) || at >= 8192 || at % 16 >= 8 {
+        return false;
+    }
+    !b.background && b.shown % 2 == 0 && b.fetch <= 162 && b.fetch >= 138
+}
+
+/// Whether the patterns are in ROM, in whole banks.
+#[inline(always)]
+fn banked(cart: &Cart) -> bool
+    ensures sem { result ≡ true → specs.Banked cart.now }
+{
+    let len = cart.rom.chr.len();
+    len != 0 && len % 1024 == 0
+}
+
+/// Whether the chip counts the reads of a line in its frame, with rendering on and without a split, and the
+/// next one is the first of four. The last one was from a pattern then.
+/// https://www.nesdev.org/wiki/MMC5#Scanline_Detection_and_Scanline_IRQ
+#[inline(always)]
+fn within(b: &Mmc5, vram: &[u8]) -> bool
+    ensures sem { result ≡ true → specs.Within b.now vram.now }
+{
+    if !vram_flag(vram, VRAM_IN_FRAME) || !vram_flag(vram, VRAM_RENDERING) {
+        return false;
+    }
+    b.split_mode & 0x80 == 0 && b.counting && b.nt_match_count == 0 && b.fetch % 4 == 2
+}
+
+/// The four bytes of the tile at `v`, while `$2000` is `ctrl`, and the board after them.
+/// https://www.nesdev.org/wiki/PPU_rendering#Cycles_1-256
+#[inline(always)]
+pub fn tile(cart: &mut Cart, ciram: &[u8; 2048], ctrl: u8, v: u16) -> Column
+    ensures real { result.name < 256 }
+    ensures sem {
+        (specs.bytes_of result ≡ specs.tile_bytes v ctrl ciram.now cart.old)
+        × (cart.new ≡ specs.passed (specs.nt_addr v) 7 cart.old)
+    }
+{
+    let found = bytes(cart, ciram, ctrl, v);
+    pass(cart, nt_addr(v), 7);
+    found
+}
+
+#[inline(always)]
+fn bytes(cart: &Cart, ciram: &[u8; 2048], ctrl: u8, v: u16) -> Column
+    ensures real { result.name < 256 }
+    ensures sem { specs.bytes_of result ≡ specs.tile_bytes v ctrl ciram.now cart.now }
+{
+    match &cart.board {
+        Board::Mmc5(b) => answers(b, &cart.rom.chr, &cart.vram, ciram, ctrl, v),
+        _ => Column { name: 0, attr: 0, lo: 0, hi: 0 },
+    }
+}
+
+/// What the board `b` answers to the four reads.
+/// https://www.nesdev.org/wiki/PPU_scrolling#Tile_and_attribute_fetching
+#[inline(always)]
+fn answers(b: &Mmc5, chr: &[u8], vram: &[u8], ciram: &[u8; 2048], ctrl: u8, v: u16) -> Column
+    ensures real { result.name < 256 }
+    ensures sem { specs.bytes_of result ≡ specs.tile_answers b.now v ctrl chr.now vram.now ciram.now }
+{
+    let own = b.exram_byte(vram, nt_addr(v), false);
+    let name = named(b, vram, ciram, nt_addr(v));
+    let attr = coloured(b, own, vram, ciram, at_addr(v));
+    let at = table(ctrl) | (name as u16) << 4 | (v >> 12) & 7;
+    let row = pattern(chr, tile_bank(b, own, vram, at), at);
+    Column { name, attr, lo: row.lo, hi: row.hi }
+}
+
+/// The half of the pattern tables that the background has while `$2000` is `ctrl`.
+/// https://www.nesdev.org/wiki/PPU_registers#PPUCTRL
+#[inline(always)]
+fn table(ctrl: u8) -> u16
+    ensures sem { result ≡ specs.table_of ctrl }
+{
+    if ctrl & 0x10 != 0 { 0x1000 } else { 0 }
+}
+
+/// The number of a tile, from where `$5105` maps its place.
+/// https://www.nesdev.org/wiki/MMC5#Nametable_mapping_.28.245105.29
+#[inline(always)]
+fn named(b: &Mmc5, vram: &[u8], ciram: &[u8; 2048], addr: u16) -> u8
+    ensures sem { result ≡ specs.tile_name b.now vram.now ciram.now addr }
+{
+    let source = b.nt_source(addr);
+    if source < 2 {
+        ciram[source as usize * 1024 + (addr & 0x03FF) as usize]
+    } else {
+        b.own_byte(vram, addr, false, b.exram_mode == 1)
+    }
+}
+
+/// The attributes of a tile. With extended attributes they are in the byte `own` of the board's RAM that
+/// belongs to it.
+/// https://www.nesdev.org/wiki/MMC5#Extended_attribute_mode
+#[inline(always)]
+fn coloured(b: &Mmc5, own: u8, vram: &[u8], ciram: &[u8; 2048], addr: u16) -> u8
+    ensures sem { result ≡ specs.tile_colour b.now own vram.now ciram.now addr }
+{
+    if b.exram_mode == 1 {
+        return (own >> 6) * 0x55;
+    }
+    let source = b.nt_source(addr);
+    if source < 2 {
+        ciram[source as usize * 1024 + (addr & 0x03FF) as usize]
+    } else {
+        b.own_byte(vram, addr, false, false)
+    }
+}
+
+/// The bank of a tile's pattern: with extended attributes its own, else that of the registers.
+/// https://www.nesdev.org/wiki/MMC5#CHR_Bankswitching_.28.245120-.245130.29
+#[inline(always)]
+fn tile_bank(b: &Mmc5, own: u8, vram: &[u8], at: u16) -> usize
+    ensures sem { result ≡ specs.tile_bank b.now own vram.now at }
+{
+    if b.exram_mode == 1 {
+        ((b.chr_hi as usize) * 64 + ((own & 0x3F) as usize)) * 4 + ((at >> 10) & 3) as usize
+    } else {
+        b.chr_bank_for(vram_byte(vram, VRAM_SPRITE_8X16) & 1 != 0, at)
+    }
+}
+
+/// The two bytes of the row at `at` in a bank of 1 KiB: the second is eight further.
+/// https://www.nesdev.org/wiki/PPU_pattern_tables
+#[inline(always)]
+fn pattern(chr: &[u8], bank: usize, at: u16) -> Pattern
+    ensures sem {
+        (result.lo ≡ specs.row_byte chr.now bank at 0) × (result.hi ≡ specs.row_byte chr.now bank at 8)
+    }
+{
+    if chr.is_empty() {
+        return Pattern { lo: 0, hi: 0 };
+    }
+    let from = bank_offset(chr.len(), 1024, bank, at);
+    Pattern { lo: chr[from], hi: byte_or_zero(chr, from + 8) }
+}
+
+#[inline(always)]
+fn byte_or_zero(chr: &[u8], at: usize) -> u8
+    ensures sem { result ≡ specs.byte_in chr.now at }
+{
+    if at < chr.len() { chr[at] } else { 0 }
+}
+
+/// The two bytes of a sprite's row at `at`, and the board after the sprite's four reads. The first of them is
+/// at `first`.
+/// https://www.nesdev.org/wiki/PPU_rendering#Cycles_257-320
+#[inline(always)]
+pub fn row(cart: &mut Cart, first: u16, at: u16) -> Pattern
+    ensures sem {
+        (result.lo ≡ specs.sprite_byte at 0 cart.old) × (result.hi ≡ specs.sprite_byte at 8 cart.old)
+        × (cart.new ≡ specs.passed first 0 cart.old)
+    }
+{
+    let found = sprite_row(cart, at);
+    pass(cart, first, 0);
+    found
+}
+
+#[inline(always)]
+fn sprite_row(cart: &Cart, at: u16) -> Pattern
+    ensures sem {
+        (result.lo ≡ specs.sprite_byte at 0 cart.now) × (result.hi ≡ specs.sprite_byte at 8 cart.now)
+    }
+{
+    match &cart.board {
+        Board::Mmc5(b) => pattern(&cart.rom.chr, b.chr_bank_for(false, at), at),
+        _ => Pattern { lo: 0, hi: 0 },
+    }
+}
+
+/// The board after four reads, the first of them at `first`. `shown` says for the last three whether they
+/// were for the background.
+#[inline(always)]
+fn pass(cart: &mut Cart, first: u16, shown: u8)
+    requires few { shown ≤ 7 }
+    ensures sem { cart.new ≡ specs.passed first shown cart.old }
+{
+    match &mut cart.board {
+        Board::Mmc5(b) => count(b, &cart.vram, first, shown),
+        _ => {}
+    }
+}
+
+#[inline(always)]
+fn count(b: &mut Mmc5, vram: &[u8], first: u16, shown: u8)
+    requires few { shown ≤ 7 }
+    ensures sem { b.new ≡ specs.counted_four b.old vram.now first shown }
+{
+    let edge = b.split_mode & 0x1F;
+    let here = b.fetch / 4;
+    b.ext = b.exram_byte(vram, first, false);
+    b.split_reached = here == edge || here + 1 == edge || b.split_reached;
+    b.fetch = b.fetch.wrapping_add(4);
+    b.shown = shown;
+    b.split_pipe = 0;
+    b.m2_idle = 0;
+    b.nt_match_count = 0;
+    b.last_nt_addr = 0;
+}
