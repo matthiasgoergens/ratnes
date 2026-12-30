@@ -893,6 +893,9 @@ FN u32 rt_run(Ctx *c) {
             place = rt_place(c, at);
             b0 = c->rom->prg[place]; b1 = c->rom->prg[place + 1u]; b2 = c->rom->prg[place + 2u];
         } else {
+#if RT_PLAIN
+            if (at == RT_BACK) { taken = 3; break; }
+#endif
             if (at < 0x8000u && !(RT_RAM_CODE && at < 0x2000u) && !(RT_WRAM && at >= 0x6000u)) { rt_fail(c, RT_PC_OPEN, at); break; }
             if (at >= 0x8000u) place = rt_place(c, at);
             b0 = rt_read(c, at, r.cyc); b1 = rt_read(c, (at + 1u) & 0xFFFFu, r.cyc); b2 = rt_read(c, (at + 2u) & 0xFFFFu, r.cyc);
@@ -1206,8 +1209,13 @@ FN void rt_context(Ctx *c, ROMQ RtRom *rom, RtState *s, u32 pad1, u32 pad2) {
 /* From one vertical blank to the next: the NMI if one is due, and the program until the next is.
  * The pads hold for the whole frame, A in bit 0 to Right in bit 7. */
 FN u32 rt_frame(Ctx *c) {
+#if RT_PLAIN && RT_OWN
+    plan(c);
+    return lift_step(c);
+#else
     rt_begin(c);
     return rt_go(c);
+#endif
 }
 
 /* For several inputs from one state: what the frame does before the pads are latched runs once.

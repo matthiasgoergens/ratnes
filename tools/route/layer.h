@@ -98,6 +98,23 @@ FN void judge(const RtState *s, u32 pad, u32 e, INTO Child *out) {
     *out = v;
 }
 
+#if RT_PLAIN && RT_OWN
+/* A lift of one's own knows nothing of forks. */
+FN void expand(ROMQ RtRom *rom, FROM RtState *from, RtState *mid, RtState *s, PADS u16 *pads, u32 n, INTO Child *out) {
+    (void)mid;
+    for (u32 i = 0; i < n; i++) {
+        const u32 pad = pads[i];
+        u32 e = 0;
+        COPY(s, from);
+        for (u32 k = 0; k < SEEK_HOLD && !e && (!k || !seek_goal(s, pad)); k++) {
+            Ctx c;
+            rt_context(&c, rom, s, pad & 255u, pad >> 8);
+            e = rt_frame(&c);
+        }
+        judge(s, pad, e, &out[i]);
+    }
+}
+#else
 /* One frame after another from a single place in the code: a graphics card then has one copy of the machine
  * to compile, and its lanes stay together. `mid` and `s` are room for two machines. */
 FN void expand(ROMQ RtRom *rom, FROM RtState *from, RtState *mid, RtState *s, PADS u16 *pads, u32 n, INTO Child *out) {
@@ -144,12 +161,13 @@ FN void expand(ROMQ RtRom *rom, FROM RtState *from, RtState *mid, RtState *s, PA
     }
 }
 
+#endif
+
 FN u32 follow(ROMQ RtRom *rom, RtState *s, u32 pad) {
     for (u32 n = 0;;) {
         Ctx c;
         rt_context(&c, rom, s, pad & 255u, pad >> 8);
-        rt_begin(&c);
-        const u32 e = rt_go(&c);
+        const u32 e = rt_frame(&c);
         if (e || ++n >= SEEK_HOLD || seek_goal(s, pad)) return e;
     }
 }

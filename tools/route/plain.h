@@ -9,6 +9,12 @@
  * that hit is a guess from the sprite's height; it only matters for RT_LONG. Writes to picture and sound
  * are left out. Reading them back, or a number that a waiting loop stirs, ends the step with RT_UNMODELLED.
  *
+ * A question can also bring a step of its own (RT_OWN, `lift = FILE.h`): a function
+ *   FN u32 lift_step(Ctx *c)
+ * that changes c->s->ram and c->s->wram as a frame of the game does with the inputs c->pad[0] and c->pad[1],
+ * and returns RT_OK or an error. It may run single routines of the game with rt_call. It has to be C and
+ * OpenCL C 1.2 at once: u8, u16, u32, i32, FN and TABLE are there.
+ *
  * So this is a lift, and an untrusted one: route.py compares it with the whole machine before each search,
  * and what is found counts when the whole machine has played it.
  */
@@ -16,6 +22,10 @@
 #define ROUTE_PLAIN_H
 
 #define FRAME_CYCLES 29780u
+#ifndef RT_OWN
+#define RT_OWN 0
+#endif
+#define RT_BACK 0x5FFFu /* an address without memory: where a routine called by rt_call returns to */
 
 FN u32 rt_read(Ctx *c, u32 a, u32 cyc);
 FN u32 rt_run(Ctx *c);
@@ -67,7 +77,7 @@ FN void rt_begin(Ctx *c) {
     plan(c);
     s->cyc = 0;
     s->flag = 1;
-    s->turn = 0;
+    s->turn = s->nmi = 0;
     if (!(s->ctrl & 0x80u)) return;
     SET(0x100u | s->s); SET(0x100u | (u8)(s->s - 1u)); SET(0x100u | (u8)(s->s - 2u));
     s->ram[0x100u | s->s--] = (u8)(s->pc >> 8);
@@ -85,8 +95,25 @@ FN u32 rt_go(Ctx *c) {
     if (c->fork == 3u) { c->fork = 0; return RT_FORKED; }
     s->cyc = 0;
     s->flag = s->turn = 0;
+    s->nmi = s->ctrl >> 7; /* so that both machines have the same keys */
     return RT_OK;
 }
+
+#if RT_OWN
+/* Runs a routine of the game until it returns. The registers are those in c->s, before and after. */
+FN u32 rt_call(Ctx *c, u32 routine) {
+    RtState *s = c->s;
+    const u32 back = (RT_BACK - 1u) & 0xFFFFu, pc = s->pc;
+    s->ram[0x100u | s->s--] = (u8)(back >> 8);
+    s->ram[0x100u | s->s--] = (u8)back;
+    s->pc = (u16)routine;
+    rt_run(c);
+    s->pc = (u16)pc;
+    s->cyc = 0;
+    return c->err;
+}
+#include "own.h"
+#endif
 
 #ifndef __OPENCL_VERSION__
 /* From the bytes that the whole machine hands over: rt_hand_out. 0 if they are not for this game. */
@@ -102,6 +129,7 @@ FN int rt_hand_in(RtState *s, const u8 *from, size_t n) {
     s->a = r[2]; s->x = r[3]; s->y = r[4]; s->s = r[5]; s->p = r[6]; s->ctrl = r[7]; s->mask = r[8];
     s->strobe = r[9]; s->shift[0] = r[10]; s->shift[1] = r[11]; s->quiet = r[12];
     memcpy(s->b, r + 13, 8);
+    s->nmi = s->ctrl >> 7;
     return 1;
 }
 #endif

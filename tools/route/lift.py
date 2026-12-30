@@ -19,7 +19,7 @@ class Refused(Exception): pass
 
 class Game:
     def __init__(self, path, ram_code=False):
-        d = open(path, 'rb').read()
+        with open(path, 'rb') as f: d = f.read()
         if len(d) < 16 or d[:4] != b'NES\x1a': raise Refused('not an iNES image')
         two = d[7] & 12 == 8
         self.mapper = d[6] >> 4 | d[7] & 0xF0 | ((d[8] & 15) << 8 if two else 0)

@@ -15,7 +15,8 @@ A question is a text file of "name = value" lines:
   niche  = ram[0xCE] // 16       keep some of each (with quota)
   ignore = auto 0x200-0x2FF 0x7E0  memory that doesn't make two states different; auto: all that no
                                  frame reads after an earlier one wrote it, as far as tries show
-  lift   = plain                 search with the program alone, without clock, picture and sound
+  lift   = plain                 search with the program alone, without clock, picture and sound,
+                                 or, with the name of a C file, with a step of your own
   reduce = safe                  leave out calls that change nothing (safe), or nothing that
                                  score, goal, dead and niche show (bold)
   width = 20000, quota, hold, frames, more, learn: numbers; see docs/route.md
@@ -166,8 +167,8 @@ class Question:
                     if value not in ('safe', 'bold', 'no'): raise Mistake('reduce is safe, bold or no')
                     self.reduce = value
                 elif name == 'lift':
-                    if value not in ('plain', 'no'): raise Mistake('lift is plain or no')
-                    self.lift = value
+                    self.lift = value if value in ('plain', 'no') else self.file(value)
+                    if value not in ('plain', 'no') and not os.path.isfile(self.lift): raise Mistake('lift is plain, no or a file, and there is no file %s' % value)
                 elif name == 'learn': self.learn = [self.file(v) for v in value.split()]
                 else: raise Mistake('"%s" is not something a question can say' % name)
             except (Mistake, ValueError) as e: raise Mistake('%s, line %d: %s' % (path, n, e))
@@ -234,7 +235,8 @@ def inlined(path, dirs, done=None):
         name = m.group(1)
         if name in done and name != 'blocks.inc': continue
         done.add(name)
-        out.append(inlined(next(os.path.join(d, name) for d in dirs if os.path.exists(os.path.join(d, name))), dirs, done))
+        found = next((os.path.join(d, name) for d in dirs if os.path.exists(os.path.join(d, name))), None)
+        if found: out.append(inlined(found, dirs, done)) # own.h is there only if the question has one
     return ''.join(out)
 
 
@@ -250,10 +252,13 @@ class Build:
         self.plain = self.image
         self.sources = [os.path.join(HERE, n) for n in ('machine.h', 'lifted.h', 'layer.h', 'beam.c', 'gpu.h', 'replay.c', 'reduce.c', 'plain.h', 'choose.cl')]
         self.translated, self.whole, self.lifted, self.hand = translated, None, False, None
-        if q.lift != 'no': self.take_plain()
         auto = 'auto' in q.text.get('ignore', '').split()
-        if auto: self.find_carried()
+        self.own = q.lift if q.lift not in ('plain', 'no') else None
+        if self.own and auto: self.find_carried() # what the whole machine carries
+        if q.lift != 'no': self.take_plain()
+        if auto and not self.own: self.find_carried()
         if q.reduce != 'no':
+            if self.own: raise Mistake('reduce is for the whole game and for lift = plain')
             self.leave_out()
             if auto: self.find_carried()
         if translated: self.translate()
@@ -266,7 +271,7 @@ class Build:
 
     def compile(self, name, source, extra, where=None):
         where = where or self.dir
-        flags = ['-O3', '-march=native', '-w', '-I' + where, '-I' + self.dir, '-I' + HERE] + (['-DRT_LIFTED'] if self.translated else []) + (['-DRT_PLAIN'] if self.lifted else []) + extra
+        flags = ['-O3', '-march=native', '-w', '-I' + where, '-I' + self.dir, '-I' + HERE] + (['-DRT_LIFTED'] if self.translated else []) + (['-DRT_PLAIN'] + (['-DRT_OWN=1'] if self.own else []) if self.lifted else []) + extra
         key = digest(*(self.sources + [os.path.join(self.dir, 'spec.h'), os.path.join(self.dir, 'blocks.inc') if self.translated else 'none', os.path.join(where, 'goal.h'), self.cc, ' '.join(flags)]))
         exe = os.path.join(where, '%s-%s' % (name, key))
         if not os.path.exists(exe):
@@ -324,6 +329,13 @@ class Build:
         skip = set(range(0x100, 0x101 + top)) # nobody has put anything there: old bytes of the stack
         exact = self.compile('replay', 'replay.c', [], where)
         self.lifted = True
+        if self.own:
+            # beside the question's goal.h, so that every program of this search finds it
+            with open(os.path.join(self.dir, 'own.h'), 'w') as f: f.write('#include "%s"\n' % os.path.basename(self.own))
+            shutil.copy(self.own, os.path.join(self.dir, os.path.basename(self.own)))
+            self.sources.append(self.own)
+            m = bytes.fromhex(''.join(w[2:18] for w in self.q.mask(2048, 0).split(', '))) # each word from its last byte on
+            skip |= {i for i in range(size) if not m[i ^ 7]} # only what the search looks at
         plain = self.compile('plain', 'replay.c', [], where)
         ways, a, b = (os.path.join(where, n) for n in ('ways.pads', 'exact.trace', 'plain.trace'))
         frames = same = 0
@@ -345,10 +357,10 @@ class Build:
                 same += 1
         for f in (a, b): os.remove(f)
         self.translated = fast
-        print('lift: %d of %d frames have the same memory as in the whole machine%s%s' % (same, frames,
+        print('lift: %d of %d frames have the same %s as in the whole machine%s%s' % (same, frames, 'memory (as far as the question looks at it)' if self.own else 'memory',
               ', the first differences at ' + ' '.join('%04X' % k for k in sorted(wrong, key=lambda k: -wrong[k])[:12]) if wrong else '',
               '; ended with ' + ', '.join('%s (%d times)' % e for e in ends.items()) if ends else ''), file=sys.stderr)
-        if same * 2 < frames: raise Mistake('lift = plain does not fit this game from here')
+        if same * 2 < frames and not self.own: raise Mistake('lift = plain does not fit this game from here')
 
     def judge(self, where):
         """beam.c on the whole machine, one instruction after another."""
@@ -433,7 +445,7 @@ class Build:
     def beam(self):
         where = self.goal()
         kernel = os.path.join(where, 'kernel.cl')
-        with open(kernel, 'w') as f: f.write(('#define RT_LIFTED\n' if self.translated else '') + ('#define RT_PLAIN 1\n' if self.lifted else '') + inlined(os.path.join(HERE, 'layer.cl'), [where] + ([self.card] if self.translated else []) + [self.dir, HERE]))
+        with open(kernel, 'w') as f: f.write(('#define RT_LIFTED\n' if self.translated else '') + ('#define RT_PLAIN 1\n' + ('#define RT_OWN 1\n' if self.own else '') if self.lifted else '') + inlined(os.path.join(HERE, 'layer.cl'), [where] + ([self.card] if self.translated else []) + [self.dir, HERE]))
         self.kernel = kernel
         return self.compile('beam', 'beam.c', [], where)
 

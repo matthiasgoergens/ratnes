@@ -104,7 +104,12 @@ FN u32 rt_block_at(const Ctx *c, u32 pc) {
 #define BLOCK_ARGS Ctx *c, u8 *ram, u32 t, u32 lim, u32 a, u32 x, u32 y, u32 sp, u32 nz, u32 cf
 #define BLOCK_PASS c, ram, t, lim, a, x, y, sp, nz, cf
 typedef BLOCK_TYPE BlockFn(BLOCK_ARGS);
+#if __has_attribute(musttail)
 #define JUMP_ON __attribute__((musttail)) return
+#else /* GCC before 15: its optimizer makes the same jumps of these calls, since all blocks are of one type */
+#pragma GCC optimize ("optimize-sibling-calls")
+#define JUMP_ON return
+#endif
 
 BLOCK_FN rt_leave(BLOCK_ARGS) {
     (void)ram; (void)lim;

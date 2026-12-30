@@ -1,0 +1,239 @@
+"""tools/route: the planner's machine against `ratnes`, and its searches against a small game whose best run is known.
+
+The images of test_clocked.py ask the most of the clock: sample DMA at changing moments, a loop that stirs a number
+until the next interrupt, handlers longer than a frame, sprite 0 and pictures that are switched on in the middle.
+
+The game for the searches is made here. Right speeds up, A jumps for twelve frames and halves the speed, and a pit has
+to be crossed in the air. A model in Python tries everything, so the fewest frames are known. A routine that only
+stirs memory of its own stands for the sound.
+
+The kernels for a graphics card are the same source, but no test here runs them: the hosted machines have no card.
+"""
+import os
+import re
+import subprocess
+import sys
+import tempfile
+import unittest
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import harness
+from test_clocked import FRAMES, asm, game, h, inputs, split_game
+
+ROUTE = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "tools", "route")
+sys.path.insert(0, ROUTE)
+import lift
+import translate
+
+START = 12
+PIT, END, AIR = 8, 12, 12
+
+
+def walker():
+    lda_sta = lambda v, reg: bytes([0xA9, v, 0x8D, reg & 0xFF, reg >> 8])
+    reset = asm(0xC000, [
+        h("78 D8 A2 FF 9A A9 00 8D 00 20 8D 01 20 AA"), ("ram",), h("95 00 CA"), (0xD0, "ram"),
+        ("w1",), h("2C 02 20"), (0x10, "w1"), ("w2",), h("2C 02 20"), (0x10, "w2"),
+        lda_sta(0x40, 0x4017), lda_sta(0x90, 0x2000), ("idle",), (0x4C, "idle")])
+    # $04 the pad, A in bit 7 and Right in bit 0; $10/$11 the place, $12 the speed, $13 frames left in the air, $20 dead
+    nmi = asm(0xD000, [
+        h("48 8A 48 98 48 AD 02 20 E6 1A"), lda_sta(0, 0x2003), lda_sta(2, 0x4014),
+        h("A2 01 8E 16 40 CA 8E 16 40 A0 08"), ("pad",), h("AD 16 40 4A 26 04 88"), (0xD0, "pad"),
+        (0x20, "move"), (0x20, "sound"), h("68 A8 68 AA 68 40"),
+        ("move",), h("A5 20"), (0xD0, "done"),
+        h("A5 04 29 01"), (0xF0, "slow"), h("A5 12 C9 40"), (0xB0, "step"), h("18 69 03 85 12"), (0x4C, "step"),
+        ("slow",), h("A5 12"), (0xF0, "step"), h("C6 12"),
+        ("step",), h("18 A5 10 65 12 85 10 A5 11 69 00 85 11"),
+        h("A5 13"), (0xF0, "ground"), h("C6 13"), (0x4C, "air"),
+        ("ground",), h("A5 04"), (0x10, "air"), h("A9") + bytes([AIR]) + h("85 13 46 12"),
+        ("air",), h("A5 11 C9") + bytes([PIT]), (0xD0, "done"), h("A5 13"), (0xD0, "done"), h("E6 20"),
+        ("done",), h("60"),
+        ("sound",), h("A2 0F"), ("s",), h("B5 70 65 1A 95 70 CA"), (0x10, "s"), h("60")])
+    prg = bytearray(b"\xEA" * 0x4000)
+    for at, code in ((0xC000, reset), (0xD000, nmi), (0xFFFA, h("00 D0 00 C0 00 C0"))):
+        prg[at - 0xC000:at - 0xC000 + len(code)] = code
+    return harness.ines(bytes(prg), bytes(0x2000))
+
+
+def frame(state, right, jump):
+    x, v, air = state
+    if right:
+        v += 3 if v < 0x40 else 0
+    elif v:
+        v -= 1
+    x += v
+    if air:
+        air -= 1
+    elif jump:
+        air, v = AIR, v >> 1
+    return None if x >> 8 == PIT and not air else (x, v, air)
+
+
+def fewest():
+    """The fewest frames to the end, by trying everything."""
+    layer, n = {(0, 0, 0)}, 0
+    while not any(s[0] >> 8 >= END for s in layer):
+        layer = {t for s in layer for r in (0, 1) for j in (0, 1) for t in [frame(s, r, j)] if t}
+        n += 1
+    return n
+
+
+QUESTION = """
+rom    = walker.nes
+start  = start.pads
+inputs = R - R+A A             # two buttons matter
+let x  = word(0x10, 0x11)
+score  = x + ram[0x12] * 4
+goal   = ram[0x11] >= 12
+dead   = ram[0x20] == 1
+"""
+
+OWN = """/* one frame of the game in tests/test_route.py: its routine for the player, and the rest by hand */
+FN u32 lift_step(Ctx *c) {
+    u32 v = 0;
+    for (u32 i = 0; i < 8u; i++) v = v << 1 | (c->pad[0] >> i & 1u);
+    c->s->ram[4] = (u8)v;
+    return rt_call(c, 0x%04Xu);
+}
+"""
+
+
+class RouteTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        harness.need_c()
+        cls.dir = tempfile.TemporaryDirectory()
+        cls.best = fewest()
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.dir.cleanup()
+
+    def path(self, name):
+        return os.path.join(self.dir.name, name)
+
+    def theirs(self, rom, pads):
+        """RAM at the start of every vertical blank, from `ratnes`."""
+        cmds = "".join("step_n 1 %02x %02x\npeek 0000 2048\n" % p for p in pads) + "quit\n"
+        res = subprocess.run([harness.RATNES, "pipe", rom, "--power-on-dot-offset", "0", "--power-on-get-first", "0"], input=cmds.encode(), capture_output=True, timeout=300)
+        lines = [l for l in res.stdout.decode().splitlines() if l.startswith("ok peek")]
+        self.assertEqual(len(lines), len(pads), res.stdout[-300:])
+        return b"".join(bytes.fromhex(l.split()[3]) for l in lines)
+
+    # -- the machine
+
+    def machine(self, image, seed):
+        """replay.c for one image, once with the interpreter and once with translated code, against `ratnes`."""
+        d = self.path("m%d" % len(os.listdir(self.dir.name)))
+        os.mkdir(d)
+        at = lambda n: os.path.join(d, n)
+        with open(at("g.nes"), "wb") as f:
+            f.write(image)
+        given = inputs(seed)
+        with open(at("g.pads"), "w") as f:
+            f.write("".join("%02X %02X\n" % p for p in given))
+        with open(at("g.ram"), "wb") as f:
+            f.write(self.theirs(at("g.nes"), given))
+        g = lift.Game(at("g.nes"), ram_code=True)
+        with open(at("spec.h"), "w") as f:
+            f.write(g.spec())
+        with open(at("rom.bin"), "wb") as f:
+            f.write(g.image())
+        build = lambda name, *flags: subprocess.run(["cc", "-O2", "-w", "-I" + d, "-I" + ROUTE, *flags, "-o", at(name), os.path.join(ROUTE, "replay.c")], check=True)
+        build("plain", "-DCOVER")
+        out = subprocess.run([at("plain"), at("rom.bin"), at("g.pads"), "--compare", at("g.ram"), "--cover", at("cover")], capture_output=True, text=True, timeout=300)
+        self.assertIn("%d frames equal" % FRAMES, out.stdout, "seed %d" % seed)
+        t = translate.Translator(g, translate.seen_in(at("cover"), len(g.prg)))
+        t.run()
+        t.write(at("blocks.inc"))
+        with open(at("lifted.bin"), "wb") as f:
+            f.write(g.image() + t.index())
+        build("fast", "-DRT_LIFTED")
+        out = subprocess.run([at("fast"), at("lifted.bin"), at("g.pads"), "--compare", at("g.ram"), "--forks", "3"], capture_output=True, text=True, timeout=300)
+        self.assertIn("%d frames equal" % FRAMES, out.stdout, "seed %d, translated" % seed)
+        self.assertGreater(float(re.search(r"([\d.]+) % of them", out.stdout).group(1)), 5.0)
+
+    def test_the_clock_is_that_of_ratnes(self):
+        for seed in range(4):
+            self.machine(game(seed), seed)
+
+    def test_the_picture_is_that_of_ratnes(self):
+        for seed in range(4):
+            self.machine(split_game(seed), seed)
+
+    # -- searches
+
+    def search(self, more, *args):
+        with open(self.path("walker.nes"), "wb") as f:
+            f.write(walker())
+        with open(self.path("start.pads"), "w") as f:
+            f.write("00 00\n" * START)
+        with open(self.path("q.txt"), "w") as f:
+            f.write(QUESTION + more)
+        out = self.path("q.fm2")
+        if os.path.exists(out):
+            os.remove(out)
+        r = subprocess.run([sys.executable, "-B", os.path.join(ROUTE, "route.py"), "search", self.path("q.txt"), "--every", "10", *args],
+                           env=dict(os.environ, ROUTE_CACHE=self.path("cache")), capture_output=True, text=True, timeout=600)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("goal after %d inputs" % self.best, r.stdout)
+        # the run on `ratnes`: it gets there in its last frame and not before
+        pads = []
+        with open(out) as f:
+            for line in f:
+                if line.startswith("|"):
+                    pads.append((sum(1 << (7 - i) for i, c in enumerate(line.split("|")[2]) if c != "."), 0))
+        self.assertEqual(len(pads), START + self.best)
+        ram = self.theirs(self.path("walker.nes"), pads)
+        there = [f for f in range(len(pads)) if ram[f * 2048 + 0x11] >= END]
+        self.assertEqual(there, [len(pads) - 1])
+        return r.stdout + r.stderr
+
+    def layers(self, text):
+        """What a search says of its layers, but for its speed."""
+        return [re.sub(r", [\d]+ frames/s", "", l) for l in text.splitlines() if re.match(r" *\d+: \d+ states", l)]
+
+    def test_nothing_left_out(self):
+        text = self.search("width = 200000\nignore = 0x04 0x1A 0x70-0x7F 0x100-0x1FF\n")
+        self.assertIn("no way with these inputs is shorter", text)
+
+    def test_narrow_and_the_same_on_any_number_of_threads(self):
+        more = "width = 300\nignore = 0x04 0x1A 0x70-0x7F 0x100-0x1FF\nniche = ram[0x13]\nquota = 40\n"
+        one, five = self.layers(self.search(more, "--threads", "1")), self.layers(self.search(more, "--threads", "5"))
+        self.assertGreater(len(one), 3)
+        self.assertEqual(one, five)
+        self.assertEqual(one, self.layers(self.search(more, "--interpret")))
+        self.assertEqual(one, self.layers(self.search(more + "lift = plain\n")))
+
+    def test_memory_that_carries_nothing(self):
+        text = self.search("width = 200000\nlift = plain\nignore = auto 0x1A 0x70-0x7F\n")
+        # the place, the speed, the air, the mark of death; the pad, whose old bits are shifted out; the counter; the sound's 16
+        self.assertRegex(text, r"auto: 23 bytes")
+        self.assertIn("no way with these inputs is shorter", text)
+
+    def test_calls_left_out(self):
+        text = self.search("width = 300\nlift = plain\nreduce = safe\nignore = 0x04 0x1A 0x70-0x7F 0x100-0x1FF\n")
+        self.assertIn("reduced: 1 of 2 calls can be left out", text)
+        text = self.search("width = 300\nreduce = bold\nignore = 0x04 0x1A 0x70-0x7F 0x100-0x1FF\n")
+        self.assertIn("reduced: 1 of 2 calls can be left out", text)
+
+    def test_a_step_of_ones_own(self):
+        image = walker()
+        call = image.index(h("20"), 16 + 0x1000 + 40)
+        with open(self.path("own.h"), "w") as f:
+            f.write(OWN % (image[call + 1] | image[call + 2] << 8))
+        text = self.search("width = 200000\nlift = own.h\nignore = 0x04 0x1A 0x70-0x7F 0x100-0x1FF\n")
+        self.assertIn("lift: 3840 of 3840 frames", text)
+        self.assertIn("no way with these inputs is shorter", text)
+
+    def test_a_wrong_lift_is_noticed(self):
+        with open(self.path("own.h"), "w") as f:
+            f.write("FN u32 lift_step(Ctx *c) { c->s->ram[0x11]++; return RT_OK; }\n")
+        with self.assertRaises(AssertionError) as e:
+            self.search("width = 300\nlift = own.h\nignore = 0x04 0x1A 0x70-0x7F 0x100-0x1FF\n")
+        self.assertIn("do not reach the goal in the whole game", str(e.exception))
+        self.assertFalse(os.path.exists(self.path("q.fm2")))
+
+
+if __name__ == "__main__":
+    unittest.main()
