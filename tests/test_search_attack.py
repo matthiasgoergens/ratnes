@@ -3,6 +3,7 @@
 Uses only synthetic ROMs built in memory via `harness.ines` and
 `cart_helpers.nes2`. Never reads external files or game images.
 """
+import base64
 import os
 import re
 import tempfile
@@ -954,6 +955,25 @@ class SearchAttackTests(unittest.TestCase):
             self.assertNotIn(forbidden, text)
         replay = harness.ratnes("run", self.grid, "--movie", out, "--frames", 0)
         self.assertEqual(replay.returncode, 0, replay.stderr)
+
+    def test_guns_and_adapters_are_refused_where_the_movie_plays(self):
+        # `run` plays these movies; the bare console of a search has two standard controllers.
+        pads = base64.b64encode(b"........").decode()
+        rest = base64.b64encode(b"........|........|").decode()
+        aim = base64.b64encode(b"128 120 0 0 0").decode()
+        for name, line, header in (
+            ("four", f"fraw 0 {pads} {pads} {rest}", dict(fourscore=True)),
+            ("gun", f"fraw 0 {pads} {aim} -", dict(port1="zapper")),
+        ):
+            mv = self.d / f"{name}.rnm"
+            write_rnm(mv, frames=[line], **header)
+            for count, code in (((), 3), (("--start-frames", 1), 3), (("--start-frames", 0), 0)):
+                with self.subTest(movie=name, count=count):
+                    p = self.search(
+                        self.grid, "--start-movie", mv, *count,
+                        "--buttons", "-", "--goal", "eq:0010:00", "--max-depth", 0,
+                    )
+                    self.assertEqual(p.returncode, code, p.stdout + p.stderr)
 
     def test_empty_movie_with_event_at_cycle_zero_default_vs_explicit_zero(self):
         mv = self.d / "ev_only.rnm"

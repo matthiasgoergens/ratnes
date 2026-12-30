@@ -152,7 +152,7 @@ Real consoles differ by revision and power-on state, so every known hardware cha
 
 - **Remaining sub-dot edges ([#42](https://github.com/mikolalysenko/ratnes/issues/42)):** `55` bytes that still differ from the netlists across the 22 stress suites (coarse-X carry race, the PPU's I/O latch after `$2004`, a few `$2006`/`$2007` cases; [listed here](docs/semantics-ppu.md#known-differences)), and APU/cartridge half-cycle edges are still being closed.
 - **PAL, Dendy & analog:** PAL and Dendy sub-dot edges have no published transistor netlist and remain `UNPINNED`; analog effects (beyond optional `--ntsc` composite decoding and expansion audio mixing) sit outside the digital core semantics.
-- **Breadth caveats:** `135` of the `607` mappers are marked experimental (derived from other emulators, not verified on hardware); FDS and Vs. System are covered by synthetic hardware tests rather than commercial disk/arcade dumps (and Vs. dual-CPU is not implemented yet); peripherals beyond standard pads, Arkanoid Vaus, and the Vs. control panel are not modelled.
+- **Breadth caveats:** `135` of the `607` mappers are marked experimental (derived from other emulators, not verified on hardware); FDS and Vs. System are covered by synthetic hardware tests rather than commercial disk/arcade dumps (and Vs. dual-CPU is not implemented yet); peripherals beyond standard pads, four-player adapters, the light gun, Arkanoid Vaus, and the Vs. control panel are not modelled.
 
 ## First target: proving optimal *Super Mario Bros.*
 

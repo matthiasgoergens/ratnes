@@ -115,6 +115,11 @@ Each frame line describes one frame's controller state and console commands:
   `1` or a port holds a non-gamepad/expansion device. `<cmd-u8>` is the decimal
   command bitmask (`0..255`). `<p0>`, `<p1>`, and `<p2>` are RFC 4648 base64
   encodings of the raw port strings, or `-` for empty.
+  - With `fourscore 1`, `<p0>` and `<p1>` are the first two pads and `<p2>` is everything after them in an
+    FM2 line, `pad3|pad4|port2`.
+  - For a `zapper`, the string is FM2's `X Y B Q Z`: the pixel the gun points at, whether the trigger is pulled
+    (`1`), and two numbers of FCEUX's own model, which ratnes keeps and does not use. A pixel off the screen points
+    away from it.
 
 ## Cycle-stamped events
 
@@ -240,6 +245,12 @@ ROM header, in this order:
 3. **Without `--region` or a movie:** the parsed ROM header's region is used
    (defaulting to `ntsc` for untagged/dirty iNES 1.0 and multi-region NES 2.0).
 
+A movie with `fourscore 1` is played on a Four Score, or with `--console famicom` on the Famicom's simple adapter;
+`--four-player four-score|hori|simple` says which ([nondeterminism.md](nondeterminism.md)). One with a `zapper` on a
+port has a light gun there, aimed as its frames say. States, keys and recordings (`--save-state`, `--save-key`,
+`--record`) cannot hold either, `ratnes pipe` and `ratnes search` have two standard controllers only, and all of them
+refuse such a movie.
+
 A movie with `microphone 1` runs on a Famicom (`--console famicom`, see [nondeterminism.md](nondeterminism.md)): nothing
 else has a microphone. `--record` with `--console famicom` writes it. It refuses the other consoles and every option
 that a movie has no field for. Its PPU also takes the
@@ -250,13 +261,14 @@ continues to report what the ROM header says, and `ratnes movie info` continues
 to report the movie's own `region` header.
 
 **Refused (non-zero exit before frame 0):**
-- `fourscore 1` (four-player adapter).
 - `fds 1` / `FDS 1` (Famicom Disk System), unless the game is a disk ([docs/disk-system.md](disk-system.md)).
 - `savestate` header (movie starting from a savestate rather than power-on).
-- Non-standard devices on `port0` or `port1` (`zapper`, `powerpad`, `arkanoid`,
-  `other:<id>`).
-- Any expansion device on `port2` (`other:<id>`).
-- Any raw port frame (`fraw`, or FM2 frames parsed into `raw_ports`).
+- Devices on `port0` or `port1` other than a gamepad and a light gun (`powerpad`, `arkanoid`, `other:<id>`).
+- Any expansion device on `port2` (`other:<id>`), except FCEUX's device 3, the Famicom's four-player adapter, in a
+  movie with `fourscore 1`.
+- Any raw port frame (`fraw`, or FM2 frames parsed into `raw_ports`) in a movie with neither `fourscore 1` nor a
+  `zapper`. In a movie with one of them, a frame that is not `fraw`, or whose fields do not fit the devices.
+- Cycle events in a movie with `fourscore 1` or a `zapper`.
 - Extra command bits on any frame line (`+XX` / FM2 bits 2..7 such as FDS disk
   insert `0x04`, FDS disk select `0x08`, VS coin `0x10`). With a disk, the first two are replayed, and for a Vs. System the last.
 - Cycle events that press buttons on a port declared `none`.
