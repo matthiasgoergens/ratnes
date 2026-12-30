@@ -15,9 +15,11 @@ from Rattle.nes.specs.Clock use ppu_div, timing_spec
 from Rattle.nes.specs.Hushed use Hushed, hush_hushed
 from Rattle.nes.specs.Woven use due
 from Rattle.nes.types use Nes
-from Rattle.ppu.specs.Choice use cond_holds
+from Rattle.ppu.specs.Choice use cond_holds, eqb_no
+from Rattle.ppu.specs.HearsWithin use Midway
 from Rattle.ppu.specs.Jump use Starting
 from Rattle.ppu.specs.Line use start_is_ready
+from Rattle.ppu.specs.Many use settled
 from Rattle.ppu.specs.Rises use halved_short, halved_tall, tall
 from Rattle.ppu.specs.Stretches use blank_count
 from Rattle.ppu.specs.Tiles use settled_shows
@@ -34,16 +36,21 @@ from Rattle.quick.crate.needs use
     rises-last_line-add-next-allowed-goal, rises-last_line-mul-2-allowed-goal,
     rises-mmc3_cycles-returns-clause-hushed-goal, rises-mmc5_blank-returns-clause-hushed-goal,
     rises-mmc5_cycles-mmc5_blank-requires-clause-fits-goal,
-    rises-mmc5_cycles-mmc5_picture-requires-clause-fits-goal, rises-mmc5_picture-returns-clause-hushed-goal,
+    rises-mmc5_cycles-mmc5_picture-requires-clause-fits-goal, rises-mmc5_dots-returns-clause-quiet-goal,
+    rises-mmc5_dots-returns-then-begins-clause-quiet-goal, rises-mmc5_lines-returns-clause-free-goal,
+    rises-mmc5_lines-returns-then-free-left-clause-free-goal, rises-mmc5_picture-returns-clause-hushed-goal,
+    rises-mmc5_rest-returns-clause-rests-goal, rises-mmc5_rest-returns-then-dot-le256-clause-rests-goal,
     rises-one_half-loop-i-preserved-goal, rises-one_half-returns-clause-halved-goal,
     rises-one_half-returns-then-ctrl_out-eq0-clause-halved-goal, rises-over_before-add-allowed-goal,
     rises-over_before-returns-clause-count-goal, rises-over_before-sub-allowed-goal
 from Rattle.quick.crate.proofs.Look use bytes_in, element
 from Rattle.quick.specs.QuietCounter use counter_blank_hushed
 from Rattle.quick.specs.QuietFalls use Fits48, bytes48, falls_blank_hushed, falls_lines_hushed
-from Rattle.quick.specs.QuietMmc5 use Fits5, idle-of, mmc5_blank_hushed, mmc5_lines_hushed
+from Rattle.quick.specs.QuietMmc5 use Fits5, mmc5_blank_hushed
 from Rattle.quick.specs.Turns use rises_hushed
-from RattleGenerated.Prelude use Bool, List, bit_and, eqb, false, length, ltb, not, refl, true, ◌≡◌, ◌≢◌, ◌⊎◌
+from Rattle.quick.specs.WithinMmc5 use Around5, mmc5_quiet_hushed
+from RattleGenerated.Prelude use
+    Bool, List, bit_and, eqb, false, length, ltb, not, refl, true, ◌&&◌, ◌≡◌, ◌≢◌, ◌⊎◌
 from native.Bits use bit_and-le_right
 from native.Bool use eqb-eq-false_iff, eqb-eq-true_iff, ltb-eq-false_iff, ltb-eq-true_iff
 from native.List use get_or
@@ -261,23 +268,14 @@ free-lines count asked named end lines small a b few =
       ]
   ]
 
-pub rises-mmc5_picture-returns-clause-hushed {𝓁} : rises-mmc5_picture-returns-clause-hushed-goal {𝓁}
-rises-mmc5_picture-returns-clause-hushed known = λ _.
-  let nes : Nes = known.args.nes.now in
+pub rises-mmc5_lines-returns-then-free-left-clause-free {𝓁} :
+  rises-mmc5_lines-returns-then-free-left-clause-free-goal {𝓁}
+rises-mmc5_lines-returns-then-free-left-clause-free known =
   let b : Mmc5 = known.args.b.now in
-  let p : Ppu = nes.ppu in
-  let r = known.ranges in
-  let fits : Fits5 b nes = known.requires.fits in
-  let starts = known.starts.ensures.sem known.if-not-starts.is in
-  let framed : Framed 3 3 b nes.cart.vram =
-    subst (λ (v : List ℕ). Framed 3 3 b v) known.deref.ensures.value
-      (known.in_frame.ensures.framed known.if-not-in_frame.is) in
-  let idle = known.in_frame.ensures.idle known.if-not-in_frame.is in
   let count : ℕ = b.scanline_counter in
-  let small : count < 240 = omega (framed.2) in
+  let small : count < 240 = omega (known.requires.frame) in
   let named : ℕ = known.if-irq_scanline-lt240.named in
   let end : ℕ = known.if-count-named.end in
-  let lines : ℕ = known.if-free-left.lines in
   let first : ((b.irq_scanline < 240) × (named ≡ b.irq_scanline)) ⊎ ((240 ≤ b.irq_scanline) × (named ≡ 240)) =
     elim known.if-irq_scanline-lt240.branch [
       inl way ↦ inl (omega (way.if-irq_scanline-lt240.is), omega (way.named-is))
@@ -288,28 +286,135 @@ rises-mmc5_picture-returns-clause-hushed known = λ _.
       inl way ↦ inl (omega (way.if-count-named.is, known.count.is), omega (way.end-is))
       | inr way ↦ inr (omega (way.if-count-named.is, known.count.is), omega (way.end-is))
     ] in
-  let most : (lines ≤ (end - count - 1) / 3) × (p.scanline + lines ≤ 240) = elim known.if-free-left.branch [
-      inl way ↦
-        ( omega (way.lines-is, known.free.is, known.count.is)
-        , omega (way.lines-is, way.if-free-left.is, known.left.is, starts.1))
-      | inr way ↦
-        ( omega (way.lines-is, way.if-free-left.is, known.free.is, known.count.is)
-        , omega (way.lines-is, known.left.is, starts.1))
+  free-lines count b.irq_scanline named end known.free.result small first second
+    (omega (known.free.is, known.count.is))
+
+pub rises-mmc5_lines-returns-clause-free {𝓁} : rises-mmc5_lines-returns-clause-free-goal {𝓁}
+rises-mmc5_lines-returns-clause-free known =
+  let b : Mmc5 = known.args.b.now in
+  let count : ℕ = b.scanline_counter in
+  let small : count < 240 = omega (known.requires.frame) in
+  let named : ℕ = known.if-irq_scanline-lt240.named in
+  let end : ℕ = known.if-count-named.end in
+  let first : ((b.irq_scanline < 240) × (named ≡ b.irq_scanline)) ⊎ ((240 ≤ b.irq_scanline) × (named ≡ 240)) =
+    elim known.if-irq_scanline-lt240.branch [
+      inl way ↦ inl (omega (way.if-irq_scanline-lt240.is), omega (way.named-is))
+      | inr way ↦ inr (omega (way.if-irq_scanline-lt240.is), omega (way.named-is))
     ] in
-  let room = free-lines count b.irq_scanline named end lines small first second most.0 in
-  let few : known.over_before.result ≤ due nes.region nes.clock.ppu_wait (341 * lines) =
-    subst (λ (n : ℕ). known.over_before.result ≤ due nes.region nes.clock.ppu_wait n) known.dots.is
-      known.over_before.ensures.count in
-  mmc5_lines_hushed lines known.over_before.result nes fits.1
-    (b, fits.0, (framed.0, framed.1, room.0, framed.3), (fits.2, room.1), refl)
-    (omega (idle, ap idle-of fits.0))
-    (start_is_ready p starts.5 starts.4 starts.2 r.nes-ppu-spr-secondary_oam-length r.nes-ppu-pixel-out-length)
-    (omega (known.if-dot-ne0.is)) most.1
-    (bytes_in p.ciram r.nes-ppu-ciram-items) (bytes_in p.oam r.nes-ppu-oam-items)
+  let second : ((count < named) × (end ≡ named)) ⊎ ((named ≤ count) × (end ≡ 240)) =
+    elim known.if-count-named.branch [
+      inl way ↦ inl (omega (way.if-count-named.is, known.count.is), omega (way.end-is))
+      | inr way ↦ inr (omega (way.if-count-named.is, known.count.is), omega (way.end-is))
+    ] in
+  free-lines count b.irq_scanline named end known.left.result small first second
+    (omega (known.if-free-left.is, known.free.is, known.count.is))
+
+-- What the code finds out where it takes the rest of a line.
+midway-here :
+  (p : Ppu) (dot : ℕ) → dot ≡ p.dot → 2 ≤ dot → settled p ≡ true → p.rendering_active ≡ true →
+  p.scanline < 240 → p.addr_latch < 256 → p.bg.latch_nt < 256 → Midway p p.dot
+midway-here p dot is late still on low held name =
+  let other : p.dot ≢ 1 = λ e. absurd (omega (e, is, late)) in
+  let quiet : (eqb p.dot 1 && p.spr.counting_reset_pending) ≡ false =
+    λ i. eqb_no p.dot 1 other i && p.spr.counting_reset_pending in
+  (still, on, low, refl, held, name, quiet)
+
+-- Right after the first read of a pattern the board has counted no equal reads.
+none-equal :
+  (dot at step equal matched : ℕ) → dot ≡ at → 2 ≤ dot → step ≡ (dot - 1) % 8 → equal ≡ 0 →
+  ((6 ≤ step) × (equal ≡ matched)) ⊎ ((step < 6) × (equal ≡ 0)) →
+  6 ≤ (at - 1) % 8 → matched ≡ 0
+none-equal dot at step equal matched is late step_is none way high =
+  let same : step ≡ (at - 1) % 8 = step_is ∙ ap (λ (n : ℕ). (n - 1) % 8) is in
+  elim way [
+    inl x ↦ omega (x, none)
+    | inr x ↦ absurd (omega (x, same, high))
+  ]
+
+pub rises-mmc5_rest-returns-then-dot-le256-clause-rests {𝓁} :
+  rises-mmc5_rest-returns-then-dot-le256-clause-rests-goal {𝓁}
+rises-mmc5_rest-returns-then-dot-le256-clause-rests known = λ _.
+  let p : Ppu = known.args.p.now in
+  let b : Mmc5 = known.args.b.now in
+  let dot : ℕ = known.dot.result in
+  let is : dot ≡ p.dot = omega (known.dot.is) in
+  let late : 2 ≤ dot = omega (known.if-dot-lt2.is) in
+  let equal : ℕ = known.if-step-ge6.equal in
+  let way : ((6 ≤ known.step.result) × (equal ≡ b.nt_match_count)) ⊎ ((known.step.result < 6) × (equal ≡ 0)) =
+    elim known.if-step-ge6.branch [
+      inl w ↦ inl (omega (w.if-step-ge6.is), omega (w.equal-is))
+      | inr w ↦ inr (omega (w.if-step-ge6.is), omega (w.equal-is))
+    ] in
+  let calm = none-equal dot p.dot known.step.result equal b.nt_match_count is late known.step.is
+    (omega (known.if-equal-ne0.is)) way in
+  let mid = midway-here p dot is late (sym known.settled.ensures.sem ∙ known.if-not-settled.is)
+    known.if-not-rendering_active.is known.requires.line known.ranges.p-addr_latch known.ranges.p-bg-latch_nt in
+  (mid, inl (omega (is, late), omega (is, known.if-dot-le256.is)), calm)
+
+pub rises-mmc5_rest-returns-clause-rests {𝓁} : rises-mmc5_rest-returns-clause-rests-goal {𝓁}
+rises-mmc5_rest-returns-clause-rests known = λ _.
+  let p : Ppu = known.args.p.now in
+  let b : Mmc5 = known.args.b.now in
+  let dot : ℕ = known.dot.result in
+  let is : dot ≡ p.dot = omega (known.dot.is) in
+  let late : 2 ≤ dot = omega (known.if-dot-lt2.is) in
+  let equal : ℕ = known.if-step-ge6.equal in
+  let way : ((6 ≤ known.step.result) × (equal ≡ b.nt_match_count)) ⊎ ((known.step.result < 6) × (equal ≡ 0)) =
+    elim known.if-step-ge6.branch [
+      inl w ↦ inl (omega (w.if-step-ge6.is), omega (w.equal-is))
+      | inr w ↦ inr (omega (w.if-step-ge6.is), omega (w.equal-is))
+    ] in
+  let calm = none-equal dot p.dot known.step.result equal b.nt_match_count is late known.step.is
+    (omega (known.if-equal-ne0.is)) way in
+  let mid = midway-here p dot is late (sym known.settled.ensures.sem ∙ known.if-not-settled.is)
+    known.if-not-rendering_active.is known.requires.line known.ranges.p-addr_latch known.ranges.p-bg-latch_nt in
+  let end : dot < 340 = omega (known.if-dot-ge340.is) in
+  (mid, inr (omega (is, known.if-dot-lt321.is), omega (is, end), omega (is, end)), calm)
+
+pub rises-mmc5_dots-returns-then-begins-clause-quiet {𝓁} : rises-mmc5_dots-returns-then-begins-clause-quiet-goal {𝓁}
+rises-mmc5_dots-returns-then-begins-clause-quiet known = λ _.
+  let lines : ℕ = known.mmc5_lines-lines.result in
+  let some : 0 < lines = omega (known.if-lines-eq0.is) in
+  inl
+    ( lines
+    , some
+    , known.mmc5_lines-lines.ensures.free
+    , known.mmc5_lines-lines.ensures.room
+    , known.begins.ensures.sem known.if-begins.is
+    , omega
+    )
+
+pub rises-mmc5_dots-returns-clause-quiet {𝓁} : rises-mmc5_dots-returns-clause-quiet-goal {𝓁}
+rises-mmc5_dots-returns-clause-quiet known = λ go.
+  let lines : ℕ = known.mmc5_lines-lines.result in
+  let some : 0 < lines = omega (known.if-lines-eq0.is) in
+  let free = known.mmc5_lines-lines.ensures.free in
+  inr ((omega (free.0, some), λ k less. free.1 k (omega (less, some))), known.mmc5_rest.ensures.rests go)
+
+pub rises-mmc5_picture-returns-clause-hushed {𝓁} : rises-mmc5_picture-returns-clause-hushed-goal {𝓁}
+rises-mmc5_picture-returns-clause-hushed known = λ _.
+  let nes : Nes = known.args.nes.now in
+  let b : Mmc5 = known.args.b.now in
+  let p : Ppu = nes.ppu in
+  let r = known.ranges in
+  let fits : Fits5 b nes = known.requires.fits in
+  let dots : ℕ = known.mmc5_dots-dots.result in
+  let some : 0 < dots = omega (known.if-dots-eq0.is) in
+  let framed : Framed 3 3 b nes.cart.vram =
+    subst (λ (v : List ℕ). Framed 3 3 b v) known.deref.ensures.value
+      (known.in_frame.ensures.framed known.if-not-in_frame.is) in
+  let idle = known.in_frame.ensures.idle known.if-not-in_frame.is in
+  let around : Around5 b nes =
+    ( fits.1, fits.0, framed, fits.2, idle
+    , bytes_in p.ciram r.nes-ppu-ciram-items, bytes_in p.oam r.nes-ppu-oam-items
+    , r.nes-ppu-addr_latch, r.nes-ppu-bg-latch_nt
+    , r.nes-ppu-spr-secondary_oam-length, r.nes-ppu-pixel-out-length
+    ) in
+  mmc5_quiet_hushed dots known.over_before.result b nes around (known.mmc5_dots-dots.ensures.quiet some)
     ( (r.nes-ppu-frame, r.nes-ppu-vblanks)
     , (r.nes-counters-frames, r.nes-counters-vblanks)
     , fits.3, fits.4)
-    few
+    known.over_before.ensures.count
 
 pub rises-mmc5_blank-returns-clause-hushed {𝓁} : rises-mmc5_blank-returns-clause-hushed-goal {𝓁}
 rises-mmc5_blank-returns-clause-hushed known = λ _.

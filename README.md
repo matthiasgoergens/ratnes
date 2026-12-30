@@ -223,7 +223,7 @@ If you want to use `ratnes` for speedrun research on *Super Mario Bros.* or anot
 
 ### Searching for a faster route
 
-[`tools/route`](docs/route.md) is a beam search for the inputs that reach a goal in the fewest frames, on all cores or on a graphics card. It translates the game's program and plays 1.3 to 6.9 million frames of *Super Mario Bros.* a second on a Mac mini. Every run it writes is first played from power-on on the whole machine.
+[`tools/route`](docs/route.md) is a beam search for the inputs that reach a goal in the fewest frames, on all cores or on a graphics card. It translates the game's program and plays 49 million frames of *Super Mario Bros.* a second on a GeForce RTX 5090 with every cycle, and up to 201 million with the parts left out that the goal doesn't need. Every run it writes is first played from power-on on the whole machine.
 
 ```sh
 python3 tools/route/route.py search question.txt -o run.fm2
@@ -352,6 +352,6 @@ The `ratnes` code is licensed under the [MIT License](LICENSE). Contributions ar
 
 ---
 
-*Note on formal verification: every function across all ten machine crates (`5,081` functions, `0 #[partial]`, `0` axioms, `0 unsafe`) is proved total in CI — `Nes::cycle` never panics and `Nes::run_frame` always terminates — and tied to `330,766` lines of AnTT specifications and proofs covering the chips (all `256 / 256` 6502 opcodes and `607` cartridge mapper numbers), console, movie formats, exact BFS checker, lifted console reduction (`R1`), and certificate/contract-book checker (`R3`), alongside a standalone zero-Mathlib Lean 4 export of all `256 / 256` 6502 opcodes (`51,200 / 51,200` SingleStepTests cases passing). See [docs/properties.md](docs/properties.md) and [docs/lean.md](docs/lean.md) for the crate-by-crate breakdown, what is proved versus only tested, and what remains open.*
+*Note on formal verification: every function across all ten machine crates (`5,086` functions, `0 #[partial]`, `0` axioms, `0 unsafe`) is proved total in CI — `Nes::cycle` never panics and `Nes::run_frame` always terminates — and tied to `331,664` lines of AnTT specifications and proofs covering the chips (all `256 / 256` 6502 opcodes and `607` cartridge mapper numbers), console, movie formats, exact BFS checker, lifted console reduction (`R1`), and certificate/contract-book checker (`R3`), alongside a standalone zero-Mathlib Lean 4 export of all `256 / 256` 6502 opcodes (`51,200 / 51,200` SingleStepTests cases passing). See [docs/properties.md](docs/properties.md) and [docs/lean.md](docs/lean.md) for the crate-by-crate breakdown, what is proved versus only tested, and what remains open.*
 
 *The logo was drawn by an image model. Nintendo and NES are trademarks of Nintendo, which has nothing to do with this project.*

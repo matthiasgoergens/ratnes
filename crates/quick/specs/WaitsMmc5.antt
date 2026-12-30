@@ -142,19 +142,20 @@ Slow m = ((d : ℕ) → m d ≤ m (suc d)) × ((d : ℕ) → 1 ≤ d → m (d + 
 abbrev pub reads_done : ℕ → ℕ
 reads_done d = (d - 1) / 2
 
-abbrev next_read : ℕ → ℕ
+abbrev pub next_read : ℕ → ℕ
 next_read d = cond (shows d) (d + 2) (d + 1)
 
 -- Before dot `d`: the cartridge `e` has counted `count` cycles since the last read, and is `c` but for that.
-abbrev pub Together : (ℕ → ℕ) → ℕ → Cart → Cart → Type 0
-Together m d c e =
+-- Right after a read none are counted, but for reads before dot `from`, where the count starts.
+abbrev pub Together : (ℕ → ℕ) → (from d : ℕ) → Cart → Cart → Type 0
+Together m from d c e =
   (b : Mmc5) × (count : ℕ) × (c.board ≡ Board.Mmc5 b) × (e ≡ waiting c b count)
   × Framed (most (reads_done d)) (3 - reads_done d) b c.vram
   × (count + m (next_read d) ≤ m d + 2)
-  × (shows d ≡ true → 3 ≤ d → (count ≡ 0) × (b.m2_idle ≡ 0))
+  × (shows d ≡ true → from < d → (count ≡ 0) × (b.m2_idle ≡ 0))
 
 -- Both kinds of dots take turns.
-parity : (d : ℕ) → bit_and d 1 ≡ d % 2
+pub parity : (d : ℕ) → bit_and d 1 ≡ d % 2
 parity d = bit_and-two-pow-sub-one 1 d
 
 pub odd-is : (d : ℕ) → shows d ≡ true → d % 2 ≡ 1
@@ -178,9 +179,9 @@ odd-after d h =
 
 -- The cycles before dot `d`.
 one-step :
-  (m : ℕ → ℕ) → Slow m → (d : ℕ) (c e : Cart) (h : Together m d c e) →
+  (m : ℕ → ℕ) → Slow m → (from d : ℕ) (c e : Cart) (h : Together m from d c e) →
   clocked m d e ≡ waiting c h.0 (h.1 + (m (suc d) - m d))
-one-step m slow d c e h =
+one-step m slow from d c e h =
   let count = h.1 in
   let n = m (suc d) - m d in
   let up = slow.0 (suc d) in
@@ -199,16 +200,16 @@ one-step m slow d c e h =
 
 -- A dot that shows an address.
 shows-on :
-  (m : ℕ → ℕ) → Slow m → (d : ℕ) (c e : Cart) (a : ℕ) → 1 ≤ d → Together m d c e → shows d ≡ true →
-  Together m (suc d) (cart_ppu_addr c a) (cart_ppu_addr (clocked m d e) a)
-shows-on m slow d c e a h1 h on =
+  (m : ℕ → ℕ) → Slow m → (from d : ℕ) (c e : Cart) (a : ℕ) → 1 ≤ d → Together m from d c e → shows d ≡ true →
+  Together m from (suc d) (cart_ppu_addr c a) (cart_ppu_addr (clocked m d e) a)
+shows-on m slow from d c e a h1 h on =
   let b = h.0 in
   let now = h.1 + (m (suc d) - m d) in
   let is : c ≡ record c { board = Board.Mmc5 b } = λ i. record c { board = h.2 i } in
   let still : cart_ppu_addr c a ≡ c =
     ap (λ (x : Cart). cart_ppu_addr x a) is ∙ address_waits c b a ∙ sym is in
   let with_steps : cart_ppu_addr (clocked m d e) a ≡ waiting c b now =
-    ap (λ (x : Cart). cart_ppu_addr x a) (one-step m slow d c e h) ∙ address_waits c (waited b now) a in
+    ap (λ (x : Cart). cart_ppu_addr x a) (one-step m slow from d c e h) ∙ address_waits c (waited b now) a in
   let odd = odd-is d on in
   let off = even-after d on in
   let same : reads_done d ≡ reads_done (suc d) = omega (odd, h1) in
@@ -217,29 +218,29 @@ shows-on m slow d c e a h1 h on =
   let there : d + 2 ≡ suc d + 1 = omega in
   let bound : now + m (next_read (suc d)) ≤ m (suc d) + 2 =
     omega (h.5, slow.0 d, ap m first, ap m second, ap m there) in
-  let both : Together m (suc d) c (waiting c b now) =
+  let both : Together m from (suc d) c (waiting c b now) =
     ( b, now, h.2, refl
     , subst (λ (r : ℕ). Framed (most r) (3 - r) b c.vram) same h.4
     , bound
     , λ on1 _. absurd (true≢false (sym on1 ∙ off))
     ) in
-  subst (λ (x : Cart). Together m (suc d) x (cart_ppu_addr (clocked m d e) a)) (sym still)
-    (subst (λ (x : Cart). Together m (suc d) c x) (sym with_steps) both)
+  subst (λ (x : Cart). Together m from (suc d) x (cart_ppu_addr (clocked m d e) a)) (sym still)
+    (subst (λ (x : Cart). Together m from (suc d) c x) (sym with_steps) both)
 
 -- A dot that reads.
 reads-on :
-  (m : ℕ → ℕ) → Slow m → (ciram : List ℕ) → ByteList ciram →
-  (d : ℕ) (c e : Cart) (a : ℕ) → 1 ≤ d → Together m d c e → a < 16384 → shows d ≡ false → Placed d a →
+  (m : ℕ → ℕ) → Slow m → (from : ℕ) (ciram : List ℕ) → ByteList ciram →
+  (d : ℕ) (c e : Cart) (a : ℕ) → 1 ≤ d → Together m from d c e → a < 16384 → shows d ≡ false → Placed d a →
   (cart_ppu_read_val c a ciram ≡ cart_ppu_read_val (clocked m d e) a ciram)
   × (patterned d ≡ false → cart_ppu_read_val c a ciram < 256)
-  × Together m (suc d) (cart_ppu_read_state c a) (cart_ppu_read_state (clocked m d e) a)
-reads-on m slow ciram bytes d c e a h1 h ha off place =
+  × Together m from (suc d) (cart_ppu_read_state c a) (cart_ppu_read_state (clocked m d e) a)
+reads-on m slow from ciram bytes d c e a h1 h ha off place =
   let b = h.0 in
   let r = reads_done d in
   let now = h.1 + (m (suc d) - m d) in
   let c0 = record c { board = Board.Mmc5 b } in
   let is : c ≡ c0 = λ i. record c { board = h.2 i } in
-  let with_steps : clocked m d e ≡ waiting c b now = one-step m slow d c e h in
+  let with_steps : clocked m d e ≡ waiting c b now = one-step m slow from d c e h in
   let value : cart_ppu_read_val c a ciram ≡ cart_ppu_read_val (clocked m d e) a ciram =
     ap (λ (x : Cart). cart_ppu_read_val x a ciram) is
     ∙ sym (value_waits c b now a ciram)
@@ -265,7 +266,7 @@ reads-on m slow ciram bytes d c e a h1 h ha off place =
   let first : 1 ≤ suc d = omega in
   let bound : 0 + m (next_read (suc d)) ≤ m (suc d) + 2 = omega (slow.1 (suc d) first, ap m there) in
   let none : b1.m2_idle ≡ 0 = k.0 in
-  let both : Together m (suc d) c1 c1 =
+  let both : Together m from (suc d) c1 c1 =
     ( b1, 0, refl
     , (λ i. record c1 { board = Board.Mmc5 (waited b1 (none i)) })
     , subst (λ (x : ℕ). Framed (most x) (3 - x) b1 c1.vram) next k.1
@@ -274,21 +275,21 @@ reads-on m slow ciram bytes d c e a h1 h ha off place =
     ) in
   ( value
   , name
-  , subst (λ (x : Cart). Together m (suc d) x (cart_ppu_read_state (clocked m d e) a)) (sym left)
-      (subst (λ (x : Cart). Together m (suc d) c1 x) (sym left_too) both)
+  , subst (λ (x : Cart). Together m from (suc d) x (cart_ppu_read_state (clocked m d e) a)) (sym left)
+      (subst (λ (x : Cart). Together m from (suc d) c1 x) (sym left_too) both)
   )
 
 pub follows :
-  (m : ℕ → ℕ) → Slow m → (ciram : List ℕ) → ByteList ciram → Follows (Together m) (clocked m) ciram
-follows m slow ciram bytes d c e a h1 _ h ha =
-  ( (λ on. shows-on m slow d c e a h1 h on)
-  , (λ off place. reads-on m slow ciram bytes d c e a h1 h ha off place))
+  (m : ℕ → ℕ) → Slow m → (from : ℕ) (ciram : List ℕ) → ByteList ciram →
+  Follows (Together m from) (clocked m) ciram
+follows m slow from ciram bytes d c e a h1 _ h ha =
+  ( (λ on. shows-on m slow from d c e a h1 h on)
+  , (λ off place. reads-on m slow from ciram bytes d c e a h1 h ha off place))
 
 -- Right after a read nothing is left of the cycles.
-pub apart : (m : ℕ → ℕ) (c e : Cart) → Together m 341 c e → e ≡ c
-apart m c e h =
+pub apart : (m : ℕ → ℕ) (from : ℕ) (c e : Cart) → from < 341 → Together m from 341 c e → e ≡ c
+apart m from c e late h =
   let b = h.0 in
-  let late : 3 ≤ 341 = omega in
   let k = h.6 refl late in
   let same : h.1 ≡ b.m2_idle = k.0 ∙ sym k.1 in
   h.3
@@ -304,7 +305,7 @@ Ready5 m b c = (c.board ≡ Board.Mmc5 b) × Framed 3 3 b c.vram × (b.m2_idle +
 
 pub starts-alike :
   (m : ℕ → ℕ) → Slow m → (c : Cart) (b : Mmc5) (a : ℕ) → Ready5 m b c →
-  Together m 1 (cart_ppu_addr c a) (cart_ppu_addr (clocked m 0 c) a)
+  Together m 2 1 (cart_ppu_addr c a) (cart_ppu_addr (clocked m 0 c) a)
 starts-alike m slow c b a h =
   let n = m 1 - m 0 in
   let now = b.m2_idle + n in
@@ -317,10 +318,10 @@ starts-alike m slow c b a h =
   let with_steps : cart_ppu_addr (clocked m 0 c) a ≡ waiting c b now =
     ap (λ (x : Cart). cart_ppu_addr x a) counts ∙ address_waits c (waited b now) a in
   let bound : now + m 3 ≤ m 1 + 2 = omega (h.2, slow.0 0) in
-  let both : Together m 1 c (waiting c b now) =
+  let both : Together m 2 1 c (waiting c b now) =
     (b, now, h.0, refl, h.1, bound, (λ _ late. absurd (omega (late)))) in
-  subst (λ (x : Cart). Together m 1 x (cart_ppu_addr (clocked m 0 c) a)) (sym still)
-    (subst (λ (x : Cart). Together m 1 c x) (sym with_steps) both)
+  subst (λ (x : Cart). Together m 2 1 x (cart_ppu_addr (clocked m 0 c) a)) (sym still)
+    (subst (λ (x : Cart). Together m 2 1 c x) (sym with_steps) both)
 
 -- Dots 0 to 340 of a line of the picture with the cycles between them, but for the decay of the I/O latch.
 pub mmc5_line :
@@ -337,11 +338,12 @@ pub mmc5_line :
       , show_dots 260 1 p.scanline (value_by p (dot_by p (given_tile p ks))) vid)
 mmc5_line m slow b p ks ms c over vid hit lo hi first second mine names sprites brings loads real takes hl dot struck =
   let k =
-    walk_from_start (Together m) (clocked m) p ks (follows m slow p.ciram names) c c vid
+    walk_from_start (Together m 2) (clocked m) p ks (follows m slow 2 p.ciram names) c c vid
       (starts-alike m slow c b (bit_and (pt_addr p) 16383) mine) takes hl dot sprites in
   let r = line_read p ks ms c over vid hit lo hi first second brings loads real takes hl dot struck in
   let s = woven_dot (clocked m) 341 p c vid in
-  (λ i. (k.0 i, apart m (iter_dot 341 p c vid).1 s.1 k.2 i, k.1 i)) ∙ r
+  let late : 2 < 341 = omega in
+  (λ i. (k.0 i, apart m 2 (iter_dot 341 p c vid).1 s.1 late k.2 i, k.1 i)) ∙ r
 
 -- ---- What the code has of the line ----
 

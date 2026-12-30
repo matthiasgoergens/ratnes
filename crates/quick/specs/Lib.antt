@@ -21,6 +21,7 @@ pub mod CopyGoes
 pub mod Turns
 pub mod WaitsMmc5
 pub mod QuietMmc5
+pub mod WithinMmc5
 pub mod QuietFalls
 pub mod QuietCounter
 pub mod RestsMmc5
@@ -60,6 +61,7 @@ pub from TilesMmc5 use
 pub from Turns use CountsOn, NeedsClocks
 pub from Waiting use Waits
 pub from WaitsMmc5 use InFrame, Loaded, StruckBy
+pub from WithinMmc5 use Begins5, Free5, Quiet5, Rests5
 
 pub from Rattle.apu.specs.Held use expand, levels_each
 pub from Rattle.apu.specs.Many use apu_clocks
@@ -96,6 +98,7 @@ pub from Rattle.ppu.specs.Commute use iter_dot
 pub from Rattle.ppu.specs.Counters use sprites_show
 pub from Rattle.ppu.specs.Events use dots_to_event
 pub from Rattle.ppu.specs.Falls use drop
+pub from Rattle.ppu.specs.HearsWithin use Clearing
 pub from Rattle.ppu.specs.Many use iter_tick
 pub from Rattle.ppu.specs.Plain use column_read
 pub from Rattle.ppu.specs.Rises use Halved

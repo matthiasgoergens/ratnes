@@ -72,6 +72,7 @@ pub mod LineCounters
 pub mod Rises
 pub mod Varied
 pub mod Hears
+pub mod HearsWithin
 pub mod Falls
 
 pub from Palette use grey, mirror_index, pack_pixel, read_color

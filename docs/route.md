@@ -188,13 +188,13 @@ A proof is something else: [optimality.md](optimality.md).
 ## How fast it is
 
 Frames of the whole game per second, on *Super Mario Bros.*, World 1-1, ten inputs, measured on 30 December 2026. The PC has
-a GeForce RTX 5090 and a Ryzen 7 9850X3D (8 cores, 16 threads) and did nothing else. The question is the way to the first pipe, 180 inputs.
+a GeForce RTX 5090 and a Ryzen 7 9850X3D (8 cores, 16 threads) and little else to do. The question is the way to the first pipe, 180 inputs.
 
 | Machine | PC, graphics card | Width | PC, processor | Width |
 |---|---:|---:|---:|---:|
-| whole machine, every cycle | 11.2 million | 300,000 | 4.9 million | 60,000 |
-| `lift = plain` | 40.4 million | 1,000,000 | not measured | |
-| `lift = plain`, `reduce = bold` | 88.1 million | 1,000,000 | 15.8 million | 200,000 |
+| whole machine, every cycle | 49.2 million | 300,000 | 5.2 million | 60,000 |
+| `lift = plain` | 120 million | 1,000,000 | 9.3 million | 60,000 |
+| `lift = plain`, `reduce = bold` | 201 million | 1,000,000 | 18.0 million | 200,000 |
 
 The whole level, 1,262 inputs to the flagpole, with `lift = plain` and `reduce = bold`:
 
