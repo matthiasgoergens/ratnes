@@ -36,8 +36,10 @@ from Rattle.liftcheck.crate.needs use
     gates-check-returns-in-Err-3-clause-kept-goal,
     gates-check-returns-clause-kept-goal,
     gates-check-returns-clause-checked-goal,
-    gates-last-finish-requires-clause-marked-goal,
+    gates-last-returns-clause-checked-goal,
     gates-last-seen-marks-requires-clause-sound-goal,
+    gates-seen-returns-in-Some-clause-kept-goal,
+    gates-seen-returns-in-Some-clause-held-goal,
     ring-check_all-check_next-requires-clause-sound-goal,
     ring-check_all-loop-k-preserved-goal,
     ring-check_all-returns-clause-checked-goal,
@@ -86,28 +88,25 @@ ring-verify-returns-clause-chain k v ok d at =
     subst (λ w. Chain k.args.prg.now k.args.meta.now k.args.data.now d k.args.gs.now k.args.delay k.args.r
             k.args.any_shifts w) same
         (k.verify_with-v.ensures.chain k.in_ok-v.field-0 k.in_ok-v.is
-            (vouched_none k.args.prg.now k.borrow-verify_with-2.new (omega only (k.len.ensures.value, k.if-len-ne0.is)))
+            (vouched_none k.args.prg.now k.borrow-verify_with.new (omega only (k.len.ensures.value, k.if-len-ne0.is)))
             d at)
 
 -- Books that are taken by receipt serve rows if they are right.
 
 pub gates-trust-returns-clause-kept {𝓁} : gates-trust-returns-clause-kept-goal {𝓁}
 gates-trust-returns-clause-kept k =
-    vouched_before k.args.prg.now k.args.taken.old k.args.taken.new k.of.result k.push.ensures.value
+    vouched_before k.args.prg.now k.args.taken.old k.args.taken.new k.books.result k.push.ensures.value
 
 pub gates-trust-returns-in-Err-2-clause-kept {𝓁} : gates-trust-returns-in-Err-2-clause-kept-goal {𝓁}
 gates-trust-returns-in-Err-2-clause-kept k =
-    vouched_before k.args.prg.now k.args.taken.old k.args.taken.new k.of.result k.push.ensures.value
+    vouched_before k.args.prg.now k.args.taken.old k.args.taken.new k.books.result k.push.ensures.value
 
 pub gates-trust-returns-clause-after {𝓁} : gates-trust-returns-clause-after-goal {𝓁}
 gates-trust-returns-clause-after k v ok vouched marked =
     let a = k.args in
-    let t = k.of.result in
-    let last : Sound a.prg.now t.goals.1 t.aid.1 =
-        vouched_last a.prg.now a.taken.old a.taken.new t k.push.ensures.value vouched in
     let sound : Sound a.prg.now a.o.now.table.cert.goals k.in-Ok.field-0 =
-        subst (λ e. Sound a.prg.now a.o.now.table.cert.goals e) k.of.ensures.aid
-            (subst (λ gs. Sound a.prg.now gs t.aid.1) k.of.ensures.goals last) in
+        k.books.ensures.means a.prg.now
+            (vouched_last a.prg.now a.taken.old a.taken.new k.books.result k.push.ensures.value vouched) in
     let same : k.in-Ok-serve.field-0 ≡ v = grind_qf only ok in
     subst (λ (xs : List Spot). Marked a.prg.now a.d.now a.o.now a.gs.now.gates xs) same
         (k.serve.ensures.after k.in-Ok-serve.field-0 k.in-Ok-serve.is sound marked)
@@ -145,38 +144,47 @@ gates-check-returns-in-Err-3-clause-kept k vouched =
 
 pub gates-check-returns-clause-kept {𝓁} : gates-check-returns-clause-kept-goal {𝓁}
 gates-check-returns-clause-kept k vouched =
-    k.loop-i.invariant.0 (subst (λ (ts : List Taken). Vouched k.args.prg.now ts) k.end-taken vouched)
+    k.loop-i.invariant.0 (k.last.ensures.kept vouched)
 
 pub gates-check-returns-clause-checked {𝓁} : gates-check-returns-clause-checked-goal {𝓁}
 gates-check-returns-clause-checked k ok vouched before =
     let prg = k.args.prg.now in
     let gs = k.in-Ok-read.field-0.gates in
-    let taken = subst (λ (ts : List Taken). Vouched prg ts) k.end-taken vouched in
     elim k.match-last.branch [
-      | inl way ↦ k.last.ensures.checked way.in-Ok-last.is before (λ d o at.
+      | inl way ↦ k.last.ensures.checked way.in-Ok-last.is vouched before (λ d o at.
             subst (λ (xs : List Spot). Marked prg d o gs xs) (sym k.deref-5.ensures.value)
-                (k.loop-i.invariant.1 taken d o at))
+                (k.loop-i.invariant.1 (k.last.ensures.kept vouched) d o at))
       | inr way ↦ absurd (grind_qf only (ok, way.value-is))
     ]
 
--- What the workers mark holds for the table whose turn it is.
+-- The members that a receipt names are right if it is.
+
+pub gates-seen-returns-in-Some-clause-kept {𝓁} : gates-seen-returns-in-Some-clause-kept-goal {𝓁}
+gates-seen-returns-in-Some-clause-kept k =
+    vouched_before k.args.prg.now k.args.taken.old k.args.taken.new k.members-in-Some.result k.push-in-Some.ensures.value
+
+pub gates-seen-returns-in-Some-clause-held {𝓁} : gates-seen-returns-in-Some-clause-held-goal {𝓁}
+gates-seen-returns-in-Some-clause-held k vouched =
+    k.members-in-Some.ensures.means k.args.prg.now
+        (vouched_last k.args.prg.now k.args.taken.old k.args.taken.new k.members-in-Some.result k.push-in-Some.ensures.value vouched)
+
+-- What the marks say holds for the table whose turn it is.
 
 pub gates-last-seen-marks-requires-clause-sound {𝓁} : gates-last-seen-marks-requires-clause-sound-goal {𝓁}
 gates-last-seen-marks-requires-clause-sound k =
     k.requires.sound k.element-ds.value k.element-os.value (k.element-ds.is, k.element-os.is)
 
-pub gates-last-finish-requires-clause-marked {𝓁} : gates-last-finish-requires-clause-marked-goal {𝓁}
-gates-last-finish-requires-clause-marked k d o at =
+pub gates-last-returns-clause-checked {𝓁} : gates-last-returns-clause-checked-goal {𝓁}
+gates-last-returns-clause-checked k ok vouched = k.finish.ensures.checked ok (λ d o at.
     let prg = k.args.prg.now in
     let e = k.element-ds.value in
     let q = k.element-os.value in
     let marks = k.seen-marks.result in
     let bytes : e ≡ d = grind_qf only (k.element-ds.is, at.0) in
     let table : q ≡ o = grind_qf only (k.element-os.is, at.1) in
-    subst (λ (ms : List Bool). Held prg d o ms) (sym k.deref-2.ensures.value)
+    subst (λ (ms : List Bool). Held prg d o ms) (sym k.deref.ensures.value)
         (subst (λ (x : Open). Held prg d x marks) table
-            (subst (λ (x : List _). Held prg x q marks) bytes
-                (subst (λ (x : List _). Held prg x q marks) k.deref.ensures.value k.seen-marks.ensures.held)))
+            (subst (λ (x : List _). Held prg x q marks) bytes (k.seen-marks.ensures.held vouched))))
 
 -- The books that shelf returns are for the goals of the table in question.
 

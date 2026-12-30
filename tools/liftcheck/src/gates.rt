@@ -8,7 +8,7 @@ use lift::CertError;
 use lift::cert_v3::Location;
 use lift::parts::{self, Aid, Taken};
 use lift::ring::Open;
-use lift::ring_gate::{Gates, finish, head, read, serve};
+use lift::ring_gate::{Gates, finish, guests, head, others, read, serve, size};
 use lift::typed_gate::{Miss, Part};
 use lift::typed_serve::Spot;
 
@@ -57,7 +57,7 @@ fn trust(
         Ok(v) => v,
         Err(e) => return Err(Fault::Gate(e, path)),
     };
-    taken.push(Taken::of(&o.table.cert.goals, &aid));
+    taken.push(Taken::books(&o.table.cert.goals, &aid));
     let v = match serve(prg, d, o, gs, &aid, done, miss) {
         Ok(v) => v,
         Err(e) => return Err(Fault::Gate(e, path)),
@@ -97,7 +97,7 @@ fn next(
     Ok(v)
 }
 
-/// Like lift::ring::check_next. The books in taken were not looked at.
+/// Like lift::ring::check_next. What is in taken was not looked at.
 pub fn check(
     prg: &[u8], ds: &[Vec<u8>], os: &[Open], k: usize, contracts: bool, extra: &[u8], gated: &Gated,
     workers: usize, receipts: &mut Receipts, taken: &mut Vec<Taken>,
@@ -131,42 +131,51 @@ pub fn check(
         Ok(v) => v,
         Err(e) => return Err(Fault::Check(e)),
     };
-    match last(prg, ds, os, k, contracts, &book, &gs, &done, workers, miss, log, hints) {
+    match last(prg, ds, os, k, contracts, &book, &gs, &done, workers, receipts, taken, miss, log, hints) {
         Ok(()) => Ok(()),
         Err(e) => Err(if miss.part == Part::None { Fault::Check(e) } else { Fault::Gate(e, gated.path.clone()) }),
     }
 }
 
-// lift::ring_gate::finish, once several workers have looked at the members.
+// lift::ring_gate::finish, once there is a receipt for the members or several
+// workers have looked at them.
 fn last(
     prg: &[u8], ds: &[Vec<u8>], os: &[Open], k: usize, contracts: bool, book: &Aid, gs: &Gates, done: &[Spot],
-    workers: usize, miss: &mut Miss, log: &mut Location, hints: &[u8],
+    workers: usize, receipts: &mut Receipts, taken: &mut Vec<Taken>, miss: &mut Miss, log: &mut Location, hints: &[u8],
 ) -> Result<(), CertError>
     requires decoded { DecodedTo ds.now os.now (length os.now) }
     requires sound {
         (d : List ℕ) (o : Open) → At ds.now os.now k d o → Sound prg.now o.table.cert.goals book.now
     }
+    ensures kept { Vouched prg.now taken.new → Vouched prg.now taken.old }
     ensures checked {
-        result ≡ Ok tt → CheckedTo prg.now ds.now os.now k →
+        result ≡ Ok tt → Vouched prg.now taken.new → CheckedTo prg.now ds.now os.now k →
         ((d : List ℕ) (o : Open) → At ds.now os.now k d o → Marked prg.now d o gs.now.gates done.now) →
         CheckedTo prg.now ds.now os.now (k + 1)
     }
 {
     if k >= ds.len() || k >= os.len() { return Err(CertError::BadCount); }
-    let marks = seen(prg, &ds[k], &os[k], contracts, gs, book, done, workers, miss, log, hints);
+    let marks = seen(prg, &ds[k], &os[k], contracts, gs, book, done, workers, receipts, taken, miss, log, hints);
     finish(prg, ds, os, k, contracts, book, gs, done, &marks, miss, log, hints)
 }
 
-// The members that several workers find right. finish does without them if
-// something else is wrong, or if there is only one worker.
+// The members that a receipt or several workers say are right. finish does
+// without them if something else is wrong, or if there is only one worker.
 fn seen(
-    prg: &[u8], d: &[u8], o: &Open, contracts: bool, gs: &Gates, book: &Aid, done: &[Spot], workers: usize,
-    miss: &mut Miss, log: &mut Location, hints: &[u8],
+    prg: &[u8], d: &Vec<u8>, o: &Open, contracts: bool, gs: &Gates, book: &Aid, done: &[Spot], workers: usize,
+    receipts: &mut Receipts, taken: &mut Vec<Taken>, miss: &mut Miss, log: &mut Location, hints: &[u8],
 ) -> Vec<bool>
     requires decoded { Decoded d.now o.now }
     requires sound { Sound prg.now o.now.table.cert.goals book.now }
-    ensures held { Held prg.now d.now o.now result }
+    ensures kept { Vouched prg.now taken.new → Vouched prg.now taken.old }
+    ensures held { Vouched prg.now taken.new → Held prg.now d.now o.now result }
 {
+    if let Some(line) = receipts.members(d, size(o), &guests(gs)) {
+        receipts.used.push(line);
+        let marks = others(o, gs);
+        taken.push(Taken::members(d, o, &marks));
+        return marks;
+    }
     if workers < 2 || !head(prg, d, o, contracts, gs, book, done, miss, log, hints) { return Vec::new(); }
     parallel::members(prg, d, o, contracts, gs, book, hints, workers)
 }

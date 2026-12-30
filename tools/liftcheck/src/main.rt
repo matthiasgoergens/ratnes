@@ -7,7 +7,9 @@
 //!       [--expect-clock from-start|from-power-on] [--expect-flags N]
 //!       [--expect-dmc-silent 0|1|true|false] [--expect-goals ADDR&MASK=VAL,...]
 //!       [--expect-prg-len N] [--expect-prg-sha256 64HEX]
-//!       [--receipts FILE]    (with --gates: lines that `liftcheck books` printed for files of --gate-joint)
+//!       [--receipts FILE]    (with --gates: lines that `liftcheck books` printed for files of --gate-joint,
+//!       or that --issue-members printed)
+//!       [--issue-members 1]    (with --gates: also print a receipt for the members of each table with gates)
 //!   liftcheck books ROM GOALS [--threads N] FILE...
 //!   liftcheck run <rom.nes> <steps>
 //!   liftcheck reach ROM PADS ADDR&MASK=VAL,...
@@ -536,6 +538,7 @@ struct ExpectOpts {
     hands: Vec<lift::ring::Hand>,
     gated: Vec<gates::Gated>,
     receipts: Option<String>,
+    issue_members: bool,
 }
 
 const DUPLICATE_OPT_PREFIX: &str = "duplicate option: ";
@@ -652,6 +655,10 @@ fn read_condition(opts: &mut ExpectOpts, key: &str, val: &str) -> Result<(), Str
     } else if key == "--receipts" {
         check_not_dup(opts.receipts.is_some(), key)?;
         opts.receipts = Some(val.to_string());
+    } else if key == "--issue-members" {
+        check_not_dup(opts.issue_members, key)?;
+        if val != "1" { return Err("expected --issue-members 1".to_string()); }
+        opts.issue_members = true;
     } else if key == "--segment-joint" {
         check_not_dup(opts.segment_joint.is_some(), key)?;
         opts.segment_joint = Some(val.to_string());
@@ -842,6 +849,7 @@ fn parse_expect_opts(args: &[String]) -> Result<ExpectOpts, String> {
         hands: Vec::new(),
         gated: Vec::new(),
         receipts: None,
+        issue_members: false,
     };
     let mut acc: Vec<u8> = Vec::new();
     let mut i: usize = 3;
@@ -937,6 +945,9 @@ fn check_combined(opts: &ExpectOpts) -> Result<(), String> {
     }
     if opts.receipts.is_some() && opts.gated.is_empty() {
         return Err("--receipts needs --gates: it is for the files of --gate-joint".to_string());
+    }
+    if opts.issue_members && opts.gated.is_empty() {
+        return Err("--issue-members needs --gates: it is for the tables with gates".to_string());
     }
     if opts.observe.is_some() != opts.through.is_some() || opts.observe.is_some() != opts.price.is_some() {
         return Err("use --observe, --observe-through and --observe-price together".to_string());
@@ -1327,7 +1338,7 @@ fn run_ring(
     let mut log = Location::empty();
     let mut side: Option<usize> = None;
     let mut miss = lift::typed_gate::Miss::empty();
-    let mut receipts = receipts::Receipts::read(&opts.receipts, digest)?;
+    let mut receipts = receipts::Receipts::read(&opts.receipts, digest, opts.issue_members)?;
     let mut taken: Vec<lift::parts::Taken> = Vec::new();
     let workers = opts.threads.unwrap_or(1);
     let checked = if opts.receipts.is_some() {
@@ -1339,7 +1350,8 @@ fn run_ring(
     } else {
         ring::verify(
             prg, cert, data, raw, &ds, &opts.hands, &opts.segment_joint, &opts.also, &opts.gated, gs, delay, remaining,
-            opts.any_shifts, opts.contracts, workers, &opts.carry, &mut side, &mut miss, &mut log,
+            opts.any_shifts, opts.contracts, workers, &opts.carry, &mut receipts, &mut side, &mut miss,
+            &mut log,
         )
     };
     let v = match checked {
@@ -1360,6 +1372,11 @@ fn run_ring(
     }
     let mut msg = segment_line(&v, opts, gs, delay, remaining, prg.len(), digest);
     msg.push_str(&format!(" tables={} exits={}", ds.len(), exits));
+    k = 0;
+    while k < receipts.fresh.len() {
+        println!("{}", receipts.fresh[k]);
+        k += 1;
+    }
     Ok(receipts.mark(msg, taken.len()))
 }
 
