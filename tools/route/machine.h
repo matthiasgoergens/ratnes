@@ -133,6 +133,7 @@ typedef struct {
     u32 frame;   /* vertical blanks begun: 0, 1, then 2 or 3 by the frame's parity */
     i32 drawn;   /* the dot of this picture up to which it was followed: 0 is the start of line 0 */
     i32 fetched; /* the last line in which sprites were looked up for the next one */
+    i32 turned;  /* the last dot in which the program moved the chip's address while the picture was on */
     i32 looked;  /* the dot up to which the lines were looked at for one with too many sprites */
     u16 pc, left, length, period, begin, next, v, t, v0;
     u8 a, x, y, s, p;
@@ -143,7 +144,7 @@ typedef struct {
     u8 quiet;    /* bit 6 of the last write to $4017: no frame interrupt */
     u8 b[RT_BOARD]; /* the board's registers, see the boards below */
     u8 over;     /* the sprite overflow flag */
-    u8 pad_[RT_BOARD == 16 ? 2 : 10];
+    u8 pad_[RT_BOARD == 16 ? 14 : 6];
 #if RT_SOUND
     i32 beat;      /* frame counter: the cycle at whose end its sequence began */
     u32 heard;     /* ... its clocks at the ends of all cycles before this one are done */
@@ -210,6 +211,7 @@ typedef struct {
     u32 cut;     /* the cycle in which the flag rises: `ratnes` ends its frame after it */
     u32 see;     /* the first cycle in which the processor can see its NMI: `cut` or one later */
     u32 nmi_at;  /* the cycle in which an NMI was seen already, or RT_NEVER */
+    u8 lines;    /* what the data lines still hold when a read begins that nothing answers */
     i32 hit_dot; /* the dot of the last hit */
     i32 over_at; /* the dot after s->looked in which the overflow flag shows, or a later picture's; -1: to be looked for */
     u32 err;
@@ -401,11 +403,27 @@ FN void sprite_line(Ctx *c, i32 line, i32 from, i32 to) {
     }
 }
 
+/* What the dots after `from` up to `end` of a line do to the address of the background. */
+FN void turn(RtState *s, i32 line, i32 from, i32 end) {
+#define PASSES(dot) (from < (dot) && end >= (dot))
+    for (i32 d = (from / 8 + 1) * 8; d <= 256 && d <= end; d += 8) next_column(s);
+    if (PASSES(256)) { next_row(s); s->fetched = line; }
+    if (PASSES(257)) s->v = (u16)((s->v & 0x7BE0u) | (s->t & 0x041Fu));
+    if (line < 0 && end >= 280 && from < 304) s->v = (u16)((s->v & 0x041Fu) | (s->t & 0x7BE0u));
+    if (PASSES(328)) next_column(s);
+    if (PASSES(336)) next_column(s);
+#undef PASSES
+}
+
 /* Follows the picture up to dot `to`, counted from the start of line 0. */
 SLOW void draw_to(Ctx *c, i32 to) {
     RtState *s = c->s;
     if (to <= s->drawn) return;
     if (!(s->mask & 0x18u) || to <= -(i32)LINE) { s->drawn = to; return; }
+    if (s->past && s->known == 2u) { /* nothing is left to look at, but the program has set the address in this line */
+        const i32 line = (s->drawn + (i32)LINE) / (i32)LINE - 1, start = line * (i32)LINE;
+        if (to <= start + (i32)LINE) { turn(s, line, s->drawn - start, to - start); s->drawn = to; return; }
+    }
     if (s->drawn < -(i32)LINE) s->drawn = -(i32)LINE;
     const i32 last = s->sprite[0] + (s->ctrl & 0x20u ? 16 : 8);
     while (s->drawn < to && !s->past) {
@@ -443,14 +461,7 @@ SLOW void draw_to(Ctx *c, i32 to) {
             }
         }
         if (line > s->sprite[0]) sprite_line(c, line, from, end);
-#define PASSES(dot) (from < (dot) && end >= (dot))
-        for (i32 d = (from / 8 + 1) * 8; d <= 256 && d <= end; d += 8) next_column(s);
-        if (PASSES(256)) { next_row(s); s->fetched = line; }
-        if (PASSES(257)) s->v = (u16)((s->v & 0x7BE0u) | (s->t & 0x041Fu));
-        if (line < 0 && end >= 280 && from < 304) s->v = (u16)((s->v & 0x041Fu) | (s->t & 0x7BE0u));
-        if (PASSES(328)) next_column(s);
-        if (PASSES(336)) next_column(s);
-#undef PASSES
+        turn(s, line, from, end);
         s->drawn = start + end;
     }
     if (s->past) { s->known = 0; s->drawn = to; }
@@ -537,6 +548,44 @@ FN void video_write(Ctx *c, u32 a, u32 v) {
 #endif
 }
 
+/* The address of the byte that the background fetches in dot `d` of a line, if the chip's address is `v`. */
+FN u32 fetched_from(const Ctx *c, u32 v, i32 d) {
+    const RtState *s = c->s;
+    const u32 k = (u32)(d - 1) & 7u;
+    if (k < 2u) return 0x2000u | (v & 0xFFFu);
+    if (k < 4u) return 0x23C0u | (v & 0xC00u) | (v >> 4 & 0x38u) | (v >> 2 & 7u);
+    return (s->ctrl >> 4 & 1u) * 0x1000u + s->nt[rt_nt(s, v & 0xFFFu)] * 16u + (v >> 12) + (k < 6u ? 0u : 8u);
+}
+
+/* A read of $2007 while the picture is drawn, which ends in dot `at`. The buffer gets what the chip fetches in that
+ * dot; in a dot in which it puts out an address the byte before is still there and takes the place of the address's
+ * lower half. The address moves by a column and a row, once, even where the picture moves it too. Known here for the
+ * fetches of the background, and where sprite 0 isn't near.
+ * https://www.nesdev.org/wiki/PPU_scrolling#$2007_(PPUDATA)_reads_and_writes */
+SLOW u32 read_drawing(Ctx *c, i32 at) {
+    RtState *s = c->s;
+    const i32 line = (at + (i32)LINE) / (i32)LINE - 1, d = at - line * (i32)LINE;
+    const u32 out = s->buffer;
+    draw_to(c, at - 1);
+    const i32 first = at - ((d - 1) & 7) - ((d & 7) == 1 ? 8 : 0); /* where the fetches began that count */
+    if (RT_MMC3 || !s->known || (!s->past && line >= (i32)s->sprite[0]) || d < 9 || d > 336 || (d > 256 && d < 329) || s->turned >= first) {
+        rt_fail(c, RT_UNMODELLED, 0x2007u);
+        return 0;
+    }
+    u32 from = fetched_from(c, s->v, d);
+    if (d & 1) {
+        u32 v = s->v;
+        if ((d & 7) == 1) v = (v & 31u) ? v - 1u : (v | 31u) ^ 0x400u; /* the last byte of the column before */
+        from = (from & 0x3F00u) | video_read(c, fetched_from(c, v, d - 1));
+    }
+    s->buffer = video_read(c, from);
+    next_column(s);
+    next_row(s);
+    s->turned = s->drawn = at;
+    s->bus = (u8)out;
+    return out;
+}
+
 /* The chip's address may be used only while the picture is off or in vertical blank. */
 FN u32 may_use(Ctx *c) {
     const RtState *s = c->s;
@@ -550,6 +599,10 @@ FN void step_v(RtState *s) { s->v = (u16)((s->v + (s->ctrl & 4u ? 32u : 1u)) & 0
 FN u32 read_data(Ctx *c, u32 cyc) {
     RtState *s = c->s;
     draw(c, 12u * cyc + 7u);
+    if (s->frame && (s->mask & 0x18u)) {
+        const i32 at = dot_of(s, 12u * cyc + 23u); /* the dot in which it ends */
+        if (at >= -(i32)LINE && at < 240 * (i32)LINE) return read_drawing(c, at);
+    }
     if (!may_use(c)) return 0;
     const u32 a = s->v & 0x3FFFu;
     u32 out = s->buffer; /* a read gives what the one before it fetched, but the palette's come at once */
@@ -579,6 +632,7 @@ FN void write_picture(Ctx *c, u32 reg, u32 v, u32 cyc) {
         if (!s->second) s->t = (u16)((s->t & 0xFFu) | (v & 0x3Fu) << 8);
         else {
             s->t = (u16)((s->t & 0x7F00u) | v); s->v = s->t; s->known = 1;
+            if ((s->mask & 0x18u) && s->drawn > -(i32)LINE && s->drawn < 240 * (i32)LINE) { s->known = 2; s->turned = s->drawn + 1; }
 #if RT_MMC3
             count_address(c, 3 * (i32)cyc + 2);
 #endif
@@ -873,11 +927,11 @@ SLOW u32 read_io(Ctx *c, u32 a, u32 cyc) {
         const u32 k = a & 1u;
         if (s->strobe) {
             if (c->fork == 1u) rt_fail(c, RT_NO_FORK, a); /* the pads matter before they are latched */
-            return 0x40u | (c->pad[k] & 1u);
+            return (c->lines & 0xE0u) | (c->pad[k] & 1u);
         }
         const u32 bit = s->shift[k] & 1u;
         s->shift[k] = (u8)(s->shift[k] >> 1 | 0x80u);
-        return 0x40u | bit;
+        return (c->lines & 0xE0u) | bit;
     }
 #if RT_SOUND
     /* Bit 5 is what the chip's inner bus still holds: the address's upper byte, or that of a sample. In plain.h every
@@ -892,15 +946,9 @@ SLOW u32 read_io(Ctx *c, u32 a, u32 cyc) {
 #endif
     }
 #endif
-#if RT_WRAM
-    if (a >= 0x6000u) return RT_WRAM_AT(s, a); /* only while the board has it switched off: see rt_wram_on */
-#endif
-#if RT_MAPPER == 7
-    /* Nothing answers there on an AxROM board, and the bus still holds the address's upper byte, which
-     * came last. If the index crossed a page it is the byte before, or what a first read found: not here.
+    /* Nothing answers there, and the bus still holds what came last: see data_lines.
      * https://www.nesdev.org/wiki/Open_bus_behavior */
-    if (a >= 0x4020u) return a >> 8;
-#endif
+    if (a >= 0x4000u) return c->lines;
     rt_fail(c, RT_UNMODELLED, a);
     return 0;
 }
@@ -1165,11 +1213,22 @@ FN u32 rt_read(Ctx *c, u32 a, u32 cyc) {
 #if RT_WRAM
     if (a >= 0x6000u) {
         SAW(a);
-        if (!rt_wram_on(c)) rt_fail(c, RT_UNMODELLED, a);
-        return RT_WRAM_AT(c->s, a);
+        return rt_wram_on(c) ? (u32)RT_WRAM_AT(c->s, a) : c->lines;
     }
 #endif
     return read_io(c, a, cyc);
+}
+
+/* The first of the two reads of an instruction with an index, at `a`, and what the data lines hold after it; before
+ * it that is `v`. */
+SLOW u32 first_read(Ctx *c, u32 a, u32 v, u32 cyc) {
+    c->lines = (u8)v;
+    if (a - 0x2000u < 0x2000u) {
+        const u32 reg = a & 7u;
+        return reg == 2u || reg == 7u ? rt_read(c, a, cyc) : c->s->bus;
+    }
+    if (a == 0x4015u) { (void)rt_read(c, a, cyc); return v; } /* the inner bus only */
+    return rt_read(c, a, cyc);
 }
 
 #ifdef RT_LIFTED
@@ -1280,7 +1339,7 @@ FN u32 rt_run(Ctx *c) {
 #if RT_PLAIN
             if (at == RT_BACK) { taken = 3; break; }
 #endif
-            if (at < 0x8000u && !(RT_RAM_CODE && at < 0x2000u) && !(RT_WRAM && at >= 0x6000u)) { rt_fail(c, RT_PC_OPEN, at); break; }
+            if (at < 0x8000u && !(RT_RAM_CODE && at < 0x2000u) && !(RT_WRAM && at >= 0x6000u && rt_wram_on(c))) { rt_fail(c, RT_PC_OPEN, at); break; }
             if (at >= 0x8000u) place = rt_place(c, at);
             b0 = rt_read(c, at, r.cyc); b1 = rt_read(c, (at + 1u) & 0xFFFFu, r.cyc); b2 = rt_read(c, (at + 2u) & 0xFFFFu, r.cyc);
         }
@@ -1328,10 +1387,18 @@ FN u32 rt_run(Ctx *c) {
             case M_IX: { const u32 z = (b1 + r.x) & 0xFFu; SAW(z); SAW((z + 1u) & 0xFFu); ad = s->ram[z] | (u32)s->ram[(z + 1u) & 0xFFu] << 8; break; }
             default: SAW(b1); SAW((b1 + 1u) & 0xFFu); by = s->ram[b1] | (u32)s->ram[(b1 + 1u) & 0xFFu] << 8; ad = (by + r.y) & 0xFFFFu; break;
             }
-            if ((info & 0x8000u) && ((ad ^ by) & 0xFF00u)) r.cyc++;
+            const u32 over = mode >= M_AX && mode != M_IX && ((ad ^ by) & 0xFF00u);
+            if ((info & 0x8000u) && over) r.cyc++;
             /* The sample channel can stop the processor before the cycle that touches a register. */
             if (UNLIKELY(ad - 0x2000u < 0x6000u)) {
                 io = 1;
+                c->lines = (u8)(ad >> 8);
+                if (tail == 2u && ad < 0x6000u) rt_fail(c, RT_UNMODELLED, ad);
+                /* With an index the processor reads first where it is without a carry, before each store and before a
+                 * read in another page. https://www.nesdev.org/wiki/CPU_addressing_modes */
+                if (mode >= M_AX && mode != M_IX && (over || !(info & 0x2000u))) c->lines = (u8)first_read(c, (by & 0xFF00u) | (ad & 0xFFu), by >> 8, r.cyc - 2u);
+                if (over && (info & 0x2000u) && (ad & 0xE007u) == 0x2007u) rt_fail(c, RT_UNMODELLED, ad); /* two in a row */
+                if (c->err) { c->err_at |= at << 16; break; }
                 if (!(info & 0x2000u) || (ad & 0xE007u) != 0x2002u || s->flag) w.wrote = 1;
 #if RT_PLAIN
                 if ((ad & 0xE007u) == 0x2002u && s->turn && place != RT_NEVER) /* does a loop wait for this hit? */
@@ -1341,6 +1408,8 @@ FN u32 rt_run(Ctx *c) {
                     u32 f = 0;
                     const u32 n = r.cyc - start, sample = s->next, more = stall(s, b0, tail, start, n, n - (tail ? 1u : 0u), &f);
                     if (more && !tail && f == r.cyc - 1u) read_again(c, ad, f, more, sample);
+                    if (more && !tail && f == r.cyc - 2u && over && (by & 0xE000u) == 0x2000u) rt_fail(c, RT_UNMODELLED, ad);
+                    if (more > 1u && (f == r.cyc - 1u || (f == r.cyc - 2u && over))) c->lines = c->rom->prg[rt_place(c, sample)];
                     r.cyc += more; ask = dmc_next(s); w.at = RT_NEVER;
                 }
 #endif
@@ -1438,7 +1507,9 @@ FN u32 rt_run(Ctx *c) {
 #endif
             break;
         }
-        case O_JMPI: { const u32 lo = rt_read(c, word, r.cyc - 2u); r.pc = lo | rt_read(c, (word & 0xFF00u) | ((word + 1u) & 0xFFu), r.cyc - 1u) << 8; break; }
+        case O_JMPI: {
+            if (word - 0x2000u < 0x6000u && !(RT_WRAM && word >= 0x6000u && rt_wram_on(c))) { rt_fail(c, RT_UNMODELLED, word); break; }
+            const u32 lo = rt_read(c, word, r.cyc - 2u); r.pc = lo | rt_read(c, (word & 0xFF00u) | ((word + 1u) & 0xFFu), r.cyc - 1u) << 8; break; }
         case O_JSR: {
             const u32 ret = (at + 2u) & 0xFFFFu, lo = (r.sp - 1u) & 0xFFu;
             NOTE(0x100u | r.sp, start + 3u); s->ram[0x100u | r.sp] = (u8)(ret >> 8);
@@ -1633,6 +1704,7 @@ FN u32 rt_go(Ctx *c) {
 #endif
     look_to(c, 240 * (i32)LINE);
     c->over_at = -1;
+    s->turned = TOP;
     s->looked = TOP;
     s->drawn = TOP;
     s->fetched = -2;
@@ -1715,6 +1787,7 @@ FN u32 rt_init(Ctx *c, ROMQ RtRom *rom, RtState *s, const u8 *ram, u32 dot_offse
     s->length = 1;
     s->begin = s->next = 0xC000u;
     s->bits = 8;
+    s->known = 1;
     s->request = RT_NEVER;
 #if RT_SOUND
     s->beat = -1;

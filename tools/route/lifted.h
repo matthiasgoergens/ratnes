@@ -23,7 +23,7 @@ FN u32 rt_limit(const Ctx *c) {
     return till;
 }
 
-SLOW u32 lifted_read(Ctx *c, u32 ad, u32 cyc) { return rt_read(c, ad, cyc); }
+SLOW u32 lifted_read(Ctx *c, u32 ad, u32 cyc) { c->lines = (u8)(ad >> 8); return rt_read(c, ad, cyc); }
 SLOW void lifted_write(Ctx *c, u32 ad, u32 m, u32 cyc) {
 #if RT_WRAM
     if (ad >= 0x6000u && rt_wram_open(c)) { RT_WRAM_AT(c->s, ad) = (u8)m; return; }
@@ -78,13 +78,15 @@ SLOW void lifted_write(Ctx *c, u32 ad, u32 m, u32 cyc) {
     m = ad < 0x2000u ? (u32)ram[ad & 0x7FFu] : PRG_MAPPED(ad); act }
 #define WRITE_ANY(pc, n, act) { if (ad >= 0x2000u) LEAVE(pc); INSTR; act T(n); ram[ad & 0x7FFu] = (u8)m; }
 #else
+/* An index may make the processor read twice: the interpreter knows how. */
+#define TWICE(ad) ((ad) - 0x2000u < 0x4000u && (((ad) & 0xE007u) == 0x2002u || ((ad) & 0xE007u) == 0x2007u || (ad) - 0x4015u < 3u))
 /* After a register was used, `lim` may be another. */
 #define READ_IO(pc, n, act) { INSTR; T(n); m = lifted_read(c, ad, t - 1u); if (ad < 0x6000u) lim = rt_limit(c); act }
-#define READ_ANY(pc, n, act) { INSTR; T((n) + over); \
+#define READ_ANY(pc, n, act) { if (UNLIKELY(over && ad - 0x2000u < 0x6000u)) LEAVE(pc); INSTR; T((n) + over); \
     if (ad < 0x2000u) m = ram[ad & 0x7FFu]; else if (ad >= 0x8000u) m = PRG_MAPPED(ad); \
     else { m = lifted_read(c, ad, t - 1u); lim = rt_limit(c); } act }
 #define WRITE_IO(pc, n, act) { INSTR; act T(n); lifted_write(c, ad, m, t - 1u); if (ad < 0x6000u) lim = rt_limit(c); }
-#define WRITE_ANY(pc, n, act) { if (UNLIKELY(ad >= 0x8000u)) LEAVE(pc); INSTR; act T(n); \
+#define WRITE_ANY(pc, n, act) { if (UNLIKELY(ad >= 0x8000u || TWICE(ad))) LEAVE(pc); INSTR; act T(n); \
     if (ad < 0x2000u) ram[ad & 0x7FFu] = (u8)m; else { lifted_write(c, ad, m, t - 1u); lim = rt_limit(c); } }
 #endif
 #define RMW_IO(pc, n, act) LEAVE(pc)

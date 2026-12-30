@@ -75,6 +75,47 @@ def heard_game(seed):
     return harness.ines(bytes(prg), bytes(0x2000))
 
 
+def open_game(seed):
+    """A program that reads where nothing answers and with an index that crosses into another page, and that stores with
+    an index to the registers, which reads them first. Samples run all the time, so that some of their bytes come just
+    before such a read. What was read goes to $0300 and on, and into $34, which the main program stirs as well."""
+    rnd = random.Random(seed)
+    lda_sta = lambda v, reg: bytes([0xA9, v, 0x8D, reg & 0xFF, reg >> 8])
+    word = lambda a: bytes([a & 0xFF, a >> 8])
+    loads = {"LDA": (0xAD, 0xBD, 0xB9), "ADC": (0x6D, 0x7D, 0x79), "EOR": (0x4D, 0x5D, 0x59)}
+    empty = lambda: rnd.choice([rnd.randrange(0x4020, 0x6000), rnd.randrange(0x6000, 0x8000), rnd.choice([0x4000, 0x4014, 0x4018, 0x401F, 0x40F0])])
+    def look(n):
+        """One read, and its byte put away."""
+        kind, a, by = rnd.choice(sorted(loads)), empty(), rnd.randrange(256)
+        base, form = a - by, rnd.randrange(5)
+        if base < 0x4018 and a >> 8 != base >> 8: base, by = a, 0
+        load = [bytes([loads[kind][0]]) + word(a), bytes([0xA2, by, loads[kind][1]]) + word(base), bytes([0xA0, by, loads[kind][2]]) + word(base),
+                bytes([0xA9, base & 0xFF, 0x85, 0x10, 0xA9, base >> 8, 0x85, 0x11, 0xA0, by, 0xB1, 0x10]),
+                rnd.choice([h("A2 01 BD 15 40"), h("AD 16 40"), h("A0 01 B9 16 40"), h("A2 16 BD 00 40")])][form]
+        return load + bytes([0x8D, n, 0x03]) + h("65 34 85 34")
+    def twice():
+        """One store to a register that the processor reads just before."""
+        return rnd.choice([
+            h("A2 02 A5 34 9D 00 20"), h("A0 15 A9 1F 99 00 40"), h("A2 16 A9 00 9D 00 40"), h("A2 01 A9 00 9D 16 40"), h("A2 05 A9 00 9D 10 40"),
+            h("A9 00 85 10 A9 40 85 11 A0 15 A9 1F 91 10")] + [h("A2 07 A5 34 9D 00 20")] * (rnd.random() < 0.5))
+    reset = asm(0xC000, [
+        h("78 D8 A2 FF 9A A9 00 8D 00 20 8D 01 20 AA"), ("ram",), h("95 00 CA"), (0xD0, "ram"), lda_sta(0x40, 0x4017),
+        ("w1",), h("2C 02 20"), (0x10, "w1"), ("w2",), h("2C 02 20"), (0x10, "w2"),
+        lda_sta(rnd.choice([0x4F, 0x4E, 0x4D]), 0x4010), lda_sta(rnd.randrange(256), 0x4012), lda_sta(rnd.randrange(256), 0x4013), lda_sta(0x1F, 0x4015),
+        lda_sta(0x1E, 0x2001), lda_sta(0x80, 0x2000), ("idle",)] + [look(64 + n) for n in range(6)] + [h("A5 1A 65 34 85 34"), (0x4C, "idle")])
+    # in the blank: an address in the nametables, then stores and reads
+    nmi = asm(0xD000, [
+        h("48 8A 48 98 48 E6 1A"), lda_sta(0x20 | rnd.randrange(8), 0x2006), h("A5 34 8D 06 20"), twice(), twice(),
+        lda_sta(rnd.choice([0x20, 0x27]), 0x2006), h("A5 04 8D 06 20 AD 07 20 AD 07 20 65 34 85 34"), lda_sta(0, 0x2006), lda_sta(0, 0x2006), lda_sta(0, 0x2005), lda_sta(0, 0x2005),
+        lda_sta(2, 0x4014), h("A2 01 8E 16 40 CA 8E 16 40 A0 08"),
+        ("pad",), h("AD 16 40 4A 26 04 AD 17 40 4A 26 05 88"), (0xD0, "pad")] + [look(n) for n in range(24)] + [twice().replace(h("07 A5 34"), h("06 A9 00")), lda_sta(0x1F, 0x4015),
+        h("AD 02 20 A9 00 8D 05 20 8D 05 20 68 A8 68 AA 68 40")])
+    prg = bytearray(rnd.randrange(256) for _ in range(0x4000))
+    for at, code in ((0xC000, reset), (0xD000, nmi), (0xFFFA, h("00 D0 00 C0 00 C0"))):
+        prg[at - 0xC000:at - 0xC000 + len(code)] = code
+    return harness.ines(bytes(prg), bytes(0x2000))
+
+
 def counted_game(seed):
     """An MMC3 game. Its NMI handler sets the board's counter, and the interrupt handler sets it again for a second one
     further down, or writes to the picture chip in the middle of the picture: another table for the tiles or the sprites,
