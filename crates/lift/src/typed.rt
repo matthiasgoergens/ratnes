@@ -5,7 +5,7 @@
 
 use crate::abs::{AbsByte, AbsState};
 use crate::state::prg_read;
-use crate::typed_step;
+use crate::{typed_hint, typed_step};
 
 use std::simd::cmp::SimdPartialEq;
 use std::simd::{Select, Simd};
@@ -245,10 +245,11 @@ pub(crate) fn barred(t: &Table, us: &[One], c: u16, v: u8) -> bool
         specs.typed.cell s c ≡ v → ⊥
     }
 {
-    let mut i: usize = 0;
+    let mut i = typed_hint::find(us, c);
     while i < us.len() {
         let u = us[i];
-        if u.c == c && !member(&t.sets, u.p, v) { return true; }
+        if u.c != c { return false; }
+        if !member(&t.sets, u.p, v) { return true; }
         i += 1;
     }
     false
