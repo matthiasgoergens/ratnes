@@ -75,8 +75,9 @@ def verdict(lower, case):
     return f"rejected: gate=0 row=0: {reason} [chain.rlg]"
 
 
-def load(lower):
-    record = json.loads((HERE / f"{lower}.json").read_text(encoding="utf-8"))
+def load(lower, *, compact=False):
+    base = HERE / "compact" if compact else HERE
+    record = json.loads((base / f"{lower}.json").read_text(encoding="utf-8"))
     require(record["version"] == 1 and record["lower"] == lower, "wrong checkpoint")
     require(type(record["threads"]) is int and record["threads"] > 0, "bad thread count")
     for key in ("manifest_sha256", "checker_sha256", "receipt_manifest_sha256"):
@@ -126,8 +127,10 @@ def replay(record, packet, checker, image):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("lower", type=int, help="checked frame count")
+    parser.add_argument("--compact", action="store_true",
+                        help="use the separately checked compact packet for this bound")
     parser.add_argument("--manifest", action="store_true", help="write PACKET.sha256 to stdout")
-    parser.add_argument("--from-lower", type=int, help="compare inputs to an earlier checkpoint")
+    parser.add_argument("--from-lower", type=int, help="compare inputs to an original checkpoint")
     parser.add_argument("--packet", type=Path, help="verify the contents of this input directory")
     parser.add_argument("--checker", type=Path, help="run this exact liftcheck binary")
     parser.add_argument("--image", type=Path, help="local iNES image for the replay")
@@ -137,12 +140,13 @@ def main():
     if opt.checker or opt.image:
         if not (opt.checker and opt.image and opt.packet):
             parser.error("replay needs --packet, --checker and --image together")
-    record = load(opt.lower)
+    record = load(opt.lower, compact=opt.compact)
     if opt.manifest:
         sys.stdout.buffer.write(manifest(record))
         return
     files = record["files"]
-    print(f"{opt.lower} frames, {len(files)} inputs, {sum(x[1] for x in files):,} bytes")
+    variant = " (compact)" if opt.compact else ""
+    print(f"{opt.lower} frames{variant}, {len(files)} inputs, {sum(x[1] for x in files):,} bytes")
     if opt.from_lower is not None:
         old = {row[2] for row in load(opt.from_lower)["files"]}
         need = [size for _, size, sha in files if sha not in old]
