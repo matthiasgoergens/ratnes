@@ -1085,7 +1085,9 @@ fn all_known(r: &AbsRegs) -> bool {
 }
 
 // The chain that a node with these registers is in.
-fn chain(r: &AbsRegs) -> usize {
+fn chain(r: &AbsRegs) -> usize
+    ensures inside { result < 8192 }
+{
     if !all_known(r) { return (r.pc as usize) % 4096; }
     let mut h = r.pc as u32;
     h = h.wrapping_mul(33).wrapping_add(r.a.val as u32);
