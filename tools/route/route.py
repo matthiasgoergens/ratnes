@@ -285,6 +285,14 @@ class Build:
         os.replace(tmp, os.path.join(self.dir, 'blocks.inc'))
         self.image = os.path.join(self.dir, 'lifted.bin')
         with open(self.image, 'wb') as f: f.write(self.game.image() + t.index())
+        t = translate.Translator(self.game, seen, 200, once=True)
+        t.run()
+        self.hot = t.keep(float(os.environ.get('ROUTE_SHARE', '0.95')), int(os.environ.get('ROUTE_LINES', '2000')))
+        print('translated for the card: %.1f %% of the instructions in %d lines, %d blocks' % (100 * self.hot[0], self.hot[1], len(t.text)), file=sys.stderr)
+        self.card = os.path.join(self.dir, 'card')
+        os.makedirs(self.card, exist_ok=True)
+        t.write(os.path.join(self.card, 'blocks.inc'))
+        with open(os.path.join(self.card, 'lifted.bin'), 'wb') as f: f.write(self.game.image() + t.index())
 
     def beam(self):
         text = self.q.goal_h(self.game.wram)
@@ -292,7 +300,7 @@ class Build:
         os.makedirs(where, exist_ok=True)
         with open(os.path.join(where, 'goal.h'), 'w') as f: f.write(text)
         kernel = os.path.join(where, 'kernel.cl')
-        with open(kernel, 'w') as f: f.write(('#define RT_LIFTED\n' if self.translated else '') + inlined(os.path.join(HERE, 'layer.cl'), [where, self.dir, HERE]))
+        with open(kernel, 'w') as f: f.write(('#define RT_LIFTED\n' if self.translated else '') + inlined(os.path.join(HERE, 'layer.cl'), [where] + ([self.card] if self.translated else []) + [self.dir, HERE]))
         self.kernel = kernel
         return self.compile('beam', 'beam.c', [], where)
 
@@ -312,7 +320,7 @@ def search(a):
     if a.threads: cmd += ['--threads', str(a.threads)]
     if a.every is not None: cmd += ['--every', str(a.every)]
     if a.gpu: cmd.append('--gpu')
-    r = subprocess.run(cmd, env=dict(os.environ, ROUTE_KERNEL=b.kernel))
+    r = subprocess.run(cmd, env=dict(os.environ, ROUTE_KERNEL=b.kernel, **({'ROUTE_CARD_ROM': os.path.join(b.card, 'lifted.bin')} if b.translated else {})))
     if r.returncode or not os.path.exists(out): return r.returncode or 1
     movie = read_movie(out)
     path = a.out or os.path.splitext(a.question)[0] + '.fm2'

@@ -12,6 +12,7 @@
 #ifndef ROUTE_LIFTED_H
 #define ROUTE_LIFTED_H
 
+#ifndef __OPENCL_VERSION__
 /* The first cycle that a block must not run past. 0 after an error or at a sprite DMA. */
 FN u32 rt_limit(const Ctx *c) {
     const u32 stop = quiet_until(c), ask = dmc_next(c->s);
@@ -25,6 +26,7 @@ SLOW void lifted_write(Ctx *c, u32 ad, u32 m, u32 cyc) {
 #endif
     write_io(c, ad, m, cyc);
 }
+#endif
 
 #ifdef RT_COUNT
 #define INSTR c->inside++
@@ -32,6 +34,7 @@ SLOW void lifted_write(Ctx *c, u32 ad, u32 m, u32 cyc) {
 #define INSTR (void)0
 #endif
 #define RAM(e) ram[e]
+/* Statements are plain braces, not do-while: in OpenCL C, LEAVE is a `break` and TO a `continue`. */
 #define PRG(e) c->rom->prg[e]
 #define PRG_MAPPED(e) c->rom->prg[rt_place(c, (e))]
 #define ZPW(e) (ram[e] | (u32)ram[((e) + 1u) & 0xFFu] << 8)
@@ -40,16 +43,16 @@ SLOW void lifted_write(Ctx *c, u32 ad, u32 m, u32 cyc) {
 #define ID c->r.id
 #define T(n) t += (n)
 #define FLAGS ((nz & 0x180u ? 0x80u : 0u) | VF << 6 | FU | ID | (nz & 0xFFu ? 0u : FZ) | cf)
-#define PUSH(v) do { ram[0x100u | sp] = (u8)(v); sp = (sp - 1u) & 0xFFu; } while (0)
-#define PULL(v) do { sp = (sp + 1u) & 0xFFu; v = ram[0x100u | sp]; } while (0)
-#define CALL(hi, lo) do { ram[0x100u | sp] = hi; ram[0x100u | ((sp - 1u) & 0xFFu)] = lo; sp = (sp - 2u) & 0xFFu; } while (0)
-#define POP_PC(ad) do { ad = ram[0x100u | ((sp + 1u) & 0xFFu)] | (u32)ram[0x100u | ((sp + 2u) & 0xFFu)] << 8; sp = (sp + 2u) & 0xFFu; ad = (ad + 1u) & 0xFFFFu; } while (0)
-#define BACK do { POP_PC(ad); GO(ad); } while (0)
-#define BACK_TO(pc, n) do { POP_PC(ad); if (UNLIKELY(ad != (pc))) { T(n); GO(ad); } } while (0)
+#define PUSH(v) { ram[0x100u | sp] = (u8)(v); sp = (sp - 1u) & 0xFFu; }
+#define PULL(v) { sp = (sp + 1u) & 0xFFu; v = ram[0x100u | sp]; }
+#define CALL(hi, lo) { ram[0x100u | sp] = hi; ram[0x100u | ((sp - 1u) & 0xFFu)] = lo; sp = (sp - 2u) & 0xFFu; }
+#define POP_PC(ad) { ad = ram[0x100u | ((sp + 1u) & 0xFFu)] | (u32)ram[0x100u | ((sp + 2u) & 0xFFu)] << 8; sp = (sp + 2u) & 0xFFu; ad = (ad + 1u) & 0xFFFFu; }
+#define BACK { POP_PC(ad); GO(ad); }
+#define BACK_TO(pc, n) { POP_PC(ad); if (UNLIKELY(ad != (pc))) { T(n); GO(ad); } }
 #define WHEN(e) if (e)
 #define UNLESS(e) if (!(e))
 #define CHECK(n, pc) if (UNLIKELY(t + (n) > lim)) LEAVE(pc)
-#define ADDS(v) do { const u32 v_ = (v), s_ = a + v_ + cf; VF = (~(a ^ v_) & (a ^ s_)) >> 7 & 1u; cf = s_ >> 8; a = s_ & 0xFFu; nz = a; } while (0)
+#define ADDS(v) { const u32 v_ = (v), s_ = a + v_ + cf; VF = (~(a ^ v_) & (a ^ s_)) >> 7 & 1u; cf = s_ >> 8; a = s_ & 0xFFu; nz = a; }
 #define DO_ORA a |= m; nz = a
 #define DO_AND a &= m; nz = a
 #define DO_EOR a ^= m; nz = a
@@ -62,16 +65,26 @@ SLOW void lifted_write(Ctx *c, u32 ad, u32 m, u32 cyc) {
 #define DO_LDA a = m; nz = m
 #define DO_LDX x = m; nz = m
 #define DO_LDY y = m; nz = m
-/* Memory that isn't known when the block is made. After a register was used, `lim` may be another. */
-#define READ_IO(pc, n, act) do { INSTR; T(n); m = lifted_read(c, ad, t - 1u); if (ad < 0x6000u) lim = rt_limit(c); act } while (0)
-#define READ_ANY(pc, n, act) do { INSTR; T((n) + over); \
+/* Memory that isn't known when the block is made. */
+#ifdef __OPENCL_VERSION__
+/* On a graphics card registers are the interpreter's, or each access would bring a copy of the picture chip. */
+#define READ_IO(pc, n, act) LEAVE(pc)
+#define WRITE_IO(pc, n, act) LEAVE(pc)
+#define READ_ANY(pc, n, act) { if (ad - 0x2000u < 0x6000u) LEAVE(pc); INSTR; T((n) + over); \
+    m = ad < 0x2000u ? (u32)ram[ad & 0x7FFu] : PRG_MAPPED(ad); act }
+#define WRITE_ANY(pc, n, act) { if (ad >= 0x2000u) LEAVE(pc); INSTR; act T(n); ram[ad & 0x7FFu] = (u8)m; }
+#else
+/* After a register was used, `lim` may be another. */
+#define READ_IO(pc, n, act) { INSTR; T(n); m = lifted_read(c, ad, t - 1u); if (ad < 0x6000u) lim = rt_limit(c); act }
+#define READ_ANY(pc, n, act) { INSTR; T((n) + over); \
     if (ad < 0x2000u) m = ram[ad & 0x7FFu]; else if (ad >= 0x8000u) m = PRG_MAPPED(ad); \
-    else { m = lifted_read(c, ad, t - 1u); lim = rt_limit(c); } act } while (0)
-#define WRITE_IO(pc, n, act) do { INSTR; act T(n); lifted_write(c, ad, m, t - 1u); if (ad < 0x6000u) lim = rt_limit(c); } while (0)
-#define WRITE_ANY(pc, n, act) do { if (UNLIKELY(ad >= 0x8000u)) LEAVE(pc); INSTR; act T(n); \
-    if (ad < 0x2000u) ram[ad & 0x7FFu] = (u8)m; else { lifted_write(c, ad, m, t - 1u); lim = rt_limit(c); } } while (0)
+    else { m = lifted_read(c, ad, t - 1u); lim = rt_limit(c); } act }
+#define WRITE_IO(pc, n, act) { INSTR; act T(n); lifted_write(c, ad, m, t - 1u); if (ad < 0x6000u) lim = rt_limit(c); }
+#define WRITE_ANY(pc, n, act) { if (UNLIKELY(ad >= 0x8000u)) LEAVE(pc); INSTR; act T(n); \
+    if (ad < 0x2000u) ram[ad & 0x7FFu] = (u8)m; else { lifted_write(c, ad, m, t - 1u); lim = rt_limit(c); } }
+#endif
 #define RMW_IO(pc, n, act) LEAVE(pc)
-#define RMW_ANY(pc, n, act) do { if (UNLIKELY(ad >= 0x2000u)) LEAVE(pc); INSTR; T(n); m = ram[ad & 0x7FFu]; act ram[ad & 0x7FFu] = (u8)m; } while (0)
+#define RMW_ANY(pc, n, act) { if (UNLIKELY(ad >= 0x2000u)) LEAVE(pc); INSTR; T(n); m = ram[ad & 0x7FFu]; act ram[ad & 0x7FFu] = (u8)m; }
 
 /* The block that begins at an address, or 0. rom->block: its number and the 8 KiB slot it was made for. */
 FN u32 rt_block_at(const Ctx *c, u32 pc) {
@@ -132,6 +145,31 @@ FN u32 rt_blocks(Ctx *c, Regs *r, u32 lim) {
     *r = c->r;
     r->vf = vf;
     return r->cyc != from;
+}
+#else
+#define TO(n) { b = (n); continue; }
+#define LEAVE(at) { r->pc = (at); b = 0; break; }
+#define GO(at) { const u32 at_ = (at); b = rt_block_at(c, at_); if (!b) r->pc = at_; continue; }
+#define BLOCK(n, pc, most) case n: { CHECK(most, pc);
+#define END break; }
+
+/* Runs translated code from r->pc if there is any. 1 if it ran. */
+FN u32 rt_blocks(Ctx *c, Regs *r, u32 lim) {
+    u32 b = rt_block_at(c, r->pc);
+    if (!b) return 0;
+    const u32 from = r->cyc;
+    u32 t = from, a = r->a, x = r->x, y = r->y, sp = r->sp, nz = r->nz, cf = r->cf, m, ad, by, over;
+    u8 *ram = c->s->ram;
+    c->vf = r->vf; c->r.id = r->id;
+    while (b) {
+        switch (b) {
+#include "blocks.inc"
+        default: b = 0; break;
+        }
+    }
+    r->a = a; r->x = x; r->y = y; r->sp = sp; r->nz = nz; r->cf = cf; r->cyc = t;
+    r->vf = c->vf; r->id = c->r.id;
+    return t != from;
 }
 #endif
 #endif

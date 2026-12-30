@@ -96,7 +96,15 @@ static Gpu *gpu_open(size_t width) {
     g->width = width;
     const char *chunk = getenv("ROUTE_CHUNK");
     g->chunk = chunk ? strtoull(chunk, 0, 0) : 32768;
-    g->rom = gpu_buffer(g, ctx, CL_RO, sizeof rom, &rom);
+    /* $ROUTE_CARD_ROM: the same game with the card's own numbers for its blocks */
+    static RtRom card;
+    card = rom;
+    if (getenv("ROUTE_CARD_ROM")) {
+        f = fopen(getenv("ROUTE_CARD_ROM"), "rb");
+        if (!f || fread(&card, sizeof card, 1, f) != 1) die("cannot read the card's ROM file");
+        fclose(f);
+    }
+    g->rom = gpu_buffer(g, ctx, CL_RO, sizeof card, &card);
     g->pads = gpu_buffer(g, ctx, CL_RO, sizeof pads, pads);
     g->states = gpu_buffer(g, ctx, CL_RW, width * sizeof(RtState), 0);
     g->next = gpu_buffer(g, ctx, CL_RW, width * sizeof(RtState), 0);

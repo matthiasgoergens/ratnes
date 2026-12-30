@@ -70,53 +70,59 @@ FN void judge(const RtState *s, u32 pad, u32 e, INTO Child *out) {
     *out = v;
 }
 
-/* The rest of the frames that an input is held. Stops at the goal. */
-FN u32 held(Ctx *c, ROMQ RtRom *rom, u32 pad) {
-    u32 e = 0;
-    for (u32 n = 1; n < SEEK_HOLD && !e; n++) {
-        if (seek_goal(c->s, pad)) break;
-        rt_context(c, rom, c->s, pad & 255u, pad >> 8);
-        e = rt_frame(c);
-    }
-    return e;
-}
-
-/* `mid` and `s` are room for two machines. */
+/* One frame after another from a single place in the code: a graphics card then has one copy of the machine
+ * to compile, and its lanes stay together. `mid` and `s` are room for two machines. */
 FN void expand(ROMQ RtRom *rom, FROM RtState *from, RtState *mid, RtState *s, PADS u16 *pads, u32 n, INTO Child *out) {
-    Ctx fork, c;
+    Ctx c, fork;
+    u32 how = RT_FORKED, i = 0, frames = 0, pad = 0, go = 0; /* go: 0 up to the pads, 1 an input's first frame, 2 a later one */
     COPY(mid, from);
-    rt_context(&fork, rom, mid, 0, 0);
-    fork.fork = 1;
-    rt_begin(&fork);
-    const u32 how = rt_go(&fork);
-    for (u32 i = 0; i < n; i++) {
-        const u32 pad = pads[i];
-        u32 e = how;
-        if (how == RT_OK && i && SEEK_HOLD == 1) { /* the pads were not read: all the same */
-            Child v;
-            v.key[0] = v.key[1] = 0; v.score = 0; v.info = CHILD_DROP | CHILD_SAME;
-            out[i] = v;
-            continue;
+    rt_context(&c, rom, mid, 0, 0);
+    c.fork = 1;
+    rt_begin(&c);
+    for (;;) {
+        u32 e = rt_go(&c);
+        if (go == 0u) { how = e; fork = c; }
+        else {
+            frames++;
+            if (!e && frames < SEEK_HOLD && !seek_goal(s, pad)) go = 2;
+            else { judge(s, pad, e, &out[i]); i++; go = 0; }
         }
-        if (how == RT_NO_FORK) {
+        if (go == 0u) { /* the next input */
+            if (i == n) return;
+            pad = pads[i];
+            frames = 0;
+            go = 1;
+            if (how == RT_FORKED) {
+                COPY(s, mid);
+                c = fork;
+                c.s = s;
+                rt_choose(&c, pad & 255u, pad >> 8);
+                continue;
+            }
+            if (how == RT_OK && SEEK_HOLD == 1) { /* the pads were not read: the first child is all of them */
+                judge(mid, pad, 0, &out[0]);
+                for (i = 1; i < n; i++) {
+                    Child v;
+                    v.key[0] = v.key[1] = 0; v.score = 0; v.info = CHILD_DROP | CHILD_SAME;
+                    out[i] = v;
+                }
+                return;
+            }
             COPY(s, from);
-            rt_context(&c, rom, s, pad & 255u, pad >> 8);
-            e = rt_frame(&c);
-        } else {
-            COPY(s, mid);
-            c = fork;
-            c.s = s;
-            if (how == RT_FORKED) { rt_choose(&c, pad & 255u, pad >> 8); e = rt_go(&c); }
+            if (how != RT_OK && how != RT_NO_FORK) { for (; i < n; i++) judge(s, pad, how, &out[i]); return; }
         }
-        if (!e) e = held(&c, rom, pad);
-        judge(s, pad, e, &out[i]);
+        rt_context(&c, rom, s, pad & 255u, pad >> 8);
+        rt_begin(&c);
     }
 }
 
 FN u32 follow(ROMQ RtRom *rom, RtState *s, u32 pad) {
-    Ctx c;
-    rt_context(&c, rom, s, pad & 255u, pad >> 8);
-    const u32 e = rt_frame(&c);
-    return e ? e : held(&c, rom, pad);
+    for (u32 n = 0;;) {
+        Ctx c;
+        rt_context(&c, rom, s, pad & 255u, pad >> 8);
+        rt_begin(&c);
+        const u32 e = rt_go(&c);
+        if (e || ++n >= SEEK_HOLD || seek_goal(s, pad)) return e;
+    }
 }
 #endif

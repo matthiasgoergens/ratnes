@@ -9,7 +9,7 @@ A block follows the program from its first instruction along the way that the ru
 through jumps, calls and returns, for at most `most` instructions. It ends before a write to the board,
 so the banks are the same from its first instruction to its last. The output is made from the game, so
 it stays out of the repository."""
-import collections, array
+import array, collections, re
 
 from lift import LOOK, POLL, STIR
 from m6502 import CYC, LEN, LOADS, MODES, OPS, RMW, STORES
@@ -24,10 +24,11 @@ SILENT = set(range(0x4000, 0x4010)) | {0x4011}  # writes that only the sound hea
 
 
 class Translator:
-    """seen: {(place, CPU address): times it ran}."""
+    """seen: {(place, CPU address): times it ran}. once: each instruction stands in one block only, and a
+    block ends where another one enters. The text is short, and a graphics card's lanes meet again there."""
 
-    def __init__(self, game, seen, most=40):
-        self.g, self.most, self.waits = game, most, game.waits()
+    def __init__(self, game, seen, most=40, once=False):
+        self.g, self.most, self.waits, self.once = game, most, game.waits(), once
         # A waiting loop as a whole is the interpreter's: it leaves out the turns that change nothing.
         self.idle = set()
         for p, mark in enumerate(self.waits):
@@ -75,6 +76,13 @@ class Translator:
         for (p, pc) in self.count:
             d = self.g.decode(p)
             if d and self.useful(p, pc) and OPS[d[0]] not in ('JMP', 'JMPI', 'RTS', 'JSR', 'BRANCH'): after.add((p + LEN[d[1]], pc + LEN[d[1]]))
+        self.heads = set()
+        if self.once:
+            for (p, pc) in self.count:
+                op, mode, arg = self.g.decode(p) or (0xEA, 'IMP', 0)
+                to = [arg] if OPS[op] in ('JMP', 'JSR') else [(pc + 2 + (arg ^ 0x80) - 0x80) & 0xFFFF] if OPS[op] == 'BRANCH' else []
+                if OPS[op] == 'JSR': to.append(pc + 3)
+                for t in to: self.heads.add((self.place(t, p, pc) if t != pc + 3 or p % 0x4000 != 0x3FFD else None, t))
         for at in sorted(self.count):
             if at not in after and self.g.decode(at[0]) and self.useful(*at): self.need(*at)
         while self.todo:
@@ -115,7 +123,7 @@ class Translator:
             d = g.decode(p) if p is not None else None
             if p is None: flush(); out.append('GO(0x%04Xu);' % pc); break
             if d is None or ((p, pc) != start and not self.useful(p, pc)): leave(pc); break
-            if (p, pc) in vis or left == 0: flush(); out.append(self.go(pc, p, pc)); break
+            if (p, pc) in vis or left == 0 or ((p, pc) in self.heads and (p, pc) != start): flush(); out.append(self.go(pc, p, pc)); break
             op, mode, arg = d
             what, n, cost = OPS[op], LEN[mode], CYC[op]
             vis.add((p, pc)); left -= 1
@@ -128,7 +136,7 @@ class Translator:
                 spent[-1] += cost + extra
                 out.append('INSTR;')
                 pend += cost
-                often = q is not None and self.count[q, to] and self.count[after, nxt] * 2 < self.count[q, to] and (q, to) not in vis and self.useful(q, to) if after is not None else False
+                often = not self.once and q is not None and self.count[q, to] and self.count[after, nxt] * 2 < self.count[q, to] and (q, to) not in vis and self.useful(q, to) if after is not None else False
                 if often:
                     out.append('UNLESS(%s) { T(%du); %s }' % (TAKEN[op], pend, self.go(nxt, p, pc)))
                     pend += extra
@@ -142,7 +150,7 @@ class Translator:
                 spent[-1] += cost; out.append('INSTR;'); pend += cost
                 back = pc + 2
                 out.append('CALL(0x%02Xu, 0x%02Xu);' % (back >> 8, back & 255))
-                calls.append((after, nxt))
+                if not self.once: calls.append((after, nxt))
                 if after is not None and g.decode(after) and self.useful(after, nxt): self.need(after, nxt)
                 p, pc = self.place(arg, p, pc), arg
                 continue
@@ -208,6 +216,24 @@ class Translator:
             check(nxt)
             p, pc = after, nxt
         return out, spent
+
+    def keep(self, share, lines):
+        """Leaves out all but the blocks where the runs spent `share` of their instructions, or the most of
+        `lines` lines. The interpreter has the rest."""
+        ran = {}
+        for at, (out, spent) in self.text.items(): ran[at] = self.count[at] * len(out)
+        total, sofar, size, stay = sum(ran.values()), 0, 0, set()
+        for at in sorted(ran, key=lambda at: (-ran[at], at)):
+            if not ran[at] or sofar >= share * total or size >= lines: break
+            stay.add(at); sofar += ran[at]; size += len(self.text[at][0])
+        name = {i: at for at, i in self.ids.items()}
+        number = {at: i + 1 for i, at in enumerate(sorted(stay))}
+        def jump(m):
+            at = name[int(m.group(1))]
+            return 'TO(%d);' % number[at] if at in number else 'LEAVE(0x%04Xu);' % at[1]
+        self.text = {at: ([re.sub(r'\bTO\((\d+)\);', jump, l) for l in self.text[at][0]], self.text[at][1]) for at in stay}
+        self.ids = number
+        return sofar / max(total, 1), size
 
     # -- the file
 
