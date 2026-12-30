@@ -23,6 +23,7 @@
 -- - https://www.nesdev.org/wiki/Sunsoft_FME-7
 -- - https://www.nesdev.org/wiki/VRC6
 -- - https://www.nesdev.org/wiki/VRC7
+-- - https://www.nesdev.org/wiki/INES_Mapper_068
 -- - https://www.nesdev.org/wiki/Category:Discrete_logic_mappers
 
 from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≤◌
@@ -241,6 +242,7 @@ ntbank_reads c b a s h0 h1 =
         | NtbankKind.Vrc7 ↦ λ _. rw (h0, h1) refl
         | NtbankKind.Vrc7a ↦ λ _. rw (h0, h1) refl
         | NtbankKind.Vrc7b ↦ λ _. rw (h0, h1) refl
+        | NtbankKind.Sunsoft4 ↦ λ _. rw (h0, h1) refl
         | _ ↦ λ bad. absurd (cc only (bad))
     ] s
 
@@ -843,7 +845,11 @@ fme7_writes c b a v w small h1 h2 h4 =
     let h5 : leb 57344 a ≡ false = grind (small) in
     rw (h0, h1, h2, w, h4, h5, h3) refl
 
--- So are those of the VRC6 and the VRC7.
+kept_either : (t : Bool) (b : Ntbank) → cond t b b ≡ b
+kept_either true _ = refl
+kept_either false _ = refl
+
+-- So are those of the VRC6, the VRC7 and the Sunsoft 4. (Of two cartridges in one the second has another below.)
 ntbank_untouched :
     (b : Ntbank) (prg vram : List ℕ) (a v : ℕ)
     → ntbank_sided b.kind ≡ true
@@ -857,6 +863,7 @@ ntbank_untouched b prg vram a v s small =
     let n13 : eqb (a / 4096) 13 ≡ false = grind (small) in
     let n14 : eqb (a / 4096) 14 ≡ false = grind (small) in
     let n15 : eqb (a / 4096) 15 ≡ false = grind (small) in
+    let l8 : leb 8 (a / 4096) ≡ false = grind (small) in
     let l9 : leb 9 (a / 4096) ≡ false = grind (small) in
     let l10 : leb 10 (a / 4096) ≡ false = grind (small) in
     elim b.kind as (λ (k : NtbankKind). let u = record b { kind = k } in
@@ -867,6 +874,9 @@ ntbank_untouched b prg vram a v s small =
         | NtbankKind.Vrc7 ↦ λ _. (rw (n8, n9, l10, n14, n15) refl, rw (n9, n14) refl)
         | NtbankKind.Vrc7a ↦ λ _. (rw (n8, n9, l10, n14, n15) refl, rw (n9, n14) refl)
         | NtbankKind.Vrc7b ↦ λ _. (rw (n8, n9, l10, n14, n15) refl, refl)
+        | NtbankKind.Sunsoft4 ↦ λ _.
+            let u : Ntbank = record b { kind = NtbankKind.Sunsoft4 } in
+            (rw (l8, n14, n15) (kept_either (eqb (a / 4096) 6 || eqb (a / 4096) 7) u), refl)
         | _ ↦ λ bad. absurd (cc only (bad))
     ] s
 

@@ -76,16 +76,18 @@ fn paged_whole(b: &Paged) -> bool
     }
 }
 
-/// The VRC6 and the VRC7. Another of this family has a register that a read moves on, and some have a chip
+/// The VRC6, the VRC7 and the Sunsoft 4. Another of this family has a register that a read moves on, and some have a chip
 /// that the program can rewrite.
 /// https://www.nesdev.org/wiki/VRC6
 /// https://www.nesdev.org/wiki/VRC7
+/// https://www.nesdev.org/wiki/INES_Mapper_068
 /// https://www.nesdev.org/wiki/INES_Mapper_019
 fn ntbank_sided(b: &Ntbank) -> bool
     ensures sem { result ≡ specs.ntbank_sided b.now.kind }
 {
     match b.kind {
-        NtbankKind::Vrc6a | NtbankKind::Vrc6b | NtbankKind::Vrc7 | NtbankKind::Vrc7a | NtbankKind::Vrc7b => true,
+        NtbankKind::Vrc6a | NtbankKind::Vrc6b | NtbankKind::Vrc7 | NtbankKind::Vrc7a | NtbankKind::Vrc7b
+        | NtbankKind::Sunsoft4 => true,
         _ => false,
     }
 }

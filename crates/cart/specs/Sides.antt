@@ -81,6 +81,7 @@ paged_sided kind =
 -- https://www.nesdev.org/wiki/VRC6
 -- https://www.nesdev.org/wiki/VRC7
 -- https://www.nesdev.org/wiki/INES_Mapper_019
+-- https://www.nesdev.org/wiki/INES_Mapper_068
 abbrev pub ntbank_sided : NtbankKind → Bool
 ntbank_sided kind =
     elim kind [
@@ -89,6 +90,7 @@ ntbank_sided kind =
         | NtbankKind.Vrc7 ↦ true
         | NtbankKind.Vrc7a ↦ true
         | NtbankKind.Vrc7b ↦ true
+        | NtbankKind.Sunsoft4 ↦ true
         | _ ↦ false
     ]
 

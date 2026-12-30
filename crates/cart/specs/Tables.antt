@@ -16,6 +16,7 @@
 -- - https://www.nesdev.org/wiki/Sunsoft_FME-7
 -- - https://www.nesdev.org/wiki/VRC6#PPU_Banking_Style_($B003)
 -- - https://www.nesdev.org/wiki/VRC7
+-- - https://www.nesdev.org/wiki/INES_Mapper_068
 -- - https://www.nesdev.org/wiki/CNROM#Security_CNROM
 -- - https://www.nesdev.org/wiki/Category:Discrete_logic_mappers
 
@@ -110,6 +111,7 @@ ntbank_tabled b =
         | NtbankKind.Vrc7 ↦ true
         | NtbankKind.Vrc7a ↦ true
         | NtbankKind.Vrc7b ↦ true
+        | NtbankKind.Sunsoft4 ↦ eqb (bit_and b.mode 16) 0
         | _ ↦ false
     ]
 
@@ -325,6 +327,9 @@ ntbank_patterns b chr ram ciram a h small =
             let u : Ntbank = record b { kind = NtbankKind.Vrc7a } in subst (from u) (sym at.1) (off u)
         | NtbankKind.Vrc7b ↦ λ _.
             let u : Ntbank = record b { kind = NtbankKind.Vrc7b } in subst (from u) (sym at.1) (off u)
+        | NtbankKind.Sunsoft4 ↦ λ _.
+            let u : Ntbank = record b { kind = NtbankKind.Sunsoft4 } in
+            subst (from u) (sym (ap (λ (t : Bool). t && eqb (bit_and b.mode 16) 0) at.1)) (off u)
         | _ ↦ λ bad. absurd (cc only (bad))
     ] h
 
@@ -691,6 +696,7 @@ ntbank_names b chr ram ciram a h low high =
         | NtbankKind.Vrc7 ↦ λ _. on (record b { kind = NtbankKind.Vrc7 }) far
         | NtbankKind.Vrc7a ↦ λ _. on (record b { kind = NtbankKind.Vrc7a }) far
         | NtbankKind.Vrc7b ↦ λ _. on (record b { kind = NtbankKind.Vrc7b }) far
+        | NtbankKind.Sunsoft4 ↦ λ own. on (record b { kind = NtbankKind.Sunsoft4 }) (λ i. far i && own i)
         | _ ↦ λ bad. absurd (cc only (bad))
     ] h
 
