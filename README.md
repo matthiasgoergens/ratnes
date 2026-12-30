@@ -330,7 +330,7 @@ To verify the independent Lean 4 CPU model locally: `python3 tools/lean/export.p
 
 ## Documentation
 
-- **Model & hardware:** [design.md](docs/design.md) · [properties.md](docs/properties.md) · [nondeterminism.md](docs/nondeterminism.md) · [boards.md](docs/boards.md) · [disk-system.md](docs/disk-system.md) · [vs-system.md](docs/vs-system.md) · [game-analysis.md](docs/game-analysis.md)
+- **Model & hardware:** [design.md](docs/design.md) · [properties.md](docs/properties.md) · [nondeterminism.md](docs/nondeterminism.md) · [boards.md](docs/boards.md) · [disk-system.md](docs/disk-system.md) · [vs-system.md](docs/vs-system.md) · [game-analysis.md](docs/game-analysis.md) · [toolkit.md](docs/toolkit.md)
 - **Speedrun research & tools:** [runs/](runs/README.md) · [timing.md](docs/timing.md) · [speedrun.md](docs/speedrun.md) · [search.md](docs/search.md) · [video.md](docs/video.md) · [movie-format.md](docs/movie-format.md) · [savestate-format.md](docs/savestate-format.md) · [serve.md](docs/serve.md) · [tools/play](tools/play/README.md) · [tools/video](tools/video/README.md)
 - ***Super Mario Bros.*:** [optimality.md](docs/optimality.md) · [mario-proofs.md](docs/mario-proofs.md) · [lift-gap.md](docs/lift-gap.md) · [lift-attack.md](docs/lift-attack.md) · [mario-coverage.md](docs/mario-coverage.md)
 - **Accuracy & benchmarks:** [comparison.md](docs/comparison.md) · [compare-sweep.md](docs/compare-sweep.md) · [test-roms.md](docs/test-roms.md) · [game-bugs.md](docs/game-bugs.md) · [pinning.md](docs/pinning.md) · [corpus.md](docs/corpus.md)

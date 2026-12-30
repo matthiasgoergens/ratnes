@@ -131,7 +131,7 @@ class Console(Machine):
 
     def blank(self, turn=SPIN, splits=0):
         """NMI is on and the program spins at `pc`, wherever in the loop: the handler runs. Returns the states after it,
-        at the start of the loop, with all registers unknown. The interrupt may have come after the loop had looked,
+        at the start of the loop, with all registers unknown; this one is used up. The interrupt may have come after the loop had looked,
         so up to `turn` cycles, one round of the loop, are added to `hi`."""
         require(self.nmi and not self.busy and self.hi < SAFE, "no wait for an NMI")
         resume, roof = self.pc, self.roof

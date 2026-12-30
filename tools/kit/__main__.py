@@ -5,6 +5,7 @@
   python3 -m tools.kit refs IMAGE ADDR[-ADDR]..    the instructions that may read or write these bytes
   python3 -m tools.kit pads IN [OUT]               what a movie holds, or the movie in another form (by the suffix)
   python3 -m tools.kit game PROFILE [IMAGE]        checks a profile and prints what it says
+  python3 -m tools.kit when PROFILE TRACE          the first frame in which each goal holds in a trace of the RAM
   python3 -m tools.kit header                      writes tools/kit/cpu6502.h anew
 
 list and refs take --profile FILE for names, --from BB:AAAA for code that nothing leads to, --cover FILE for places
@@ -12,8 +13,12 @@ that a run has shown to be code (one BB:AAAA to a line, as tools/banked writes t
 whose length isn't found, and --unofficial to follow unofficial opcodes. refs takes --stores FILE, what
 tools/writers/writers.py --save has written: then a store is listed only if it can reach the byte, also through a
 pointer. A listing is a guess about what is code, good for reading; it proves nothing.
+
+A TRACE has 2,048 bytes of RAM for each frame, as tools/clocked, tools/lift/exact and tools/compare write it, also
+packed with gzip. when --show NAME,NAME.. prints these bytes of the profile each time that one of them changes.
 """
 import argparse
+import gzip
 import json
 import os
 import sys
@@ -138,6 +143,29 @@ def show_game(args):
     return 0
 
 
+def show_when(args):
+    g = game.load(args.profile)
+    with (gzip.open if args.trace.endswith(".gz") else open)(args.trace, "rb") as f:
+        data = f.read()
+    if not data or len(data) % 0x800:
+        raise game.GameError("%s isn't a trace: %d bytes, not a multiple of 2,048" % (args.trace, len(data)))
+    rows = [data[i:i + 0x800] for i in range(0, len(data), 0x800)]
+    names, last = args.show.split(",") if args.show else [], None
+    for i, ram in enumerate(rows if names else ()):
+        now = ["%s=%0*X" % (n, 2 * len(g.cells(n)), g.value(n, ram)) for n in names]
+        if now != last:
+            print("frame %-7d %s" % (i, " ".join(now)))
+        last = now
+    for goal in g.goals:
+        first = next((i for i, ram in enumerate(rows) if g.done(goal, ram)), None)
+        print("goal %-12s %s" % (goal, "never" if first is None else "first holds in frame %d" % first))
+    for c in g.avoid:
+        first = next((i for i, ram in enumerate(rows) if game.holds(c, ram)), None)
+        print("avoid %-11s %s" % (game.show(c), "never happens" if first is None else "happens first in frame %d" % first))
+    print("%d frames, counted from 0" % len(rows))
+    return 0
+
+
 def write_header(args):
     with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "cpu6502.h"), "w") as f:
         f.write(cpu.header())
@@ -177,6 +205,11 @@ def main(argv=None):
     p.add_argument("profile")
     p.add_argument("image", nargs="?")
     p.set_defaults(run=show_game)
+    p = sub.add_parser("when")
+    p.add_argument("profile")
+    p.add_argument("trace")
+    p.add_argument("--show")
+    p.set_defaults(run=show_when)
     p = sub.add_parser("header")
     p.set_defaults(run=write_header)
     args = ap.parse_args(argv)

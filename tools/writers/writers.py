@@ -49,7 +49,12 @@ from tools.writers.engine import settle, span
 from tools.writers.image import Image, text
 
 
+KEYS = {"start", "copies", "tables", "jumps", "nmi", "same_bank", "claims"}
+
+
 def load(path, config):
+    if set(config) - KEYS:
+        raise ValueError("unknown keys in the config: " + ", ".join(sorted(set(config) - KEYS)[:5]))
     data, _ = load_file(path)
     copies = [(int(c["from"].split(":")[0], 16), int(c["from"].split(":")[1], 16), int(c["to"], 16), int(c["length"], 16))
               for c in config.get("copies", ())]

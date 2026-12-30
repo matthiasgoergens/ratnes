@@ -99,7 +99,7 @@ def sweep(states, stops, joins=(), group=None, splits=0, most=1 << 20):
 def cheapest(states, step, bound, done=None):
     """The least cost of every state that can be reached for less than `bound`: {key: cost}, and the least cost of
     one that is `done`, or None. `step(m)` yields (cost of the way there, state) for each way on; costs are never
-    negative. `states` are such pairs too. A state that comes back at a higher cost is covered already."""
+    negative. `step` gets a copy, which it may use up. `states` are such pairs too. A state that comes back at a higher cost is covered already."""
     heap, known, tie = [], {}, 0
     def put(cost, m):
         nonlocal tie
@@ -116,7 +116,7 @@ def cheapest(states, step, bound, done=None):
             continue
         if done and done(m):
             return known, cost
-        for more, t in step(m):
+        for more, t in step(m.copy()):
             require(more >= 0, "a step with a negative cost")
             put(cost + more, t)
     return known, None

@@ -1,7 +1,7 @@
 /* The quick half of tools/kit/lift.py: runs instructions on sets of bytes for as long as nothing special
  * happens. Whatever isn't plain it leaves undone and hands back, before any of it has changed the state:
- * a read or write outside RAM and ROM, a guarded byte, a branch that can go both ways, a value that must be
- * known and isn't, an opcode that it doesn't have. lift.py is the reference; tests/test_kit_lift.py runs
+ * a read or write outside RAM and ROM, a guarded byte, a value that must be known and isn't, an opcode that it
+ * doesn't have. At a branch that can go both ways it stops too, and `kit_fork` then makes two states of one. lift.py is the reference; tests/test_kit_lift.py runs
  * both on random programs and compares every field.
  *
  * A set of bytes is a number: 0 to 255 is the set with just that byte, 256 every byte, and the others are
@@ -38,7 +38,7 @@ typedef struct {
 } Regs;
 enum { A, X, Y, CELL = 4, SETS_C = 8 };
 
-enum { STOP, HAND, CEILING, LIMIT, NO_ROOM };
+enum { STOP, HAND, CEILING, LIMIT, NO_ROOM, FORK };
 
 /* --- the table of sets */
 
@@ -239,6 +239,12 @@ static void put(const Run *r, uint32_t c, Id v) {
     if ((s->test & 7) == CELL && s->spot == c + 1) s->test = 0;
 }
 
+/* Whether a read that the program doesn't mean, on the way to an indexed address, changes nothing; the same rule
+ * as `harmless` in lift.py. */
+static int harmless(const Run *r, uint32_t addr) {
+    return !((addr >= 0x2000 && addr < 0x4000) || (addr >= 0x4014 && addr < 0x4020)) || muted(r, addr, 0);
+}
+
 /* What an instruction reads from memory, the cycles that a crossed page costs, and 1 + the cell if it is one
  * certain cell of RAM; -1: not plain. */
 static int32_t load(const Run *r, int mode, uint32_t arg, int *least, int *most, uint16_t *twin) {
@@ -269,7 +275,7 @@ static int32_t load(const Run *r, int mode, uint32_t arg, int *least, int *most,
     for (int k = 0; k < n; k++) {
         uint32_t at = ((uint32_t)base + is[k]) & mask;
         int over = mask != 0xFF && ((at ^ (uint32_t)base) >> 8);
-        if (over && peek(r, ((uint32_t)base & 0xFF00) | (at & 0xFF)) < 0) return -1;   /* the read before the carry */
+        if (over && !harmless(r, ((uint32_t)base & 0xFF00) | (at & 0xFF))) return -1;   /* the read before the carry */
         v = n > 1 ? peek(r, at) : look(r, at);
         if (v < 0) return -1;
         cross |= over ? YES : NO;
@@ -305,7 +311,7 @@ static int32_t place(const Run *r, int mode, uint32_t arg) {
     Id index = mode == AM_ABX ? s->x : s->y;
     if (base < 0 || index > 255) return -1;
     uint32_t at = ((uint32_t)base + index) & 0xFFFF;
-    if (peek(r, ((uint32_t)base & 0xFF00) | (at & 0xFF)) < 0) return -1;     /* the read before the write */
+    if (!harmless(r, ((uint32_t)base & 0xFF00) | (at & 0xFF))) return -1;    /* the read before the write */
     return target(r, at);
 }
 
@@ -371,10 +377,16 @@ static int count_reg(Regs *s, int reg, int up) {
     return 1;
 }
 
+/* The flag that a branch looks at, and what it has to be for the branch to be taken. */
+static uint8_t *looks(Regs *s, int op, int *want) {
+    *want = op == OP_BMI || op == OP_BVS || op == OP_BCS || op == OP_BEQ ? YES : NO;
+    return op == OP_BPL || op == OP_BMI ? &s->n : op == OP_BVC || op == OP_BVS ? &s->v : op == OP_BCC || op == OP_BCS ? &s->c : &s->z;
+}
+
 /* A branch that can go only one way: 1. Both ways: 0. */
 static int branch(Regs *s, int op, uint32_t arg, uint32_t next) {
-    uint8_t f = op == OP_BPL || op == OP_BMI ? s->n : op == OP_BVC || op == OP_BVS ? s->v : op == OP_BCC || op == OP_BCS ? s->c : s->z;
-    int want = op == OP_BMI || op == OP_BVS || op == OP_BCS || op == OP_BEQ ? YES : NO;
+    int want;
+    uint8_t f = *looks(s, op, &want);
     if (f == BOTH) return 0;
     if (f != want) { s->pc = (uint16_t)next; return 1; }
     uint32_t to = (next + (arg < 128 ? arg : arg - 256u)) & 0xFFFF;
@@ -401,7 +413,7 @@ static int step(const Run *r) {
     int least = 0, most = 0, ok = 1;
     switch (o.op) {
     case OP_BPL: case OP_BMI: case OP_BVC: case OP_BVS: case OP_BCC: case OP_BCS: case OP_BNE: case OP_BEQ:
-        if (!branch(s, o.op, arg, next)) { *s = old; return HAND; }
+        if (!branch(s, o.op, arg, next)) { *s = old; return FORK; }
         s->at = (uint16_t)pc; s->lo += o.cycles; s->hi += o.cycles;
         return STOP;
     case OP_STA: case OP_STX: case OP_STY: {
@@ -502,4 +514,56 @@ EXPORT int kit_run(Regs *s, Id *ram, uint32_t cells, const uint8_t *prg, uint32_
         if (bit(stops, s->pc)) return STOP;
     }
     return LIMIT;
+}
+
+/* The bytes for which a compare with `than` leaves a flag at `value`. */
+static void when(Set out, const Regs *s, const uint8_t *flag, int value) {
+    memset(out, 0, sizeof(Set));
+    for (unsigned v = 0; v < 256; v++) {
+        int yes = flag == &s->z ? v == s->than : flag == &s->c ? v >= s->than : (int)((v - s->than) >> 7 & 1);
+        if (yes == (value == YES)) add(out, v);
+    }
+}
+
+/* A flag turns out to be `value`: so does what it was made from, in every place (`know` in lift.py). */
+static int know(Regs *s, Id *ram, uint8_t *flag, int value) {
+    *flag = (uint8_t)value;
+    if (!s->test || flag == &s->v || (flag == &s->c && !(s->test & SETS_C))) return 1;
+    int k = (s->test & 7) - 1;
+    uint16_t twin = k == CELL - 1 ? s->spot : s->twin[k];
+    Id *reg[3] = {&s->a, &s->x, &s->y};
+    Set can;
+    when(can, s, flag, value);
+    for (int i = 0; i < 3; i++)
+        if (i == k || (twin && s->twin[i] == twin)) for (int j = 0; j < 4; j++) can[j] &= kit_sets[*reg[i]][j];
+    if (twin) for (int j = 0; j < 4; j++) can[j] &= kit_sets[ram[twin - 1]][j];
+    if (!(can[0] | can[1] | can[2] | can[3])) return 0;
+    int id = kit_intern(can);
+    if (id < 0) return 0;
+    for (int i = 0; i < 3; i++) if (i == k || (twin && s->twin[i] == twin)) *reg[i] = (Id)id;
+    if (twin) ram[twin - 1] = (Id)id;
+    uint8_t *all[3] = {&s->n, &s->z, &s->c};
+    for (int g = 0; g < (s->test & SETS_C ? 3 : 2); g++) {
+        Set yes;
+        uint8_t may = 0;
+        when(yes, s, all[g], YES);
+        for (int j = 0; j < 4; j++) may |= (uint8_t)((can[j] & yes[j] ? YES : 0) | (can[j] & ~yes[j] ? NO : 0));
+        *all[g] &= may;
+    }
+    return 1;
+}
+
+/* The branch at which `kit_run` has stopped with FORK: `s` goes along with it, and `other`, a copy of it, doesn't.
+ * 0: something is wrong, and both are spoilt. */
+EXPORT int kit_fork(Regs *s, Id *ram, Regs *other, Id *others, const uint8_t *prg, uint32_t size) {
+    Run r = {s, ram, prg, 0, 0, 2048, size};
+    Row o = ROWS[peek(&r, s->pc)];
+    uint32_t next = s->pc + 2u;
+    int want, arg = peek(&r, s->pc + 1u);
+    s->at = other->at = s->pc;
+    s->lo += o.cycles; s->hi += o.cycles; other->lo += o.cycles; other->hi += o.cycles;
+    other->pc = (uint16_t)next;
+    uint8_t *flag = looks(s, o.op, &want), *its = looks(other, o.op, &want);
+    if (!know(other, others, its, BOTH ^ want) || !know(s, ram, flag, want)) return 0;
+    return branch(s, o.op, (uint32_t)arg, next);
 }

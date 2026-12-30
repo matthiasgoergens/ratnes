@@ -1,5 +1,6 @@
 """tools/kit/listing.py on made-up programs of which every instruction is known, and the command line of the kit."""
 import contextlib
+import gzip
 import io
 import json
 import os
@@ -195,6 +196,14 @@ class CommandLine(unittest.TestCase):
                                                   "goals": {"end": ["ge:where:0B40"]}, "places": {self.start: "where it begins"}}))
         self.assertIn("goal  end          ratnes search IMAGE --goal ge:0301+0300:0B40", self.go("game", profile, self.rom))
         self.assertIn("; where it begins <- NMI", self.go("list", self.rom, "--profile", profile))
+        rows = [bytearray(0x800) for _ in range(5)]
+        for i, ram in enumerate(rows):
+            ram[0x301], ram[0x300], ram[0x12] = 0x0B, 0x3E + i, i // 2
+        for name, pack in (("t.ram", bytes), ("t.ram.gz", gzip.compress)):
+            text = self.go("when", profile, self.path(name, pack(b"".join(rows))), "--show", "count")
+            self.assertIn("goal end          first holds in frame 2", text)
+            self.assertIn("frame 2       count=01\nframe 4       count=02", text)
+        self.assertIn("isn't a trace", self.go("when", profile, self.rom, code=2))
         out = self.path("out.txt")
         self.assertIn("1 places not followed", self.go("list", self.rom, "--out", out))
         self.assertIn("INC $12        changes", self.go("refs", self.rom, "0012", "--profile", profile))

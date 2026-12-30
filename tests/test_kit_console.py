@@ -1,5 +1,7 @@
 """The rules of tools/kit/console.py on made-up games: what they say a byte can be after so many vertical blanks must
 hold in every run of `ratnes`, whatever is pressed, and what they can't vouch for must be refused."""
+import contextlib
+import io
 import os
 import random
 import subprocess
@@ -130,6 +132,29 @@ class ConsoleRules(unittest.TestCase):
             a, b = blank(a), blank(b)
         self.assertGreater(sets.count(a.ram[0x21]), 1)
         self.assertEqual(b.ram[0x21], BYTE[0])
+
+    def test_the_example_of_the_guide(self):
+        """docs/toolkit.md, as it stands there: holding Right speeds up to 5 a frame, and 200 is the goal."""
+        run = [h("A5 10 29 01"), (0xD0, "right"), h("A9 00 85 21"), (0x4C, "go"), ("right",),
+               h("A5 21 C9 05"), (0xB0, "go"), h("E6 21"), ("go",), h("A5 20 18 65 21"), (0x90, "in"), h("A9 FF"), ("in",), h("85 20")]
+        data = game(body=run)
+        with open(os.path.join(ROOT, "docs", "toolkit.md")) as f:
+            code = f.read().split("```python\n")[1].split("```")[0]
+        with tempfile.TemporaryDirectory() as d:
+            rom = os.path.join(d, "game.nes")
+            with open(rom, "wb") as f:
+                f.write(data)
+            names, out = {}, io.StringIO()
+            with contextlib.redirect_stdout(out):
+                exec(compile(code.replace('"game.nes"', repr(rom)), "docs/toolkit.md", "exec"), names)
+        bound = names["bound"]
+        self.assertEqual(out.getvalue(), "%d frames at least\n" % bound)
+        self.assertGreater(len(names["known"]), 200)
+        real = next(i for i, ram in enumerate(self.runs(data, [0x80] * 60)) if ram[0x20] >= 200) + 1
+        self.assertIn(real - bound, range(3))
+        m = names["m"]
+        below, none = explore.cheapest([(m.frames, m)], names["step"], bound, lambda m: m.ram[0x20] >> 200)
+        self.assertEqual((len(below) > 200, none), (True, None))
 
     def refuse(self, why, **more):
         with self.assertRaisesRegex(Rejected, why):

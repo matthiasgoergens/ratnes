@@ -223,7 +223,7 @@ class Engine(unittest.TestCase):
                 continue
             for t in singles:
                 t.io_read = lambda addr: BYTE[rng.randrange(256)]
-                t.mute = lift.mute_ports((), ())
+                t.mute, t.harmless = lift.mute_ports((), ()), m.harmless
                 try:
                     self.assertIsNone(t.run(stops))
                 except Rejected:

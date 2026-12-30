@@ -94,6 +94,7 @@ if ENGINE:
     _P, _N = ctypes.c_void_p, ctypes.c_uint32
     ENGINE.kit_intern.argtypes = [_P]
     ENGINE.kit_join.argtypes = ENGINE.kit_covers.argtypes = [_P, _P, _N]
+    ENGINE.kit_fork.argtypes = [_P, _P, _P, _P, _P, _N]
     ENGINE.kit_run.argtypes = [_P, _P, _N, _P, _N, _P, _P, _P, _P, ctypes.c_int32, _N]
 
 
@@ -211,9 +212,12 @@ FLAGS = ("fn", "fz", "fc", "v", "i", "d")
 def mute_ports(reads, writes):
     """A map for `mute`: ports of which `io_read` just gives any byte, and on which `io_write` does nothing. An address
     from $4020 to $5FFF stands for all of those."""
-    def bit(a):
-        return a & 7 if a < 0x4000 else 8 + (a & 31) if a < 0x4020 else 40
-    return mark([bit(a) for a in reads] + [48 + bit(a) for a in writes], 96)
+    return mark([_port(a) for a in reads] + [48 + _port(a) for a in writes], 96)
+
+
+def _port(a):
+    """The place of a port in the map of `mute`."""
+    return a & 7 if a < 0x4000 else 8 + (a & 31) if a < 0x4020 else 40
 
 
 def marked(there, i):
@@ -442,11 +446,10 @@ class Machine(ctypes.Structure):
         require(all(self.cell(a) is not None or a >= 0x8000 for a in (addr, high)), "a pointer in a port")
         return single(self.read(addr), addr) | single(self.read(high), high) << 8
 
-    @staticmethod
-    def harmless(addr):
+    def harmless(self, addr):
         """Whether a read that the program doesn't mean, on the way to an indexed address, changes nothing.
         https://www.nesdev.org/wiki/PPU_registers, https://www.nesdev.org/wiki/2A03"""
-        return not (0x2000 <= addr < 0x4000 or 0x4014 <= addr < 0x4020)
+        return not (0x2000 <= addr < 0x4000 or 0x4014 <= addr < 0x4020) or bool(marked(self.mute, _port(addr)))
 
     def places(self, mode, arg, write):
         """Every address that an operand can name, each with whether the index crosses a page."""
@@ -727,6 +730,16 @@ class Machine(ctypes.Structure):
                 require(why != 4, "more than 65,535 different sets of bytes")
                 if why == 3:
                     break
+                if why == 5 and limit > 0:      # a plain branch that goes both ways
+                    other = self.copy()
+                    rom = self.program.prg
+                    require(ENGINE.kit_fork(ctypes.addressof(self), self.ram.ids.buffer_info()[0], ctypes.addressof(other),
+                                            other.ram.ids.buffer_info()[0], rom, len(rom)), "flags that don't belong to their byte")
+                    if _count.value > len(SETS):
+                        _learn()
+                    if self.hi >= self.ceiling:
+                        self.late()
+                    return other
             before = self.copy() if self.careful else None
             try:
                 other = self.instruction()

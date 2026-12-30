@@ -3,6 +3,7 @@
 Design proposal. Mario is the first application. A useful test of the design is whether we
 could ask a question about a Zelda dungeon without teaching the console what a dungeon is.
 The directories below are proposed. This note adds no file format, command or proof.
+[Analysing any NES game](toolkit.md) describes the tools that exist, and the file that names a game's bytes and goals.
 
 ## Start with the question
 
