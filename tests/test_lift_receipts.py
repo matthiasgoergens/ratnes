@@ -64,7 +64,7 @@ class IssueTests(ReceiptCase):
         lines = self.receipts(books).splitlines()
         self.assertEqual(len(lines), 3)
         for data, line in zip(books, lines):
-            self.assertRegex(line, rf"^books sha256={digest(data)} goals={GOAL_TEXT} prg_sha256=[0-9a-f]{{64}} right$")
+            self.assertRegex(line, rf"^books form=1 sha256={digest(data)} goals={GOAL_TEXT} prg_sha256=[0-9a-f]{{64}} right$")
         for n in (1, 2, 16):
             self.assertEqual(self.receipts(books, extra=threads(n)).splitlines(), lines)
 
@@ -112,6 +112,7 @@ class UseTests(ReceiptCase):
         self.rejects(self.with_receipts(books, text[:-9] + "\n"), "receipts r: line 3 is no receipt")
         self.rejects(self.with_receipts(books, "\n" + text), "receipts r: line 1 is no receipt")
         self.rejects(self.with_receipts(books, "books right\n"), "receipts r: line 1 is no receipt")
+        self.rejects(self.with_receipts(books, text.replace("form=1", "form=2")), "receipts r: line 1 is no receipt")
 
     def test_rows_stay_unread(self):
         # The receipt of a wrong book: no run gives one, so this is a made up line. It shows

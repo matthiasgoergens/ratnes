@@ -23,7 +23,7 @@ from Rattle.lift.specs.Ring use At, CheckedTo, Decoded, DecodedTo
 from Rattle.lift.specs.RingGate use Marked
 from Rattle.lift.specs.TypedBond use Sound
 from Rattle.lift.types use parts-Taken as Taken, ring-Open as Open, typed_serve-Spot as Spot
-from Rattle.liftcheck.crate.proofs.Receipts use vouched_before, vouched_last
+from Rattle.liftcheck.crate.proofs.Receipts use vouched_before, vouched_last, vouched_none
 from Rattle.liftcheck.crate.needs use
     gates-trust-returns-clause-kept-goal,
     gates-trust-returns-in-Err-2-clause-kept-goal,
@@ -37,9 +37,10 @@ from Rattle.liftcheck.crate.needs use
     ring-check_all-check_next-requires-clause-sound-goal,
     ring-check_all-loop-k-preserved-goal,
     ring-check_all-returns-clause-checked-goal,
-    ring-verify-cross-requires-clause-decoded-goal,
-    ring-verify-check_all-requires-clause-decoded-goal,
-    ring-verify-joined-requires-clause-decoded-goal,
+    ring-verify_with-cross-requires-clause-decoded-goal,
+    ring-verify_with-check_all-requires-clause-decoded-goal,
+    ring-verify_with-joined-requires-clause-decoded-goal,
+    ring-verify_with-returns-clause-chain-goal,
     ring-verify-returns-clause-chain-goal
 from RattleGenerated.Prelude use List, ◌+◌, ◌≡◌
 from native.List use length
@@ -48,24 +49,24 @@ from std.Path use subst, sym
 
 -- What holds for the tables in a Vec holds for the slice of them.
 
-pub ring-verify-cross-requires-clause-decoded {𝓁} : ring-verify-cross-requires-clause-decoded-goal {𝓁}
-ring-verify-cross-requires-clause-decoded k =
+pub ring-verify_with-cross-requires-clause-decoded {𝓁} : ring-verify_with-cross-requires-clause-decoded-goal {𝓁}
+ring-verify_with-cross-requires-clause-decoded k =
     subst (λ os. DecodedTo k.args.ds.now os (length os)) (sym k.deref.ensures.value)
         (k.decode_all.ensures.decoded k.in-Ok-decode_all.field-0 k.in-Ok-decode_all.is)
 
-pub ring-verify-check_all-requires-clause-decoded {𝓁} : ring-verify-check_all-requires-clause-decoded-goal {𝓁}
-ring-verify-check_all-requires-clause-decoded k =
+pub ring-verify_with-check_all-requires-clause-decoded {𝓁} : ring-verify_with-check_all-requires-clause-decoded-goal {𝓁}
+ring-verify_with-check_all-requires-clause-decoded k =
     subst (λ os. DecodedTo k.args.ds.now os (length os)) (sym k.deref-2.ensures.value)
         (k.decode_all.ensures.decoded k.in-Ok-decode_all.field-0 k.in-Ok-decode_all.is)
 
-pub ring-verify-joined-requires-clause-decoded {𝓁} : ring-verify-joined-requires-clause-decoded-goal {𝓁}
-ring-verify-joined-requires-clause-decoded k =
+pub ring-verify_with-joined-requires-clause-decoded {𝓁} : ring-verify_with-joined-requires-clause-decoded-goal {𝓁}
+ring-verify_with-joined-requires-clause-decoded k =
     subst (λ os. DecodedTo k.args.ds.now os (length os)) (sym k.deref-3.ensures.value)
         (k.decode_all.ensures.decoded k.in-Ok-decode_all.field-0 k.in-Ok-decode_all.is)
 
 -- The result of the last step is the result of the run.
-pub ring-verify-returns-clause-chain {𝓁} : ring-verify-returns-clause-chain-goal {𝓁}
-ring-verify-returns-clause-chain k v ok vouched d at =
+pub ring-verify_with-returns-clause-chain {𝓁} : ring-verify_with-returns-clause-chain-goal {𝓁}
+ring-verify_with-returns-clause-chain k v ok vouched d at =
     let a = k.args in
     let checked = subst (λ os. CheckedTo a.prg.now a.ds.now os (length os)) (sym k.deref-3.ensures.value)
         (subst (λ os. CheckedTo a.prg.now a.ds.now os (length os)) k.deref-2.ensures.value
@@ -73,6 +74,16 @@ ring-verify-returns-clause-chain k v ok vouched d at =
     let same : k.in-Ok-joined.field-0 ≡ v = grind_qf only ok in
     subst (λ w. Chain a.prg.now a.meta.now a.data.now d a.gs.now a.delay a.r a.any_shifts w) same
         (k.joined.ensures.chain k.in-Ok-joined.field-0 k.in-Ok-joined.is checked d at)
+
+-- Without receipts nothing is left to believe.
+pub ring-verify-returns-clause-chain {𝓁} : ring-verify-returns-clause-chain-goal {𝓁}
+ring-verify-returns-clause-chain k v ok d at =
+    let same : k.in_ok-v.field-0 ≡ v = grind_qf only ok in
+    subst (λ w. Chain k.args.prg.now k.args.meta.now k.args.data.now d k.args.gs.now k.args.delay k.args.r
+            k.args.any_shifts w) same
+        (k.verify_with-v.ensures.chain k.in_ok-v.field-0 k.in_ok-v.is
+            (vouched_none k.args.prg.now k.borrow-verify_with-2.new (omega only (k.len.ensures.value, k.if-len-ne0.is)))
+            d at)
 
 -- Books that are taken by receipt serve rows if they are right.
 

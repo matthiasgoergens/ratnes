@@ -12,8 +12,8 @@ from std.Option use some
 from std.Path use subst, sym, ◌∙◌
 
 -- A run that took none asks for nothing.
-pub none_taken : (prg : List ℕ) → Vouched prg []
-none_taken prg i t is = grind_qf only is
+pub vouched_none : (prg : List ℕ) (ts : List Taken) → length ts ≡ 0 → Vouched prg ts
+vouched_none prg ts none i t is = absurd (omega only (at_bound ts i is, none))
 
 pub vouched_before : (prg : List ℕ) (ts us : List Taken) (t : Taken) → us ≡ ts ++ [ t ] →
     Vouched prg us → Vouched prg ts

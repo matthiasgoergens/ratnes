@@ -24,12 +24,20 @@ pub struct Receipts {
     pub used: Vec<String>,
 }
 
+// How a receipt begins. The number goes up when the check of a book changes in
+// what it means, so that older receipts count for nothing.
+const FORM: &str = "books form=1 sha256=";
+
 // What was checked: the bytes of the file, for these goals in this program.
 fn line(file: &[u8], gs: &[GoalRec], prg: &str) -> String {
-    format!("books sha256={} goals={} prg_sha256={} right", to_hex(&sha256(file)), crate::format_goals(gs), prg)
+    format!("{}{} goals={} prg_sha256={} right", FORM, to_hex(&sha256(file)), crate::format_goals(gs), prg)
 }
 
 impl Receipts {
+    pub fn none() -> Receipts {
+        Receipts { prg: String::new(), lines: Vec::new(), used: Vec::new() }
+    }
+
     /// The lines of the file, if one is named, for the program with this digest.
     pub fn read(path: &Option<String>, prg: &str) -> Result<Receipts, String> {
         let mut lines: Vec<String> = Vec::new();
@@ -42,7 +50,7 @@ impl Receipts {
                 return Err(format!("the last line of the receipts {} is cut off", name));
             }
             for l in text.lines() {
-                if !l.starts_with("books sha256=") || !l.ends_with(" right") {
+                if !l.starts_with(FORM) || !l.ends_with(" right") {
                     return Err(format!("receipts {}: line {} is no receipt", name, lines.len() + 1));
                 }
                 lines.push(l.to_string());
@@ -63,9 +71,10 @@ impl Receipts {
         None
     }
 
-    /// The line of the result, which says so if it relies on receipts.
-    pub fn mark(&self, result: String) -> String {
-        if self.used.is_empty() { return result; }
+    /// The line of the result, which says so if so many files of books were
+    /// taken by receipt.
+    pub fn mark(&self, result: String, taken: usize) -> String {
+        if taken == 0 { return result; }
         let mut all = String::new();
         let mut i: usize = 0;
         while i < self.used.len() {
@@ -73,7 +82,7 @@ impl Receipts {
             all.push_str("\n");
             i += 1;
         }
-        format!("if-receipts {} receipts={} receipts_sha256={}", result, self.used.len(), to_hex(&sha256(all.as_bytes())))
+        format!("if-receipts {} receipts={} receipts_sha256={}", result, taken, to_hex(&sha256(all.as_bytes())))
     }
 }
 

@@ -1329,11 +1329,19 @@ fn run_ring(
     let mut miss = lift::typed_gate::Miss::empty();
     let mut receipts = receipts::Receipts::read(&opts.receipts, digest)?;
     let mut taken: Vec<lift::parts::Taken> = Vec::new();
-    let checked = ring::verify(
-        prg, cert, data, raw, &ds, &opts.hands, &opts.segment_joint, &opts.also, &opts.gated, gs, delay, remaining,
-        opts.any_shifts, opts.contracts, opts.threads.unwrap_or(1), &opts.carry, &mut receipts, &mut taken,
-        &mut side, &mut miss, &mut log,
-    );
+    let workers = opts.threads.unwrap_or(1);
+    let checked = if opts.receipts.is_some() {
+        ring::verify_with(
+            prg, cert, data, raw, &ds, &opts.hands, &opts.segment_joint, &opts.also, &opts.gated, gs, delay, remaining,
+            opts.any_shifts, opts.contracts, workers, &opts.carry, &mut receipts, &mut taken,
+            &mut side, &mut miss, &mut log,
+        )
+    } else {
+        ring::verify(
+            prg, cert, data, raw, &ds, &opts.hands, &opts.segment_joint, &opts.also, &opts.gated, gs, delay, remaining,
+            opts.any_shifts, opts.contracts, workers, &opts.carry, &mut side, &mut miss, &mut log,
+        )
+    };
     let v = match checked {
         Ok(v) => v,
         Err(ring::Fault::File(e)) => return Err(e),
@@ -1352,7 +1360,7 @@ fn run_ring(
     }
     let mut msg = segment_line(&v, opts, gs, delay, remaining, prg.len(), digest);
     msg.push_str(&format!(" tables={} exits={}", ds.len(), exits));
-    Ok(receipts.mark(msg))
+    Ok(receipts.mark(msg, taken.len()))
 }
 
 fn ring_reason(e: CertError, log: &Location, side: Option<usize>) -> String {
