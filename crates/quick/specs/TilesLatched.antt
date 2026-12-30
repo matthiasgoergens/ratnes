@@ -1,0 +1,330 @@
+-- Four reads of the picture chip on an MMC2 or an MMC4 (`src/tiles24.rt`).
+--
+-- A read changes these boards only where it turns a latch, in the second byte of a row of the tile $FD or $FE
+-- (`Clear`, `latch_still`). So the four reads of another tile, and those of a sprite with another one, leave the
+-- cartridge as it is, and bring what the registers and the latches say (`latched_bytes`, `latched_byte`).
+-- `latched_in_turns` and `latched_sprite` are that, beside the reads one after the other as the chip makes them.
+--
+-- Sources:
+-- - https://www.nesdev.org/wiki/MMC2#CHR_banking
+-- - https://www.nesdev.org/wiki/MMC4#Banks
+-- - https://www.nesdev.org/wiki/PPU_scrolling#Tile_and_attribute_fetching
+-- - https://www.nesdev.org/wiki/PPU_rendering#Cycles_257-320
+
+from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌/◌, ◌<◌, ◌≤◌
+from Rattle.cart.specs.Addressing use bank_offset, ciram_index
+from Rattle.cart.specs.Boards use mmc24_arrangement, mmc24_chr_bank, mmc24_ppu_read_latch
+from Rattle.cart.specs.Cart use cart_ppu_read_state, cart_ppu_read_val
+from Rattle.cart.specs.Tables use four_screens
+from Rattle.cart.types use Board, Cart, Mirroring, board-mmc24-Mmc24 as Mmc24
+from Rattle.ppu.specs.Background use at_addr, nt_addr
+from Rattle.ppu.specs.Choice use and_false, elim_bool, eqb_no, leb_no, ltb_no, ltb_yes
+from Rattle.ppu.specs.Columns use fetched, fits_bus
+from Rattle.ppu.specs.Loads use entry_of, sprite_addr
+from Rattle.ppu.specs.Plain use first_read
+from Rattle.ppu.specs.Varied use column_from, sight, sprite_fetch
+from Rattle.ppu.types use Ppu
+from Rattle.quick.specs.Gather use column_got, held_v, sprite_got
+from Rattle.quick.specs.TilesMmc5 use colours_at, first_at, names_at, row_byte, row_is, rows_at, tile_row
+from RattleGenerated.Prelude use
+    Bool, List, bit_and, cond, eqb, false, leb, length, ltb, refl, true, ◌&&◌, ◌≡◌, ◌⊎◌
+from native.Bits use bit_and-two-pow-sub-one
+from native.Bool use ltb-eq-false_iff, ltb-eq-true_iff
+from native.List use get_or
+from native.Nat use mod-eq_of_lt, mod-lt
+from std.Logic use inl, inr, ◌≢◌
+from std.Path use ap, subst, sym, ◌∙◌
+
+-- ============================================================================
+-- What the code finds
+-- ============================================================================
+
+abbrev pub name24 : Mmc24 → (ciram : List ℕ) → (addr : ℕ) → ℕ
+name24 b ciram addr = get_or ciram (ciram_index (mmc24_arrangement b) addr) 0
+
+abbrev pub latched_answers : Mmc24 → (v ctrl : ℕ) → (chr ciram : List ℕ) → ℕ × ℕ × ℕ × ℕ
+latched_answers b v ctrl chr ciram =
+  let name = name24 b ciram (nt_addr v) in
+  let at = tile_row v ctrl name in
+  let bank = mmc24_chr_bank b at in
+  (name, name24 b ciram (at_addr v), row_byte chr 4096 bank at 0, row_byte chr 4096 bank at 8)
+
+abbrev pub latched_bytes : (v ctrl : ℕ) → (ciram : List ℕ) → Cart → ℕ × ℕ × ℕ × ℕ
+latched_bytes v ctrl ciram c =
+  elim c.board [
+    Board.Mmc24 b ↦ latched_answers b v ctrl c.rom.chr ciram
+    | _ ↦ (0, 0, 0, 0)
+  ]
+
+abbrev pub latched_byte : (at more : ℕ) → Cart → ℕ
+latched_byte at more c =
+  elim c.board [
+    Board.Mmc24 b ↦ row_byte c.rom.chr 4096 (mmc24_chr_bank b at) at more
+    | _ ↦ 0
+  ]
+
+-- ---- When it is so ----
+
+abbrev pub OnMmc24 : Mmc24 → Cart → Type 0
+OnMmc24 b c = c.board ≡ Board.Mmc24 b
+
+abbrev pub Banked4 : Cart → Type 0
+Banked4 c = (four_screens c ≡ false) × (0 < length c.rom.chr) × (length c.rom.chr % 4096 ≡ 0)
+
+abbrev pub Unturned : (name : ℕ) → Type 0
+Unturned name = (name ≢ 253) × (name ≢ 254)
+
+abbrev pub LatchedTile : (v : ℕ) → (ciram : List ℕ) → Cart → Type 0
+LatchedTile v ciram c =
+  (b : Mmc24) × (c.board ≡ Board.Mmc24 b) × Banked4 c × Unturned (name24 b ciram (nt_addr v))
+
+abbrev pub LatchedRow : (at : ℕ) → Cart → Type 0
+LatchedRow at c =
+  (b : Mmc24) × (c.board ≡ Board.Mmc24 b) × Banked4 c × (at < 8192) × (at % 16 < 8) × Unturned (at / 16 % 256)
+
+-- ============================================================================
+-- A read that turns no latch
+-- ============================================================================
+
+-- Outside the eight addresses from `lo` to `hi`.
+abbrev Beside : (lo hi a : ℕ) → Type 0
+Beside lo hi a = (a < lo) ⊎ (hi < a)
+
+beside : (lo hi a : ℕ) → (lo ≤ a → hi < a) → Beside lo hi a
+beside lo hi a far =
+  elim_bool (ltb a lo)
+    (λ e. inl ((ltb-eq-true_iff a lo).0 e))
+    (λ e. inr (far ((ltb-eq-false_iff a lo).0 e)))
+
+off-inside : (lo hi a : ℕ) → Beside lo hi a → (leb lo a && leb a hi) ≡ false
+off-inside lo hi a h =
+  elim h [
+    inl low ↦ λ i. leb_no lo a low i && leb a hi
+    | inr high ↦ (λ i. leb lo a && leb_no a hi high i) ∙ and_false (leb lo a)
+  ]
+
+off-at : (x lo hi a : ℕ) → lo ≤ x → x ≤ hi → Beside lo hi a → eqb a x ≡ false
+off-at x lo hi a from to h =
+  eqb_no a x (λ e. elim h [ inl low ↦ omega (e, low, from) | inr high ↦ omega (e, high, to) ])
+
+-- An address where neither latch turns.
+abbrev Clear : ℕ → Type 0
+Clear a = Beside 4056 4063 a × Beside 4072 4079 a × Beside 8152 8159 a × Beside 8168 8175 a
+
+either-kind : (t x : Bool) → cond t x x ≡ x
+either-kind true _ = refl
+either-kind false _ = refl
+
+latch_still : (b : Mmc24) (a : ℕ) → Clear a → mmc24_ppu_read_latch b a ≡ b
+latch_still b a h =
+  let e1 : (leb 4056 a && leb a 4063) ≡ false = off-inside 4056 4063 a h.0 in
+  let e2 : (leb 4072 a && leb a 4079) ≡ false = off-inside 4072 4079 a h.1 in
+  let e3 : (leb 8152 a && leb a 8159) ≡ false = off-inside 8152 8159 a h.2 in
+  let e4 : (leb 8168 a && leb a 8175) ≡ false = off-inside 8168 8175 a h.3 in
+  let n1 : eqb a 4056 ≡ false = off-at 4056 4056 4063 a omega omega h.0 in
+  let n2 : eqb a 4072 ≡ false = off-at 4072 4072 4079 a omega omega h.1 in
+  let first : (p q r s : Bool) → Bool = λ p q r s.
+    cond b.is_mmc4 (cond p false (cond q true b.latch0_fe)) (cond r false (cond s true b.latch0_fe)) in
+  let second : (p q : Bool) → Bool = λ p q. cond p false (cond q true b.latch1_fe) in
+  (λ i. record b { latch0_fe = first (e1 i) (e2 i) (n1 i) (n2 i); latch1_fe = second (e3 i) (e4 i) })
+  ∙ (λ i. record b { latch0_fe = either-kind b.is_mmc4 b.latch0_fe i })
+
+abbrev onto : Cart → Mmc24 → Cart
+onto c b = record c { board = Board.Mmc24 b }
+
+still : (c : Cart) (b : Mmc24) (a : ℕ) → Clear a → cart_ppu_read_state (onto c b) a ≡ onto c b
+still c b a h = λ i. onto c (latch_still b a h i)
+
+-- ---- Where that is ----
+
+clear-names : (a : ℕ) → 8192 ≤ a → Clear a
+clear-names a h =
+  ( beside 4056 4063 a (λ _. omega (h)), beside 4072 4079 a (λ _. omega (h))
+  , beside 8152 8159 a (λ _. omega (h)), beside 8168 8175 a (λ _. omega (h)))
+
+-- The first byte of any row.
+clear-first : (at : ℕ) → at % 16 < 8 → Clear at
+clear-first at h =
+  ( beside 4056 4063 at (λ e. omega (e, h)), beside 4072 4079 at (λ e. omega (e, h))
+  , beside 8152 8159 at (λ e. omega (e, h)), beside 8168 8175 at (λ e. omega (e, h)))
+
+-- The second, of another tile than the two.
+clear-second : (at : ℕ) → Unturned (at / 16 % 256) → Clear (at + 8)
+clear-second at other =
+  let far : (lo hi n : ℕ) → (n ≡ 253) ⊎ (n ≡ 254) → (lo ≤ at + 8 → at + 8 ≤ hi → at / 16 % 256 ≡ n) →
+      lo ≤ at + 8 → hi < at + 8 = λ lo hi n which inside e.
+    elim_bool (ltb hi (at + 8))
+      (λ y. (ltb-eq-true_iff hi (at + 8)).0 y)
+      (λ y.
+        let is = inside e ((ltb-eq-false_iff hi (at + 8)).0 y) in
+        elim which [ inl one ↦ absurd (other.0 (is ∙ one)) | inr two ↦ absurd (other.1 (is ∙ two)) ]) in
+  ( beside 4056 4063 (at + 8) (far 4056 4063 253 (inl refl) (λ x y. omega (x, y)))
+  , beside 4072 4079 (at + 8) (far 4072 4079 254 (inr refl) (λ x y. omega (x, y)))
+  , beside 8152 8159 (at + 8) (far 8152 8159 253 (inl refl) (λ x y. omega (x, y)))
+  , beside 8168 8175 (at + 8) (far 8168 8175 254 (inr refl) (λ x y. omega (x, y))))
+
+-- ============================================================================
+-- What the reads bring
+-- ============================================================================
+
+-- The cartridge with another word in its header about the nametables.
+abbrev headed : Cart → Mirroring → Cart
+headed c m = record c { rom = record c.rom { header = record c.rom.header { mirroring = m } } }
+
+value_name : (c : Cart) (b : Mmc24) (a : ℕ) (ciram : List ℕ) → four_screens c ≡ false → 8192 ≤ a → a < 12288 →
+  cart_ppu_read_val (onto c b) a ciram ≡ name24 b ciram a
+value_name c b a ciram four low high =
+  let bus : bit_and a 16383 ≡ a = fits_bus a (omega (high)) in
+  let above : ltb a 8192 ≡ false = ltb_no a 8192 low in
+  elim c.rom.header.mirroring as (λ (m : Mirroring).
+      let k = headed (onto c b) m in four_screens k ≡ false → cart_ppu_read_val k a ciram ≡ name24 b ciram a) [
+    Mirroring.FourScreen ↦ λ bad. absurd (cc only (bad))
+    | Mirroring.Horizontal ↦ λ _. rw (bus, above) refl
+    | Mirroring.Vertical ↦ λ _. rw (bus, above) refl
+  ] four
+
+value_pattern : (c : Cart) (b : Mmc24) (at : ℕ) (ciram : List ℕ) → 0 < length c.rom.chr → at < 8192 →
+  cart_ppu_read_val (onto c b) at ciram
+    ≡ get_or c.rom.chr (bank_offset (length c.rom.chr) 4096 (mmc24_chr_bank b at) at) 0
+value_pattern c b at ciram some low =
+  let bus : bit_and at 16383 ≡ at = fits_bus at (omega (low)) in
+  let below : ltb at 8192 ≡ true = ltb_yes at 8192 low in
+  let full : eqb (length c.rom.chr) 0 ≡ false = eqb_no (length c.rom.chr) 0 (λ e. omega (e, some)) in
+  rw (bus, below, full) refl
+
+-- Both bytes of a row are in one half of the pattern tables, in one bank, eight apart.
+bank_beside : (b : Mmc24) (at : ℕ) → at % 16 < 8 → mmc24_chr_bank b (at + 8) ≡ mmc24_chr_bank b at
+bank_beside b at h =
+  let half : ltb (at + 8) 4096 ≡ ltb at 4096 =
+    elim_bool (ltb at 4096)
+      (λ e. ltb_yes (at + 8) 4096 (omega ((ltb-eq-true_iff at 4096).0 e, h)) ∙ sym e)
+      (λ e. ltb_no (at + 8) 4096 (omega ((ltb-eq-false_iff at 4096).0 e)) ∙ sym e) in
+  λ i. cond (half i) (cond b.latch0_fe b.chr0_fe b.chr0_fd) (cond b.latch1_fe b.chr1_fe b.chr1_fd)
+
+row_beside : (len bank at : ℕ) → 0 < len → len % 4096 ≡ 0 → at % 16 < 8 →
+  bank_offset len 4096 bank (at + 8) ≡ bank_offset len 4096 bank at + 8
+row_beside len bank at some whole h =
+  let banks : ℕ = len / 4096 in
+  let all : banks * 4096 ≡ len = omega (whole) in
+  let many : 0 < banks = omega (some, whole) in
+  let full : eqb banks 0 ≡ false = eqb_no banks 0 (λ e. omega (e, many)) in
+  let r : ℕ = bank % banks in
+  let under : r < banks = mod-lt bank many in
+  let is : (a : ℕ) → bank_offset len 4096 bank a ≡ r * 4096 + a % 4096 = λ a.
+    let low : bit_and a 4095 ≡ a % 4096 = bit_and-two-pow-sub-one 12 a in
+    let fits : r * 4096 + a % 4096 < len = omega (under, all) in
+    (λ i. cond (full i) (a % len) ((r * 4096 + low i) % len)) ∙ mod-eq_of_lt fits in
+  is (at + 8) ∙ omega (h) ∙ ap (λ (y : ℕ). y + 8) (sym (is at))
+
+row_values : (c : Cart) (b : Mmc24) (at : ℕ) (ciram : List ℕ) → Banked4 c → at < 8192 → at % 16 < 8 →
+  (cart_ppu_read_val (onto c b) at ciram ≡ row_byte c.rom.chr 4096 (mmc24_chr_bank b at) at 0)
+  × (cart_ppu_read_val (onto c b) (at + 8) ciram ≡ row_byte c.rom.chr 4096 (mmc24_chr_bank b at) at 8)
+row_values c b at ciram whole low small =
+  let chr : List ℕ = c.rom.chr in
+  let bank : ℕ = mmc24_chr_bank b at in
+  let none : bank_offset (length chr) 4096 bank at ≡ bank_offset (length chr) 4096 bank at + 0 = omega in
+  let low8 : at + 8 < 8192 = omega (low, small) in
+  ( value_pattern c b at ciram whole.1 low
+    ∙ ap (λ (y : ℕ). get_or chr y 0) none
+    ∙ row_is chr 4096 bank at 0 whole.1
+  , value_pattern c b (at + 8) ciram whole.1 low8
+    ∙ (λ i. get_or chr (bank_offset (length chr) 4096 (bank_beside b at small i) (at + 8)) 0)
+    ∙ ap (λ (y : ℕ). get_or chr y 0) (row_beside (length chr) bank at whole.1 whole.2 small)
+    ∙ row_is chr 4096 bank at 8 whole.1
+  )
+
+-- ============================================================================
+-- A tile
+-- ============================================================================
+
+tile-onto : (v ctrl : ℕ) (ciram : List ℕ) (c : Cart) (b : Mmc24) → Banked4 c →
+  Unturned (name24 b ciram (nt_addr v)) → name24 b ciram (nt_addr v) < 256 →
+  (latched_answers b v ctrl c.rom.chr ciram, onto c b) ≡ column_from v ctrl ciram (onto c b)
+tile-onto v ctrl ciram c b whole other small =
+  let k : Cart = onto c b in
+  let a1 : ℕ = nt_addr v in
+  let a2 : ℕ = at_addr v in
+  let name : ℕ = name24 b ciram a1 in
+  let at : ℕ = tile_row v ctrl name in
+  let bank : ℕ = mmc24_chr_bank b at in
+  let r1 = names_at v in
+  let r2 = colours_at v in
+  let r3 = rows_at v ctrl name small in
+  let low8 : at + 8 < 8192 = omega (r3.0, r3.1) in
+  let turns : Unturned (at / 16 % 256) = subst Unturned (sym r3.2) other in
+  let rows = row_values c b at ciram whole r3.0 r3.1 in
+  let bus3 : bit_and at 16383 ≡ at = fits_bus at (omega (r3.0)) in
+  let bus4 : bit_and ((at + 8) % 65536) 16383 ≡ at + 8 =
+    ap (λ (y : ℕ). bit_and y 16383) (omega (low8)) ∙ fits_bus (at + 8) (omega (low8)) in
+  let lo : ℕ = row_byte c.rom.chr 4096 bank at 0 in
+  let hi : ℕ = row_byte c.rom.chr 4096 bank at 8 in
+  let g1 : (name, k) ≡ fetched a1 ciram k = λ i.
+    (sym (value_name c b a1 ciram whole.0 r1.0 r1.1) i, sym (still c b a1 (clear-names a1 r1.0)) i) in
+  let g2 : (name24 b ciram a2, k) ≡ fetched a2 ciram k = λ i.
+    (sym (value_name c b a2 ciram whole.0 r2.0 r2.1) i, sym (still c b a2 (clear-names a2 r2.0)) i) in
+  let g3 : (lo, k) ≡ fetched (bit_and at 16383) ciram k =
+    (λ i. (sym rows.0 i, sym (still c b at (clear-first at r3.1)) i)) ∙ (λ i. fetched (sym bus3 i) ciram k) in
+  let g4 : (hi, k) ≡ fetched (bit_and ((at + 8) % 65536) 16383) ciram k =
+    (λ i. (sym rows.1 i, sym (still c b (at + 8) (clear-second at turns)) i))
+    ∙ (λ i. fetched (sym bus4 i) ciram k) in
+  column_got v ctrl ciram k k k k k name (name24 b ciram a2) at lo hi g1 g2 refl g3 g4
+
+-- The tile at `v` in one piece is what its four reads bring, and they leave the cartridge alone.
+pub latched_in_turns : (v ctrl : ℕ) (ciram : List ℕ) (c : Cart) → LatchedTile v ciram c →
+  (latched_bytes v ctrl ciram c).0 < 256 → (latched_bytes v ctrl ciram c, c) ≡ column_from v ctrl ciram c
+latched_in_turns v ctrl ciram c h small =
+  let b : Mmc24 = h.0 in
+  let is : c ≡ onto c b = λ i. record c { board = h.1 i } in
+  let name : name24 b ciram (nt_addr v) < 256 =
+    subst (λ (z : Cart). (latched_bytes v ctrl ciram z).0 < 256) is small in
+  subst (λ (z : Cart). (latched_bytes v ctrl ciram z, z) ≡ column_from v ctrl ciram z) (sym is)
+    (tile-onto v ctrl ciram c b h.2 h.3 name)
+
+-- ============================================================================
+-- A sprite
+-- ============================================================================
+
+sprite-onto : (v i at : ℕ) (q : Ppu) (c : Cart) (b : Mmc24) → at ≡ sprite_addr q (entry_of q i) → Banked4 c →
+  at < 8192 → at % 16 < 8 → Unturned (at / 16 % 256) →
+  let bank = mmc24_chr_bank b at in
+  let r = sprite_fetch v q.v (sight q) i (onto c b) in
+  (row_byte c.rom.chr 4096 bank at 0 ≡ r.0.1) × (row_byte c.rom.chr 4096 bank at 8 ≡ r.0.2) × (onto c b ≡ r.1)
+sprite-onto v i at q c b place whole low small other =
+  let k : Cart = onto c b in
+  let ciram : List ℕ = q.ciram in
+  let u : ℕ = held_v q.v v i in
+  let a1 : ℕ = first_read u v in
+  let a2 : ℕ = nt_addr v in
+  let r1 = first_at u v in
+  let r2 = names_at v in
+  let low8 : at + 8 < 8192 = omega (low, small) in
+  let rows = row_values c b at ciram whole low small in
+  let bus1 : bit_and a1 16383 ≡ a1 = fits_bus a1 (omega (r1.1)) in
+  let bus3 : bit_and at 16383 ≡ at = fits_bus at (omega (low)) in
+  let bus4 : bit_and (at + 8) 16383 ≡ at + 8 = fits_bus (at + 8) (omega (low8)) in
+  let bank : ℕ = mmc24_chr_bank b at in
+  let unused : ℕ = cart_ppu_read_val k a2 ciram in
+  let lo : ℕ = row_byte c.rom.chr 4096 bank at 0 in
+  let hi : ℕ = row_byte c.rom.chr 4096 bank at 8 in
+  let g0 : k ≡ cart_ppu_read_state k (bit_and a1 16383) =
+    sym (still c b a1 (clear-names a1 r1.0)) ∙ (λ j. cart_ppu_read_state k (sym bus1 j)) in
+  let g1 : (unused, k) ≡ fetched a2 ciram k = λ j. (unused, sym (still c b a2 (clear-names a2 r2.0)) j) in
+  let g2 : (lo, k) ≡ fetched (bit_and at 16383) ciram k =
+    (λ j. (sym rows.0 j, sym (still c b at (clear-first at small)) j)) ∙ (λ j. fetched (sym bus3 j) ciram k) in
+  let g3 : (hi, k) ≡ fetched (bit_and (at + 8) 16383) ciram k =
+    (λ j. (sym rows.1 j, sym (still c b (at + 8) (clear-second at other)) j))
+    ∙ (λ j. fetched (sym bus4 j) ciram k) in
+  sprite_got v i q k k k k k k (nt_addr u) a2 a1 at unused lo hi refl refl refl refl g0 g1 place g2 g3
+
+-- Sprite `i`, whose row is at `at`, in one piece is what its four reads bring, and they leave the cartridge alone.
+pub latched_sprite : (v i at : ℕ) (q : Ppu) (c : Cart) → at ≡ sprite_addr q (entry_of q i) → LatchedRow at c →
+  let r = sprite_fetch v q.v (sight q) i c in
+  (latched_byte at 0 c ≡ r.0.1) × (latched_byte at 8 c ≡ r.0.2) × (c ≡ r.1)
+latched_sprite v i at q c place h =
+  let b : Mmc24 = h.0 in
+  let is : c ≡ onto c b = λ j. record c { board = h.1 j } in
+  subst
+    (λ (z : Cart).
+      let r = sprite_fetch v q.v (sight q) i z in
+      (latched_byte at 0 z ≡ r.0.1) × (latched_byte at 8 z ≡ r.0.2) × (z ≡ r.1))
+    (sym is) (sprite-onto v i at q c b place h.2 h.3 h.4 h.5)

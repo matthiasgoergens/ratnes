@@ -96,7 +96,9 @@ fn n163_tables(b: &Ntbank) -> bool
         && !b.in_ciram(6) && !b.in_ciram(7)
 }
 
-fn four_screens(cart: &Cart) -> bool
+/// Whether the cartridge has memory for four nametables.
+/// https://www.nesdev.org/wiki/Mirroring#4-Screen
+pub fn four_screens(cart: &Cart) -> bool
     ensures sem { result ≡ specs.four_screens cart.now }
 {
     match cart.rom.header.mirroring {

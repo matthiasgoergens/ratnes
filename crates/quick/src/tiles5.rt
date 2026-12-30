@@ -128,14 +128,14 @@ fn answers(b: &Mmc5, chr: &[u8], vram: &[u8], ciram: &[u8; 2048], ctrl: u8, v: u
     let name = named(b, vram, ciram, nt_addr(v));
     let attr = coloured(b, own, vram, ciram, at_addr(v));
     let at = table(ctrl) | (name as u16) << 4 | (v >> 12) & 7;
-    let row = pattern(chr, tile_bank(b, own, vram, at), at);
+    let row = pattern(chr, 1024, tile_bank(b, own, vram, at), at);
     Column { name, attr, lo: row.lo, hi: row.hi }
 }
 
 /// The half of the pattern tables that the background has while `$2000` is `ctrl`.
 /// https://www.nesdev.org/wiki/PPU_registers#PPUCTRL
 #[inline(always)]
-fn table(ctrl: u8) -> u16
+pub fn table(ctrl: u8) -> u16
     ensures sem { result ≡ specs.table_of ctrl }
 {
     if ctrl & 0x10 != 0 { 0x1000 } else { 0 }
@@ -186,18 +186,19 @@ fn tile_bank(b: &Mmc5, own: u8, vram: &[u8], at: u16) -> usize
     }
 }
 
-/// The two bytes of the row at `at` in a bank of 1 KiB: the second is eight further.
+/// The two bytes of the row at `at` in a bank of `size` bytes: the second is eight further.
 /// https://www.nesdev.org/wiki/PPU_pattern_tables
 #[inline(always)]
-fn pattern(chr: &[u8], bank: usize, at: u16) -> Pattern
+pub fn pattern(chr: &[u8], size: usize, bank: usize, at: u16) -> Pattern
+    requires some { 0 < size }
     ensures sem {
-        (result.lo ≡ specs.row_byte chr.now bank at 0) × (result.hi ≡ specs.row_byte chr.now bank at 8)
+        (result.lo ≡ specs.row_byte chr.now size bank at 0) × (result.hi ≡ specs.row_byte chr.now size bank at 8)
     }
 {
     if chr.is_empty() {
         return Pattern { lo: 0, hi: 0 };
     }
-    let from = bank_offset(chr.len(), 1024, bank, at);
+    let from = bank_offset(chr.len(), size, bank, at);
     Pattern { lo: chr[from], hi: byte_or_zero(chr, from + 8) }
 }
 
@@ -230,7 +231,7 @@ fn sprite_row(cart: &Cart, at: u16) -> Pattern
     }
 {
     match &cart.board {
-        Board::Mmc5(b) => pattern(&cart.rom.chr, b.chr_bank_for(false, at), at),
+        Board::Mmc5(b) => pattern(&cart.rom.chr, 1024, b.chr_bank_for(false, at), at),
         _ => Pattern { lo: 0, hi: 0 },
     }
 }
