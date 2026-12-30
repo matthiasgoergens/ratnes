@@ -81,6 +81,22 @@ Inputs from the start of World 1-1 of *Super Mario Bros.* to the flagpole, with 
 
 A niche of place, speed and height written by hand has the 1,262 at width 300 already.
 
+Seven games, each from the start of a level to a place further on, with a score that is no more than the place, for the first two
+with some speed. Inputs to the goal; a dash means that the search got stuck before it:
+
+| Game | Board | No niche, width 3,000 | No niche, 100,000 | `niche = auto`, 3,000 | `niche = auto`, 100,000 |
+|---|---|---:|---:|---:|---:|
+| *Super Mario Bros.* | NROM | 1,322 | 1,262 | 1,262 | 1,262 |
+| *Super Mario Bros. 3* | MMC3 | – | – | 1,039 | 968 |
+| *Batman* | MMC3 | – | – | 701 | 707 |
+| *Mega Man 2* | MMC1 | – | – | 653 | 654 |
+| *Ninja Gaiden* | MMC1 | – | – | – | 796 |
+| *Castlevania* | UxROM | 650 | 650 | 650 | 650 |
+| *Contra* | UxROM | 1,369 | not measured | 1,369 | not measured |
+
+So a niche is worth more than 30 times the width where there is something in the way. A wider beam isn't always better: with a niche it
+keeps other states, not only more of them. The searches at 100,000 took 1 to 5 minutes on a GeForce RTX 5090, with everything around them.
+
 **The score has to look ahead.** Place alone rewards a jump into a wall. Place plus some frames' worth of speed is a
 good beginning.
 
@@ -176,7 +192,7 @@ a GeForce RTX 5090 and a Ryzen 7 9850X3D (8 cores, 16 threads) and did nothing e
 
 | Machine | PC, graphics card | Width | PC, processor | Width |
 |---|---:|---:|---:|---:|
-| whole machine, every cycle | 11.6 million | 300,000 | 4.9 million | 60,000 |
+| whole machine, every cycle | 11.2 million | 300,000 | 4.9 million | 60,000 |
 | `lift = plain` | 40.4 million | 1,000,000 | not measured | |
 | `lift = plain`, `reduce = bold` | 88.1 million | 1,000,000 | 15.8 million | 200,000 |
 
@@ -190,7 +206,21 @@ The whole level, 1,262 inputs to the flagpole, with `lift = plain` and `reduce =
 
 All of these find the flagpole after the same 1,262 inputs. On the way to the pipe every layer was compared between the card and the
 processor, at width 20,011, for the whole machine and for the reduced one: the same number of states, of equal children and the
-same best score in all 179. The test suite has no graphics card, so such a comparison is worth repeating after a change to the card's code.
+same best score in all 179. The same holds for 110 layers of *Super Mario Bros. 3*, *Batman*, *Castlevania* and *Mega Man 2*, at width 3,001.
+The test suite has no graphics card, so such a comparison is worth repeating after a change to the machine or to the card's code.
+
+Seven games on the same card, with `niche = auto`, a width of 100,000 and the first 160 layers. `lift = auto` takes the program alone
+where it agrees with the whole machine:
+
+| Game | Machine | Frames per second |
+|---|---|---:|
+| *Super Mario Bros.* | plain | 55.7 million (74.7 million at a width of 1,000,000) |
+| *Batman* | plain | 35.5 million (52.1 million at a width of 1,000,000) |
+| *Ninja Gaiden* | plain | 29.3 million |
+| *Super Mario Bros. 3* | plain | 18.0 million |
+| *Mega Man 2* | whole | 10.5 million |
+| *Castlevania* | whole | 9.7 million |
+| *Contra* | whole | 7.0 million |
 
 A Mac mini (Apple M6, 8 threads) with other work at the same time reaches 1.3 to 1.8 million frames a second for the whole machine,
 2.5 to 2.8 million with `lift = plain` and 2.8 to 4.5 million with `reduce = bold` as well; its graphics card up to 6.9 million.
@@ -235,7 +265,12 @@ read `$2007` in the middle of the picture only to move the chip's address, and d
 - **One machine in one file.** [`machine.h`](../tools/route/machine.h) is C and OpenCL C at once. The processor and the
   card run the same source and find the same layers.
 - **Translated code.** [`translate.py`](../tools/route/translate.py) turns the places that the game runs into C, with
-  the cycle counts of a whole block added up. What it hasn't seen is interpreted. A bank switch or an interrupt leaves the block.
+  the cycle counts of a whole block added up. What it hasn't seen is interpreted. A bank switch ends the block, and the next one
+  is looked up. Writes that a lift leaves out cost nothing. On a card all other writes to registers have one place in the code, and
+  only few reads and the interrupts are left to the interpreter: 20 instructions a frame in *Super Mario Bros. 3*, where it was 500.
+- **A game is compiled once.** Its code is by far the largest part and doesn't depend on the question. So it becomes object files
+  of its own ([`engine.c`](../tools/route/engine.c)), made by up to nine compilers side by side. Another score, a niche or another
+  goal in the same game compiles only the search itself again.
 - **Forks.** The pads don't matter until the program reads them. The machine runs up to that point once and goes on
   from there for each input.
 - **Two passes.** A layer first gives 16 bytes for each child: a hash, the score, the niche. The best are chosen, and only
@@ -247,7 +282,14 @@ read `$2007` in the middle of the picture only to move the chip's address, and d
   for a small rest: with a prime number of them it ran ten times slower. Its lanes meet again where the pads are latched. Between
   siblings only those lines of RAM are put back that a child has written. Siblings stay side by side in the next layer; in the
   order of their inputs instead, the whole machine took 1.6 times as long.
-- **Waiting loops** are skipped after a check at run time that a turn changes nothing.
+- **Lanes that wait for each other.** 32 lanes of a card share one program counter. A lane that takes one turn more than its
+  neighbours in some loop of the game would stay a block behind them to the end of the frame, and the card would do the work of
+  both: two to six times as much as the longest lane alone. So the translator looks for blocks that every frame passes exactly
+  once, chooses up to 32 of them, spread over the frame, and no lane goes past one before all have come there or are through. In
+  real layers of four games this leaves 1.05 to 1.45 times the work of the longest lane, and an RTX 5090 plays 1.2 to 2.2 times
+  as many frames a second.
+- **Waiting loops** are skipped after a check at run time that a turn changes nothing, or nothing but the register in which a
+  program counts how long it has waited.
 
 The ideas come from the literature on beam search and on emulators for graphics cards:
 [beam-stack search](https://cdn.aaai.org/ICAPS/2005/ICAPS05-010.pdf),
@@ -263,5 +305,6 @@ addresses where nothing answers, and reads of video memory in the middle of the 
 of the chip's netlist has recorded. It searches a small game whose shortest run a model in Python knows, on
 one and on several threads, with every kind of lift, with a reduction that is wrong at first and with a lift that is wrong. A
 reduced search has to agree with a whole one in every layer, in a game where memory changes whatever the input is.
-Every run found there is played on `ratnes`. The kernels for the card have no test there, because the hosted
-machines have none.
+Every run found there is played on `ratnes`. The hosted machines have no graphics card. The translated code in its form for a
+card runs there on the processor: it is compared with `ratnes` in every frame too, and a search with it has to find the same
+layers. The kernels around it have no test there.

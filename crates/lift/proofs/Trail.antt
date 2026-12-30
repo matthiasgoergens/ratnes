@@ -1,0 +1,162 @@
+-- The machine behind an instruction, read off the row of its bus operations (specs/Trail.antt).
+-- Everything here goes by induction over the row, so no addressing mode is named.
+-- https://www.nesdev.org/6502_cpu.txt
+from Prim.Native.Nat use ℕ, ◌+◌
+from Rattle.cpu.specs.Cycles use BusOp, Read, Write
+from Rattle.cpu.specs.Instructions use Instr, Mem
+from Rattle.lift.crate.proofs.R1Ram use start-acc
+from Rattle.lift.crate.proofs.R1Timer use oam
+from Rattle.lift.specs.Machine use
+    LState, Pads, TraceAcc, apply_bus_op, apply_ram_writes, apply_trace, cpu_exec_instr_regs,
+    cpu_trace_instr, finish_instr_state, is_io_4000, last_enables_nmi
+from Rattle.lift.specs.Trail use Moved, Steady, all_mute, all_tame, mute, reads, tame, tuned
+from RattleGenerated.Prelude use
+    Bool, List, [], false, length, not, true, ◌&&◌, ◌∷◌, ◌≡◌, ◌||◌
+from std.Bool use or-false
+from std.List use ◌++◌
+from std.Path use ap, refl, sym, ◌∙◌
+
+-- ============================================================================
+-- Rows one behind the other
+-- ============================================================================
+
+pub joined : (pads : Pads) (acc : TraceAcc) (xs ys : List BusOp) →
+    apply_trace pads acc (xs ++ ys) ≡ apply_trace pads (apply_trace pads acc xs) ys
+joined pads acc [] ys = refl
+joined pads acc (x ∷ xs) ys = joined pads (apply_bus_op pads acc x) xs ys
+
+pub mute-tame : (ats : List ℕ) → all_mute ats ≡ true → all_tame (reads ats) ≡ true
+mute-tame [] ok = refl
+mute-tame (a ∷ ats) ok =
+    let first : mute a ≡ true = grind only ok in
+    let rest : all_mute ats ≡ true = grind only ok in
+    rw first (mute-tame ats rest)
+
+pub tame-append : (xs ys : List BusOp) → all_tame xs ≡ true → all_tame ys ≡ true →
+    all_tame (xs ++ ys) ≡ true
+tame-append [] ys ok more = more
+tame-append (x ∷ xs) ys ok more =
+    let first : tame x ≡ true = grind only ok in
+    let rest : all_tame xs ≡ true = grind only ok in
+    rw first (tame-append xs ys rest more)
+
+-- Reads store nothing, cost a cycle each, and start no sprite DMA.
+pub reads-ram : (ram : List ℕ) (ats : List ℕ) (ys : List BusOp) →
+    apply_ram_writes ram (reads ats ++ ys) ≡ apply_ram_writes ram ys
+reads-ram ram [] ys = refl
+reads-ram ram (a ∷ ats) ys = reads-ram ram ats ys
+
+pub reads-length : (ats : List ℕ) (ys : List BusOp) →
+    length (reads ats ++ ys) ≡ length ats + length ys
+reads-length [] ys = omega
+reads-length (a ∷ ats) ys = omega only (reads-length ats ys)
+
+pub reads-oam : (b : Bool) (ats : List ℕ) (ys : List BusOp) → oam b (reads ats ++ ys) ≡ oam b ys
+reads-oam b [] ys = refl
+reads-oam b (a ∷ ats) ys = reads-oam b ats ys
+
+-- ============================================================================
+-- What stays
+-- ============================================================================
+
+-- Two accumulators that agree on all but memory, the ports and the sprite DMA.
+abbrev pub Alike : TraceAcc → TraceAcc → Type 0
+Alike a z =
+    (z.nmi_enabled ≡ a.nmi_enabled) × (z.vblank ≡ a.vblank)
+    × (z.nmi_pending ≡ a.nmi_pending) × (z.dmc_active ≡ a.dmc_active)
+
+alike-one : (pads : Pads) (acc : TraceAcc) (x : BusOp) → tame x ≡ true →
+    Alike acc (apply_bus_op pads acc x)
+alike-one pads acc (Read a) ok = grind only ok
+alike-one pads acc (Write a v) ok = grind only ok
+
+alike-same : (pads : Pads) (a z : TraceAcc) (x : BusOp) → Alike a z →
+    Alike (apply_bus_op pads a x) (apply_bus_op pads z x)
+alike-same pads a z (Read d) (on, up, due, dmc) = (on, grind only up, due, dmc)
+alike-same pads a z (Write d v) (on, up, due, dmc) =
+    (grind only on, up, grind only (on, up, due), grind only dmc)
+
+pub kept : (pads : Pads) (acc : TraceAcc) (xs : List BusOp) → all_tame xs ≡ true →
+    Alike acc (apply_trace pads acc xs)
+kept pads acc [] ok = (refl, refl, refl, refl)
+kept pads acc (x ∷ xs) ok =
+    let first : tame x ≡ true = grind only ok in
+    let rest : all_tame xs ≡ true = grind only ok in
+    let a = alike-one pads acc x first in
+    let b = kept pads (apply_bus_op pads acc x) xs rest in
+    (b.0 ∙ a.0, b.1 ∙ a.1, b.2 ∙ a.2, b.3 ∙ a.3)
+
+-- Only the last access can put off an NMI.
+skips : (x y : BusOp) (ys : List BusOp) → tame x ≡ true →
+    last_enables_nmi (x ∷ (y ∷ ys)) ≡ last_enables_nmi (y ∷ ys)
+skips (Read a) y ys ok = refl
+skips (Write a v) y ys ok = grind only ok
+
+pub at-end : (xs : List BusOp) (x : BusOp) → all_tame xs ≡ true →
+    last_enables_nmi (xs ++ (x ∷ [])) ≡ last_enables_nmi (x ∷ [])
+at-end [] x ok = refl
+at-end (y ∷ []) x ok = skips y x [] (grind only ok)
+at-end (y ∷ (z ∷ zs)) x ok =
+    let first : tame y ≡ true = grind only ok in
+    let rest : all_tame (z ∷ zs) ≡ true = grind only ok in
+    skips y z (zs ++ (x ∷ [])) first ∙ at-end (z ∷ zs) x rest
+
+none-put-off : (xs : List BusOp) → all_tame xs ≡ true → last_enables_nmi xs ≡ false
+none-put-off [] ok = refl
+none-put-off (Read a ∷ []) ok = refl
+none-put-off (Write a v ∷ []) ok = grind only ok
+none-put-off (x ∷ (y ∷ ys)) ok =
+    let first : tame x ≡ true = grind only ok in
+    let rest : all_tame (y ∷ ys) ≡ true = grind only ok in
+    skips x y ys first ∙ none-put-off (y ∷ ys) rest
+
+-- ============================================================================
+-- The state behind the instruction
+-- ============================================================================
+
+-- No access counts.
+pub steady : (s : LState) (pads : Pads) (m : Mem) (k : Instr) (d0 d1 : ℕ) →
+    all_tame (cpu_trace_instr s.regs m k) ≡ true →
+    let z = finish_instr_state s pads m k d0 d1 in
+    Steady s z × (z.dmc_active ≡ (s.dmc_active || is_io_4000 (cpu_exec_instr_regs s.regs m k).pc))
+steady s pads m k d0 d1 ok =
+    let xs = cpu_trace_instr s.regs m k in
+    let same = kept pads (start-acc s) xs ok in
+    let calm = none-put-off xs ok in
+    ((same.0, same.1, same.2, grind only calm),
+     ap (λ b. b || is_io_4000 (cpu_exec_instr_regs s.regs m k).pc) same.3)
+
+-- The last access counts as `apply_bus_op` says.
+last-one : (s z : LState) (pads : Pads) (x : BusOp) (io : Bool) →
+    let a = apply_bus_op pads (start-acc s) x in
+    z.nmi_enabled ≡ a.nmi_enabled → z.vblank ≡ a.vblank → z.nmi_pending ≡ a.nmi_pending →
+    z.nmi_inhibit ≡ (not s.nmi_pending && not s.nmi_enabled && last_enables_nmi (x ∷ [])) →
+    z.dmc_active ≡ (a.dmc_active || io) →
+    Moved s z x × (z.dmc_active ≡ ((s.dmc_active || tuned x) || io))
+last-one s z pads (Read a) io on up due off dmc =
+    ((on, grind only up, due, grind only off), dmc ∙ ap (λ b. b || io) (sym (or-false s.dmc_active)))
+last-one s z pads (Write a v) io on up due off dmc =
+    ((on, up, grind only due, grind only off), dmc)
+
+-- Only the last one can.
+pub moved : (s : LState) (pads : Pads) (m : Mem) (k : Instr) (d0 d1 : ℕ)
+    (xs : List BusOp) (x : BusOp) →
+    cpu_trace_instr s.regs m k ≡ xs ++ (x ∷ []) → all_tame xs ≡ true →
+    let z = finish_instr_state s pads m k d0 d1 in
+    Moved s z x
+    × (z.dmc_active ≡ ((s.dmc_active || tuned x) || is_io_4000 (cpu_exec_instr_regs s.regs m k).pc))
+moved s pads m k d0 d1 xs x row ok =
+    let start = start-acc s in
+    let mid = apply_trace pads start xs in
+    let io = is_io_4000 (cpu_exec_instr_regs s.regs m k).pc in
+    let same = alike-same pads start mid x (kept pads start xs ok) in
+    let whole : apply_trace pads start (cpu_trace_instr s.regs m k) ≡ apply_bus_op pads mid x =
+        ap (apply_trace pads start) row ∙ joined pads start xs (x ∷ []) in
+    let last : last_enables_nmi (cpu_trace_instr s.regs m k) ≡ last_enables_nmi (x ∷ []) =
+        ap last_enables_nmi row ∙ at-end xs x ok in
+    last-one s (finish_instr_state s pads m k d0 d1) pads x io
+        (ap (λ a. a.nmi_enabled) whole ∙ same.0)
+        (ap (λ a. a.vblank) whole ∙ same.1)
+        (ap (λ a. a.nmi_pending) whole ∙ same.2)
+        (ap (λ b. not s.nmi_pending && not s.nmi_enabled && b) last)
+        (ap (λ a. a.dmc_active || io) whole ∙ ap (λ b. b || io) same.3)

@@ -1,0 +1,207 @@
+-- Lemmas for src/aim.rt.
+-- https://www.nesdev.org/wiki/CPU_addressing_modes
+from Prim.Native.Nat use ℕ, ◌%◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.cpu.specs.Instructions use
+    MAbs, MAbx, MAby, MIzy, MZp, MZpx, Mem, Mode, Regs, abs_addr, izy_base, page_crossed, u16_of,
+    wrap16_add, zp_addr
+from Rattle.lift.crate.proofs.AbsProofs use
+    abs_bit_known_sound, byte_in_abs_exact_eq, test_bit_7_eq_leb128
+from Rattle.lift.crate.proofs.R1Clock use cases-bit
+from Rattle.lift.specs.Aim use Coded, Indexed, Leads, ZeroX, way_of
+from Rattle.lift.specs.Cert use abs_bit_known, byte_in_abs, regs_in_abs, tb_in
+from Rattle.lift.specs.Interp use unfixed_addr
+from Rattle.lift.specs.Spot use Sees, look
+from Rattle.lift.specs.Trail use all_mute, extra, mute
+from Rattle.lift.types use abs-AbsByte as Byte, aim-Aim as Aim, spot-Spot as Spot
+from RattleGenerated.Prelude use
+    Bool, List, cond, eqb, false, length, true, ◌&&◌, ◌≡◌, ◌||◌, ◌⊎◌
+from native.Bits use test_bit
+from std.Logic use inl, inr
+from std.Option use none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌
+
+pub also : {a b : Bool} → a ≡ true → b ≡ true → (a && b) ≡ true
+also {a} {b} one two = ap (λ c. c && b) one ∙ two
+
+pub some-same : {A : Type 0} {x y : A} → some x ≡ some y → x ≡ y
+some-same {A} {x} {y} same = ap (λ o. elim o [ none ↦ x | some a ↦ a ]) same
+
+-- Outside of 2000h to 3FFFh there is no status register.
+pub above : (a : ℕ) → 16384 ≤ a → mute a ≡ true
+above a high = grind only high
+
+pub below : (a : ℕ) → a < 8192 → mute a ≡ true
+below a low = grind only low
+
+-- A byte that the place knows in full.
+pub exact : (p : Spot) (img : List ℕ) (m : Mem) (a : ℕ) (b : Byte) → Sees p img m → a < 65536 →
+    b ≡ look p img a → b.mask ≡ 255 → m a ≡ b.val
+exact p img m a b sees small same whole =
+    byte_in_abs_exact_eq b (m a) whole (subst (λ x. byte_in_abs x (m a)) (sym same) (sees a small))
+
+-- ============================================================================
+-- An index
+-- ============================================================================
+
+-- The read at the address that is not right yet, if there is one.
+pub detour : (always : Bool) (base x : ℕ) → ((always || page_crossed base x) ≡ true →
+    mute (unfixed_addr base x) ≡ true) → all_mute (extra always base x) ≡ true
+detour always base x ok = elim (cases-bit (always || page_crossed base x)) [
+    inl on ↦ rw on (also (ok on) refl)
+  | inr off ↦ rw off refl ]
+
+pub longer : (always : Bool) (base x : ℕ) →
+    length (extra always base x) ≡ cond (always || page_crossed base x) 1 0
+longer always base x = elim (cases-bit (always || page_crossed base x)) [
+    inl on ↦ rw on refl
+  | inr off ↦ rw off refl ]
+
+-- It has the high byte of the base.
+pub half : (base x : ℕ) → base < 65536 → x < 256 →
+    unfixed_addr base x ≡ base - base % 256 + (base % 256 + x) % 256
+half base x wide small = omega only (wide, small)
+
+-- From 8000h on an index leads to no register, not even over the top of memory.
+pub high-up : (always : Bool) (base x : ℕ) (w : Aim) → 32768 ≤ base → base < 65536 → x < 256 →
+    w.sure ≡ false → w.least ≡ cond always 5 4 → w.most ≡ 5 → w.width ≡ 2 →
+    Indexed base x 4 2 always w
+high-up always base x w low high small sure least most width =
+    let over : 16384 ≤ unfixed_addr base x = omega only (half base x high small, low) in
+    let many = longer always base x in
+    let a = wrap16_add base (x % 256) in
+    let sides : (a < 8192) ⊎ (16384 ≤ a) = omega only (low, high) in
+    let quiet : mute a ≡ true = elim sides [ inl near ↦ below a near | inr far ↦ above a far ] in
+    (detour always base x (λ _. above (unfixed_addr base x) over),
+     grind only (many, least), grind only (many, most), width,
+     subst (λ s. cond s (eqb a w.at) (mute a) ≡ true) (sym sure) quiet)
+
+-- ============================================================================
+-- The pointer
+-- ============================================================================
+
+-- Both of its bytes are known.
+pub pointer : (p : Spot) (img : List ℕ) (m : Mem) (b : ℕ) (lo hi : Byte) → Sees p img m → b < 256 →
+    lo ≡ look p img b → hi ≡ look p img ((b + 1) % 256) → lo.mask ≡ 255 → hi.mask ≡ 255 →
+    izy_base m b ≡ u16_of lo.val hi.val
+pointer p img m b lo hi sees small low high one two =
+    let at = (b + 1) % 256 in
+    let first : m b ≡ lo.val = exact p img m b lo sees (omega only small) low one in
+    let second : m at ≡ hi.val = exact p img m at hi sees omega high two in
+    let same : b % 256 ≡ b = omega only small in
+    ap (λ x. u16_of x (m at)) (ap m same ∙ first) ∙ ap (u16_of lo.val) second
+
+-- Of the second one only the top bit is.
+pub top : (p : Spot) (img : List ℕ) (m : Mem) (b : ℕ) (hi : Byte) → Sees p img m →
+    hi ≡ look p img ((b + 1) % 256) → abs_bit_known hi 7 ≡ 1 → 32768 ≤ izy_base m b
+top p img m b hi sees high bit =
+    let at = (b + 1) % 256 in
+    let v = m at in
+    let fits : byte_in_abs hi v = subst (λ x. byte_in_abs x v) (sym high) (sees at omega) in
+    let on : tb_in 1 (test_bit v 7) =
+        subst (λ t. tb_in t (test_bit v 7)) bit (abs_bit_known_sound hi 7 v omega fits) in
+    let big : 128 ≤ v = grind only (on, test_bit_7_eq_leb128 v fits.0) in
+    omega only (big, fits.0)
+
+pub base-small : (m : Mem) (b : ℕ) → izy_base m b < 65536
+base-small m b = omega
+
+-- ============================================================================
+-- The ways
+-- ============================================================================
+
+-- The bytes of the instruction itself lie above all registers.
+abbrev pub Own : Regs → ℕ → Type 0
+Own r pc =
+    (wrap16_add r.pc 1 ≡ pc + 1) × (wrap16_add r.pc 2 ≡ pc + 2) × (mute r.pc ≡ true)
+    × (mute (wrap16_add r.pc 1) ≡ true) × (mute (wrap16_add r.pc 2) ≡ true)
+
+pub own : (p : Spot) (r : Regs) → Coded p → regs_in_abs p.regs r → Own r p.regs.pc
+own p r (known, low, high, _) regs =
+    let at : r.pc ≡ p.regs.pc = regs.5 known in
+    let one : wrap16_add r.pc 1 ≡ p.regs.pc + 1 = omega only (at, high) in
+    let two : wrap16_add r.pc 2 ≡ p.regs.pc + 2 = omega only (at, high) in
+    (one, two, above r.pc (omega only (at, low)), above (wrap16_add r.pc 1) (omega only (one, low)),
+     above (wrap16_add r.pc 2) (omega only (two, low)))
+
+-- Both bytes of the operand are known.
+pub operand : (p : Spot) (img : List ℕ) (m : Mem) (r : Regs) (lo hi : Byte) → Sees p img m →
+    Own r p.regs.pc → p.regs.pc + 1 < 65536 → p.regs.pc + 2 < 65536 →
+    lo ≡ look p img (p.regs.pc + 1) → hi ≡ look p img (p.regs.pc + 2) → lo.mask ≡ 255 → hi.mask ≡ 255 →
+    abs_addr (m (wrap16_add r.pc 1)) (m (wrap16_add r.pc 2)) ≡ u16_of lo.val hi.val
+operand p img m r lo hi sees mine near far low high one two =
+    let pc = p.regs.pc in
+    let first : m (wrap16_add r.pc 1) ≡ lo.val =
+        ap m mine.0 ∙ exact p img m (pc + 1) lo sees near low one in
+    let second : m (wrap16_add r.pc 2) ≡ hi.val =
+        ap m mine.1 ∙ exact p img m (pc + 2) hi sees far high two in
+    ap (λ x. u16_of x (m (wrap16_add r.pc 2))) first ∙ ap (u16_of lo.val) second
+
+pub to-zero : (r : Regs) (m : Mem) (md : Mode) (always : Bool) (pc b : ℕ) → way_of md ≡ 0 →
+    Own r pc → m (wrap16_add r.pc 1) ≡ b → b < 256 →
+    Leads r m md always (record { at = b; sure = true; least = 2; most = 2; width = 2 })
+to-zero r m md always pc b tag (_, _, one, two, _) byte small =
+    let w : Aim = record { at = b; sure = true; least = 2; most = 2; width = 2 } in
+    let hit : zp_addr (m (wrap16_add r.pc 1)) ≡ b = omega only (byte, small) in
+    elim md as (λ md. way_of md ≡ 0 → Leads r m md always w) [
+      | MZp ↦ λ _. (also one (also two refl), omega, omega, refl, grind only hit)
+      | _ ↦ λ no. absurd (grind only no)
+    ] tag
+
+pub to-zero-x : (r : Regs) (m : Mem) (md : Mode) (always : Bool) (pc b : ℕ) (w : Aim) →
+    way_of md ≡ 1 → Own r pc → m (wrap16_add r.pc 1) ≡ b → ZeroX b r.x w → Leads r m md always w
+to-zero-x r m md always pc b w tag (_, _, one, two, _) byte (least, most, width, hit) =
+    let b1 = m (wrap16_add r.pc 1) in
+    let near : mute (zp_addr b1) ≡ true = below (zp_addr b1) omega in
+    elim md as (λ md. way_of md ≡ 1 → Leads r m md always w) [
+      | MZpx ↦ λ _.
+          (also one (also two (also near refl)), omega only least, omega only most, sym width,
+           subst (λ c. cond w.sure (eqb ((c + r.x) % 256) w.at) (mute ((c + r.x) % 256)) ≡ true)
+              (sym byte) hit)
+      | _ ↦ λ no. absurd (grind only no)
+    ] tag
+
+pub to-plain : (r : Regs) (m : Mem) (md : Mode) (always : Bool) (pc a : ℕ) → way_of md ≡ 3 →
+    Own r pc → abs_addr (m (wrap16_add r.pc 1)) (m (wrap16_add r.pc 2)) ≡ a →
+    Leads r m md always (record { at = a; sure = true; least = 3; most = 3; width = 3 })
+to-plain r m md always pc a tag (_, _, one, two, three) hit =
+    let w : Aim = record { at = a; sure = true; least = 3; most = 3; width = 3 } in
+    elim md as (λ md. way_of md ≡ 3 → Leads r m md always w) [
+      | MAbs ↦ λ _. (also one (also two (also three refl)), omega, omega, refl, grind only hit)
+      | _ ↦ λ no. absurd (grind only no)
+    ] tag
+
+pub to-plain-x : (r : Regs) (m : Mem) (md : Mode) (always : Bool) (pc : ℕ) (w : Aim) →
+    way_of md ≡ 4 → Own r pc →
+    Indexed (abs_addr (m (wrap16_add r.pc 1)) (m (wrap16_add r.pc 2))) r.x 3 3 always w →
+    Leads r m md always w
+to-plain-x r m md always pc w tag (_, _, one, two, three) (calm, least, most, width, hit) =
+    elim md as (λ md. way_of md ≡ 4 → Leads r m md always w) [
+      | MAbx ↦ λ _.
+          (also one (also two (also three calm)), omega only least, omega only most, sym width, hit)
+      | _ ↦ λ no. absurd (grind only no)
+    ] tag
+
+pub to-plain-y : (r : Regs) (m : Mem) (md : Mode) (always : Bool) (pc : ℕ) (w : Aim) →
+    way_of md ≡ 5 → Own r pc →
+    Indexed (abs_addr (m (wrap16_add r.pc 1)) (m (wrap16_add r.pc 2))) r.y 3 3 always w →
+    Leads r m md always w
+to-plain-y r m md always pc w tag (_, _, one, two, three) (calm, least, most, width, hit) =
+    elim md as (λ md. way_of md ≡ 5 → Leads r m md always w) [
+      | MAby ↦ λ _.
+          (also one (also two (also three calm)), omega only least, omega only most, sym width, hit)
+      | _ ↦ λ no. absurd (grind only no)
+    ] tag
+
+pub by-pointer : (r : Regs) (m : Mem) (md : Mode) (always : Bool) (pc : ℕ) (w : Aim) →
+    way_of md ≡ 7 → Own r pc → m (wrap16_add r.pc 1) < 256 →
+    Indexed (izy_base m (m (wrap16_add r.pc 1))) r.y 4 2 always w → Leads r m md always w
+by-pointer r m md always pc w tag (_, _, one, two, _) small (calm, least, most, width, hit) =
+    let b1 = m (wrap16_add r.pc 1) in
+    let near : mute b1 ≡ true = below b1 (omega only small) in
+    let next : mute ((b1 + 1) % 256) ≡ true = below ((b1 + 1) % 256) omega in
+    elim md as (λ md. way_of md ≡ 7 → Leads r m md always w) [
+      | MIzy ↦ λ _.
+          (also one (also two (also near (also next calm))), omega only least, omega only most,
+           sym width, hit)
+      | _ ↦ λ no. absurd (grind only no)
+    ] tag

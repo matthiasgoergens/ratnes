@@ -22,6 +22,7 @@ pub mod pages;
 pub mod quiet;
 pub mod reads;
 pub mod rises;
+pub mod tiles5;
 
 use apu::Apu;
 use apu::held::{self, Held};
@@ -89,8 +90,9 @@ pub fn advance(nes: &mut Nes, quick: &mut Quick, input: Input, out: &mut Output)
 }
 
 /// Where no block can start because nobody knows how the next cycles are, the picture chip catches up to the
-/// last line that has begun. From there one can look further ahead on a board that counts in the lines:
-/// from dot 1 on an MMC3, and from dot 0 on an MMC5, for which that dot counts already, and on a TC0690.
+/// last line that has begun. From there one can look further ahead on a board that counts in the lines and
+/// waits for its interrupt (`rises::expects`): from dot 1 on an MMC3, and from dot 0 on an MMC5, for which that
+/// dot counts already, and on a TC0690. The same goes for one that has stopped to wait (`reopened`).
 fn go_on(nes: &mut Nes, quick: &mut Quick, input: Input, out: &mut Output)
     requires ahead { specs.Ahead quick.old nes.old input }
     ensures ahead { specs.Ahead quick.new nes.new input }
@@ -98,12 +100,13 @@ fn go_on(nes: &mut Nes, quick: &mut Quick, input: Input, out: &mut Output)
     ensures count { nes.new.counters.vblanks ≡ nes.old.counters.vblanks }
     ensures closer { specs.to_go quick.new nes.new input ≤ specs.to_go quick.old nes.old input }
 {
-    let counting = clocks::follows(&nes.cart);
-    let ahead = counting || reads::follows(&nes.cart) || rises::counts_falls(&nes.cart);
-    if quick.owed == 0 || quick.left >= block::LONGEST || !ahead {
+    if quick.owed == 0 || quick.left >= block::LONGEST {
         return;
     }
-    let turn = rises::last_line(nes, quick.owed, counting);
+    if !rises::expects(&nes.cart) && !reopened(nes, quick) {
+        return;
+    }
+    let turn = rises::last_line(nes, quick.owed, clocks::follows(&nes.cart));
     if turn.cycles == 0 || turn.cycles >= quick.owed {
         return;
     }
@@ -111,6 +114,17 @@ fn go_on(nes: &mut Nes, quick: &mut Quick, input: Input, out: &mut Output)
     lag::partway(nes, turn.until, out);
     quick.owed -= turn.cycles;
     look_from(nes, quick, input);
+}
+
+/// Whether a longer block can start at a line's start because a board that counts in the lines doesn't limit
+/// it any more: it has asked for its interrupt meanwhile, or the program has switched that off.
+/// https://www.nesdev.org/wiki/MMC3#IRQ_Specifics
+fn reopened(nes: &Nes, quick: &Quick) -> bool {
+    if !clocks::follows(&nes.cart) && !reads::follows(&nes.cart) {
+        return false;
+    }
+    quiet::board_cycles(&nes.cart).saturating_sub(quick.owed) > 2 * block::LONGEST
+        && apu::many::quiet(&nes.apu).saturating_sub(quick.behind) >= block::LONGEST
 }
 
 /// A block of cycles, or one.

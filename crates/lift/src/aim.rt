@@ -1,0 +1,111 @@
+//! Where an instruction works: the address, and how many reads lead there.
+//! https://www.nesdev.org/wiki/CPU_addressing_modes
+//! https://www.nesdev.org/6502_cpu.txt
+#![dialect(Rust)]
+
+use crate::abs::{AbsByte, TB_TRUE};
+use crate::abs_step::u16_of;
+use crate::spot::Spot;
+
+ghost { from std.Option use some };
+
+// The ways to an address that are followed here, by the numbers of specs/Aim.antt.
+pub(crate) const ZERO: u8 = 0;
+pub(crate) const ZERO_X: u8 = 1;
+pub(crate) const PLAIN: u8 = 3;
+pub(crate) const PLAIN_X: u8 = 4;
+pub(crate) const PLAIN_Y: u8 = 5;
+pub(crate) const BY_POINTER: u8 = 7;
+
+#[derive(Copy, Clone)]
+pub(crate) struct Aim {
+    /// The address, if it is known.
+    pub at: u16,
+    /// It is known. If not, then at least it is not the status register.
+    pub sure: bool,
+    /// The reads before it: at least and at most so many.
+    pub least: u32,
+    pub most: u32,
+    /// The bytes of the instruction.
+    pub width: u16,
+}
+
+/// A read there leaves the flag of the vertical blank alone.
+/// https://www.nesdev.org/wiki/PPU_registers
+pub(crate) fn mute(a: u16) -> bool
+    ensures sem { result ≡ specs.trail.mute a }
+{
+    !(a >= 0x2000 && a < 0x4000 && a & 7 == 2)
+}
+
+// `base` plus an index. Where the high byte is not right yet, over the end of a page, there is one
+// read more, and a store does it always.
+fn indexed(base: u16, i: AbsByte, reads: u32, width: u16, always: bool) -> Option<Aim>
+    requires few { reads ≤ 4 }
+    ensures sem {
+        (w : types.aim-Aim) → result ≡ some w → (x : ℕ) → specs.byte_in_abs i x →
+        specs.aim.Indexed base x reads width always w
+    }
+    ensures small { (w : types.aim-Aim) → result ≡ some w → (w.least ≤ 8) × (w.most ≤ 8) }
+{
+    if !i.is_exact() {
+        if base >= 0x1F00 && base < 0x4000 { return None; }
+        let first = if always { 1 } else { 0 };
+        return Some(Aim { at: 0, sure: false, least: reads + first, most: reads + 1, width });
+    }
+    let low = base % 256;
+    let sum = low + i.val as u16;
+    let detour = always || sum >= 256;
+    if detour && !mute(base - low + sum % 256) { return None; }
+    let n = if detour { reads + 1 } else { reads };
+    Some(Aim { at: base.wrapping_add(i.val as u16), sure: true, least: n, most: n, width })
+}
+
+// Through a pointer in the zero page, plus Y. If the pointer is not known, it has to show at least
+// that it leads to 8000h or above, so that no register is read by chance.
+fn by_pointer(p: &Spot, img: &[u8], b: u8, always: bool) -> Option<Aim>
+    ensures sem {
+        (w : types.aim-Aim) → result ≡ some w → (r : specs.Regs) (m : specs.Mem) →
+        specs.regs_in_abs p.now.regs r → specs.spot.Sees p.now img.now m →
+        specs.aim.Indexed (specs.izy_base m b) r.y 4 2 always w
+    }
+    ensures small { (w : types.aim-Aim) → result ≡ some w → (w.least ≤ 8) × (w.most ≤ 8) }
+{
+    let lo = p.peek(img, b as u16);
+    let hi = p.peek(img, (b as u16 + 1) % 256);
+    if lo.is_exact() && hi.is_exact() {
+        return indexed(u16_of(lo.val, hi.val), p.regs.y, 4, 2, always);
+    }
+    if hi.bit_known(7) != TB_TRUE { return None; }
+    Some(Aim { at: 0, sure: false, least: if always { 5 } else { 4 }, most: 5, width: 2 })
+}
+
+fn zero_x(b: u8, x: AbsByte) -> Aim
+    ensures sem { (v : ℕ) → specs.byte_in_abs x v → specs.aim.ZeroX b v result }
+    ensures small { (result.least ≤ 8) × (result.most ≤ 8) }
+{
+    if !x.is_exact() { return Aim { at: 0, sure: false, least: 3, most: 3, width: 2 }; }
+    Aim { at: (b as u16 + x.val as u16) % 256, sure: true, least: 3, most: 3, width: 2 }
+}
+
+/// Follows a way from the instruction at the program counter. `always` says that it stores.
+pub(crate) fn aim(p: &Spot, img: &[u8], way: u8, always: bool) -> Option<Aim>
+    requires code { specs.aim.Coded p.now }
+    ensures sem {
+        (w : types.aim-Aim) → result ≡ some w → specs.aim.Aimed img.now p.now way always w
+    }
+    ensures small { (w : types.aim-Aim) → result ≡ some w → (w.least ≤ 8) × (w.most ≤ 8) }
+{
+    let b1 = p.peek(img, p.regs.pc + 1);
+    if !b1.is_exact() { return None; }
+    if way == ZERO { return Some(Aim { at: b1.val as u16, sure: true, least: 2, most: 2, width: 2 }); }
+    if way == ZERO_X { return Some(zero_x(b1.val, p.regs.x)); }
+    if way == BY_POINTER { return by_pointer(p, img, b1.val, always); }
+    let b2 = p.peek(img, p.regs.pc + 2);
+    if !b2.is_exact() { return None; }
+    let base = u16_of(b1.val, b2.val);
+    if way == PLAIN { return Some(Aim { at: base, sure: true, least: 3, most: 3, width: 3 }); }
+    if way == PLAIN_X { return indexed(base, p.regs.x, 3, 3, always); }
+    if way == PLAIN_Y { return indexed(base, p.regs.y, 3, 3, always); }
+    None
+}

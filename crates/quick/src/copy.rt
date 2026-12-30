@@ -8,6 +8,8 @@
 //! it is what `Nes::cycle` leaves after two cycles for each of them.
 #![dialect(Rust)]
 
+use cart::board::mmc5::{vram_flag, Mmc5, VRAM_IRQ_PENDING};
+use cart::{Board, Cart};
 use cpu::Lines;
 use nes::clock;
 use nes::dma::{Dma, DmcPhase, LastAccess};
@@ -18,6 +20,9 @@ use crate::{pages, Quick};
 
 /// Dots in a line. https://www.nesdev.org/wiki/PPU_rendering#Line-by-line_timing
 const WIDTH: u32 = 341;
+
+/// More cycles than a copy has.
+const FOREVER: u32 = 100_000;
 
 /// Copies as many bytes to sprite memory as nobody else has a say in, if the DMA unit is about to read
 /// one. The picture chip and the sound chip must have caught up.
@@ -61,10 +66,48 @@ fn room(nes: &Nes, input: Input) -> u32
     }
     let left = 256 - nes.dma.oam_offset as u32;
     let sound = apu::many::quiet(&nes.apu) / 2;
-    let board = cart::many::quiet(&nes.cart) / 2;
+    let board = board_rests(&nes.cart) / 2;
     let chips = if sound < board { sound } else { board };
     let count = if chips < left { chips } else { left };
     if stays_blank(nes, 2 * count) { count } else { 0 }
+}
+
+/// For how many cycles the board leaves its interrupt line as it is while the picture chip reads nothing.
+fn board_rests(cart: &Cart) -> u32
+    requires sided { specs.two_sided cart.now.board ≡ true }
+    ensures calm {
+        (k : ℕ) → k ≤ result → specs.cart_irq (specs.cart_clocks k cart.now) ≡ specs.cart_irq cart.now
+    }
+{
+    match &cart.board {
+        Board::Mmc5(b) => mmc5_rests(cart, b),
+        _ => cart::many::quiet(cart),
+    }
+}
+
+/// An MMC5 finds the lines by what the picture chip reads. Without a read it asks for nothing, and only a
+/// request that waits already can go.
+/// https://www.nesdev.org/wiki/MMC5#Scanline_Detection_and_Scanline_IRQ
+fn mmc5_rests(cart: &Cart, b: &Mmc5) -> u32
+    requires board { specs.OnMmc5 b.now cart.now }
+    requires sided { specs.two_sided cart.now.board ≡ true }
+    ensures calm {
+        0 < result
+        → (k : ℕ) → k ≤ result → specs.cart_irq (specs.cart_clocks k cart.now) ≡ specs.cart_irq cart.now
+    }
+{
+    if asks(b, &cart.vram) {
+        return 0;
+    }
+    FOREVER
+}
+
+/// Whether the MMC5's counter of lines has its interrupt line up.
+/// https://www.nesdev.org/wiki/MMC5#Scanline_IRQ_Status_.28.245204.2C_read.2Fwrite.29
+fn asks(b: &Mmc5, vram: &[u8]) -> bool
+    ensures sem { result ≡ (b.now.irq_enabled && specs.mmc5_vram_flag vram.now 1024) }
+{
+    b.irq_enabled && vram_flag(vram, VRAM_IRQ_PENDING)
 }
 
 /// Whether the DMA unit is about to read a byte for sprite memory from work RAM, and has nothing to do
@@ -164,7 +207,8 @@ fn copy(nes: &mut Nes, count: u32)
 
 /// Puts `count` bytes, which begin at `from` in work RAM, into sprite memory, and returns the last one
 /// and what it replaced.
-/// Three bits of a sprite's third byte don't exist.
+/// Three bits of a sprite's third byte don't exist. The step past the last byte tells the sprite unit that
+/// it has seen all of sprite memory (`ppu::registers`).
 /// https://www.nesdev.org/wiki/PPU_OAM#Byte_2
 fn fill(ppu: &mut Ppu, ram: &[u8; 2048], from: usize, count: u32) -> (u8, u8)
     requires few { (0 < count) × (count ≤ 256) × (from ≤ 65536) }
@@ -172,11 +216,15 @@ fn fill(ppu: &mut Ppu, ram: &[u8; 2048], from: usize, count: u32) -> (u8, u8)
         ppu.new ≡ record ppu.old {
             oam = specs.filled ram.now from count ppu.old.oam_addr ppu.old.oam;
             oam_addr = (ppu.old.oam_addr + count) % 256;
+            spr = record ppu.old.spr {
+                eval_end = specs.seen_all ppu.old.oam_addr count ppu.old.spr.eval_end;
+            };
         }
     }
     ensures last { result.0 ≡ specs.byte_of ram.now (from + (count - 1)) }
     ensures before { result.1 ≡ specs.replaced ram.now from count ppu.old.oam_addr ppu.old.oam }
 {
+    let first = ppu.oam_addr as u32;
     let mut last: u8 = 0;
     let mut before: u8 = 0;
     let mut n: u32 = 0;
@@ -187,6 +235,9 @@ fn fill(ppu: &mut Ppu, ram: &[u8; 2048], from: usize, count: u32) -> (u8, u8)
         ppu.oam[to as usize] = if to & 3 == 2 { last & 0xE3 } else { last };
         ppu.oam_addr = to.wrapping_add(1);
         n += 1;
+    }
+    if first + count > 0xFF {
+        ppu.spr.eval_end = true;
     }
     (last, before)
 }

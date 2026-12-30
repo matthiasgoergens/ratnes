@@ -1,0 +1,331 @@
+-- When a place of the walker (src/hour.rt) can be reached: at least so many ticks since power-on,
+-- and the cycles since the last tick from both sides. `Beat` holds what the gauges of the proofs
+-- tell of a run between two windows, as one flat record, and `onward` moves it on. A
+-- specification can not name the gauges; proofs/Beat.antt shows that both say the same.
+--
+-- There are two ways to count. As long as the sample channel is silent the program accounts for
+-- every cycle, and `calm` counts them. Once the channel was switched on, it may hold the CPU at any
+-- time. From then on `brisk` counts: the lower side takes the accesses of the program alone, and
+-- the upper side what they can cost with the most that the channel takes (proofs/BankSample.antt).
+--
+-- Two things more go with the time. A ladder is a place at many times, all of one distance: the
+-- passes of a loop. And bit 6 of the status register, the flag of the sprite 0 hit, can not change
+-- from a tick until the pre-render line takes it down (proofs/BankWhole.antt).
+-- https://www.nesdev.org/wiki/PPU_frame_timing
+-- https://www.nesdev.org/wiki/DMA
+-- https://www.nesdev.org/wiki/NMI
+-- https://www.nesdev.org/wiki/APU_DMC
+-- https://www.nesdev.org/wiki/PPU_OAM#Sprite_zero_hits
+from Prim.Native.Nat use suc, zero, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.cpu.specs.Cycles use BusOp
+from Rattle.cpu.specs.Instructions use Instr
+from Rattle.lift.specs.Act use Took, fed, looked, steered, tolls
+from Rattle.lift.specs.R1 use Idle, Kind, Normal, TakeNmi
+from Rattle.lift.types use act-Act as Act, hour-Hour as Hour
+from RattleGenerated.Prelude use
+    Bool, List, [], cond, eqb, false, leb, length, not, true, ◌&&◌, ◌≡◌, ◌≢◌, ◌⊎◌, ◌||◌
+
+-- The cycles since the last tick, with those that a sprite DMA still takes, lie from `lo` to
+-- `hi`. `loan` is false if there are none of that kind. `seen`: the status register was read
+-- since the tick. An NMI can come within so many instructions as `soon` says. `loud`: the sample
+-- channel was switched on. `glow`: bit 6 of the status register, as 0 or 64, if a load has found it
+-- since the tick, and 1 if nothing is known of it.
+pub record Beat : Type 0 where
+    pub lo : ℕ
+    pub hi : ℕ
+    pub loan : Bool
+    pub seen : Bool
+    pub soon : ℕ
+    pub loud : Bool
+    pub glow : ℕ
+
+-- ============================================================================
+-- From one window to the next
+-- ============================================================================
+
+abbrev pub entering : Kind → Bool
+entering TakeNmi = true
+entering _ = false
+
+abbrev pub resting : Kind → Bool
+resting Idle = true
+resting _ = false
+
+-- What a row of accesses costs, with the sprite DMA that it starts: 513 cycles or 514.
+abbrev pub cheapest : List BusOp → ℕ
+cheapest xs = length xs + cond (fed xs) 513 0
+
+abbrev pub dearest : List BusOp → ℕ
+dearest xs = length xs + cond (fed xs) 514 0
+
+abbrev pub lent : Beat → Kind → List BusOp → Bool
+lent b q xs = fed xs || (b.loan && resting q)
+
+-- A frame has 29,780 or 29,781 cycles.
+abbrev pub longest : Bool → ℕ
+longest loan = cond loan 30295 29781
+
+abbrev pub lesser : ℕ → ℕ → ℕ
+lesser a b = cond (leb a b) a b
+
+-- An NMI comes after at most one more instruction behind its cause.
+abbrev pub waning : ℕ → Kind → ℕ
+waning zero _ = 0
+waning (suc n) (Normal _) = n
+waning (suc n) _ = suc n
+
+-- What a window leaves of the two marks that both ways of counting have.
+abbrev pub glimpsed : Beat → Bool → List BusOp → Bool
+glimpsed b tick xs = cond tick false (b.seen || looked xs)
+
+abbrev pub expected : Beat → Bool → Kind → List BusOp → ℕ
+expected b tick q xs = cond (entering q) 0 (cond (tick || steered xs) 2 (waning b.soon q))
+
+-- The same for bit 6. `sight` is what the window's instruction loads of it from the status
+-- register, as 0 or 64, and 1 if there is no such load. It is kept only if that load came before
+-- the time at which the flag goes down.
+-- https://www.nesdev.org/wiki/PPU_rendering#Pre-render_scanline_(-1_or_261)
+abbrev pub dimmed : Beat → Bool → ℕ → ℕ
+dimmed b tick sight =
+    cond tick 1 (cond (eqb sight 1) b.glow (cond (leb b.hi 2262) sight 1))
+
+-- While the channel is silent.
+abbrev pub calm : Beat → Bool → Kind → List BusOp → ℕ → Beat
+calm b tick q xs sight = record {
+    lo = cond tick (b.lo + cheapest xs - 29781) (b.lo + cheapest xs);
+    hi = cond tick (lesser (b.hi + dearest xs - 29780) (longest (lent b q xs)))
+        (lesser (b.hi + dearest xs) (cond (entering q) 3840 (longest (lent b q xs))));
+    loan = lent b q xs;
+    seen = glimpsed b tick xs;
+    soon = expected b tick q xs;
+    loud = false;
+    glow = dimmed b tick sight
+}
+
+-- After it was switched on.
+abbrev pub brisk : Beat → Bool → Kind → List BusOp → Beat
+brisk b tick q xs = record {
+    lo = cond tick (b.lo + length xs - 29781) (b.lo + length xs);
+    hi = cond tick (lesser (b.hi + tolls xs - 28287) 29866) (lesser (b.hi + tolls xs) 29866);
+    loan = true;
+    seen = glimpsed b tick xs;
+    soon = expected b tick q xs;
+    loud = true;
+    glow = 1
+}
+
+-- What the calm count is worth to the other one, right behind the store that switches the channel
+-- on.
+abbrev pub waken : Beat → Beat
+waken b = record {
+    lo = b.lo - cond b.loan 513 0;
+    hi = lesser (b.hi + cond b.loan 1090 36) 29866;
+    loan = true;
+    seen = b.seen;
+    soon = b.soon;
+    loud = true;
+    glow = 1
+}
+
+-- `on`: the channel is switched on behind the window.
+abbrev pub onward : Beat → Bool → Kind → List BusOp → ℕ → Bool → Beat
+onward b tick q xs sight on =
+    cond b.loud (brisk b tick q xs)
+        (cond on (waken (calm b tick q xs sight)) (calm b tick q xs sight))
+
+-- What the clock allows of a window, and when an NMI can come.
+abbrev pub Calm : Beat → Bool → Kind → List BusOp → Type 0
+Calm b tick q xs =
+    (tick ≡ true → 29780 < b.hi + dearest xs)
+    × ((calm b tick q xs 1).lo ≤ 29780 + cond (lent b q xs) 513 0)
+    × (entering q ≡ true → (tick ≡ false) × (b.lo + cheapest xs ≤ 3839) × (0 < b.soon))
+    × (q ≡ Idle → b.loan ≡ true)
+
+abbrev pub Brisk : Beat → Bool → Kind → List BusOp → Type 0
+Brisk b tick q xs =
+    (tick ≡ true → 28287 < b.hi + tolls xs)
+    × ((brisk b tick q xs).lo ≤ 29780)
+    × (entering q ≡ true → (tick ≡ false) × (0 < b.soon))
+
+abbrev pub Allowed : Beat → Bool → Kind → List BusOp → Type 0
+Allowed b tick q xs =
+    (b.loud ≡ false → Calm b tick q xs) × (b.loud ≡ true → Brisk b tick q xs)
+
+-- What is so in every run.
+abbrev pub Still : Beat → Type 0
+Still b =
+    (b.lo ≤ 29780 + cond b.loan 513 0) × (b.hi ≤ longest b.loan) × (0 < b.hi) × (b.soon ≤ 2)
+
+-- Bit 6 is not followed while the channel is on.
+abbrev pub Lively : Beat → Type 0
+Lively b =
+    (b.lo ≤ 29780) × (b.hi ≤ 29866) × (0 < b.hi) × (b.soon ≤ 2) × (b.loan ≡ true) × (b.glow ≡ 1)
+
+abbrev pub Sound : Beat → Type 0
+Sound b = (b.loud ≡ false → Still b) × (b.loud ≡ true → Lively b)
+
+-- ============================================================================
+-- What a place says of the time
+-- ============================================================================
+
+-- A tick comes only when the upper side is past this, and takes as much away from it.
+abbrev pub period : Bool → ℕ
+period loud = cond loud 28287 29780
+
+-- After `t` ticks the clock stands at `b`. In a late place `k` of the ticks are not counted yet.
+-- Then the cycles go on from the last one that is. On a ladder they are `y` more than the place
+-- says, on both sides.
+abbrev pub Counted : ℕ → Hour → ℕ → ℕ → ℕ → Beat → Type 0
+Counted frame h k y t b =
+    (h.late ≡ false → (k ≡ 0) × (y ≡ 0)) × (h.ticks + k ≤ t) × (h.lo + y ≤ b.lo + 29781 * k)
+    × (h.bounded ≡ true → b.hi + frame * k ≤ h.hi + y)
+
+-- A late place says nothing of bit 6: with each tick the clock forgets what a load has found.
+abbrev pub Marked : Hour → Beat → Type 0
+Marked h b =
+    (b.loan ≡ true → h.loan ≡ true) × (b.soon ≤ h.soon) × (h.seen ≡ true → b.seen ≡ true)
+    × (h.late ≡ false → h.glow ≢ 1 → b.glow ≡ h.glow)
+
+-- The run stands on some rung `x`.
+abbrev pub Since : ℕ → Hour → ℕ → Beat → Type 0
+Since frame h t b = ((k : ℕ) × (x : ℕ) × Counted frame h k (x * h.rung) t b) × Marked h b
+
+abbrev pub Timed : Hour → ℕ → Beat → Type 0
+Timed h t b = Since (period b.loud) h t b
+
+abbrev pub top : Hour → ℕ
+top h = cond h.bounded h.hi 30295
+
+-- The most that the upper side can be.
+abbrev pub widest : Bool → Bool → ℕ
+widest loan loud = cond loud 29866 (longest loan)
+
+-- More than one time is possible.
+abbrev pub steep : Hour → Bool
+steep h = h.late && not (eqb h.rung 0)
+
+-- What an instruction can cost, with all that it starts.
+abbrev pub price : Bool → Act → ℕ
+price loud w = w.most + cond loud (cond w.feeds 1558 0 + cond w.tunes 16 0) (cond w.feeds 514 0)
+
+-- ============================================================================
+-- What src/hour.rt has to show
+-- ============================================================================
+
+-- If `h` tells of the clock before a window, then `g` tells of it behind the window. `t` ticks have
+-- passed before, and `u` with those in the window. The last number is what the window loads of bit
+-- 6 (`dimmed`). There is one such rule for each way to count, and one for both: `was` says whether
+-- the channel was on before, and `is` whether it is on now.
+abbrev pub Way : Type 1
+Way = Hour → Hour → ℕ → ℕ → Beat → Bool → Kind → List BusOp → ℕ → Type 0
+
+abbrev pub Calmly : Way
+Calmly h g t u b tick q xs sight =
+    Still b → Since 29780 h t b → Calm b tick q xs → Since 29780 g u (calm b tick q xs sight)
+
+abbrev pub Briskly : Way
+Briskly h g t u b tick q xs sight =
+    Lively b → Since 28287 h t b → Brisk b tick q xs → Since 28287 g u (brisk b tick q xs)
+
+abbrev pub Rightly : Bool → Bool → Way
+Rightly was is h g t u b tick q xs sight =
+    (on : Bool) → b.loud ≡ was → on ≡ is → Sound b → Timed h t b → Allowed b tick q xs →
+    Timed g u (onward b tick q xs sight on)
+
+-- Only an instruction that reads the status register loads bit 6 from there. Then it finds `bit`,
+-- if that is not 1.
+abbrev pub Found : Act → ℕ → ℕ → Type 0
+Found w bit sight = (w.looks ≡ false → sight ≡ 1) × (w.looks ≡ true → bit ≢ 1 → sight ≡ bit)
+
+-- An instruction without a tick in its window, where every tick is counted.
+abbrev pub Passed : Way → Hour → Act → ℕ → Hour → Type 0
+Passed way h w bit g =
+    (t : ℕ) (b : Beat) (i : Instr) (xs : List BusOp) (sight : ℕ) → h.late ≡ false → Took xs w →
+    Found w bit sight → way h g t t b false (Normal i) xs sight
+
+-- One in a late place.
+abbrev pub Drifted : Way → Hour → Act → Hour → Type 0
+Drifted way h w g =
+    (t : ℕ) (b : Beat) (i : Instr) (xs : List BusOp) (tick : Bool) (sight : ℕ) → Took xs w →
+    way h g t (t + cond tick 1 0) b tick (Normal i) xs sight
+
+-- One with a tick.
+abbrev pub Landed : Way → Hour → Act → Hour → Type 0
+Landed way h w g =
+    (t : ℕ) (b : Beat) (i : Instr) (xs : List BusOp) (sight : ℕ) → h.late ≡ false → Took xs w →
+    way h g t (t + 1) b true (Normal i) xs sight
+
+-- The entry to an NMI has seven cycles.
+-- https://www.nesdev.org/wiki/CPU_interrupts
+abbrev pub Entered : Way → Hour → Hour → Type 0
+Entered way h g =
+    (t : ℕ) (b : Beat) (xs : List BusOp) → h.late ≡ false →
+    length xs ≡ 7 → fed xs ≡ false → tolls xs ≤ 7 → way h g t t b false TakeNmi xs 1
+
+-- A tick while the CPU is held, between two instructions.
+-- https://www.nesdev.org/wiki/DMA
+abbrev pub Rested : Way → Hour → Hour → Type 0
+Rested way h g = (t : ℕ) (b : Beat) → h.late ≡ false → way h g t (t + 1) b true Idle [] 1
+
+-- The channel is switched on.
+abbrev pub Roused : Hour → Hour → Type 0
+Roused h g = (t : ℕ) (b : Beat) → Still b → Since 29780 h t b → Since 28287 g t (waken b)
+
+-- `up` is the height of a rung of `h` that is not above `g`. If `h` is no ladder it is 0.
+abbrev pub Lifted : Hour → Hour → ℕ → Type 0
+Lifted h g up =
+    ((j : ℕ) × (up ≡ j * h.rung)) × (h.late ≡ false → up ≡ 0)
+    × (h.lo ≤ g.lo → h.lo + up ≤ g.lo)
+
+-- `h` says no more of the time than `g` does, seen from the height `up`.
+abbrev pub Wider : Hour → Hour → ℕ → Type 0
+Wider h g up =
+    (h.ticks ≤ g.ticks) × (h.lo ≤ g.lo) × (g.late ≡ true → h.late ≡ true)
+    × ((steep g ≡ false) ⊎ (g.rung ≡ h.rung) ⊎ (h.bounded ≡ false))
+    × (h.bounded ≡ true → (g.bounded ≡ true) × (g.hi ≤ h.hi + up))
+    × (g.loan ≡ true → h.loan ≡ true) × (g.soon ≤ h.soon) × (h.seen ≡ true → g.seen ≡ true)
+    × (h.glow ≢ 1 → g.glow ≡ h.glow)
+
+-- So all that `h` says of the time, `g` says too.
+abbrev pub Looser : Hour → Hour → Type 0
+Looser h g = (t : ℕ) (b : Beat) → Sound b → Timed h t b → Timed g t b
+
+-- The same where the channel is on, or where it is silent.
+abbrev pub Same : Bool → Hour → Hour → Type 0
+Same loud h g = (t : ℕ) (b : Beat) → b.loud ≡ loud → Sound b → Timed h t b → Timed g t b
+
+-- Either every tick is counted, or one at least is not, and `far` counts that one.
+abbrev pub Parted : Bool → Hour → Hour → Hour → Type 0
+Parted loud h near far =
+    (t : ℕ) (b : Beat) → b.loud ≡ loud → Sound b → Timed h t b → Timed near t b ⊎ Timed far t b
+
+-- The run stands on one of the lower rungs of a ladder, and `low` holds those together, or it
+-- stands further up.
+abbrev pub Split : Hour → Hour → Hour → Type 0
+Split h low high = (t : ℕ) (b : Beat) → Timed h t b → Timed low t b ⊎ Timed high t b
+
+-- No tick can have been left out.
+abbrev pub Current : Bool → Hour → Type 0
+Current loud h =
+    (h.late ≡ false) ⊎ ((h.bounded ≡ true) × (h.rung ≡ 0) × (h.hi ≤ period loud))
+
+-- No run has a time like this: the tick would have come before.
+abbrev pub Vacant : Bool → Hour → Type 0
+Vacant loud h = (h.late ≡ false) × (29780 + cond loud 0 (cond h.loan 513 0) < h.lo)
+
+-- ============================================================================
+-- Bit 6 of the status register
+-- ============================================================================
+
+-- What a load is sure to find there, as 0 or 64: what the last one found, as long as the flag can
+-- not have gone down, and 0 from when it has gone down until the picture is drawn again. 1 if
+-- neither is known.
+abbrev pub Hinted : Hour → Bool → ℕ → Type 0
+Hinted h loud v =
+    v ≢ 1 → (loud ≡ false) × ((v ≡ 0) ⊎ (v ≡ 64))
+    × (((h.glow ≡ v) × (top h ≤ 2262))
+        ⊎ ((v ≡ 0) × (2280 ≤ h.lo) × (h.loan ≡ false) × (top h ≤ 2372)))
+
+-- The mark behind an instruction that finds `bit` there.
+abbrev pub marked : Hour → Act → ℕ → ℕ
+marked h w bit = cond w.looks (cond (leb (top h) 2262) bit 1) h.glow

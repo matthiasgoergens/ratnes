@@ -1,0 +1,97 @@
+-- The row of an instruction that works on a byte of memory: the reads that lead to the address,
+-- and then the tail, which is the same in every addressing mode.
+-- https://www.nesdev.org/6502_cpu.txt
+-- https://www.nesdev.org/wiki/CPU_addressing_modes
+from Prim.Native.Nat use ℕ, ◌%◌, ◌+◌
+from Rattle.cpu.specs.Cycles use BusOp, Read
+from Rattle.cpu.specs.Instructions use
+    Instr, MAbs, MAbx, MAby, MIzx, MIzy, MZp, MZpx, MZpy, Mem, Mode, Op, Regs, State,
+    abs_addr, apply_read, apply_rmw, is_rmw, is_store, izy_base, mem_write, page_crossed, store_byte,
+    wrap16_add
+from Rattle.lift.crate.proofs.R1Clock use cases-bit
+from Rattle.lift.specs.Interp use access_tail_spec, apply_mem_op_regs, unfixed_addr
+from Rattle.lift.specs.Machine use cpu_exec_instr_regs, cpu_trace_instr
+from Rattle.lift.specs.Trail use in_memory, lead, reach, reads, width
+from RattleGenerated.Prelude use Bool, List, [], cond, false, true, ◌∷◌, ◌≡◌, ◌||◌
+from std.List use ◌++◌
+from std.Logic use inl, inr
+from std.Path use ap, refl
+
+-- The read at the address that is not right yet.
+pick : (a b c : Bool) (u : ℕ) (tail : List BusOp) →
+    cond (cond a true (cond b true c)) (Read u ∷ tail) tail
+        ≡ reads (cond ((a || b) || c) (u ∷ []) []) ++ tail
+pick true b c u tail = refl
+pick false true c u tail = refl
+pick false false true u tail = refl
+pick false false false u tail = refl
+
+pub row : (r : Regs) (m : Mem) (k : Instr) → in_memory k.mode ≡ true →
+    cpu_trace_instr r m k
+        ≡ reads (lead r m k.mode (is_store k.op || is_rmw k.op))
+            ++ access_tail_spec r m k.op (reach r m k.mode)
+row r m k =
+    let op = k.op in
+    let sure = is_store op || is_rmw op in
+    let pc1 = wrap16_add r.pc 1 in
+    let pc2 = wrap16_add r.pc 2 in
+    let b1 = m pc1 in
+    let base = abs_addr b1 (m pc2) in
+    let far = izy_base m b1 in
+    elim k.mode as (λ md. in_memory md ≡ true →
+        cpu_trace_instr r m (record { mode = md; op = op })
+            ≡ reads (lead r m md sure) ++ access_tail_spec r m op (reach r m md)) [
+      | MZp ↦ λ _. refl
+      | MZpx ↦ λ _. refl
+      | MZpy ↦ λ _. refl
+      | MAbs ↦ λ _. refl
+      | MAbx ↦ λ _. ap (λ xs. Read r.pc ∷ Read pc1 ∷ Read pc2 ∷ xs)
+          (pick (is_store op) (is_rmw op) (page_crossed base r.x) (unfixed_addr base r.x)
+              (access_tail_spec r m op (reach r m MAbx)))
+      | MAby ↦ λ _. ap (λ xs. Read r.pc ∷ Read pc1 ∷ Read pc2 ∷ xs)
+          (pick (is_store op) (is_rmw op) (page_crossed base r.y) (unfixed_addr base r.y)
+              (access_tail_spec r m op (reach r m MAby)))
+      | MIzx ↦ λ _. refl
+      | MIzy ↦ λ _. ap (λ xs. Read r.pc ∷ Read pc1 ∷ Read b1 ∷ Read ((b1 + 1) % 256) ∷ xs)
+          (pick (is_store op) (is_rmw op) (page_crossed far r.y) (unfixed_addr far r.y)
+              (access_tail_spec r m op (reach r m MIzy)))
+      | _ ↦ λ no. absurd (grind only no)
+    ]
+
+-- An operation on a byte does the same to the registers in every mode.
+abbrev Worked : Regs → Mem → Op → ℕ → State
+Worked r m op a =
+    cond (is_store op) (record { regs = r; mem = mem_write m a (store_byte r op) })
+        (cond (is_rmw op)
+            (let out = apply_rmw r op (m a) in record { regs = out.0; mem = mem_write m a out.1 })
+            (record { regs = apply_read r op (m a); mem = m }))
+
+worked : (r : Regs) (m : Mem) (op : Op) (a : ℕ) → (Worked r m op a).regs ≡ apply_mem_op_regs r m op a
+worked r m op a = elim (cases-bit (is_store op)) [
+    inl store ↦ rw store refl
+  | inr load ↦ elim (cases-bit (is_rmw op)) [
+      inl both ↦ rw (load, both) refl
+    | inr plain ↦ rw (load, plain) refl ] ]
+
+-- The registers behind it.
+pub result : (r : Regs) (m : Mem) (k : Instr) → in_memory k.mode ≡ true →
+    cpu_exec_instr_regs r m k
+        ≡ apply_mem_op_regs (record r { pc = wrap16_add r.pc (width k.mode) }) m k.op (reach r m k.mode)
+result r m k =
+    let op = k.op in
+    let at : (md : Mode) → let q = record r { pc = wrap16_add r.pc (width md) } in
+            (Worked q m op (reach r m md)).regs ≡ apply_mem_op_regs q m op (reach r m md) = λ md.
+        worked (record r { pc = wrap16_add r.pc (width md) }) m op (reach r m md) in
+    elim k.mode as (λ md. in_memory md ≡ true →
+        cpu_exec_instr_regs r m (record { mode = md; op = op })
+            ≡ apply_mem_op_regs (record r { pc = wrap16_add r.pc (width md) }) m op (reach r m md)) [
+      | MZp ↦ λ _. at MZp
+      | MZpx ↦ λ _. at MZpx
+      | MZpy ↦ λ _. at MZpy
+      | MAbs ↦ λ _. at MAbs
+      | MAbx ↦ λ _. at MAbx
+      | MAby ↦ λ _. at MAby
+      | MIzx ↦ λ _. at MIzx
+      | MIzy ↦ λ _. at MIzy
+      | _ ↦ λ no. absurd (grind only no)
+    ]

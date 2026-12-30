@@ -26,6 +26,7 @@
 #define ROUTE_MACHINE_H
 
 #ifdef __OPENCL_VERSION__
+#define RT_CARD 1
 typedef uchar u8;
 typedef ushort u16;
 typedef uint u32;
@@ -53,6 +54,9 @@ typedef uint64_t u64;
 #endif
 
 #include "spec.h"
+#ifndef RT_CARD
+#define RT_CARD 0 /* 1: translated code in the form for a graphics card */
+#endif
 #ifndef RT_PLAIN
 #define RT_PLAIN 0 /* 1: the program alone, plain.h */
 #endif
@@ -71,6 +75,19 @@ typedef uint64_t u64;
 #define RT_BOARD (RT_MAPPER == 4 ? 16 : 8) /* bytes of the board's registers */
 
 #define RT_NEVER 0xFFFFFFFFu
+#define RT_PATH 100000u /* instructions of a frame that replay.c looks at */
+/* A graphics card runs 32 lanes with one program counter. A lane that takes one turn more than its neighbours in some loop of
+ * the game would stay a block behind them to the end of the frame, and the card would do the work of both. So blocks 1 to
+ * RT_MEETS are places that a frame passes once, in this order (translate.py), and in round r a lane waits before each of them
+ * whose number is above r. The next round begins when all wait or are through. Nothing but the speed depends on that. */
+#ifndef RT_MEETS
+#define RT_MEETS 0
+#endif
+/* A block that writes to a register or to the board gives the write to one more case of the card's switch, this one. So the
+ * code for it is there once, and the lanes stay in the switch. 0: such writes are the interpreter's. */
+#ifndef RT_STORE
+#define RT_STORE 0
+#endif
 #define RT_HAND (2048u + RT_WRAM + 13u + RT_BOARD) /* bytes that rt_hand_out writes */
 #define RT_CHR_RAM (RT_CHR == 0)
 
@@ -84,7 +101,8 @@ typedef struct {
 #endif
 } RtRom;
 #define RT_STIR 255u
-#define RT_POLL 2u
+#define RT_LOOK 1u
+#define RT_POLL 2u /* 3 to 6: also counts its turns with INX, DEX, INY or DEY and gives up at 0 */
 
 #if RT_PLAIN
 /* Plain bytes, and between two frames nothing else than what the program can see. */
@@ -145,7 +163,7 @@ typedef struct {
     i32 lit;     /* the dot in which it switched the picture on, in this one */
     i32 looked;  /* the dot up to which the lines were looked at for one with too many sprites */
     u16 pc, left, length, period, begin, next, v, t;
-    u16 v0, v1;  /* the address at the start of this line, and behind the tile `half`, if the program has moved it in this line */
+    u16 v0, v1;  /* the address at the start of this line, and behind the tile `seam`, if the program has moved it in this line */
     u8 a, x, y, s, p;
     u8 ctrl, mask, flag, seen, nmi, oam;
     u8 bits, full, kind, rate;
@@ -154,7 +172,7 @@ typedef struct {
     u8 quiet;    /* bit 6 of the last write to $4017: no frame interrupt. Bit 1: its flag is up all the same, for $4015 only */
     u8 b[RT_BOARD]; /* the board's registers, see the boards below */
     u8 over;     /* the sprite overflow flag */
-    u8 half, done; /* that tile, or 255, and how many of its eight dots were over */
+    u8 seam, done; /* that tile, or 255, and how many of its eight dots were over */
     u8 pad_[RT_BOARD == 16 ? 2 : 10];
 #if RT_SOUND
     i32 beat;      /* frame counter: the cycle at whose end its sequence began */
@@ -241,8 +259,11 @@ typedef struct {
     u16 late_at[8];
     u8 late_old[8];
 #endif
-#ifdef __OPENCL_VERSION__
+#if RT_CARD
     u32 dirty[2]; /* see MARK */
+#if RT_MEETS
+    u32 round, at; /* see RT_MEETS; `at`: the block before which this lane waits, or 0 */
+#endif
 #endif
 #ifdef RT_COUNT
     u64 instrs, inside; /* instructions, and how many of them ran in translated blocks */
@@ -256,6 +277,8 @@ typedef struct {
 #endif
 #ifdef RT_COVER
     u32 *cover;  /* [RT_PRG] times the instruction at this place was run */
+    u32 *path;   /* the places of this frame one after another, if somebody wants them: path_n of them */
+    size_t path_n;
 #endif
 } Ctx;
 
@@ -266,7 +289,7 @@ typedef struct {
 #define SET(ad) c->wrote[RT_BYTE(ad)] = c->now
 #else
 #define SAW(ad) (void)0
-#ifdef __OPENCL_VERSION__
+#if RT_CARD
 /* Which lines of 32 bytes of the RAM have been written: layer.h puts back only those. The stack's always count as such. */
 #define SET(ad) do { if ((ad) < 0x2000u) MARK(c->dirty[0], c->dirty[1], ad) } while (0)
 #define MARK(low, high, ad) { const u32 ad_l = (ad), bit_l = 1u << (ad_l >> 5 & 31u); if (ad_l & 0x400u) high |= bit_l; else low |= bit_l; }
@@ -283,6 +306,32 @@ FN u32 done_at(u32 dot) { return 4u + 4u * dot; }
 FN u32 cycle_of(u32 dot, u32 at) { u32 m = done_at(dot); return m <= at ? 0u : (m - at + 11u) / 12u; }
 FN u32 is_get(u32 cyc) { return cyc & 1u; } /* the phase is part of `cyc`: see rt_init */
 
+#ifdef RT_ELSEWHERE /* what follows is compiled apart: see engine.c */
+#define rt_context rt_context_
+#define rt_begin rt_begin_
+#define rt_choose rt_choose_
+#define rt_go rt_go_
+#define rt_frame rt_frame_
+#define rt_init rt_init_
+#define rt_hand_in rt_hand_in_
+#define rt_hand_out rt_hand_out_
+#endif
+#if defined RT_ELSEWHERE || defined RT_ENGINE
+#define RT_SHARED __attribute__((visibility("hidden")))
+RT_SHARED void rt_context_(Ctx *c, const RtRom *rom, RtState *s, u32 pad1, u32 pad2);
+RT_SHARED void rt_begin_(Ctx *c);
+RT_SHARED void rt_choose_(Ctx *c, u32 pad1, u32 pad2);
+RT_SHARED u32 rt_go_(Ctx *c);
+RT_SHARED u32 rt_frame_(Ctx *c);
+#if RT_PLAIN
+RT_SHARED int rt_hand_in_(RtState *s, const u8 *from, size_t n);
+#else
+RT_SHARED void rt_hand_out_(const RtState *s, u8 *to);
+RT_SHARED u32 rt_init_(Ctx *c, const RtRom *rom, RtState *s, const u8 *ram, u32 dot_offset, u32 get_first);
+#endif
+#endif
+
+#ifndef RT_ELSEWHERE
 /* ---- boards */
 
 FN void rt_banks(Ctx *c) {
@@ -298,13 +347,13 @@ FN void rt_banks(Ctx *c) {
 #elif RT_MAPPER == 1
     /* https://www.nesdev.org/wiki/MMC1: b[0] shift, b[1] count, b[2] control, b[3] and b[4] CHR, b[5] PRG,
      * b[6] the cycles for which a further write is a neighbour of the last one. */
-    const u32 half = RT_PRG > 0x40000 ? (s->b[3] & 16u) * 0x4000u : 0u, size = RT_PRG > 0x40000 ? 0x40000u : (u32)RT_PRG;
+    const u32 outer = RT_PRG > 0x40000 ? (s->b[3] & 16u) * 0x4000u : 0u, size = RT_PRG > 0x40000 ? 0x40000u : (u32)RT_PRG;
     const u32 bank = s->b[5] & 15u, mode = s->b[2] >> 2 & 3u;
     u32 low, high;
     if (mode < 2u) { low = (bank & 14u) * 0x4000u; high = low + 0x4000u; }
     else if (mode == 2u) { low = 0; high = bank * 0x4000u; }
     else { low = bank * 0x4000u; high = size - 0x4000u; }
-    low = half + low % size; high = half + high % size;
+    low = outer + low % size; high = outer + high % size;
     c->map[0] = low; c->map[1] = low + 0x2000u; c->map[2] = high; c->map[3] = high + 0x2000u;
 #elif RT_MAPPER == 4
     /* https://www.nesdev.org/wiki/MMC3: b[0] the byte at 8000, b[1] 1 for horizontal mirroring, b[2] the byte at A001,
@@ -426,7 +475,7 @@ FN u32 background(const Ctx *c, u32 x) {
     const u32 p = x + s->fine, n = p >> 3;
     const u32 old = column_of(s->v0, n), new = column_of(s->v1, n), table = (s->ctrl >> 4 & 1u) * 0x1000u;
     /* Of the half fetched tile, each byte's address has its lower part from one dot and its upper part from the next. */
-    const u32 k = n < s->half ? 8u : n > s->half ? 0u : s->done;
+    const u32 k = n < s->seam ? 8u : n > s->seam ? 0u : s->done;
     const u32 tile = s->nt[rt_nt(s, (k > 1u ? old : k ? (new & 0xF00u) | (old & 0xFFu) : new) & 0xFFFu)];
     const u32 at = table + tile * 16u;
     return ((rt_chr(c, at + ((k > 4u ? old : new) >> 12)) | rt_chr(c, at + 8u + ((k > 6u ? old : new) >> 12))) >> (7u - (p & 7u))) & 1u;
@@ -517,7 +566,7 @@ SLOW void draw_to(Ctx *c, i32 to) {
         }
         if (from == 0) {
             s->v0 = s->v;
-            s->half = 255;
+            s->seam = 255;
             if (end == (i32)LINE && line >= 0) { /* a whole line at once: 32 columns come back to the same one */
                 if (line > s->sprite[0]) sprite_line(c, line, from, end);
                 next_row(s);
@@ -772,8 +821,8 @@ SLOW void move_to_t(Ctx *c, i32 at) {
     s->turned = at;
     if (s->past || line <= (i32)s->sprite[0] || d > 256) return;
     /* Sprite 0 can still be hit in this line. */
-    if (s->half != 255u) rt_fail(c, RT_UNMODELLED, 0x2006u); /* a second time in one line */
-    s->half = (u8)(d / 8 + 2);
+    if (s->seam != 255u) rt_fail(c, RT_UNMODELLED, 0x2006u); /* a second time in one line */
+    s->seam = (u8)(d / 8 + 2);
     s->done = d & 7;
     s->v1 = (u16)column_of(s->v, 2u - (u32)(d / 8));
 }
@@ -1400,13 +1449,13 @@ FN u32 status_changes(Ctx *c) {
     if (s->hit || s->past || (s->mask & 0x18u) != 0x18u) return at;
     const i32 drawn = s->drawn, reached = s->reached, fetched = s->fetched;
     const u16 v = s->v, v0 = s->v0;
-    const u8 known = s->known, half = s->half;
+    const u8 known = s->known, seam = s->seam;
     draw_to(c, 241 * (i32)LINE);
     if (s->hit) {
         const u32 dot = (u32)(c->hit_dot - 1 - 241 * (i32)LINE + (i32)s->vbl), then = (4u * dot + 13u) / 12u;
         if (then < at) at = then;
     }
-    s->drawn = drawn; s->reached = reached; s->fetched = fetched; s->v = v; s->v0 = v0; s->known = known; s->half = half; s->hit = s->past = 0;
+    s->drawn = drawn; s->reached = reached; s->fetched = fetched; s->v = v; s->v0 = v0; s->known = known; s->seam = seam; s->hit = s->past = 0;
     return at;
 }
 #endif
@@ -1537,7 +1586,12 @@ FN u32 rt_run(Ctx *c) {
 #else
 #define UNTIL (stop < ask ? stop : ask)
 #endif
+#if RT_MEETS
+    for (u32 over = 0; !over; c->round++) for (over = 1;;) { /* a round: the inner loop ends when all lanes wait or are through */
+        if (c->at > c->round) { over = 0; break; }
+#else
     for (;;) {
+#endif
 #ifdef RT_LIFTED
         if (!s->oam && c->fork != 2u && rt_blocks(c, &r, UNTIL)) {
             w.at = RT_NEVER;
@@ -1545,6 +1599,9 @@ FN u32 rt_run(Ctx *c) {
             ask = dmc_next(s); stop = quiet_until(c);
 #if RT_IRQ
             low = irq_from(c);
+#endif
+#if RT_MEETS
+            if (c->at) continue;
 #endif
             if (r.cyc > stop) {
                 const u32 n = due(c, r.cyc, 0);
@@ -1572,7 +1629,10 @@ FN u32 rt_run(Ctx *c) {
             b0 = rt_read(c, at, r.cyc); b1 = rt_read(c, (at + 1u) & 0xFFFFu, r.cyc); b2 = rt_read(c, (at + 2u) & 0xFFFFu, r.cyc);
         }
 #ifdef RT_COVER
-        if (c->cover && place != RT_NEVER) c->cover[place + (at >> 13 & 3u) * RT_PRG]++;
+        if (c->cover && place != RT_NEVER) {
+            c->cover[place + (at >> 13 & 3u) * RT_PRG]++;
+            if (c->path && c->path_n < RT_PATH) c->path[c->path_n++] = place + (at >> 13 & 3u) * RT_PRG;
+        }
 #endif
 #ifdef RT_SLICE
         slice_note(c, &r, place, b0, b1, b2);
@@ -1621,7 +1681,7 @@ FN u32 rt_run(Ctx *c) {
 #if RT_PLAIN
                 if (two) c->lines = (u8)first_read(c, before, by >> 8, r.cyc - 2u);
                 if ((ad & 0xE007u) == 0x2002u && s->turn && place != RT_NEVER) /* does a loop wait for this hit? */
-                    for (u32 i = 3; i < 9u; i++) if (c->rom->wait[place + i] == RT_POLL && r.cyc < hit_near(s)) { r.cyc = hit_near(s); break; }
+                    for (u32 i = 3; i < 9u; i++) if (c->rom->wait[place + i] - RT_POLL < 5u && r.cyc < hit_near(s)) { r.cyc = hit_near(s); break; }
 #else
                 u32 f = 0, more = 0;
                 const u32 n = r.cyc - start, sample = s->next;
@@ -1706,6 +1766,7 @@ FN u32 rt_run(Ctx *c) {
             u32 till = UNTIL;
             if (!mark) w.at = RT_NEVER;
 #if RT_PLAIN
+            else if (mark - RT_POLL - 1u < 4u) w.at = RT_NEVER; /* $2002 has both of its answers soon, or the count ends it */
             else if (mark == RT_STIR) rt_fail(c, RT_UNMODELLED, at);
             else {
                 /* The frame ends when a turn has changed nothing. With $2002 it takes both of its answers. */
@@ -1719,10 +1780,16 @@ FN u32 rt_run(Ctx *c) {
             else if (till != RT_NEVER) {
                 /* The same registers at the same place, and nothing written since: the program goes round for
                  * as long as nobody else changes the memory it looks at, so whole turns can be left out. */
-                const u32 r0 = r.a | r.x << 8 | r.y << 16 | r.sp << 24, r1 = r.nz | r.cf << 9 | r.vf << 10 | r.id << 11, turn = mark == RT_STIR ? 12u : r.cyc - w.cyc;
-                if (mark == RT_STIR || (w.at == at && w.r0 == r0 && w.r1 == r1 && !w.wrote)) {
-                    if (mark == RT_POLL && till > r.cyc + 2u * turn) { const u32 then = status_changes(c); if (then < till) till = then; }
-                    const u32 k = till > r.cyc + turn + 16u ? (till - r.cyc - 16u) / turn : 0u;
+                u32 r0 = r.a | r.x << 8 | r.y << 16 | r.sp << 24;
+                const u32 r1 = r.nz | r.cf << 9 | r.vf << 10 | r.id << 11, turn = mark == RT_STIR ? 12u : r.cyc - w.cyc;
+                /* A loop with a time limit counts in X or Y, up or down, and ends at 0. So many turns come before that: */
+                const u32 way = mark - RT_POLL - 1u, counts = way < 4u, unit = way > 1u ? 0x10000u : 0x100u, step = way & 1u ? 0u - unit : unit;
+                const u32 at_most = !counts ? RT_NEVER : way & 1u ? (way > 1u ? r.y : r.x) - 1u : 255u - (way > 1u ? r.y : r.x);
+                if (mark == RT_STIR || (w.at == at && w.r0 + (counts ? step : 0u) == r0 && w.r1 == r1 && !w.wrote)) {
+                    if (mark != RT_LOOK && mark != RT_STIR && till > r.cyc + 2u * turn) { const u32 then = status_changes(c); if (then < till) till = then; }
+                    u32 k = till > r.cyc + turn + 16u ? (till - r.cyc - 16u) / turn : 0u;
+                    if (k > at_most) k = at_most;
+                    if (counts) { r0 += step * k; r.x = r0 >> 8 & 0xFFu; r.y = r0 >> 16 & 0xFFu; }
                     if (mark == RT_STIR) stir(s->ram[c->rom->prg[place - 5u]], &s->ram[c->rom->prg[place - 3u]], &r.cf, k);
                     r.cyc += turn * k;
                 }
@@ -1949,8 +2016,11 @@ FN u32 rt_go(Ctx *c) {
 FN void rt_context(Ctx *c, ROMQ RtRom *rom, RtState *s, u32 pad1, u32 pad2) {
     c->rom = rom; c->s = s; c->pad[0] = (u8)pad1; c->pad[1] = (u8)pad2;
     c->err = 0; c->err_at = 0; c->fork = 0;
-#ifdef __OPENCL_VERSION__
+#if RT_CARD
     c->dirty[0] = c->dirty[1] = 0;
+#if RT_MEETS
+    c->round = c->at = 0;
+#endif
 #endif
 #if !RT_PLAIN
     c->over_at = -1;
@@ -2019,7 +2089,7 @@ FN u32 rt_init(Ctx *c, ROMQ RtRom *rom, RtState *s, const u8 *ram, u32 dot_offse
     s->begin = s->next = 0xC000u;
     s->bits = 8;
     s->known = 1;
-    s->half = 255;
+    s->seam = 255;
     s->request = RT_NEVER;
 #if RT_SOUND
     s->beat = -1;
@@ -2039,4 +2109,5 @@ FN u32 rt_init(Ctx *c, ROMQ RtRom *rom, RtState *s, const u8 *ram, u32 dot_offse
 }
 #endif
 #endif
+#endif /* RT_ELSEWHERE */
 #endif

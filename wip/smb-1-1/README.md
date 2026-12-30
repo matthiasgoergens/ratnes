@@ -1,111 +1,154 @@
-# Super Mario Bros. 1-1: the unfinished part of the lower-bound proof
-
-The full proof is still open. As of 29 December 2026, the
-[checked lower bound](../../docs/optimality.md#the-435-frame-check) is **435 frames**
-(accepted in both the original 206-book packet in [checkpoints/435.json](checkpoints/435.json)
-and the [compact 89-book packet](checkpoints/compact/435.json), which cuts size by 7.98%).
-[Elián’s replay](../../docs/optimality.md#the-3389-frame-replay) gives an
-upper bound of **3,389 frames**, leaving **2,954 frames** between the two.
-
-Two later sections are proved on their own and not yet part of that number: [from the flagpole
-to control in 1-2](castle/pole-to-1-2.md), at least 900 frames, and [the first section of 1-2](../smb-1-2/)
-for small Mario.
-
-This folder collects unfinished work on the lower bound. If you close one of the open pieces, or find a
-mistake in a closed one, please say so in
-[issue #25](https://github.com/mikolalysenko/ratnes/issues/25) or open a pull request.
-
-## What it is for
+# Super Mario Bros. 1-1: the lower-bound proof and what is still open
 
 The question: how many frames after the first Start press does *Super Mario Bros.* (World, NTSC)
 need at least until it shows its ending, whatever both players press in every CPU cycle?
 
-The earlier `372`-frame proof covers the first screens of 1-1. The pieces here cover the whole of 1-1 up to the first step
-of control in 1-2. Joined, they should give
+State of 30 December 2026:
 
-| Chain | Reaches | Counts | Bound |
-| --- | --- | --- | ---: |
-| 1 | the touch of the flagpole | the level loader | about `767` |
-| 2 | control in 1-2 | the level loader, the castle, the screens before 1-2 | about `1,315` |
-| 3 | control in 1-2 | the same, and the game clock | about `1,683` |
+- **Checked: at least 1,803 frames** ([what was checked](../../docs/optimality.md#the-1803-frame-check)).
+  The proof follows everything the game can do from the first Start press through all of World 1-1
+  until the player controls Mario in 1-2: play, the pipe and the bonus room, lost lives, falling, the
+  restart half way, game over, the title screen, the flagpole, the castle and the screens before 1-2.
+  It counts the game clock as well.
+- **Fastest known finish: 3,389 frames**, [Elián’s replay](../../docs/optimality.md#the-3389-frame-replay).
+  That leaves 1,586 frames between the two.
+- **Proved on their own, not yet part of the 1,803:** [the first two sections of 1-2](../smb-1-2/), at
+  least 32 frames, for every size of Mario.
+- **Not proved:** that the ending can't be shown in 1-1 at all, however long one plays there. In the
+  first 1,803 frames it can't.
 
-These three numbers are **calculated, not proved**. Chain 3 is the aim. Chain 1 is what is left if
-the clock turns out to be harder than it looks.
+If you find a mistake, or want to take one of the open parts, please say so in
+[issue #25](https://github.com/mikolalysenko/ratnes/issues/25) or open a pull request.
 
-## How it works
+## How it goes on
 
-Each piece is a **book of contracts**: a table of what every byte of RAM can hold at every
-instruction the game can reach in that stretch, for every possible input. `liftcheck`, whose
-soundness is proved in this repository, reads a book and accepts it only if no instruction leads
-out of the table and no step pays more than the price allows. The format is described in
-[docs/semantics-lift.md](../../docs/semantics-lift.md): "Several books that share a table",
-"Sums" and "Gates".
+| Chain | From the first Start press to | Counts | Frames | State |
+| --- | --- | --- | ---: | --- |
+| 1 | the flagpole’s column has been drawn | the drawing of the level | 769 | **accepted** |
+| 2 | control in 1-2 | the same, the castle and the screens before 1-2 | 1,421 | **accepted** |
+| 3 | control in 1-2 | the same and the game clock | 1,803 | **accepted** |
+| 4 | control in 1-2 | the same and Mario’s position until the pipe is behind him (columns 24 to 78) | about 2,000 | calculated; the first four of ten outdoor sections are accepted one by one, two more are written |
+| 5 | control in 1-2 | the same and Mario’s position in all of 1-1 | about 2,200 | calculated; behind column 78 the camera can jump ahead of him, and that isn’t solved yet |
+| 6 | the middle of 1-2 | Mario’s position in 1-2 as well | up to about 360 more | calculated; the first sections are being written |
 
-- **Price.** The level loader draws at most one column in four steps, whatever Mario does. So the
-  loader's place alone (`0725`, `0726`, `071F`) is a clock that no player can speed up. The game
-  clock (`07F8` to `07FA`, `0787`) falls at most one unit in 24 steps, and in the castle every unit
-  that is left costs a step. Every piece uses the same price list with 24 units a step.
-- **Gates.** Two books meet at a gate: every way out of the first must be a row of the second.
-- **Where the difficulty is.** The game keeps a list of bytes to be drawn, `0300`-`033F`. If the
-  list gets too long it runs over other bytes. For most of 1-1 the proof has to show that this
-  can't happen, or that what is overwritten doesn't matter. That is what the open pieces are about.
+Only the first three numbers are proved. The others are calculated from the books that exist or are
+planned, and can still change. Behind control in 1-2 the same work starts again for 1-2.
 
-The programs that write the books are ordinary C++ and Python and prove nothing. Whatever they
-write counts only when `liftcheck` has accepted it.
+## How the proof is put together
 
-## The pieces
+**The pieces.** One table that is true for the whole level would say too little about any single
+moment. So the way is cut into pieces. In front stands a list of 112,347 situations: from power-on
+through the title to the first moment of play, and the black screens after a lost life. Behind it
+come 58 **books of contracts** with 27 million rows. A book says for every instruction that the
+game can reach in its stretch which values each byte can have, whatever is pressed on the two
+controllers.
 
-"Accepted" means: accepted by `liftcheck` of hosted run
-[`51712393736`](https://github.com/mikolalysenko/ratnes/actions/runs/51712393736) (SHA-256
-`5356febc3f44…`) on the untouched game, alone or in a chain, and versions with a false claim were
-refused. Where an older `liftcheck` did it, the folder says so. "Closed" means only that the
-writer found no way out of its table; that proves nothing.
+| Stretch | Books | Rows |
+| --- | ---: | ---: |
+| loading the level, at its beginning and at the halfway point | 4 | 14,552 |
+| outdoors, map columns 24 to 56 | 7 | 4,206,636 |
+| outdoors, columns 56 to 66, where the pipe stands | 1 | 420,812 |
+| outdoors, columns 66 to 198 | 6 | 5,559,269 |
+| outdoors, column 198 and later: the flagpole and the ground behind it | 3 | 4,248,007 |
+| the pipe, the bonus room and the way back up | 10 | 2,350,168 |
+| lost lives: enemies, the clock, falling, and where play begins again | 11 | 5,449,935 |
+| the flagpole and the castle | 8 | 4,172,116 |
+| the screens and the short scene before 1-2 | 8 | 1,022,490 |
 
-| Piece | From → to | State | Where |
-| --- | --- | --- | --- |
-| `p152` | first Start press → control in 1-1 | accepted, 152 steps (also used in the 372-frame proof) | release |
-| `S0` | first step of control, on page 0 and on page 5, with the interrupt pending or not | accepted, four books | release |
-| **`O1`** | play outdoors until the loader has drawn column 66 | **open** | [outdoors-1](outdoors-1/) |
-| **`O2`** | play outdoors from there to the pipe, the pole or a lost life; also the restart on page 5 and the way back from the bonus room on page 10 | **open.** One page of flat ground (loader page `0A`) is accepted, from one planted start | [outdoors-2](outdoors-2/) |
-| `sink` | the pipe is touched → it is entered, 48 steps | accepted, but made from a stand-in for `O1` | [joints](joints/) |
-| `s3` | loading the bonus room and the fall to control | accepted, three books | [joints](joints/) |
-| **`room`** | the bonus room | the limit on the draw list is **accepted** (25 December, 03:16) for the main start. **Open:** a price for the way through the room, the second start (clock at 000), the joining | [bonus-room](bonus-room/) |
-| `u3` | the side pipe, loading page 10 | accepted, two books | [joints](joints/) |
-| `up` | the way up out of the pipe | accepted, 97 steps | [joints](joints/) |
-| `F` | the pole is touched → the game asks for 1-2 | accepted together with `I` from three starting states: at least 900 frames from the touch to control in 1-2 ([page](castle/pole-to-1-2.md)). **Open:** every other touch of the pole, and the wait behind the flag | [castle](castle/) |
-| `I` | from there to control in 1-2 | accepted, 528 steps or more | [joints](joints/) |
-| `fall`, `die`, `hand` | falling below the picture, dying, the hand-over to the next start of play | accepted | [joints](joints/) |
-| **`die` with the loader at work** | the first step of dying or falling → the books above | **open**, being written | [joints](joints/) |
-| `way7`, `way8` | lost life, game over, title (`way8`: and its demo) → every start of play | accepted | release |
+**The price.** Every book also carries a price: the number of frames that are still needed at
+least. No frame can lower it by more than one. Outdoors it follows from the drawing of the level: the
+game draws at most one column of 16 pixels in four frames, however fast Mario is. In the pipe, the
+bonus room, the castle and on the screens before 1-2 it follows from what the game waits for there. The
+game clock is a part of it: every unit that is still on the clock costs one frame behind the castle, and
+a unit that is gone took 24 frames.
 
-A rehearsal of chain 3 with stand-ins for the open pieces passes in a program that skips the
-contracts. That shows that the pieces fit together, and nothing else.
+**The borders.** Where one book ends, others begin. Each of the 777,661 ways out has to fit a start
+row of the next book as a whole: the values of every byte, the values that belong together, and
+every limit on a sum. The next book must also promise at least as many frames as the price at the
+border still counts on. The checker compares all of them and assumes nothing. A way may lead back,
+after a lost life for example. That is no circle, because every frame on it counts.
+
+**The ends.** In two places a way may end without a further promise. The first is the moment at
+which the player controls Mario in 1-2. The second is a fall more than a hundred screens deep. Such a
+fall takes thousands of frames, so it has no influence on the number.
+
+**Who checks.** The programs that write the books prove nothing. Only `liftcheck` counts, whose
+correctness is proved in this repository. It reads the finished files and accepts them only if no
+instruction leads out of the tables and no frame pays more than the price allows. The format is
+described in [docs/semantics-lift.md](../../docs/semantics-lift.md): "Several books that share a
+table", "Sums" and "Gates".
+
+**False versions.** A mistake in making the books can only lead to a refusal. But a file could still
+claim something other than we think. So the checker also gets copies with one deliberate mistake
+each, and has to refuse them at the place of the mistake. For the joined file these were nine: the
+whole claim one frame higher, two books that promise one frame too many, three wrong bytes in start
+rows, and three games with one changed instruction. The checker refused every one at the place of
+the mistake. Most books had such tests of their own before they were joined, from 2 to 57.
+
+## Where the 1,803 frames come from
+
+The cheapest way that the books can’t rule out:
+
+| Frames | Sum | Part |
+| ---: | ---: | --- |
+| 152 | 152 | first Start press to the start of the level |
+| 2 | 154 | first pictures of the level |
+| 130 | 284 | outdoors until column 56 has been drawn |
+| 47 | 331 | sinking into the pipe |
+| 41 | 372 | loading the bonus room |
+| 210 | 582 | bonus room, until he is through the side pipe |
+| 25 | 607 | loading the part of the level behind the pipe |
+| 96 | 703 | coming up out of the pipe |
+| 57 | 760 | outdoors until the flagpole’s column has been drawn |
+| 3 | 763 | the touch of the pole, the slide and the walk into the castle: hardly counted yet |
+| 392 | 1,155 | the clock counts down to zero, 391 units are left on this way |
+| 107 | 1,262 | the wait in the castle |
+| 147 | 1,409 | the black screen with the name of the level |
+| 17 | 1,426 | loading the short scene before 1-2 |
+| 335 | 1,761 | the short scene: Mario walks to the pipe and goes in |
+| 24 | 1,785 | loading the map of 1-2 |
+| 18 | 1,803 | first pictures of 1-2, until the player controls Mario |
+
+The parts before the castle count a little less than in the 1,421-frame proof, because there one part
+in 24 of every frame goes to the clock. The books don’t use how far Mario really is, so this way goes
+"at once" into the pipe when column 56 has been drawn. In the fastest known run the pole is touched
+in frame 1,376 and control in 1-2 comes in frame 2,567.
+
+## The two hard places
+
+**The drawing list.** The game keeps a list of bytes to be drawn. Scores, coins, hit blocks and the
+clock add to it. If it gets too long it runs over other bytes, and the game could leave its normal
+course. So the books have to know how much can wait at any moment. That is why they are cut into so
+many pieces, and why they carry limits on sums.
+
+**Blocks that are put back late.** A block that was hit is written back into the map a moment later.
+The map holds only 32 columns. If a block came back after its place had been drawn anew, a brick
+would hang in the air where the level has none. [This page](outdoors-1/put-back.md) shows why that
+can’t happen.
 
 ## What would help most
 
-1. **`O1`**: close the stretch in five parts. The cuts, the camera's values at each cut and what
-   went wrong so far are in [outdoors-1](outdoors-1/).
-2. **`O2`**: the full run. One known loss stops it: in the first frames after the start rows the
-   length of the draw list is no longer known well enough. See "What the first full runs showed" in
-   [outdoors-2](outdoors-2/).
-3. **`F`**: the limit on the draw list while the clock is counted down and the flag goes up.
-4. **`room`**: a price on Mario's `x` (at least 50 steps of walking), and the small book for the
-   second start.
-5. Reading the [facts](facts/) with a critical eye. Statements are marked: *READ* (from the
-   program), *RUN* (seen in play), *PLANTED* (tried from an altered state), *CALCULATED*,
-   *ARGUED*, *CHECKER* (accepted by `liftcheck`).
-6. A better price. The loader allows 4 pixels a step, Mario runs 2.5. A price on his place or on
-   the camera would gain several hundred frames in 1-1 and again in 1-2.
+1. **A price on Mario’s position.** The drawing allows 4 pixels a frame, Mario runs 2.5 at most. This
+   is where most of the missing frames before the flagpole are.
+2. **World 1-2.** The first two sections are done for every size of Mario. Everything behind column
+   32 is open. The [page](../smb-1-2/) says what is known.
+3. **A critical look at the [facts](facts/).** Statements are marked: *READ* (from the program), *RUN*
+   (seen in play), *PLANTED* (tried from an altered state), *CALCULATED*, *ARGUED*, *CHECKER*
+   (accepted by `liftcheck`).
+4. **A faster run.** The gap closes from both sides.
 
-## Checking a piece
+## Checking
 
 You need your own dump of the cartridge: `Super Mario Bros. (World).nes`, PRG SHA-256
 `5374abb64cfb9b5d961856c60166cedc55859164cf2b8867730e144fa2bdd594`. No ROM data is in this folder
 or in the release.
 
-The finished books are files of the release
-[`smb-1-1-wip-2026-12-25`](https://github.com/mikolalysenko/ratnes/releases/tag/smb-1-1-wip-2026-12-25),
-together with the `liftcheck` that accepted them (Linux, x86-64):
+The [record of the 1,803-frame check](checkpoints/1803.json) has the names, sizes and SHA-256 of all
+files, the commands and the results. The files themselves are kept privately so far.
+
+The release [`smb-1-1-wip-2026-12-25`](https://github.com/mikolalysenko/ratnes/releases/tag/smb-1-1-wip-2026-12-25)
+has the books as they were on 25 December, together with the `liftcheck` that accepted them (Linux,
+x86-64). Most books of the 1,803-frame proof are newer. To check a piece from the release:
 
 ```sh
 tar --zstd -xf checker.tar.zst; tar --zstd -xf checks-pieces.tar.zst
@@ -127,18 +170,19 @@ liftcheck smb.nes p152/p152-meta.rlft --blocks p152/p152-pages.rblk --jobs 1 \
 ```
 
 The goal in these checks is game mode 2 (`0770`) in world 8 (`075F` = 7), at any level. So the
-bound will hold for every kind of finish.
+bound holds for every kind of finish.
 
 ## What is in the folder
 
 | Folder | What |
 | --- | --- |
-| [facts](facts/) | what the game's program does, byte by byte, as far as the pieces need it |
-| [notes](notes/) | the working plan and the table of borders between the pieces, as they are |
-| [outdoors-1](outdoors-1/), [outdoors-2](outdoors-2/), [bonus-room](bonus-room/), [castle](castle/), [joints](joints/) | per piece: state, open questions, writer, settings, scripts |
+| [checkpoints](checkpoints/) | the records of the checked bounds, and a tool that compares and replays them |
+| [facts](facts/) | what the game’s program does, byte by byte, as far as the pieces need it |
+| [castle/pole-to-1-2.md](castle/pole-to-1-2.md) | from the flagpole to control in 1-2 |
+| [notes](notes/), [outdoors-1](outdoors-1/), [outdoors-2](outdoors-2/), [bonus-room](bonus-room/), [castle](castle/), [joints](joints/) | plan, settings, writers and open questions **as they were on 25 December**. All of the pieces in them that belong to chains 1 to 3 have been closed since then |
 
 The facts and notes are working notes, copied as they are. In them and in the scripts `$WORK`,
 `$BOOKS`, `$TOOLS`, `$ROM` and `$TMP` stand for folders on our own machines. Not everything they
-name is here: programs that follow the game's own code closely, recorded RAM and other people's
-files were left out, and the folders say where that matters. The finished settings don't need
+name is here: programs that follow the game’s own code closely, recorded RAM and other people’s
+files were left out, and the folders say where that matters. The finished settings don’t need
 them. Licence: as the repository.

@@ -6,6 +6,10 @@ mod invariants ⦃this_target : ThisTarget⦄ where
 
 from Rattle.lift.crate.given use hold-stable-given
 from Rattle.lift.specs.Hold use Leads
+from Rattle.lift.crate.given use spot-cells_cover-given
+from Rattle.lift.specs.Spot use Wider
+from Rattle.lift.crate.given use table-lay-given
+from Rattle.lift.specs.Table use laid
 from Rattle.lift.crate.given use routine-body-given, routine-covered-given, routine-find-given, routine-indexed-given, routine-restore-given, routine-route-given
 from Rattle.lift.specs.Routine use Booked, Lines, Protected, Restored, Routed
 from Rattle.lift.crate.given use
@@ -218,6 +222,12 @@ from std.Bool use Bool, cond, false, true
 from std.List use List, [], ◌++◌
 from std.Option use none, some
 from std.Path use ◌≡◌
+from Rattle.lift.crate.given use
+    walk-below-given, walk-column-given, walk-run-given, walk-script-given, walk-verify-given
+from Rattle.lift.specs.Walk use Column, Linked as Joined, Proved as Answered, Stepped as Walked
+from Rattle.lift.specs.Table use Entry as Listed
+from Rattle.lift.types use walk-Node as Place
+from Prim.Native.Nat use ◌/◌
 
 -- ============================================================================
 -- `abs.rt` loops
@@ -2709,4 +2719,63 @@ abbrev pub parts-done {𝓁} : parts-done-given {𝓁, _}
 parts-done = record {
     loop-k = λ now. (now.k ≤ length now.p.now.joint.sides) × DoneTo now.p.now now.marks.now now.k;
     loop-k-measure = λ now. length now.p.joint.sides - now.k;
+}
+
+-- ============================================================================
+-- `spot.rt` loop
+-- ============================================================================
+
+abbrev pub spot-cells_cover {𝓁} : spot-cells_cover-given {𝓁, _}
+spot-cells_cover = record {
+  loop-i = λ now. (now.i ≤ 10240) × Wider now.p.now now.q.now now.i;
+  loop-i-measure = λ now. 10240 - now.i;
+}
+
+-- What is left to lay over the place so far gives the same as all of it over the template.
+abbrev pub table-lay {𝓁} : table-lay-given {𝓁, _}
+table-lay = record {
+  loop-j = λ now. laid now.low now.cells.now now.j (now.upto - now.j) now.p
+      ≡ laid now.low now.cells.now now.j-initial (now.upto - now.j-initial) now.p-initial;
+  loop-j-measure = λ now. now.upto - now.j;
+}
+
+-- ============================================================================
+-- `walk.rt` loops
+-- ============================================================================
+
+-- So far at least one window leads from the node at the start to the one now.
+abbrev pub walk-run {𝓁} : walk-run-given {𝓁, _}
+walk-run = record {
+    loop-i = λ now. Walked now.img.now now.q.now now.nodes.now now.args.c.old now.c.old;
+    loop-i-measure = λ now. now.count - now.i;
+}
+
+-- The lines so far lead from the place of the entry to the node now.
+abbrev pub walk-script {𝓁} : walk-script-given {𝓁, _}
+walk-script = record {
+    loop-i = λ now.
+        Joined now.img.now now.q.now now.nodes.now now.me now.c-initial false now.c now.moved;
+    loop-i-measure = λ now. now.s.upto - now.i;
+}
+
+-- No more than four rows are looked at.
+abbrev pub walk-below {𝓁} : walk-below-given {𝓁, _}
+walk-below = record {
+    loop-turn = λ now. now.turn ≤ 4;
+    loop-turn-measure = λ now. 4 - now.turn;
+}
+
+-- The entries of the row at the depths so far are proved.
+abbrev pub walk-column {𝓁} : walk-column-given {𝓁, _}
+walk-column = record {
+    loop-d = λ now. (i : ℕ) (x : Place) → i / 128 ≡ now.r → i % 128 < now.d →
+        Listed now.nodes.now i x → Answered now.img.now now.q.now now.nodes.now i;
+    loop-d-measure = λ now. now.high - now.d;
+}
+
+-- The rows so far are proved.
+abbrev pub walk-verify {𝓁} : walk-verify-given {𝓁, _}
+walk-verify = record {
+    loop-r = λ now. (r : ℕ) → r < now.r → Column now.img.now now.q.now now.nodes.now r;
+    loop-r-measure = λ now. length now.nodes.rows - now.r;
 }
