@@ -102,6 +102,11 @@ given up. If a child comes out differently than the reduced program said, the wh
 takes a place that became free. If more than about 1 in 256 come out differently, the search stops, the reduction learns from
 them, and the search begins again.
 
+The reduced program can also hang where the whole one goes on, because it waits for something that was left out. Then its children
+would all be lost, and with them perhaps the fastest way. So when children fail, the whole program plays up to 64 of them. If
+one goes on there, the reduction learns from it in the same way. Children that fail in small numbers are looked at again
+after 16 layers at the earliest.
+
 With `lift = plain` and `bold`, single instructions go as well. The recorded runs are followed backwards from the bytes that
 the question looks at: an instruction stays if one that stays needs its result, or if it decides whether one that stays is
 run. The rest is left out and the shorter program tried in the same way. In World 1-1 of *Super Mario Bros.*, on the
@@ -149,17 +154,40 @@ A proof is something else: [optimality.md](optimality.md).
 
 ## How fast it is
 
-Frames of the whole game per second, on *Super Mario Bros.*, World 1-1, ten inputs, on a Mac mini (Apple M6) that had other
-work at the same time:
+Frames of the whole game per second, on *Super Mario Bros.*, World 1-1, ten inputs, measured on 30 December 2026. The PC has
+a GeForce RTX 5090 and a Ryzen 7 9850X3D (8 cores, 16 threads) and did nothing else. The question is the way to the first pipe, 180 inputs.
 
-| Machine | Processor, 8 threads | Processor, for each second of its time | Graphics card |
-|---|---:|---:|---:|
-| whole machine, every cycle | 1.3 to 1.8 million | 0.41 million | 1.5 to 1.7 million |
-| `lift = plain` | 2.5 to 2.8 million | 0.70 to 0.85 million | 5.2 million |
-| `lift = plain`, `reduce = bold` | 2.8 to 4.5 million | 0.73 to 1.15 million | 5.7 to 6.9 million |
+| Machine | PC, graphics card | Width | PC, processor | Width |
+|---|---:|---:|---:|---:|
+| whole machine, every cycle | 7.6 million | 300,000 | 4.9 million | 60,000 |
+| `lift = plain` | 18.8 million | 1,000,000 | not measured | |
+| `lift = plain`, `reduce = bold` | 37.0 million | 1,000,000 | 15.8 million | 200,000 |
 
-A search over the whole level (1,262 inputs) at width 3,000 takes 15 seconds, and about two minutes with everything
-before it. At width 100,000 on the card it is 1.38 billion frames in 244 seconds.
+The whole level, 1,262 inputs to the flagpole, with `lift = plain` and `reduce = bold`:
+
+| Width | PC, graphics card | PC, processor |
+|---:|---:|---:|
+| 20,000 | 276 million frames in 12 seconds | 21 seconds |
+| 100,000 | not measured | 1.38 billion frames in 104 seconds |
+| 1,000,000 | 13.8 billion frames in 384 seconds | not measured |
+
+All of these find the flagpole after the same 1,262 inputs. Every layer was compared between the card and the processor, at width
+60,000 for the pipe and 20,000 for the level: the same number of states, of equal children and the same best score.
+
+A Mac mini (Apple M6, 8 threads) with other work at the same time reaches 1.3 to 1.8 million frames a second for the whole machine,
+2.5 to 2.8 million with `lift = plain` and 2.8 to 4.5 million with `reduce = bold` as well; its graphics card up to 6.9 million.
+
+Against [mochiOnSpeed](https://github.com/supermochi64/mochiOnSpeed), which has no version for a graphics card, on one hosted
+runner with 4 threads (EPYC 9V74), with that planner's own demo question. Both find its goal at frame 110:
+
+| Planner | Frames per second |
+|---|---:|
+| mochiOnSpeed | 1.8 to 1.9 million |
+| this one, whole machine | 2.0 million |
+| this one, `lift = plain` | 5.9 to 6.5 million |
+| this one, `lift = plain`, `reduce = bold` | 6.8 to 7.6 million |
+
+So on the same processor it is about four times as fast. The two were not measured on the same PC with the graphics card.
 
 A search begins with work of its own: the game is translated and compiled, and `reduce` tries its calls. The card's compiler
 takes the longest, about half a minute for a long search. All of that is kept for the next search with the same files.
