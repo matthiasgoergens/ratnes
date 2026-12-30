@@ -102,11 +102,17 @@ when somebody looks: the picture chip by whole lines, and the sound chip by runs
 levels stay the same. What it ensures is the postcondition of `Nes::run_frame`,
 `specs.nes_run_frame_post`, for every console, cartridge and input: the same number of cycles of the
 same `Nes::cycle`, and so the same console, picture and sound at the end of the frame. The checker
-proves it, with no axiom. Blocks run on NROM, MMC1, UxROM, CNROM, MMC3, AxROM, MMC2, MMC4, BNROM,
-NINA-001, GxROM, Color Dreams, CPROM and Camerica. On every other board it calls `Nes::cycle` for each
-cycle, and on these too where a block can't start: for an access to a chip's registers, during DMA,
-right before an interrupt line may move or a vertical blank begins, and while reset is held.
-[semantics-nes.md](semantics-nes.md#frames-by-blocks-cratesquick) says how it is proved.
+proves it, with no axiom. Blocks run on NROM, MMC1, UxROM, CNROM, MMC3, AxROM, MMC2, MMC4, MMC5, BNROM,
+NINA-001, GxROM, Color Dreams, CPROM, Camerica, mappers 78 and 180, VRC2, VRC4, VRC6, VRC7, FME-7, Sunsoft 4,
+Namco 163, Bandai's boards with an FCG or an LZ93D50, and nearly all boards made of one latch or of a
+register file, the TC0690 among them. A sprite DMA in the vertical blank is copied in one piece on these
+boards. On every other board each cycle is one of `Nes::cycle`, and on these too where no block can start:
+for an access to the picture chip's registers, during any other DMA, right before an interrupt line may move
+or a vertical blank begins, and while reset is held. For an access that the picture chip has no part in, such
+as one to the sound chip or the pads, that chip can still stay behind. A cartridge with a sound chip of its
+own goes by `Nes::cycle` while its sound is wanted.
+[semantics-nes.md](semantics-nes.md#frames-by-blocks-cratesquick) has the exceptions among the boards and
+says how it is proved.
 
 The first theorem stated against a specification
 ([`crates/apu/proofs/Observability.antt`](../crates/apu/proofs/Observability.antt)): what the

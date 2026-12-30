@@ -54,6 +54,7 @@ SLOW = {
     "test_liftcheck_round8": 37,
     "test_lift_threads": 35,
     "test_board_sound": 35,
+    "test_frames_falls": 35,
     "test_route.RouteTests.test_reads_where_nothing_answers_are_those_of_ratnes": 35,
     "test_host.HolyMapperelMatrix": 32,
     "test_host": 29,
