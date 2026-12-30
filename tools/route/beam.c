@@ -3,7 +3,10 @@
  * question (spec.h, goal.h, blocks.inc). Its answers don't depend on threads or on where it runs.
  *
  *   beam ROM.bin START.pads OUT.pads --pads 82,83,80 [--width N] [--frames N] [--quota N] [--threads N]
- *        [--seen MB] [--more N] [--gpu] [--every N] [--dot-offset N] [--get-first 0|1]
+ *        [--whole ROM.bin] [--check] [--seen MB] [--more N] [--gpu] [--every N] [--dot-offset N] [--get-first 0|1]
+ *
+ * --check only plays OUT.pads, on the whole program, and says in which frame it reaches the goal.
+ * --whole: the start is played on this program and only the search on ROM.bin, a reduced one (reduce.c).
  *
  * Each layer has two passes. The first plays every state on with every input and keeps 16 bytes of each
  * child (layer.h). Children with equal keys are one, those with a key of an earlier layer are dropped, no
@@ -324,12 +327,14 @@ static void write_path(const char *path, const u8 (*start)[2], size_t before, u3
 
 int main(int argc, char **argv) {
     size_t width = 10000, frames = 1000, every = 10, more = 0, seen_mb = 256;
-    u32 quota = 0, dot = 0, get = 0, use_gpu = 0;
+    const char *whole = 0;
+    u32 check = 0, quota = 0, dot = 0, get = 0, use_gpu = 0;
     if (argc < 4) die("usage: beam ROM.bin START.pads OUT.pads --pads 82,83 [options]; see beam.c");
     threads = (u32)sysconf(_SC_NPROCESSORS_ONLN);
     for (int i = 4; i < argc; i++) {
         const char *o = argv[i];
         if (!strcmp(o, "--gpu")) { use_gpu = 1; continue; }
+        if (!strcmp(o, "--check")) { check = 1; continue; }
         if (i + 1 >= argc) die("an option without its value");
         char *v = argv[++i];
         if (!strcmp(o, "--pads")) for (char *t = strtok(v, ","); t; t = strtok(0, ",")) { if (inputs == 256) die("more than 256 inputs"); pads[inputs++] = (u16)strtoul(t, 0, 16); }
@@ -338,6 +343,7 @@ int main(int argc, char **argv) {
         else if (!strcmp(o, "--quota")) quota = (u32)atoi(v);
         else if (!strcmp(o, "--threads")) threads = (u32)atoi(v);
         else if (!strcmp(o, "--seen")) seen_mb = strtoull(v, 0, 0);
+        else if (!strcmp(o, "--whole")) whole = v;
         else if (!strcmp(o, "--more")) more = strtoull(v, 0, 0);
         else if (!strcmp(o, "--every")) every = strtoull(v, 0, 0);
         else if (!strcmp(o, "--dot-offset")) dot = (u32)atoi(v);
@@ -347,24 +353,34 @@ int main(int argc, char **argv) {
     if (!inputs) die("no --pads");
     if (!threads || threads > 256) die("bad --threads");
     if (!width || width * inputs >= 0xFFFFFFFFu) die("--width times the inputs has to be below 2^32");
+    static RtRom entire;
     FILE *f = fopen(argv[1], "rb");
     if (!f || fread(&rom, sizeof rom, 1, f) != 1) die("cannot read the ROM file");
     fclose(f);
-    if (!(f = fopen(argv[2], "r"))) die("cannot read the start");
+    entire = rom;
+    if (whole) {
+        if (!(f = fopen(whole, "rb")) || fread(&entire, sizeof entire, 1, f) != 1) die("cannot read the whole ROM file");
+        fclose(f);
+    }
+    if (!(f = fopen(argv[check ? 3 : 2], "r"))) die("cannot read the inputs");
     static u8 start[1 << 20][2];
     size_t before = 0;
     for (unsigned a, b; before < 1 << 20 && fscanf(f, "%x %x", &a, &b) == 2; before++) { start[before][0] = (u8)a; start[before][1] = (u8)b; }
     fclose(f);
-    Gpu *g = use_gpu ? gpu_open(width) : 0;
     Layer l = {0};
     RtState first;
     Ctx c;
-    if (rt_init(&c, &rom, &first, 0, dot, get)) die("the machine stops at power-on");
+    if (rt_init(&c, &entire, &first, 0, dot, get)) die("the machine stops at power-on");
     for (size_t i = 1; i < before; i++) {
-        rt_context(&c, &rom, &first, start[i][0], start[i][1]);
+        rt_context(&c, &entire, &first, start[i][0], start[i][1]);
         const u32 e = rt_frame(&c);
         if (e) { fprintf(stderr, "beam: error %u at %08X in frame %zu of the start\n", e, c.err_at, i); return 2; }
     }
+    if (check) {
+        const u32 pad = before ? start[before - 1][0] | (u32)start[before - 1][1] << 8 : 0u;
+        return seek_goal(&first, pad) && !seek_dead(&first, pad) ? 0 : 1;
+    }
+    Gpu *g = use_gpu ? gpu_open(width) : 0;
     if (g) gpu_put(g, &first);
     else { l.states = room(width * sizeof(RtState)); l.next = room(width * sizeof(RtState)); l.states[0] = first; }
     l.n = 1;
