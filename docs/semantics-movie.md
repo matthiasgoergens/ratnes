@@ -119,7 +119,8 @@ import:
      `port1` lines when `fourscore 1` is written)
 - **Preserved** (for `Fm2Valid m`, which additionally requires `version == 3`,
   `PortDevice::Other(id)` with `5 ≤ id < 2^32`, `ExpansionDevice::Other(id)`
-  with `1 ≤ id < 2^32`, no `|`/`\n`/`\r`/`\0` in raw port strings, no `extras`
+  with `1 ≤ id < 2^32`, no `|`/`\n`/`\r`/`\0` in raw port strings (with
+  `fourscore`, `port2` may have `|`: it is `pad3|pad4|port2`), no `extras`
   key colliding with a known FM2 header key or starting with tab/`|`, and
   `raw_ports` present iff `Fm2NeedsRaw h` holds — with each raw port field
   compatible with `fm2_decode_port` when `fourscore == false`: `Gamepad`
