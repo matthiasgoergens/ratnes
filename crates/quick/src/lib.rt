@@ -46,9 +46,10 @@ pub struct Quick {
     /// What the picture chip's status register reads as in the next `until` cycles.
     status: u8,
     until: u32,
-    /// How often it is still worth a look at a line's start what that register reads as: the program has read it
-    /// in the picture of late.
+    /// Not 0 if the program waits for that register: it has read it `MANY` times in this picture, and of late.
     asks: u32,
+    /// Its reads of that register in this picture by single cycles.
+    reads: u32,
     /// If `Output::want_audio`, the sound chip's levels in each cycle, in runs of equal ones. They come
     /// after those in `Output::audio`, which gets no more of them. The host takes them away.
     pub heard: Vec<Held>,
@@ -56,14 +57,24 @@ pub struct Quick {
 
 impl Quick {
     pub fn new() -> Quick {
-        Quick { map: pages::nothing(), owed: 0, behind: 0, left: 0, status: 0, until: 0, asks: 0, heard: Vec::new() }
+        Quick {
+            map: pages::nothing(),
+            owed: 0,
+            behind: 0,
+            left: 0,
+            status: 0,
+            until: 0,
+            asks: 0,
+            reads: 0,
+            heard: Vec::new(),
+        }
     }
 }
 
-/// A read of the status register in the picture is worth so many looks at a line's start, and one that a block
-/// has answered so many.
-const READ: u32 = 2;
-const ANSWERED: u32 = 8;
+/// After so many other single cycles nobody waits for the status register any more.
+const ASKS: u32 = 200;
+/// A program that has read it so often in one picture waits for it.
+const MANY: u32 = 8;
 
 /// `Nes::run_frame`, but that the sound goes to [`Quick::heard`]. A cartridge that `pages::find` can't
 /// map is left to it.
@@ -79,6 +90,8 @@ pub fn run_frame(nes: &mut Nes, quick: &mut Quick, input: Input, out: &mut Outpu
     }
     quick.owed = 0;
     quick.behind = 0;
+    quick.asks = 0;
+    quick.reads = 0;
     look_ahead(nes, quick, input);
     let frame = nes.counters.vblanks;
     while nes.counters.vblanks == frame {
@@ -145,10 +158,6 @@ fn line_start(nes: &mut Nes, quick: &mut Quick, input: Input, out: &mut Output) 
     lag::partway(nes, turn.until, out);
     quick.owed -= turn.cycles;
     look_from(nes, quick, input);
-    let (value, until) = status::steady(nes);
-    quick.status = value;
-    quick.until = until.saturating_sub(quick.owed);
-    quick.asks -= 1;
 }
 
 /// Whether a longer block can start at a line's start because a board that counts in the lines doesn't limit
@@ -185,8 +194,13 @@ fn step(nes: &mut Nes, quick: &mut Quick, input: Input, out: &mut Output)
     }
     settle(nes, quick, out);
     let pins = nes.cpu.pins();
-    if !pins.write && pins.addr & 0xE007 == 0x2002 && nes.ppu.scanline < 240 && nes.ppu.rendering_active {
-        quick.asks = if quick.asks < READ { READ } else { quick.asks };
+    let asked = !pins.write && pins.addr & 0xE007 == 0x2002;
+    quick.asks = quick.asks.saturating_sub(1);
+    if asked && nes.ppu.scanline < 240 && nes.ppu.rendering_active {
+        quick.reads += 1;
+        if quick.reads >= MANY {
+            quick.asks = ASKS;
+        }
     }
     nes.cycle(input, out);
     hear(&mut quick.heard, out);
@@ -274,6 +288,11 @@ fn look_from(nes: &Nes, quick: &mut Quick, input: Input)
     }
     quick.map = pages::find(&nes.cart, nes.apu.irq() || nes.cart.irq());
     quick.left = left;
+    if quick.asks != 0 {
+        let (value, until) = status::steady(nes);
+        quick.status = value;
+        quick.until = until.saturating_sub(quick.owed);
+    }
 }
 
 /// Runs a block of instructions, if one can start here.
@@ -303,7 +322,6 @@ fn run_block(nes: &mut Nes, quick: &mut Quick, input: Input, out: &mut Output) -
     quick.left -= ran.cycles;
     quick.until = quick.until.saturating_sub(ran.cycles);
     if ran.polled != 0 {
-        quick.asks = ANSWERED;
         let rest = ran.cycles - ran.polled;
         lag::picture(nes, quick.owed - rest - 1, out);
         nes::apart::asked(nes, out);
