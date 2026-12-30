@@ -176,7 +176,7 @@ a GeForce RTX 5090 and a Ryzen 7 9850X3D (8 cores, 16 threads) and did nothing e
 
 | Machine | PC, graphics card | Width | PC, processor | Width |
 |---|---:|---:|---:|---:|
-| whole machine, every cycle | 11.6 million | 300,000 | 4.9 million | 60,000 |
+| whole machine, every cycle | 11.2 million | 300,000 | 4.9 million | 60,000 |
 | `lift = plain` | 40.4 million | 1,000,000 | not measured | |
 | `lift = plain`, `reduce = bold` | 88.1 million | 1,000,000 | 15.8 million | 200,000 |
 
@@ -190,7 +190,8 @@ The whole level, 1,262 inputs to the flagpole, with `lift = plain` and `reduce =
 
 All of these find the flagpole after the same 1,262 inputs. On the way to the pipe every layer was compared between the card and the
 processor, at width 20,011, for the whole machine and for the reduced one: the same number of states, of equal children and the
-same best score in all 179. The test suite has no graphics card, so such a comparison is worth repeating after a change to the card's code.
+same best score in all 179. The same holds for the whole machine on 119 layers of *Super Mario Bros. 3* and of *Castlevania*, at width 4,001.
+The test suite has no graphics card, so such a comparison is worth repeating after a change to the machine or to the card's code.
 
 A Mac mini (Apple M6, 8 threads) with other work at the same time reaches 1.3 to 1.8 million frames a second for the whole machine,
 2.5 to 2.8 million with `lift = plain` and 2.8 to 4.5 million with `reduce = bold` as well; its graphics card up to 6.9 million.
