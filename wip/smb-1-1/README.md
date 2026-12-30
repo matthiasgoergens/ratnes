@@ -7,6 +7,10 @@ and the [compact 89-book packet](checkpoints/compact/435.json), which cuts size 
 [Elián’s replay](../../docs/optimality.md#the-3389-frame-replay) gives an
 upper bound of **3,389 frames**, leaving **2,954 frames** between the two.
 
+Two later sections are proved on their own and not yet part of that number: [from the flagpole
+to control in 1-2](castle/pole-to-1-2.md), at least 900 frames, and [the first section of 1-2](../smb-1-2/)
+for small Mario.
+
 This folder collects unfinished work on the lower bound. If you close one of the open pieces, or find a
 mistake in a closed one, please say so in
 [issue #25](https://github.com/mikolalysenko/ratnes/issues/25) or open a pull request.
@@ -68,7 +72,7 @@ writer found no way out of its table; that proves nothing.
 | **`room`** | the bonus room | the limit on the draw list is **accepted** (25 December, 03:16) for the main start. **Open:** a price for the way through the room, the second start (clock at 000), the joining | [bonus-room](bonus-room/) |
 | `u3` | the side pipe, loading page 10 | accepted, two books | [joints](joints/) |
 | `up` | the way up out of the pipe | accepted, 97 steps | [joints](joints/) |
-| **`F`** | the pole is touched → the game asks for 1-2 | **open.** Closed only with four assumptions, named there | [castle](castle/) |
+| `F` | the pole is touched → the game asks for 1-2 | accepted together with `I` from three starting states: at least 900 frames from the touch to control in 1-2 ([page](castle/pole-to-1-2.md)). **Open:** every other touch of the pole, and the wait behind the flag | [castle](castle/) |
 | `I` | from there to control in 1-2 | accepted, 528 steps or more | [joints](joints/) |
 | `fall`, `die`, `hand` | falling below the picture, dying, the hand-over to the next start of play | accepted | [joints](joints/) |
 | **`die` with the loader at work** | the first step of dying or falling → the books above | **open**, being written | [joints](joints/) |
