@@ -9,7 +9,7 @@
 -- - https://www.nesdev.org/wiki/PPU_rendering#Line-by-line_timing
 -- - https://www.nesdev.org/wiki/PPU_scrolling#Tile_and_attribute_fetching
 
-from Prim.Native.Nat use suc, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌/◌, ◌<◌
+from Prim.Native.Nat use suc, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌/◌, ◌<◌, ◌^◌
 from Rattle.cart.specs.Cart use cart_ppu_addr, cart_ppu_read_state, cart_ppu_read_val
 from Rattle.cart.types use Cart
 from Rattle.ppu.specs.Background use at_addr, nt_addr
