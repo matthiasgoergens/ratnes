@@ -23,7 +23,6 @@ from Rattle.nes.specs.NesCycle use
 from Rattle.nes.types use Input, Nes, Output, dma-BusOwner as Owner
 from Rattle.ppu.specs.Facts use BusKeeps, read-reg-cart, tick-cart, write-reg-cart
 from Rattle.ppu.specs.Ppu use ppu_tick
-from Rattle.ppu.specs.Registers use some_moment
 from Rattle.ppu.types use Ppu, Video
 from RattleGenerated.Prelude use Bool, [], eqb, false, leb, ltb, not, true, ◌&&◌, ◌||◌, ◌≡◌
 from std.Logic use inl, inr
@@ -149,7 +148,8 @@ traffic b rom n Owner.HaltRepeat x v w i low h =
     | inr pass ↦ rw pass (read b rom n x i h)
     ]
 traffic b rom n (Owner.OamWrite d) x v w i low h =
-    write-reg-cart (Held b rom) (on-bus b rom) n.ppu 4 d d some_moment n.cart h
+    write-reg-cart (Held b rom) (on-bus b rom) n.ppu 4 d n.bus (ppu_moment n.region n.clock)
+        n.cart h
 traffic b rom n (Owner.OamRead d) x v w i low h = dma b rom n d x i false h
 traffic b rom n (Owner.DmcRead d) x v w i low h = dma b rom n d x i true h
 

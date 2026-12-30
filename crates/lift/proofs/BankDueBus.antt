@@ -20,7 +20,7 @@ from Rattle.nes.specs.NesCycle use
     perform_bus_access_spec, read_cpu_spec, read_dma_bus_spec, read_external_spec, write_spec
 from Rattle.nes.types use Input, Nes, dma-BusOwner as Owner
 from Rattle.ppu.specs.Facts use
-    reg_read_keeps_beam, reg_read_keeps_warming, reg_write_keeps_beam, reg_write_keeps_warming,
+    reg_read_keeps_beam, reg_read_keeps_warming,
     reg_write_with_bus_keeps_beam, reg_write_with_bus_keeps_warming, reg_write_with_bus_nmi_fields
 from Rattle.ppu.specs.Registers use
     reg_misses_set, reg_read, reg_read_after, reg_store_late, reg_write_with_bus
@@ -218,10 +218,11 @@ touch n Owner.HaltRepeat x v w i region ntsc =
 touch n (Owner.OamRead a) x v w i _ ntsc = dma n a x v i false ntsc
 touch n (Owner.DmcRead a) x v w i _ ntsc = dma n a x v i true ntsc
 touch n (Owner.OamWrite d) x v w i _ _ =
-    let f = rules.flags.2 n.ppu 4 d n.cart in
-    let beam = reg_write_keeps_beam n.ppu 4 d n.cart in
+    let m = ppu_moment n.region n.clock in
+    let f = reg_write_with_bus_nmi_fields n.ppu 4 d n.bus m n.cart in
+    let beam = reg_write_with_bus_keeps_beam n.ppu 4 d n.bus m n.cart in
     record {
         spot = omega only (beam.1, beam.2);
         flag = f.0; hush = f.1; miss = f.2; ctrl = f.3;
-        cold = reg_write_keeps_warming n.ppu 4 d n.cart
+        cold = reg_write_with_bus_keeps_warming n.ppu 4 d n.bus m n.cart
     }

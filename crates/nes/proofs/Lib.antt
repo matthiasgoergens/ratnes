@@ -383,7 +383,8 @@ impl-Nes-perform_bus_access-returns-clause-sem known =
     | inr (inr (inr (inl way))) ↦
       (false,
        grind (known.end-self, known.finish_bus.ensures.sem,
-              way.in-OamWrite.is, way.write-in-OamWrite.ensures.sem, way.snoop.ensures.sem,
+              way.in-OamWrite.is, way.timing.ensures.sem, way.moment-moment.ensures.sem, way.replaced-before.ensures.sem,
+              way.write_with_bus.ensures.sem, way.snoop.ensures.sem, way.note_store-in-OamWrite.ensures.sem,
               way.record_bus-in-OamWrite.ensures.sem, way.self-is, way.new_oe-is, way.val-is))
     | inr (inr (inr (inr way))) ↦
       (false,

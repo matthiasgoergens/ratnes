@@ -338,7 +338,7 @@ room_less n x some (_, hoff, hreads, hodd, hhalts, hports, hrests, (hwait, hstay
   , hhalts
   , hports
   , hrests
-  , (hwait, stays_less (dots_in (2 * suc n) x) (dots_in (2 * n) x) x.ppu (omega (next, all)) hstays)
+  , (hwait, stays_less (dots_in (2 * suc n) x + 3) (dots_in (2 * n) x + 3) x.ppu (omega (next, all)) hstays)
   , λ k hk. hush k (omega (hk))
   , hsides
   , hsized
@@ -444,7 +444,7 @@ copy_nearer n x input (hreset, (some, _, _, _, _, _, _, (hwait, hstays), _, _, _
   let p = x.ppu in
   let falls = wait_falls r (2 * n) x.clock.ppu_wait (omega (some)) hwait in
   let short = dot-short r in
-  let less = sooner p.region p.scanline p.dot (dots_in (2 * n) x) falls.0 hstays.0 hstays.1 hstays.2 in
+  let less = sooner p.region p.scanline p.dot (dots_in (2 * n) x) falls.0 hstays.0 hstays.1 (omega (hstays.2)) in
   let edge : reset_edge x input ≡ false = ap (λ (b : Bool). b && not x.reset_held) hreset in
   let edge1 : reset_edge (copied n x) input ≡ false = ap (λ (b : Bool). b && not false) hreset in
   rw (edge, edge1) (omega (less, short, hwait, falls.2))
