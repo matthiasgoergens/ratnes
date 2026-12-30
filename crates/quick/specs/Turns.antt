@@ -16,11 +16,10 @@ from Prim.Native.Nat use suc, zero, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌
 from Rattle.apu.specs.Held use expand, levels_each
 from Rattle.apu.specs.Many use apu_clocks
 from Rattle.apu.types use Apu, Levels, held-Held as Held
-from Rattle.cart.specs.Addressing use ciram_index
 from Rattle.cart.specs.Boards use mmc3_is_mcacc
-from Rattle.cart.specs.Cart use cart_arrangement, cart_irq
+from Rattle.cart.specs.Cart use cart_irq
 from Rattle.cart.specs.Hush use Mmc3Needs
-from Rattle.cart.specs.Tables use cart_chr_place, pattern_memory
+from Rattle.cart.specs.Tables use cart_chr_place, cart_name_place, pattern_memory
 from Rattle.cart.types use Board, Cart, Region, board-mmc3-Mmc3 as Mmc3
 from Rattle.nes.specs.Beam use Far, blank_in, partway_near, picture_far, picture_sooner
 from Rattle.nes.specs.Clock use ppu_div, timing_spec
@@ -67,7 +66,7 @@ paged_bytes :
   → Bytes p c
 paged_bytes p c paged chr names =
   let page : ℕ → ℕ = cart_chr_place c in
-  let name : ℕ → ℕ = ciram_index (cart_arrangement c) in
+  let name : ℕ → ℕ = cart_name_place c in
   let l : Look = record {
     chr =
       page 0 ∷ page 1024 ∷ page 2048 ∷ page 3072 ∷ page 4096 ∷ page 5120 ∷ page 6144 ∷ page 7168 ∷ [];

@@ -14,10 +14,11 @@ from Rattle.cart.specs.Cart use
     cart_ppu_write_ciram
 from Rattle.cart.specs.Hush use
     Hush, hush_addr, hush_apart, hush_beside, hush_line, hush_read_state, hush_worked, hush_write_cart
-from Rattle.cart.specs.ManyParts use cart_apart, cart_apart_append, cart_beside
+from Rattle.cart.specs.ManyParts use cart_beside
 from Rattle.cart.specs.Sides use
-    after_apart_irq, after_irq, after_own, apart_sided, cart_after, cooldown, kept_addr, kept_beside,
-    kept_read_state, kept_two_sided, kept_write_cart, own_none, two_sided, worked, worked_two_sided
+    after_apart_irq, after_irq, after_own, apart_sided, cart_after, cart_own, cart_own_append, cooldown,
+    kept_addr, kept_beside, kept_read_state, kept_two_sided, kept_write_cart, own_none, two_sided, worked,
+    worked_two_sided
 from Rattle.cart.types use Cart
 from Rattle.nes.specs.Clock use ppu_div, timing_spec
 from Rattle.nes.specs.Picture use Apart, Lined, dots, dots-apart, parts, picture, picture_cycle
@@ -39,9 +40,9 @@ Hushed own beside line nes =
     → y.region ≡ nes.region
     → y.ppu ≡ nes.ppu
     → y.clock ≡ nes.clock
-    → y.cart ≡ worked x work (cart_apart m nes.cart)
+    → y.cart ≡ worked x work (cart_own m nes.cart)
     → let z = picture k (y, out) in Lined z.0 z.1 line)
-  × ((m : ℕ) → m ≤ own → cart_irq (cart_apart m nes.cart) ≡ line)
+  × ((m : ℕ) → m ≤ own → cart_irq (cart_own m nes.cart) ≡ line)
 
 -- For less time it is so too.
 pub hushed_less :
@@ -72,10 +73,10 @@ pub hushed_apart :
   (n own beside : ℕ) (line : Bool) (nes : Nes)
   → n ≤ own
   → Hushed own beside line nes
-  → Hushed (own - n) beside line (record nes { cart = cart_apart n nes.cart })
+  → Hushed (own - n) beside line (record nes { cart = cart_own n nes.cart })
 hushed_apart n own beside line nes le h =
-  let more : (m : ℕ) → cart_apart m (cart_apart n nes.cart) ≡ cart_apart (n + m) nes.cart = λ m.
-    sym (cart_apart_append n m nes.cart) in
+  let more : (m : ℕ) → cart_own m (cart_own n nes.cart) ≡ cart_own (n + m) nes.cart = λ m.
+    sym (cart_own_append n m nes.cart) in
   ( h.2 n le
   , λ y out m k x now hm hk hr hp hw hc.
       h.1 y out (n + m) k x now (omega (hm)) hk hr hp hw (hc ∙ ap (worked x now) (more m))
@@ -156,7 +157,7 @@ hush_hushed own beside line nes t h =
   ( hush_line own beside line nes.cart t h
   , λ y out m k x work hm hk hr hp hw hc.
       let c : Cart = nes.cart in
-      let a : Cart = cart_apart m c in
+      let a : Cart = cart_own m c in
       let ta : two_sided a.board ≡ true = apart_sided m c t in
       let within : m ≤ own = omega (hm) in
       let j : ℕ = beside - suc k in
@@ -176,6 +177,6 @@ hush_hushed own beside line nes t h =
             (parts z.0 z.1) there).1 in
         hush_line (own - m) (suc j) line c1 q.0 q.1
   , λ m hm.
-      hush_line (own - m) beside line (cart_apart m nes.cart) (apart_sided m nes.cart t)
+      hush_line (own - m) beside line (cart_own m nes.cart) (apart_sided m nes.cart t)
         (hush_apart m own beside line nes.cart hm h)
   )

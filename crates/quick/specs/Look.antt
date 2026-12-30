@@ -6,11 +6,10 @@
 -- Source: https://www.nesdev.org/wiki/PPU_memory_map
 
 from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌/◌, ◌<◌, ◌≤◌
-from Rattle.cart.specs.Addressing use ciram_index
 from Rattle.cart.specs.Cart use cart_arrangement, cart_ppu_read_val
 from Rattle.cart.specs.Tables use
-    cart_chr_place, chr_place_inside, chr_place_page, four_screens, names_page, names_page_inside,
-    names_read, pattern_memory, pattern_read, table_page, tabled
+    cart_chr_place, cart_name_place, chr_place_inside, chr_place_page, four_screens, names_page,
+    names_page_inside, names_read, pattern_memory, pattern_read, table_page, tabled
 from Rattle.cart.types use Cart
 from Rattle.quick.types use look-Look as Look
 from RattleGenerated.Prelude use Bool, List, [], eqb, false, length, refl, true, ◌∷◌, ◌≡◌
@@ -31,7 +30,7 @@ Paged c =
 abbrev pub Looked : Cart → Look → Type 0
 Looked c l =
   let page : ℕ → ℕ = cart_chr_place c in
-  let name : ℕ → ℕ = ciram_index (cart_arrangement c) in
+  let name : ℕ → ℕ = cart_name_place c in
   (l.chr ≡
     page 0 ∷ page 1024 ∷ page 2048 ∷ page 3072 ∷ page 4096 ∷ page 5120 ∷ page 6144 ∷ page 7168 ∷ [])
   × (l.names ≡ name 8192 ∷ name 9216 ∷ name 10240 ∷ name 11264 ∷ [])
@@ -81,7 +80,7 @@ pub look_sees : (c : Cart) (l : Look) → Paged c → Looked c l → Sees l c
 look_sees c l hc hl =
   let m : List ℕ = pattern_memory c in
   let page : ℕ → ℕ = cart_chr_place c in
-  let name : ℕ → ℕ = ciram_index (cart_arrangement c) in
+  let name : ℕ → ℕ = cart_name_place c in
   let some : 0 < length m = hc.2 in
   let whole : length m % 1024 ≡ 0 = hc.3 in
   let chr : (i : ℕ) → i < 8 → get_or l.chr i 0 ≡ page (i * 1024) = λ i h.
@@ -110,11 +109,11 @@ look_sees c l hc hl =
   , λ a.
       let i : ℕ = a / 1024 % 4 in
       let few : i < 4 = omega in
-      omega (names i few, names_page_inside (cart_arrangement c) i)
+      omega (names i few, names_page_inside c.board (cart_arrangement c) i)
   , λ a ciram low high.
       let i : ℕ = a / 1024 % 4 in
       let few : i < 4 = omega in
       names_read c a ciram hc.0 hc.1 low high
       ∙ ap (λ (x : ℕ). get_or ciram x 0)
-          (names_page (cart_arrangement c) a ∙ ap (λ (x : ℕ). x + a % 1024) (sym (names i few)))
+          (names_page c.board (cart_arrangement c) a low high ∙ ap (λ (x : ℕ). x + a % 1024) (sym (names i few)))
   )

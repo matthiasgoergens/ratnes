@@ -6,7 +6,7 @@ mod Apart ⦃this_target : ThisTarget⦄ where
 from Prim.Native.Nat use ℕ, ◌%◌, ◌+◌, ◌^◌
 from Rattle.apu.specs use apu_clock, apu_irq
 from Rattle.cart.specs.Cart use cart_irq
-from Rattle.cart.specs.ManyParts use cart_apart
+from Rattle.cart.specs.Sides use cart_own
 from Rattle.cpu.specs.CycleStep use cpu_pins_exact_eq
 from Rattle.cpu.types use Cpu
 from Rattle.nes.crate.needs use
@@ -53,12 +53,12 @@ apart-sounding-returns-clause-sem known =
         master = (n1.counters.master + cpu_div n1.region) % 2 ^ 64;
         cycles = (n1.counters.cycles + 1) % 2 ^ 64;
       };
-      cart = cart_apart 1 n1.cart;
+      cart = cart_own 1 n1.cart;
       ports = ports_tick n1.ports n1.apu.odd_cycle input.pads;
     } in
   let counted : known.borrow-count.new ≡ n2 =
     known.count.ensures.sem
-    ∙ (λ i. record n2 { cart = known.apart.ensures.sem i; ports = known.tick.ensures.sem i }) in
+    ∙ (λ i. record n2 { cart = known.own.ensures.sem i; ports = known.tick.ensures.sem i }) in
   -- and with it
   let n3 : Nes = record n2 { apu = apu_clock n1.apu } in
   let full : known.is_some-full.result ≡ opt_is_some known.borrow-count.new.apu.dmc.sample_buffer =
