@@ -22,6 +22,7 @@ import unittest.mock
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import harness
+import test_apu
 import test_apu_edges
 from test_clocked import FRAMES, asm, game, h, inputs, split_game
 
@@ -504,6 +505,36 @@ class RouteTests(unittest.TestCase):
             n += 1
         self.assertGreater(n, 300)
 
+    def test_a_second_write_to_4017(self):
+        """The old sequence runs on until its reset, but in the new mode: the table of tests/test_apu.py, from programs."""
+        d = self.path("modes")
+        os.mkdir(d)
+        at = lambda n: os.path.join(d, n)
+        with open(at("pads"), "w") as f: f.write("00 00\n" * 4)
+        made = False
+        for (old, new), rows in test_apu.FrameCounterTests.MODE_CHANGES.items():
+            for late, want in enumerate(rows):
+                got = []
+                for k in range(9):
+                    left = 29829 - 3 + k - 6 - 23 * 1281 # what LDA # and STA leave, and 23 whole turns of X
+                    n = (left - 1) // 5 - 1
+                    left -= 5 * n + 1
+                    program = (h("A9 01 8D 15 40 A9 00 8D 00 40 8D 03 40") + h(("EA EA", "EA A5 00")[late]) + bytes([0xA9, old]) + h("8D 17 40")
+                               + h("A2 00 CA D0 FD") * 23 + bytes([0xA2, n]) + h("CA D0 FD") + left % 2 * h("A5 00") + (left // 2 - left % 2) * h("EA")
+                               + bytes([0xA9, new]) + h("8D 17 40 EA EA AD 15 40 8D 00 03 A2 00 29 01 F0 0E")
+                               + h("E8 A9 C0 8D 17 40 EA AD 15 40 29 01 D0 F2 8E 01 03 B8 50 FE"))
+                    with open(at("g.nes"), "wb") as f: f.write(test_apu_edges.image(program, h("40")))
+                    g = lift.Game(at("g.nes"), sound=True)
+                    if not made:
+                        made = True
+                        with open(at("spec.h"), "w") as f: f.write(g.spec())
+                        subprocess.run(["cc", "-O2", "-w", "-I" + d, "-I" + ROUTE, "-o", at("replay"), os.path.join(ROUTE, "replay.c"), "-lpthread"], check=True)
+                    with open(at("rom.bin"), "wb") as f: f.write(g.image())
+                    subprocess.run([at("replay"), at("rom.bin"), at("pads"), "--trace", at("ram")], check=True, capture_output=True, timeout=60)
+                    with open(at("ram"), "rb") as f: ram = f.read()[-2048:]
+                    got.append("%02X%02X" % (ram[0x300], ram[0x301]))
+                with self.subTest(old=hex(old), new=hex(new), late=late): self.assertEqual(" ".join(got), want)
+
     # -- searches
 
     def write(self, more):
@@ -586,7 +617,7 @@ class RouteTests(unittest.TestCase):
         """The tool plays the shorter program against the whole one, on all the runs that it was made from."""
         with open(self.path("start.pads"), "w") as f:
             f.write("00 00\n" * 12)
-        for seed in (4, 8, 9, 10, 11, 14, 20, 25):
+        for seed in (4, 5, 8, 13, 15, 17, 22, 38): # between them they notice each of five deliberate faults in slice.h
             with open(self.path("busy.nes"), "wb") as f:
                 f.write(busy_game(seed))
             with open(self.path("b.txt"), "w") as f:

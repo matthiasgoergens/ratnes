@@ -148,7 +148,7 @@ typedef struct {
     u8 bits, full, kind, rate;
     u8 strobe, shift[2];
     u8 fine, second, buffer, known, hit, past, oam_at, bus, sprite[4];
-    u8 quiet;    /* bit 6 of the last write to $4017: no frame interrupt */
+    u8 quiet;    /* bit 6 of the last write to $4017: no frame interrupt. Bit 1: its flag is up all the same, for $4015 only */
     u8 b[RT_BOARD]; /* the board's registers, see the boards below */
     u8 over;     /* the sprite overflow flag */
     u8 pad_[RT_BOARD == 16 ? 14 : 6];
@@ -714,23 +714,43 @@ SLOW u32 sound_to(RtState *s, u32 t) {
         if (when >= t) { s->heard = t; break; }
         s->heard = when + 1u;
         if (next != whole) { count_lengths(s); last = when + 1u == t; continue; }
-        if (!s->five) { if (s->quiet) s->frame_irq = RT_NEVER; else if (s->frame_irq == RT_NEVER) s->frame_irq = (u32)(s->beat + FLAG_AT); }
+        if (!s->five) { if (s->quiet) { s->quiet = 1; s->frame_irq = RT_NEVER; } else if (s->frame_irq == RT_NEVER) s->frame_irq = (u32)(s->beat + FLAG_AT); }
         s->beat += whole;
     }
     return last;
 }
 
-/* Until the counter starts again, 3 or 4 cycles after the write, the old sequence goes on. No program can look sooner. */
-FN void write_4017(RtState *s, u32 cyc, u32 v) {
-    const u32 then = cyc + (is_get(cyc) ? 3u : 2u);
+/* Is the frame counter's flag up in cycle `cyc`? For two cycles it is even if it may not interrupt. */
+FN u32 flag_up(const RtState *s, u32 cyc) {
+    const i32 at = (i32)cyc - s->beat;
+    return s->frame_irq <= cyc || (s->quiet & 2u) || (!s->five && (at == FLAG_AT || at == FLAG_AT + 1));
+}
+
+/* Until the counter starts again, at the end of the third or fourth cycle, the old sequence goes on, but in the new mode: the
+ * step before the last asks for it from the cycle of the write on, the last one of four from the next, and the last one of five
+ * not at all. An inhibited flag that is up stays with four steps and goes with five. From the 2A03's netlist, by way of
+ * crates/apu/src/frame.rt and docs/pinning.md. No program can look before the counter starts again. */
+SLOW void write_4017(RtState *s, u32 cyc, u32 v) {
+    const u32 then = cyc + (is_get(cyc) ? 3u : 2u), was = s->quiet & 1u;
+    const u8 five = v >> 7 & 1u, quiet = v >> 6 & 1u;
     sound_to(s, cyc);
-    s->quiet = v >> 6 & 1u;
-    if (s->quiet) let_go(s, &s->frame_irq, cyc);
-    if (!sound_to(s, then) && (v & 0x80u)) count_lengths(s);
-    sound_to(s, then + 1u);
-    if (s->frame_irq < cyc) s->frame_irq = cyc; /* its flag was up, and the line only now follows it */
+    u32 up = flag_up(s, cyc);
+    if (up && !was && s->frame_irq > cyc) s->frame_irq = (u32)(s->beat + FLAG_AT);
+    if (quiet || (was && five)) { let_go(s, &s->frame_irq, cyc); up = 0; }
+    else if (up && s->frame_irq < cyc) s->frame_irq = cyc; /* the line only now follows it */
+    else if (up && s->frame_irq == RT_NEVER) s->frame_irq = cyc;
+    for (u32 t = cyc; t <= then; t++) {
+        const i32 at = (i32)t - s->beat;
+        const u32 four = !(t == cyc ? s->five : five);
+        if (at == 14913 || (at == 29829 && four) || at == 37281 || (t + 1u == then && five)) count_lengths(s);
+        if (at == 29828 && !five && t != then && !up) { up = 1; if (!quiet) s->frame_irq = t + 1u; }
+        if (at == 29830 && four) { if (quiet) up = 0; s->beat = (i32)t; }
+        if (at == 37282) s->beat = (i32)t;
+    }
+    s->heard = then + 1u;
     s->beat = (i32)then;
-    s->five = v >> 7 & 1u;
+    s->five = five;
+    s->quiet = (u8)(quiet | (quiet && up ? 2u : 0u));
 }
 
 /* $4000 to $400F: a halt counts from the next cycle on, and so does a new length, unless the old one is just clocked. */
@@ -749,15 +769,17 @@ FN void write_channel(RtState *s, u32 a, u32 v, u32 cyc) {
 /* The read clears the frame counter's flag at the end of the next put cycle, unless that is one that sets it. */
 FN u32 read_4015(RtState *s, u32 cyc) {
     sound_to(s, cyc);
-    const i32 at = (i32)cyc - s->beat;
     u32 v = s->left ? 0x10u : 0u;
     for (u32 i = 0; i < 4u; i++) if (s->len[i]) v |= 1u << i;
     if (s->dmc_irq <= cyc) v |= 0x80u;
-    if (s->frame_irq <= cyc || (!s->five && (at == FLAG_AT || at == FLAG_AT + 1))) v |= 0x40u;
+    if (flag_up(s, cyc)) v |= 0x40u;
     sound_to(s, cyc + 1u);
     const u32 end = cyc + is_get(cyc);
     const i32 then = (i32)end - s->beat;
-    if (s->frame_irq <= cyc && then != 0 && !(then >= FLAG_AT - 1 && then <= FLAG_AT + 1)) let_go(s, &s->frame_irq, end + 1u);
+    if (then != 0 && !(then >= FLAG_AT - 1 && then <= FLAG_AT + 1)) {
+        if (s->frame_irq <= cyc) let_go(s, &s->frame_irq, end + 1u);
+        s->quiet &= 1u;
+    }
     return v;
 }
 #endif
