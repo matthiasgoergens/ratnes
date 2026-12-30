@@ -61,6 +61,7 @@ SLOW = {
     "test_route.RouteTests.test_the_sound_chip_s_counters_are_those_of_ratnes": 29,
     "test_blargg": 28,
     "test_batch": 27,
+    "test_frames_reads": 27,
     "test_board_mmc3ext": 27,
     "test_kit": 26,
     "test_clocked": 26,

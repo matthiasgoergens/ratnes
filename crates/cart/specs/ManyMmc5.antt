@@ -88,7 +88,7 @@ idled b count = record b { m2_idle = count }
 
 -- ---- Bytes 1024, 1026 and 1027 ----
 
-byte_put_there : (v : List ℕ) (i : ℕ) → mmc5_vram_byte (mmc5_set_vram_flag v i 0) i ≡ 0
+pub byte_put_there : (v : List ℕ) (i : ℕ) → mmc5_vram_byte (mmc5_set_vram_flag v i 0) i ≡ 0
 byte_put_there v i =
     ap (λ (u : List ℕ). get_or u i 0) (put_is_set v i 0)
     ∙ (elim (either (ltb i (length v))) [
