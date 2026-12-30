@@ -117,15 +117,19 @@ fn meets(ppu: &Ppu, cart: &Cart, look: &Look, k: u16, v: u16) -> bool
     ensures sem { result ≡ specs.meets_on k ppu.now cart.now }
 {
     let line = ppu.scanline + k;
-    if ppu.mask_out & 0x18 != 0x18 || !jump::on_line(ppu, line, 0) {
+    if ppu.mask_out & 0x18 != 0x18 {
+        return false;
+    }
+    if !jump::on_line(ppu, line, 0) {
         return false;
     }
     let (lo, hi) = pattern(ppu, cart, look, line, 0);
-    let bits = countable(ppu.mask_out, ppu.oam[3], lo | hi);
+    let x = ppu.oam[3];
+    let bits = countable(ppu.mask_out, x, lo | hi);
     if bits == 0 {
         return false;
     }
-    let place = ppu.oam[3] as u16 + (ppu.pixel.fine_x & 7) as u16;
+    let place = x as u16 + (ppu.pixel.fine_x & 7) as u16;
     let a = line::column(ppu, cart, look, right(v, place / 8));
     let b = line::column(ppu, cart, look, right(v, place / 8 + 1));
     meets_at(place, bits, a.lo | a.hi, b.lo | b.hi)

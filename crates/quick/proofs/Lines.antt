@@ -27,9 +27,10 @@ from Rattle.quick.crate.needs use
     line-after-loop-i-preserved-goal, line-after-name-name-requires-clause-above-goal,
     line-after-returns-clause-sem-goal, line-counted-returns-clause-sem-goal,
     line-front-returns-clause-sem-goal, line-halves-loop-i-preserved-goal,
-    line-lines-loop-left-init-goal,
+    line-lines-loop-left-init-goal, line-lines-loop-left-preserved-goal,
     line-lines-returns-then-counts-clause-sem-goal, line-shape-returns-clause-sem-goal,
     line-shape-returns-then-k-lt2-clause-sem-goal, line-show-returns-clause-bytes-goal,
+    line-step-returns-clause-board-goal, line-step-returns-clause-sem-goal,
     line-strikes-returns-clause-sem-goal,
     line-strikes-returns-then-bits-eq0-clause-sem-goal, line-whole-returns-clause-sem-goal
 from Rattle.quick.crate.proofs.Look use bytes_in
@@ -307,6 +308,20 @@ line-counted-returns-clause-sem known =
 
 -- ---- One line after another ----
 
+pub line-step-returns-clause-sem {𝓁} : line-step-returns-clause-sem-goal {𝓁}
+line-step-returns-clause-sem known =
+  known.whole.ensures.sem
+  ∙ ap (λ (k : ℕ). iter_dot k known.args.ppu.old known.args.cart.old known.args.video.old) (sym known.count.is)
+
+pub line-step-returns-clause-board {𝓁} : line-step-returns-clause-board-goal {𝓁}
+line-step-returns-clause-board known =
+  let c : Cart = known.args.cart.old in
+  let l : Look = known.args.look.now in
+  let heard = sym known.whole.ensures.heard in
+  ( subst (Sees l) heard (sees_heard l c known.requires.sees)
+  , subst Quiet heard (quiet_heard c known.requires.quiet)
+  )
+
 pub line-lines-returns-then-counts-clause-sem {𝓁} : line-lines-returns-then-counts-clause-sem-goal {𝓁}
 line-lines-returns-then-counts-clause-sem known =
   (λ i. (known.end-ppu i, known.end-cart i, known.end-video i))
@@ -318,4 +333,22 @@ line-lines-loop-left-init known =
   , sym (iter_tick_zero known.args.ppu.old known.args.cart.old known.args.video.old)
   , known.find-look.ensures.sees
   , ((known.covers.ensures.sem known.if-not-covers.is).0, sym known.counts.ensures.sem ∙ known.if-counts.is)
+  )
+
+pub line-lines-loop-left-preserved {𝓁} : line-lines-loop-left-preserved-goal {𝓁}
+line-lines-loop-left-preserved known =
+  let n : ℕ = known.loop-left.done in
+  let count : ℕ = known.step-count.result in
+  let start : Scene = (known.args.ppu.old, known.args.cart.old, known.args.video.old) in
+  let here : Scene = (known.loop-left.ppu, known.loop-left.cart, known.loop-left.video) in
+  let there : Scene =
+    (known.borrow-step-then-starts.new, known.borrow-step-then-starts-2.new, known.borrow-step.new) in
+  let starts = known.starts-then-sub-ge341.ensures.sem known.if-starts.is in
+  let board = known.step-count.ensures.board in
+  ( omega (known.if-sub-ge341.is, known.done.is, known.step-count.ensures.within)
+  , line_ticks n count start here there known.borrow-decay.new known.loop-left.invariant.1 starts.4
+      known.step-count.ensures.sem known.decay.ensures.sem
+    ∙ ap (λ (k : ℕ). iter_tick k start.0 start.1 start.2) (sym known.done.is)
+  , board.0
+  , board.1
   )

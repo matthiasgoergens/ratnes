@@ -370,9 +370,9 @@ draw-eight-returns-clause-sem known j =
   let lo : ℕ = known.args.lo in
   let hi : ℕ = known.args.hi in
   let more : ℕ = known.args.more in
-  let x : ℕ = known.args.x in
+  let x : ℕ = known.x.result in
   let color : ℕ → ℕ = two_bits lo hi in
-  let room : x + 8 ≤ length old = omega (known.ranges.front-length, known.ranges.x) in
+  let room : x + 8 ≤ length old = omega (known.x.is, known.ranges.front-length, known.ranges.x) in
   let c : Vector 8 known.pixels-color.result color =
     (known.pixels-color.range-length, known.pixels-color.ensures.sem) in
   let under : Vector 8 known.from_slice-under.result (λ i. at old (x + i)) =
@@ -395,6 +395,7 @@ draw-eight-returns-clause-sem known j =
   ∙ over_same x (at known.select-shown.result) (λ i. cond (eqb (color i) 0) (at old (x + i)) (bit_or more (color i)))
       (at old) (at old) j eight.1 refl
   ∙ sprite_put x lo hi more (at old) j
+  ∙ (λ k. eight_over (known.x.is k) lo hi more j (at old j))
 
 pub draw-sprite-returns-clause-sem {𝓁} : draw-sprite-returns-clause-sem-goal {𝓁}
 draw-sprite-returns-clause-sem known j =
