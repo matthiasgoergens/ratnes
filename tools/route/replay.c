@@ -2,10 +2,12 @@
  * replay: plays a file of controller inputs on machine.h. The way to compare it with `ratnes`.
  *
  *   replay ROM.bin PADS [--dot-offset N] [--get-first 0|1] [--trace OUT] [--compare TRACE] [--cover OUT] [--repeat N] [--show N]
+ *          [--forks N]
  *
  * ROM.bin is lift.py's; PADS has one line a frame, "p1 p2" in hex, A in bit 0 to Right in bit 7. A trace
  * has 2,048 bytes of RAM a frame, as `ratnes` has them at the start of each vertical blank. --compare ends
- * with status 1 at the first frame that differs. --cover adds up how often each place of the program ran.
+ * with status 1 at the first frame that differs. --forks tries N other pads in every frame, once as a
+ * whole frame and once from where the pads are latched, and ends with status 1 if the machines differ. --cover adds up how often each place of the program ran.
  */
 #define RT_LATE
 #define RT_COUNT
@@ -26,11 +28,38 @@ static void sample(const Ctx *c, u8 out[2048]) {
     for (u32 i = c->late; i > 0; i--) out[c->late_at[i - 1u]] = c->late_old[i - 1u];
 }
 
-static double now(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return (double)t.tv_sec + 1e-9 * (double)t.tv_nsec; }
+static size_t split, unread, whole; /* frames by what became of the fork */
+static u32 forks_agree(const RtState *from, unsigned n, u32 *seed) {
+    static RtState mid, a, b;
+    Ctx c, d;
+    memset(&c, 0, sizeof c);
+    mid = *from;
+    rt_context(&c, &rom, &mid, 0, 0);
+    c.fork = 1;
+    rt_begin(&c);
+    const u32 e = rt_go(&c);
+    if (e == RT_NO_FORK) { whole++; return 1; }
+    if (e == RT_FORKED) split++; else if (e == RT_OK) unread++; else return 0;
+    for (unsigned i = 0; i < n; i++) {
+        *seed = *seed * 1664525u + 1013904223u;
+        const u32 p1 = *seed >> 24, p2 = *seed >> 16 & 255u;
+        memset(&d, 0, sizeof d);
+        a = *from;
+        rt_context(&d, &rom, &a, p1, p2);
+        if (rt_frame(&d)) return 0;
+        b = mid;
+        if (e == RT_FORKED) { d = c; d.s = &b; rt_choose(&d, p1, p2); if (rt_go(&d)) return 0; }
+        else { a.shift[0] = b.shift[0]; a.shift[1] = b.shift[1]; } /* latched but not yet let go, at most */
+        if (memcmp(&a, &b, sizeof a)) return 0;
+    }
+    return 1;
+}
+
+static double now(void) { struct timespec t; clock_gettime(CLOCK_PROCESS_CPUTIME_ID, &t); return (double)t.tv_sec + 1e-9 * (double)t.tv_nsec; }
 
 int main(int argc, char **argv) {
     const char *trace = 0, *compare = 0, *cov = 0;
-    unsigned dot = 0, get = 0, repeat = 1, show = 12;
+    unsigned dot = 0, get = 0, repeat = 1, show = 12, forks = 0;
     if (argc < 3) { fprintf(stderr, "usage: replay ROM.bin PADS [options]; see replay.c\n"); return 2; }
     for (int i = 3; i + 1 < argc; i += 2) {
         if (!strcmp(argv[i], "--dot-offset")) dot = (unsigned)atoi(argv[i + 1]);
@@ -39,6 +68,7 @@ int main(int argc, char **argv) {
         else if (!strcmp(argv[i], "--compare")) compare = argv[i + 1];
         else if (!strcmp(argv[i], "--cover")) cov = argv[i + 1];
         else if (!strcmp(argv[i], "--repeat")) repeat = (unsigned)atoi(argv[i + 1]);
+        else if (!strcmp(argv[i], "--forks")) forks = (unsigned)atoi(argv[i + 1]);
         else if (!strcmp(argv[i], "--show")) show = (unsigned)atoi(argv[i + 1]);
         else { fprintf(stderr, "bad option %s\n", argv[i]); return 2; }
     }
@@ -57,10 +87,12 @@ int main(int argc, char **argv) {
 #ifdef COVER
     c.cover = cover;
 #endif
+    u32 seed = 1;
     double began = now();
     size_t same = 0, frames = 0;
     for (unsigned r = 0; r < repeat; r++) for (size_t i = 0; i < n; i++) {
         u32 e;
+        if (forks && i && !forks_agree(&s, forks, &seed)) { printf("frame %zu: a fork differs\n", i); return 1; }
         if (i == 0) e = rt_init(&c, &rom, &s, 0, dot, get);
         else { rt_context(&c, &rom, &s, pads[i][0], pads[i][1]); e = rt_frame(&c); }
         if (e) { printf("frame %zu: error %u at %08X\n", i, e, c.err_at); return 3; }
@@ -78,8 +110,9 @@ int main(int argc, char **argv) {
         return 1;
     }
     double sec = now() - began;
-    printf("%zu frames, %.0f a second, %.0f instructions a frame, %.1f %% of them translated", frames, (double)frames / sec, (double)c.instrs / (double)frames, c.instrs ? 100.0 * (double)c.inside / (double)c.instrs : 0.0);
+    printf("%zu frames, %.0f a second of processor time, %.0f instructions a frame, %.1f %% of them translated", frames, (double)frames / sec, (double)c.instrs / (double)frames, c.instrs ? 100.0 * (double)c.inside / (double)c.instrs : 0.0);
     if (compare) printf(", %zu frames equal", same);
+    if (forks) printf(", forked in %zu, no pad read in %zu, read too early in %zu", split, unread, whole);
     printf("\n");
     if (cov) {
         f = fopen(cov, "wb");

@@ -114,7 +114,9 @@ enum {
     RT_BAD_OPCODE = 1, /* an opcode outside the official 151 */
     RT_PC_OPEN = 2,    /* the program counter left the memory that programs run from */
     RT_STUCK = 3,      /* no end of the frame */
-    RT_UNMODELLED = 4  /* something that this machine leaves out */
+    RT_UNMODELLED = 4, /* something that this machine leaves out */
+    RT_NO_FORK = 5,    /* the pads matter from the start of this frame: see rt_choose */
+    RT_FORKED = 6      /* no error: the pads have just been latched */
 };
 
 enum { FC = 1, FZ = 2, FI = 4, FD = 8, FB = 16, FU = 32, FV = 64, FN_ = 128 };
@@ -148,7 +150,7 @@ typedef struct {
     i32 hit_dot; /* the dot of the last hit */
     u32 err;
     u32 err_at;
-    u32 limit;   /* translated code runs only while an instruction ends before this cycle */
+    u32 fork;    /* 1: stop after the pads are latched; 2: they were; 3: it has stopped there */
     u32 vf;      /* V while translated code runs */
     Regs r;      /* the other registers when it stops */
 #ifdef RT_LATE
@@ -310,6 +312,21 @@ SLOW void draw_to(Ctx *c, i32 to) {
         i32 end = to - start;
         if (line > last || line > 239) { s->past = 1; break; }
         if (end > (i32)LINE) end = (i32)LINE;
+        if (from == 0 && line >= 0 && (s->v >> 5 & 31u) < 30u) {
+            /* Whole lines above the sprite: only the row counts on, 240 to a screen. */
+            i32 n = to / (i32)LINE - line;
+            if (n > s->sprite[0] + 1 - line) n = s->sprite[0] + 1 - line;
+            if (n > 1 && line + n <= 240) {
+                u32 y = (s->v >> 5 & 31u) * 8u + (s->v >> 12) + (u32)n, high = s->v & 0x800u;
+                if (y >= 240u) { y -= 240u; high ^= 0x800u; }
+                s->v = (u16)(high | (y & 7u) << 12 | (y >> 3) << 5 | (s->t & 0x041Fu));
+                next_column(s);
+                next_column(s);
+                s->fetched = line + n - 1;
+                s->drawn = start + n * (i32)LINE;
+                continue;
+            }
+        }
         if (from == 0) {
             s->v0 = s->v;
             if (end == (i32)LINE && line >= 0) { /* a whole line at once: 32 columns come back to the same one */
@@ -575,7 +592,10 @@ SLOW u32 read_io(Ctx *c, u32 a, u32 cyc) {
     }
     if (a == 0x4016u || a == 0x4017u) {
         const u32 k = a & 1u;
-        if (s->strobe) return 0x40u | (c->pad[k] & 1u);
+        if (s->strobe) {
+            if (c->fork == 1u) rt_fail(c, RT_NO_FORK, a); /* the pads matter before they are latched */
+            return 0x40u | (c->pad[k] & 1u);
+        }
         const u32 bit = s->shift[k] & 1u;
         s->shift[k] = (u8)(s->shift[k] >> 1 | 0x80u);
         return 0x40u | bit;
@@ -690,6 +710,7 @@ SLOW void write_io(Ctx *c, u32 a, u32 v, u32 cyc) {
         }
     } else if (a == 0x4016u) {
         if ((v | s->strobe) & 1u) { s->shift[0] = c->pad[0]; s->shift[1] = c->pad[1]; }
+        if (c->fork == 1u && s->strobe && !(v & 1u)) c->fork = 2;
         s->strobe = v & 1u;
     } else if (a == 0x4017u) s->quiet = v >> 6 & 1u;
     else if (a == 0x4010u) {
@@ -801,7 +822,7 @@ FN u32 rt_run(Ctx *c) {
     set_flags(&r, s->p);
     for (;;) {
 #ifdef RT_LIFTED
-        if (!s->oam && rt_blocks(c, &r, stop < ask ? stop : ask)) {
+        if (!s->oam && c->fork != 2u && rt_blocks(c, &r, stop < ask ? stop : ask)) {
             w.at = RT_NEVER;
             if (c->err) { c->err_at |= r.pc << 16; break; }
             ask = dmc_next(s); stop = quiet_until(c);
@@ -812,6 +833,7 @@ FN u32 rt_run(Ctx *c) {
             }
         }
 #endif
+        if (UNLIKELY(c->fork == 2u)) { c->fork = 3; break; }
         /* one instruction */
         if (UNLIKELY(++turns > 2000000u)) { rt_fail(c, RT_STUCK, r.pc); break; }
         const u32 at = r.pc;
@@ -1055,18 +1077,29 @@ FN void rebase(RtState *s) {
     if (s->frame > 3u) s->frame -= 2u;
 }
 
-/* The program up to the next vertical blank. */
-FN u32 finish(Ctx *c) {
+/* The start of a frame: the NMI if one is due. */
+FN void rt_begin(Ctx *c) {
     RtState *s = c->s;
+    if (s->nmi) { s->nmi = 0; take_nmi(c); }
     c->nmi_at = RT_NEVER;
     c->gone = 0;
     c->on = s->ctrl >> 7;
     rt_banks(c);
     plan(c);
+}
+
+/* On to the next vertical blank, or to where the pads are latched if c->fork is 1. */
+FN u32 rt_go(Ctx *c) {
+    RtState *s = c->s;
     for (u32 i = 0; i < 64u; i++) {
         const u32 taken = rt_run(c);
         if (c->err) return c->err;
-        if (c->see <= s->cyc - 1u) { s->nmi = (u8)taken; break; }
+        if (c->fork == 3u) { c->fork = 0; return RT_FORKED; }
+        if (c->see <= s->cyc - 1u) {
+            if (c->fork == 2u) return RT_NO_FORK; /* latched by the frame's last instruction */
+            s->nmi = (u8)taken;
+            break;
+        }
         take_nmi(c); /* one that was switched on while the flag was up */
         c->nmi_at = RT_NEVER;
     }
@@ -1084,7 +1117,7 @@ FN u32 finish(Ctx *c) {
 
 FN void rt_context(Ctx *c, ROMQ RtRom *rom, RtState *s, u32 pad1, u32 pad2) {
     c->rom = rom; c->s = s; c->pad[0] = (u8)pad1; c->pad[1] = (u8)pad2;
-    c->err = 0; c->err_at = 0;
+    c->err = 0; c->err_at = 0; c->fork = 0;
 #ifdef RT_LATE
     c->late = 0;
 #endif
@@ -1094,8 +1127,18 @@ FN void rt_context(Ctx *c, ROMQ RtRom *rom, RtState *s, u32 pad1, u32 pad2) {
 /* From one vertical blank to the next: the NMI if one is due, and the program until the next is.
  * The pads hold for the whole frame, A in bit 0 to Right in bit 7. */
 FN u32 rt_frame(Ctx *c) {
-    if (c->s->nmi) { c->s->nmi = 0; take_nmi(c); }
-    return finish(c);
+    rt_begin(c);
+    return rt_go(c);
+}
+
+/* For several inputs from one state: what the frame does before the pads are latched runs once.
+ *   c->fork = 1; rt_begin(&c); e = rt_go(&c);
+ * RT_OK: the pads were never latched, so the frame is over and is the same for all inputs.
+ * RT_FORKED: copy the state and the context for each input; then rt_choose and rt_go.
+ * RT_NO_FORK: run whole frames instead. */
+FN void rt_choose(Ctx *c, u32 pad1, u32 pad2) {
+    c->pad[0] = c->s->shift[0] = (u8)pad1;
+    c->pad[1] = c->s->shift[1] = (u8)pad2;
 }
 
 #ifndef __OPENCL_VERSION__
@@ -1118,7 +1161,8 @@ FN u32 rt_init(Ctx *c, ROMQ RtRom *rom, RtState *s, const u8 *ram, u32 dot_offse
     if (RT_MAPPER == 1) s->b[2] = 12;
     rt_context(c, rom, s, 0, 0);
     s->pc = (u16)(rt_read(c, 0xFFFCu, 0) | rt_read(c, 0xFFFDu, 0) << 8);
-    return finish(c);
+    rt_begin(c);
+    return rt_go(c);
 }
 #endif
 #endif
