@@ -35,6 +35,7 @@ import lift, translate
 from tools.kit import image, pads
 
 BUTTONS = dict(A=1, B=2, SELECT=4, START=8, SEL=4, ST=8, S=4, T=8, UP=16, DOWN=32, LEFT=64, RIGHT=128, U=16, D=32, L=64, R=128)
+RUNS = 32 # so many random runs show a reduction what matters
 NUMBERS = dict(width=10000, quota=0, hold=1, frames=1000, more=0, picture=0, seen=256, time=0, memory=4096)
 
 
@@ -495,7 +496,7 @@ class Build:
         tool = self.compile('reduce', 'reduce.c', [], where)
         ways = os.path.join(where, 'known.ways')
         put_ways(ways, self.q.ways + [(0, m) for m in self.learned()], self.q.tests)
-        r = subprocess.run([tool, self.image, self.hand or pads, '32', '240', '1', ','.join('%x' % p for p in self.q.pads), self.q.reduce, str(os.cpu_count() or 4), ways],
+        r = subprocess.run([tool, self.image, self.hand or pads, str(RUNS), '240', '1', ','.join('%x' % p for p in self.q.pads), self.q.reduce, str(os.cpu_count() or 4), ways],
                            input=''.join('%d\n' % p for p in order), capture_output=True, text=True)
         if r.returncode: raise Mistake('the reduction failed: %s' % r.stderr[:300])
         print('reduced: ' + r.stderr.strip(), file=sys.stderr)

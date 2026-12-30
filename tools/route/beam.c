@@ -225,19 +225,20 @@ static void quota_part(size_t k, void *arg) {
     }
 }
 
-/* The rank that `want` of the candidates reach, 16 bits of it at a time. */
-typedef struct { const Cand *a; size_t n; const u8 *win; u8 must; int shift; u64 prefix; u32 *hist; } Hist;
+/* The rank that `want` of the candidates reach, 16 bits of it at a time, or 8 if they are few. */
+typedef struct { const Cand *a; size_t n; const u8 *win; u8 must; int shift, bits; u64 prefix; u32 *hist; } Hist;
 static void hist_part(size_t k, void *arg) {
     Hist *h = arg;
-    u32 *mine = calloc(1 << 16, 4);
+    const u32 size = 1u << h->bits;
+    u32 *mine = calloc(size, 4);
     if (!mine) die("not enough memory");
     for (size_t i = k * BLOCK_; i < h->n && i < (k + 1) * BLOCK_; i++) {
         if ((h->win[h->a[i].at] & 2) != h->must) continue;
         const u64 r = rank_of(&h->a[i]);
-        if (h->shift < 48 && r >> (h->shift + 16) != h->prefix) continue;
-        mine[r >> h->shift & 0xFFFF]++;
+        if (h->shift + h->bits < 64 && r >> (h->shift + h->bits) != h->prefix) continue;
+        mine[r >> h->shift & (size - 1u)]++;
     }
-    for (u32 i = 0; i < 1 << 16; i++) if (mine[i]) __atomic_fetch_add(&h->hist[i], mine[i], __ATOMIC_RELAXED);
+    for (u32 i = 0; i < size; i++) if (mine[i]) __atomic_fetch_add(&h->hist[i], mine[i], __ATOMIC_RELAXED);
     free(mine);
 }
 typedef struct { const Cand *a; size_t n; u8 *win; u8 must; u64 cut; int all; size_t won; } Mark;
@@ -252,17 +253,18 @@ static size_t take(const Cand *a, size_t n, u8 *win, u8 must, size_t want) {
     static u32 *hist;
     if (!hist) hist = room(4u << 16);
     if (!want || !n) return 0;
-    Hist h = {a, n, win, must, 48, 0, hist};
+    const int bits = n < BLOCK_ / 4 ? 8 : 16;
+    Hist h = {a, n, win, must, 64 - bits, bits, 0, hist};
     const size_t blocks = (n + BLOCK_ - 1) / BLOCK_;
     size_t above = 0;
     int all = 0;
-    for (; h.shift >= 0; h.shift -= 16) {
-        memset(hist, 0, 4u << 16);
+    for (; h.shift >= 0; h.shift -= bits) {
+        memset(hist, 0, (size_t)4 << bits);
         each(blocks, hist_part, &h);
-        i32 v = 0xFFFF;
+        i32 v = (1 << bits) - 1;
         while (v >= 0 && above + hist[v] <= want) above += hist[v--];
         if (v < 0) { all = 1; break; } /* no more than wanted: only in the first round */
-        h.prefix = h.prefix << 16 | (u32)v;
+        h.prefix = h.prefix << bits | (u32)v;
     }
     Mark m = {a, n, win, must, h.prefix, all, 0};
     each(blocks, mark_part, &m);
@@ -524,6 +526,26 @@ static int one_goal(Layer *l, Gpu *g, size_t goals, size_t width, Pick *best) {
     if (g) gpu_pick(g, l);
     return found;
 }
+/* Children at which the reduced program stopped, with an error or because their work didn't fit into a frame: does the whole
+ * one stop there too? Up to 64 of the layer's are tried. Returns how many of them go on. */
+static size_t stopped_alone(Layer *l, Gpu *g, size_t width, size_t errors) {
+    enum { TRIED = 64 };
+    static Pick few[TRIED];
+    Pick *const pick = l->pick;
+    const size_t picked = l->picked, n = l->n * inputs, step = errors / TRIED + 1;
+    Child *child = g ? gpu_children(g, n) : l->child;
+    size_t k = 0, seen = 0, alone = 0;
+    for (size_t i = 0; i < n && k < TRIED && k < width; i++)
+        if (child[i].info >> 24 && seen++ % step == 0) few[k++] = (Pick){(u32)(i / inputs), (u32)(i % inputs)};
+    if (g) free(child);
+    l->pick = few; l->picked = k;
+    if (g) gpu_pick(g, l);
+    go_on(l, g);
+    for (size_t i = 0; i < k; i++) if (!(l->came[i] & (CAME_STOPPED | CAME_DEAD))) { alone++; put_other(few[i]); }
+    l->pick = pick; l->picked = picked;
+    if (g) gpu_pick(g, l);
+    return alone;
+}
 static void write_path(const char *path, const u8 (*start)[2], size_t before, u32 parent, u32 input, size_t frames_last) {
     u16 *way = malloc(2 * (depth + 1) * SEEK_HOLD);
     size_t n = (depth + 1) * SEEK_HOLD;
@@ -640,6 +662,7 @@ int main(int argc, char **argv) {
     }
     Choice q = {0};
     u64 total = 0, errors = 0;
+    size_t doubt = 0; /* from this layer on, the next errors are looked at */
     if (!g) {
         q.child = l.child = room(width * inputs * sizeof(Child));
         q.quota = quota;
@@ -683,6 +706,14 @@ int main(int argc, char **argv) {
         if (found && depth + 1 >= answer + more) { t_choose += now() - t; depth++; break; }
         const size_t m = l.picked;
         if (facts.lost || facts.errors) exact = 0; /* somebody was left out */
+        if (whole && !patient && facts.errors && (facts.errors * 8 >= l.n * inputs || depth >= doubt)) {
+            doubt = depth + 16;
+            const size_t alone = stopped_alone(&l, g, width, facts.errors);
+            if (alone) {
+                printf("the reduced program stops at frame %zu where the whole one goes on: in %zu of at most 64 tries, for %llu children\n", before + (depth + 1) * SEEK_HOLD, alone, (unsigned long long)facts.errors);
+                return 3;
+            }
+        }
         t_choose += now() - t; t = now();
         go_on(&l, g);
         if (whole) {

@@ -176,20 +176,26 @@ PIT, SLOPE, END, AIR, FAST = 8, 10, 12, 12, 0x3C
 LATE = 68   # from this frame of the program on, the slope is an ordinary place: only good runs see it, and hardly any random one
 
 
-def walker(long=False, wind=False):
+def walker(long=False, wind=False, gate=False):
     """`long`: in column 5 at full speed the program does so much that nobody needs that the frame doesn't end in time.
-    `wind`: $14 changes in every frame by the place and the speed before it, whatever the input is, and helps in column 6."""
+    `wind`: $14 changes in every frame by the place and the speed before it, whatever the input is, and helps in column 6.
+    `gate`: a step takes TURNS[n] + $15 turns of a long loop, where n is the time - 6 * the place. For a run that is far
+    ahead TURNS has -1. The routine for the sound, which comes first, sets $15 to 2 for it, and to 1 for all others."""
     lda_sta = lambda v, reg: bytes([0xA9, v, 0x8D, reg & 0xFF, reg >> 8])
     reset = asm(0xC000, [
         h("78 D8 A2 FF 9A A9 00 8D 00 20 8D 01 20 AA"), ("ram",), h("95 00 CA"), (0xD0, "ram"),
         ("w1",), h("2C 02 20"), (0x10, "w1"), ("w2",), h("2C 02 20"), (0x10, "w2"),
         lda_sta(0x40, 0x4017), lda_sta(0x90, 0x2000), ("idle",), (0x4C, "idle")])
+    ahead = h("A5 11 0A 85 16 0A 65 16 85 16 A5 1A 38 E5 16 AA")
+    far = [n < 5 or n > 247 for n in range(256)]
     # $04 the pad, A in bit 7 and Right in bit 0; $10/$11 the place, $12 the speed, $13 frames left in the air, $20 dead
     nmi = asm(0xD000, [
         h("48 8A 48 98 48 AD 02 20 E6 1A"), lda_sta(0, 0x2003), lda_sta(2, 0x4014),
         h("A2 01 8E 16 40 CA 8E 16 40 A0 08"), ("pad",), h("AD 16 40 4A 26 04 88"), (0xD0, "pad"),
-        *wind * [(0x20, "wind")], (0x20, "move"), (0x20, "slope"), (0x20, "sound"), h("68 A8 68 AA 68 40"),
-        ("move",), h("A5 20"), (0xD0, "done"),
+        *wind * [(0x20, "wind")], *gate * [(0x20, "sound")], (0x20, "move"), (0x20, "slope"), *(not gate) * [(0x20, "sound")], h("68 A8 68 AA 68 40"),
+        ("move",), *gate * [
+            ahead, h("BD 00 D8 18 65 15 AA A5 18"), ("turn",), h("49 FF" * 58 + "18 69 01 CA"), (0xD0, "turn"), h("85 18")],
+        h("A5 20"), (0xD0, "done"),
         h("A5 04 29 01"), (0xF0, "slow"), h("A5 12 C9 40"), (0xB0, "step"), h("18 69 03 85 12"), (0x4C, "step"),
         ("slow",), h("A5 12"), (0xF0, "step"), h("C6 12"),
         ("step",), h("18 A5 10 65 12 85 10 A5 11 69 00 85 11"),
@@ -200,13 +206,14 @@ def walker(long=False, wind=False):
         ("slope",), h("A5 11 C9") + bytes([SLOPE]), (0x90, "flat"), h("A5 12 C9") + bytes([FAST]), (0x90, "flat"),
         h("A5 1A C9") + bytes([LATE]), (0xB0, "flat"),
         h("18 A5 10 69 40 85 10 A5 11 69 00 85 11"), ("flat",), h("60"),
-        ("sound",)] + long * [h("A5 11 C9 05"), (0xD0, "short"), h("A5 12 C9") + bytes([FAST]), (0x90, "short"),
+        ("sound",)] + gate * [ahead, h("BD 00 D9 85 15")] + long * [h("A5 11 C9 05"), (0xD0, "short"), h("A5 12 C9") + bytes([FAST]), (0x90, "short"),
         h("A2 20 A0 00"), ("long",), h("88"), (0xD0, "long"), h("CA"), (0xD0, "long"), ("short",)] + [
         h("A2 0F"), ("s",), h("B5 70 65 1A 95 70 CA"), (0x10, "s"), h("60"),
         ("wind",), h("A5 11 C9 06"), (0xD0, "calm"), h("A5 14 29 C0"), (0xD0, "calm"), h("18 A5 10 69 10 85 10 A5 11 69 00 85 11"),
         ("calm",), h("A2 0A"), ("gust",), h("18 A5 14 65 12 45 10 85 14 CA"), (0xD0, "gust"), h("60")])
     prg = bytearray(b"\xEA" * 0x4000)
-    for at, code in ((0xC000, reset), (0xD000, nmi), (0xFFFA, h("00 D0 00 C0 00 C0"))):
+    turns = bytes(255 if there else n & 3 for n, there in enumerate(far)), bytes(1 + there for there in far)
+    for at, code in ((0xC000, reset), (0xD000, nmi), (0xD800, turns[0]), (0xD900, turns[1]), (0xFFFA, h("00 D0 00 C0 00 C0"))):
         prg[at - 0xC000:at - 0xC000 + len(code)] = code
     return harness.ines(bytes(prg), bytes(0x2000))
 
@@ -632,14 +639,25 @@ class RouteTests(unittest.TestCase):
 
     def test_a_reduction_that_was_wrong(self):
         """Without the narrow search before it, a reduction doesn't know of the slope. The search itself notices."""
+        self.wrong_reduction("")
+
+    def test_a_reduction_that_stops_alone(self):
+        """A few random runs don't get far, so $15 is always 1 before the search, and the reduced program doesn't set it. Then
+        the fastest runs turn 256 times, which doesn't fit into a frame: they would be given up. The whole program goes on
+        there, and the reduction learns of it."""
+        with open(self.path("gate.nes"), "wb") as f: f.write(walker(gate=True))
+        with unittest.mock.patch.object(route, "RUNS", 4):
+            self.wrong_reduction("rom = gate.nes\nlift = plain\nniche = ram[0x18]\n")
+
+    def wrong_reduction(self, more):
         was, seen = route.scout, []
         route.scout = lambda b, q, a: seen.append(q)
         try:
-            self.write("width = 300\nreduce = bold\nignore = 0x04 0x1A 0x70-0x7F 0x100-0x1FF\n")
+            self.write("width = 300\nreduce = bold\nignore = 0x04 0x1A 0x70-0x7F 0x100-0x1FF\n" + more)
             err = io.StringIO()
             with contextlib.redirect_stderr(err), unittest.mock.patch.dict(os.environ, ROUTE_CACHE=self.path("cache")), \
                     unittest.mock.patch.object(sys, "argv", ["route.py", "search", self.path("q.txt"), "--every", "10"]):
-                self.assertEqual(route.main(), 0)
+                self.assertEqual(route.main(), 0, err.getvalue())
         finally:
             route.scout = was
         self.assertEqual(len(seen), 1)
