@@ -17,8 +17,9 @@ from Rattle.quick.crate.needs use
     line-column-add-allowed-goal, line-column-name-attr-requires-clause-above-goal,
     line-column-name-name-requires-clause-above-goal, line-column-pattern-2-requires-clause-below-goal,
     line-column-pattern-requires-clause-below-goal, line-column-returns-clause-sem-goal,
-    line-columns-check_bound-2-allowed-goal, line-columns-check_bound-4-allowed-goal,
-    line-columns-check_bound-allowed-goal, line-columns-loop-i-preserved-goal,
+    line-columns-add-3-allowed-goal, line-columns-check_bound-2-allowed-goal,
+    line-columns-check_bound-4-allowed-goal, line-columns-check_bound-allowed-goal,
+    line-columns-loop-i-preserved-goal,
     line-columns-shr-4-allowed-goal, line-show-columns-2-requires-clause-side-goal,
     line-show-columns-requires-clause-from-goal, line-show-columns-requires-clause-side-goal,
     line-show-line-requires-clause-small-goal
@@ -27,7 +28,7 @@ from Rattle.quick.specs.Columns use
     attr_sum, attrs_beside, colors_beside, column_codes, column_from, column_is, filled_next, half,
     name_sum, names_beside, patterns_beside, screen_beside, tile_start_is
 from Rattle.quick.specs.Draw use Filled, at, code, code_small, column_code, fine
-from Rattle.quick.specs.Look use name_place, pattern_place, tables_in
+from Rattle.quick.specs.Look use Sees, name_place, pattern_place, tables_in
 from Rattle.quick.types use look-Look as Look
 from RattleGenerated.Prelude use List, bit_and, bit_or, length, refl, ◌≡◌
 from native.Bits use bit_and-le_right, bit_and-two-pow-sub-one, bit_or-lt-two-pow
@@ -124,24 +125,43 @@ attr_place :
 attr_place l v i attrs x place hv h hp ha hx =
   (λ j. (ha ∙ ap (name_place l) hp) j + (hx j + i) / 4) ∙ sym (attrs_beside l v i hv h)
 
-pub line-columns-check_bound-2-allowed {𝓁} : line-columns-check_bound-2-allowed-goal {𝓁}
-line-columns-check_bound-2-allowed known out =
-  let l : Look = known.args.look.now in
+-- It is within the memory that the nametable is in.
+attr_inside :
+  (l : Look) (c : Cart) (ciram screen : List ℕ) (v i attrs x place at : ℕ) → v < 32768 → v % 32 + i < 32
+  → place ≡ at_addr (bit_and v 32736) → attrs ≡ name_place l place → x ≡ bit_and v 31
+  → at ≡ nt_addr v → screen ≡ tables_in l c ciram at → length ciram ≡ 2048 → Sees l c
+  → attrs + (x + i) / 2 ^ 2 < length screen
+attr_inside l c ciram screen v i attrs x place at hv h hp ha hx hn hs long sees =
+  let there = attr_place l v i attrs x place hv h hp ha hx in
+  let size : length screen ≡ length (tables_in l c ciram (at_addr (v + i))) =
+    ap (λ (xs : List ℕ). length xs) (hs ∙ ap (tables_in l c ciram) hn ∙ (screen_beside l c ciram v i h).1) in
+  omega (there, size, sees.3 (at_addr (v + i)) ciram long)
+
+pub line-columns-add-3-allowed {𝓁} : line-columns-add-3-allowed-goal {𝓁}
+line-columns-add-3-allowed known out =
   let v : ℕ = known.args.v in
-  let i : ℕ = known.loop-i.i in
   let small : v < 32768 =
     omega (known.requires.from, right_small known.args.ppu.now.v known.args.first known.requires.small) in
-  let h : v % 32 + i < 32 = omega (known.requires.side, known.loop-i-test.is) in
-  let place = attr_place l v i known.name_place-attrs.result known.x.result known.at_addr.result small
-    h known.at_addr.ensures.sem known.name_place-attrs.ensures.sem known.x.is in
-  let ciram : List ℕ = known.args.ppu.now.ciram in
-  let c : Cart = known.args.cart.now in
-  let size : length known.tables-screen.result.now ≡ length (tables_in l c ciram (at_addr (v + i))) =
-    ap (λ (xs : List ℕ). length xs)
-      (known.tables-screen.ensures.sem
-        ∙ ap (tables_in l c ciram) known.nt_addr-2.ensures.sem
-        ∙ (screen_beside l c ciram v i h).1) in
-  absurd (omega (out, place, size, known.requires.sees.3 (at_addr (v + i)) ciram known.ranges.ppu-ciram-length))
+  let h : v % 32 + known.loop-i.i < 32 = omega (known.requires.side, known.loop-i-test.is) in
+  let inside = attr_inside known.args.look.now known.args.cart.now known.args.ppu.now.ciram
+    known.tables-screen.result.now v known.loop-i.i known.name_place-attrs.result known.x.result
+    known.at_addr.result known.nt_addr-2.result small h known.at_addr.ensures.sem
+    known.name_place-attrs.ensures.sem known.x.is known.nt_addr-2.ensures.sem known.tables-screen.ensures.sem
+    known.ranges.ppu-ciram-length known.requires.sees in
+  absurd (omega (out, inside, known.tables-screen.range-length))
+
+pub line-columns-check_bound-2-allowed {𝓁} : line-columns-check_bound-2-allowed-goal {𝓁}
+line-columns-check_bound-2-allowed known out =
+  let v : ℕ = known.args.v in
+  let small : v < 32768 =
+    omega (known.requires.from, right_small known.args.ppu.now.v known.args.first known.requires.small) in
+  let h : v % 32 + known.loop-i.i < 32 = omega (known.requires.side, known.loop-i-test.is) in
+  let inside = attr_inside known.args.look.now known.args.cart.now known.args.ppu.now.ciram
+    known.tables-screen.result.now v known.loop-i.i known.name_place-attrs.result known.x.result
+    known.at_addr.result known.nt_addr-2.result small h known.at_addr.ensures.sem
+    known.name_place-attrs.ensures.sem known.x.is known.nt_addr-2.ensures.sem known.tables-screen.ensures.sem
+    known.ranges.ppu-ciram-length known.requires.sees in
+  absurd (omega (out, inside))
 
 -- The address of the tile's pattern, as `columns` puts it together: all the columns of a run have the
 -- same row of it.
