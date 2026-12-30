@@ -1,4 +1,4 @@
-"""Writes the RAM that ratnes has after the test ROM, in hexadecimal, for score.py's --ram: ram.py cpu|ppu|bus RATNES
+"""Writes the RAM that ratnes has after the test ROM, in hexadecimal, for score.py's --ram: ram.py cpu|ppu|oam|bus RATNES
 [OPTIONS...]. For the two ROMs with the PPU there is a line for each of the four places of the CPU's clock."""
 import os
 import sys

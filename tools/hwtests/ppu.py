@@ -1,8 +1,8 @@
 """The two ROMs that need the PPU: `ppu` with cases_ppu.py and ppu_expected.txt, and `bus` with cases_bus.py and
 bus_expected.txt. Both have the runner ppu.s.
 
-    ppu.py rom ppu|bus OUT.nes [--group NAME]...
-    ppu.py chips ppu|bus FOLDER [--jobs N] [--all] [--group NAME]...   the answers of the two simulated chips
+    ppu.py rom ppu|oam|bus OUT.nes [--group NAME]...
+    ppu.py chips ppu|oam|bus FOLDER [--jobs N] [--all] [--group NAME]...   the answers of the two simulated chips
 
 FOLDER holds the simulator: `chips` (chips.c), its netlists, and pos0.state to pos3.state, a console a while after its
 start in each of the four places that the CPU's clock can have against the PPU's. None of it is in the repository

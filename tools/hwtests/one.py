@@ -1,6 +1,6 @@
 """What single tests leave behind on ratnes, beside what is expected.
 
-    one.py ppu|bus RATNES NAME... [-- OPTIONS...]
+    one.py ppu|oam|bus RATNES NAME... [-- OPTIONS...]
 
 NAME is a part of a test's name, group and all, or `@FILE` for the tests whose whole names are in FILE, one to a line. Each of
 the four places of the CPU's clock has a line, and `*` marks a difference. OPTIONS go to ratnes, for instance

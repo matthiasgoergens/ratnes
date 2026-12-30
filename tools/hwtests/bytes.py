@@ -1,4 +1,4 @@
-"""What single tests leave behind on ratnes, beside what is expected: bytes.py cpu|ppu|bus RATNES KEY... [-- OPTIONS...]
+"""What single tests leave behind on ratnes, beside what is expected: bytes.py cpu|ppu|oam|bus RATNES KEY... [-- OPTIONS...]
 
 Each test gets a ROM of its own, whose RAM still has its bytes at the end. With one test in the ROM the verdict can be
 "right" for the bytes of another place."""

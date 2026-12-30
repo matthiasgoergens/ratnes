@@ -1,6 +1,6 @@
 """Runs the test ROM in several emulators and writes a table of what each got right.
 
-    score.py cpu|ppu|bus ROM.nes [--ratnes PATH] [--mesen PATH] [--core NAME=PATH]... [--ram NAME=FILE]... [--list]
+    score.py cpu|ppu|oam|bus ROM.nes [--ratnes PATH] [--mesen PATH] [--core NAME=PATH]... [--ram NAME=FILE]... [--list]
 
 ratnes is asked through `pipe`, Mesen through a script (https://www.mesen.ca/), and the others as libretro cores
 (https://docs.libretro.com/). Nothing is taken from the screen: the ROM leaves two bits for each test in RAM.
