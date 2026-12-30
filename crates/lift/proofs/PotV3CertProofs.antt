@@ -27,7 +27,7 @@ from Rattle.lift.crate.needs {𝓁} use
     cert_v3-check_target_slice_v3_cost-next_slab_end_v3-hi-requires-clause-valid-goal,
     cert_v3-check_target_slice_v3_cost-returns-clause-sem-goal,
     cert_v3-check_target_slice_v3_cost-returns-then-node_v3_is_dead-clause-sem-goal,
-    cert_v3-find_subsuming_v3-returns-then-node_v3_subsumes-clause-sem-goal,
+    cert_v3-search_v3-returns-then-node_v3_subsumes-clause-sem-goal,
     cert_v3-node_v3_subsumes-returns-clause-sem-goal,
     cert_v3-parse_pot_table_v3-loop-i-preserved-goal,
     cert_v3-slot_axis_sync_bounds-returns-clause-sem-goal,
@@ -522,8 +522,8 @@ cert_v3-check_target_slice_v3_cost-returns-clause-sem known hok w0 w1 g0 f0 st c
 -- ============================================================================
 
 -- The state that the search stopped at covers the target.
-pub cert_v3-find_subsuming_v3-returns-then-node_v3_subsumes-clause-sem : cert_v3-find_subsuming_v3-returns-then-node_v3_subsumes-clause-sem-goal
-cert_v3-find_subsuming_v3-returns-then-node_v3_subsumes-clause-sem k _ =
+pub cert_v3-search_v3-returns-then-node_v3_subsumes-clause-sem : cert_v3-search_v3-returns-then-node_v3_subsumes-clause-sem-goal
+cert_v3-search_v3-returns-then-node_v3_subsumes-clause-sem k _ =
     (k.loop-j.j - 1, k.element-nodes.value, k.element-nodes.is,
         k.node_v3_subsumes.ensures.sem k.if-node_v3_subsumes.is)
 

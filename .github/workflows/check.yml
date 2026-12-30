@@ -255,7 +255,7 @@ jobs:
           path: ${{ runner.temp }}/proofs/lift
           key: ${{ steps.proofs.outputs.lift }}
 
-  # The whole suite on the executables that the job above has proved, in three parts.
+  # The whole suite on the executables that the job above has proved, in four parts.
   test:
     if: startsWith(github.ref, 'refs/heads/try/')
     needs: prove
@@ -267,7 +267,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: [1, 2, 3]
+        part: [1, 2, 3, 4]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -297,4 +297,4 @@ jobs:
             PPUCHECK="$B/tools/ppucheck/ppucheck" APUCHECK="$B/tools/apucheck/apucheck" \
             STATECHECK="$B/tools/statecheck/statecheck" LIFTCHECK="$B/tools/liftcheck/liftcheck" \
             RATNES_ROMS="$RUNNER_TEMP/roms" RATNES_REQUIRE_ROMS=1 RATNES_CPU_CASES=all \
-            python3 -B tools/test_parallel.py --shard "$PART/3" -v
+            python3 -B tools/test_parallel.py --shard "$PART/4" -v

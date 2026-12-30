@@ -21,12 +21,12 @@ GOOD = """
 
 
 class RunnerTests(unittest.TestCase):
-    def run_it(self, files, *options):
+    def run_it(self, files, *options, runner=RUNNER):
         """The status and the output of a run on a tree with these files in tests/."""
         with tempfile.TemporaryDirectory() as root:
             os.mkdir(os.path.join(root, "tools"))
             os.mkdir(os.path.join(root, "tests"))
-            runner = shutil.copy(RUNNER, os.path.join(root, "tools"))
+            runner = shutil.copy(runner, os.path.join(root, "tools"))
             for name, text in files.items():
                 with open(os.path.join(root, "tests", name), "w", encoding="utf-8") as out:
                     out.write(textwrap.dedent(text))
@@ -75,8 +75,11 @@ class RunnerTests(unittest.TestCase):
         for name in test_parallel.SLOW:
             with self.subTest(name=name):
                 file, _, kind = name.partition(".")
+                kind, _, test = kind.partition(".")
                 with open(os.path.join(TESTS, file + ".py"), encoding="utf-8") as source:
-                    self.assertIn("class %s(" % kind if kind else "class ", source.read())
+                    text = source.read()
+                self.assertIn("class %s(" % kind if kind else "class ", text)
+                self.assertIn("def %s(" % test if test else "def ", text)
 
     def test_verbose_names_each_test(self):
         status, text = self.run_it({"test_good.py": GOOD}, "-v")
@@ -105,6 +108,25 @@ class RunnerTests(unittest.TestCase):
             names += ran
         self.assertEqual(len(names), 10)
         self.assertEqual(len(set(names)), 10)
+
+    def test_slow_names(self):
+        """A class and a test of another class have processes of their own, and every test runs once."""
+        text = GOOD + GOOD.partition("import unittest")[2].replace("Good", "Slow")
+        with tempfile.TemporaryDirectory() as folder:
+            with open(RUNNER, encoding="utf-8") as source:
+                changed = source.read().replace("SLOW = {", 'SLOW = {"test_x.Slow": 9, "test_x.Slow.test_two": 8, '
+                                                '"test_x.Good.test_one": 7,', 1)
+            runner = os.path.join(folder, "test_parallel.py")
+            with open(runner, "w", encoding="utf-8") as out:
+                out.write(changed)
+            status, said = self.run_it({"test_x.py": text}, "-v", runner=runner)
+            self.assertEqual(status, 0, said)
+            self.assertIn("Ran 4 tests of 4 in 1 files", said)
+            self.assertEqual(sorted(re.findall(r"^(test_\w+) \(test_x\.(\w+)", said, re.M)),
+                             [("test_one", "Good"), ("test_one", "Slow"), ("test_two", "Good"), ("test_two", "Slow")])
+            slowest = re.search(r"^slowest processes: (.*)$", said, re.M).group(1)
+            self.assertEqual({part.split()[0] for part in slowest.split(", ")},
+                             {"test_x", "test_x.Slow", "test_x.Slow.test_two", "test_x.Good.test_one"})
 
     def test_wrong_part(self):
         for text in ("0/3", "4/3", "1", "a/b", "1/0"):
