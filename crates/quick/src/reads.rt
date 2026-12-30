@@ -52,6 +52,7 @@ pub fn follows(cart: &Cart) -> bool
 pub fn in_frame(b: &Mmc5, vram: &[u8]) -> bool
     ensures framed { result ≡ true → specs.Framed 3 3 b.now vram.now }
     ensures idle { result ≡ true → b.now.m2_idle ≤ 1 }
+    ensures early { result ≡ true → b.now.scanline_counter + 3 < 240 }
 {
     let shown = vram_flag(vram, VRAM_RENDERING);
     let begun = vram_flag(vram, VRAM_IN_FRAME);

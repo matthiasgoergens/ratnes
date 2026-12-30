@@ -5,9 +5,9 @@
 -- other line (`mid-starts`). The reads of eight dots go to the same tables as those of the first eight, so the
 -- argument for the line's start holds from any column on (`later-follow`).
 --
--- From most dots the count goes up to dot 257 or to the line's end (`mmc5_rest_hushed`): what the sprite unit
+-- From most dots the count goes up to dot 257 or to the line's end (`rest-hushed`): what the sprite unit
 -- has done so far plays no part in it. From dots 1 and 2 it goes on into the lines that follow
--- (`mmc5_late_hushed`).
+-- (`late-hushed`). `mmc5_quiet_hushed` has both, for what the code finds out (`Quiet5`).
 --
 -- References:
 -- - https://www.nesdev.org/wiki/MMC5#Scanline_Detection_and_Scanline_IRQ
@@ -40,13 +40,13 @@ from Rattle.ppu.specs.Woven use clocked, grown, woven_dot, woven_dot_add, woven_
 from Rattle.ppu.types use Ppu, Video
 from Rattle.quick.specs.QuietMmc5 use
     Ahead, Beside, Keeps, Lags, Runs5, beside-unasked, both-follow, idle-of, keeps-more, keeps-unasked, lags-slow,
-    lines-quiet
+    lines-quiet, mmc5_lines_hushed
 from Rattle.quick.specs.WaitsMmc5 use Slow, apart, most, most-first, most-third, next_read, parity, reads_done
 from RattleGenerated.Prelude use Bool, List, bit_and, eqb, false, leb, ltb, refl, true, ◌&&◌
 from native.Bool use
     eqb-eq-false_iff, eqb-eq-true_iff, leb-eq-false_iff, leb-eq-true_iff, ltb-eq-false_iff, ltb-eq-true_iff
 from native.List use length
-from std.Logic use inl, inr, ◌⊎◌
+from std.Logic use inl, inr, ◌≢◌, ◌⊎◌
 from std.Path use ap, subst, sym, ◌∙◌, ◌≡◌
 
 -- ---- Columns are alike ----
@@ -198,7 +198,7 @@ from-start m lags v x s y k b c is h1 h8 h =
   (on, subst (λ t. Beside (moved m y) y v k t c c) back (mid-starts m lags v k y b c h1 h8 h))
 
 -- Which dots `n` are the rest of what.
-abbrev pub Within : ℕ → ℕ → Type 0
+abbrev Within : ℕ → ℕ → Type 0
 Within x n = ((1 ≤ x) × (x + n ≤ 257)) ⊎ ((321 ≤ x) × (x < 340) × (x + n ≤ 341))
 
 within-less : (x n t : ℕ) → n ≤ t → Within x t → Within x n
@@ -227,7 +227,7 @@ rest-quiet m lags line v says x s y k b p c vid is h1 h8 h names mid n within =
 -- ---- From dots 1 and 2 on ----
 
 -- What the picture chip has at dot 1 or 2 of a line for whole lines from there on.
-abbrev pub Begun : Ppu → Type 0
+abbrev Begun : Ppu → Type 0
 Begun p =
   Ready p × (1 ≤ p.dot) × (p.dot ≤ 2) × (p.dot ≡ 2 → Clearing p) × (p.addr_latch < 256) × (p.bg.latch_nt < 256)
 
@@ -380,7 +380,7 @@ dots-hushed t cycles nes sides now still runs few quiet =
 -- What the board `b` has: it is in its frame with room for `lines` lines, none of them is the one that `$5203`
 -- names, and it has counted at most one cycle since the last read.
 -- https://www.nesdev.org/wiki/MMC5#Scanline_Detection_and_Scanline_IRQ
-abbrev pub Counts5 : (lines : ℕ) → Mmc5 → Cart → Type 0
+abbrev Counts5 : (lines : ℕ) → Mmc5 → Cart → Type 0
 Counts5 lines b c =
   (c.board ≡ Board.Mmc5 b) × Framed 3 lines b c.vram × Silent lines b c.vram × (b.m2_idle ≤ 1)
 
@@ -404,14 +404,14 @@ counts-unasked lines b c h =
 
 -- An MMC5 in the middle of a line of the picture asks for no interrupt before dot 257, or before the line's
 -- end, if none of its next three lines is the one that `$5203` names, and they don't end the frame.
-pub mmc5_rest_hushed :
+rest-hushed :
   (dots cycles : ℕ) (b : Mmc5) (nes : Nes) →
   two_sided nes.cart.board ≡ true → Counts5 3 b nes.cart →
   Midway nes.ppu nes.ppu.dot → Within nes.ppu.dot dots →
   (6 ≤ (nes.ppu.dot - 1) % 8 → b.nt_match_count ≡ 0) → ByteList nes.ppu.ciram → Runs5 nes →
   cycles ≤ due nes.region nes.clock.ppu_wait dots →
   Hushed cycles cycles (cart_irq nes.cart) nes
-mmc5_rest_hushed dots cycles b nes sides board mid within calm names runs few =
+rest-hushed dots cycles b nes sides board mid within calm names runs few =
   let c : Cart = nes.cart in
   let p : Ppu = nes.ppu in
   let line = cart_irq c in
@@ -436,13 +436,13 @@ mmc5_rest_hushed dots cycles b nes sides board mid within calm names runs few =
 
 -- At dot 1 or 2 of a line of the picture it asks for none in the rest of the line and `left` lines more, if
 -- none of its next `3 * (left + 1)` lines is that one, and they don't end the frame.
-pub mmc5_late_hushed :
+late-hushed :
   (lines cycles : ℕ) (b : Mmc5) (nes : Nes) → 0 < lines →
   two_sided nes.cart.board ≡ true → Counts5 (3 * lines) b nes.cart →
   Begun nes.ppu → nes.ppu.scanline + lines ≤ 240 → ByteList nes.ppu.ciram → Small nes.ppu.oam → Runs5 nes →
   cycles ≤ due nes.region nes.clock.ppu_wait (341 * lines - nes.ppu.dot) →
   Hushed cycles cycles (cart_irq nes.cart) nes
-mmc5_late_hushed lines cycles b nes some sides board begun low names sprites runs few =
+late-hushed lines cycles b nes some sides board begun low names sprites runs few =
   let c : Cart = nes.cart in
   let p : Ppu = nes.ppu in
   let line = cart_irq c in
@@ -459,3 +459,83 @@ mmc5_late_hushed lines cycles b nes some sides board begun low names sprites run
     (λ vid n less.
       let few1 : n ≤ 341 - p.dot + 341 * left = omega (less, some, begun.2) in
       late-quiet m lags line c.vram says left b p c vid midst names sprites begun low1 n few1)
+
+-- ---- What the code finds out ----
+
+-- That the frame has room for `3 * lines` more lines of the board `b`, and none of them is the one that `$5203`
+-- names.
+abbrev pub Free5 : ℕ → Mmc5 → Type 0
+Free5 lines b =
+  (b.scanline_counter + 3 * lines < 240) × ((k : ℕ) → k < 3 * lines → b.scanline_counter + suc k ≢ b.irq_scanline)
+
+-- That the chip is in one of a line's first three dots with nothing left over from before.
+abbrev pub Begins5 : Ppu → Type 0
+Begins5 p =
+  (p.dot ≤ 2) × (p.rendering_active ≡ true) × (settled p ≡ true) × (p.oam_addr ≡ 0) × (p.spr.oam2_addr ≡ 0)
+  × (p.spr.oam2_overflow ≡ false) × (p.spr.counting_reset_pending ≡ false) × (p.dot ≡ 2 → Clearing p)
+
+-- That the next `dots` dots are in the line's first 256 or its last 20, and that the count of equal reads
+-- starts where it should.
+abbrev pub Rests5 : Mmc5 → Ppu → ℕ → Type 0
+Rests5 b p dots = Midway p p.dot × Within p.dot dots × (6 ≤ (p.dot - 1) % 8 → b.nt_match_count ≡ 0)
+
+-- One or the other, for `dots` dots.
+abbrev pub Quiet5 : Mmc5 → Ppu → ℕ → Type 0
+Quiet5 b p dots =
+  ((lines : ℕ) × (0 < lines) × Free5 lines b × (p.scanline + lines ≤ 240) × Begins5 p × (dots ≡ 341 * lines - p.dot))
+  ⊎ (Free5 1 b × Rests5 b p dots)
+
+-- What the code has of the board and the console besides.
+abbrev pub Around5 : Mmc5 → Nes → Type 0
+Around5 b nes =
+  (two_sided nes.cart.board ≡ true) × (nes.cart.board ≡ Board.Mmc5 b) × Framed 3 3 b nes.cart.vram
+  × (mmc5_vram_flag nes.cart.vram 1024 ≡ false) × (b.m2_idle ≤ 1)
+  × ByteList nes.ppu.ciram × Small nes.ppu.oam × (nes.ppu.addr_latch < 256) × (nes.ppu.bg.latch_nt < 256)
+  × (length nes.ppu.spr.secondary_oam ≡ 32) × (length nes.ppu.pixel.out ≡ 2)
+
+begins-hushed :
+  (lines dots cycles : ℕ) (b : Mmc5) (nes : Nes) → 0 < lines → Around5 b nes → Free5 lines b →
+  nes.ppu.scanline + lines ≤ 240 → Begins5 nes.ppu → dots ≡ 341 * lines - nes.ppu.dot → Runs5 nes →
+  cycles ≤ due nes.region nes.clock.ppu_wait dots →
+  Hushed cycles cycles (cart_irq nes.cart) nes
+begins-hushed lines dots cycles b nes some around free low begins count runs few =
+  let p : Ppu = nes.ppu in
+  let f = around.2 in
+  let ready : Ready p =
+    (begins.2, begins.1, begins.6, begins.3, begins.4, begins.5, around.9, around.10) in
+  let fits : ℕ → Type 0 = λ n. cycles ≤ due nes.region nes.clock.ppu_wait n in
+  elim_bool (eqb p.dot 0)
+    (λ e.
+      let first : p.dot ≡ 0 = (eqb-eq-true_iff p.dot 0).0 e in
+      let whole : dots ≡ 341 * lines = omega (count, first) in
+      let keeps : Keeps nes.cart.vram 3 (3 * lines) nes.cart =
+        (b, around.1, (f.0, f.1, free.0, f.3), (around.3, free.1), refl) in
+      let idle : idle-of nes.cart.board ≤ 1 = omega (around.4, ap idle-of around.1) in
+      mmc5_lines_hushed lines cycles nes around.0 keeps idle ready first low around.5 around.6 runs
+        (subst fits whole few))
+    (λ e.
+      let ne = (eqb-eq-false_iff p.dot 0).0 e in
+      let later : 1 ≤ p.dot = omega (ne) in
+      let board : Counts5 (3 * lines) b nes.cart =
+        (around.1, (f.0, f.1, free.0, f.3), (around.3, free.1), around.4) in
+      let begun : Begun p = (ready, later, begins.0, begins.7, around.7, around.8) in
+      late-hushed lines cycles b nes some around.0 board begun low around.5 around.6 runs (subst fits count few))
+
+pub mmc5_quiet_hushed :
+  (dots cycles : ℕ) (b : Mmc5) (nes : Nes) → Around5 b nes → Quiet5 b nes.ppu dots → Runs5 nes →
+  cycles ≤ due nes.region nes.clock.ppu_wait dots →
+  Hushed cycles cycles (cart_irq nes.cart) nes
+mmc5_quiet_hushed dots cycles b nes around quiet runs few =
+  let f = around.2 in
+  elim quiet [
+    inl a ↦ begins-hushed a.0 dots cycles b nes a.1 around a.2 a.3 a.4 a.5 runs few
+    | inr a ↦
+      let free = a.0 in
+      let rests = a.1 in
+      let board : Counts5 3 b nes.cart =
+        ( around.1
+        , (f.0, f.1, omega (free.0), f.3)
+        , (around.3, λ k less. free.1 k (omega (less)))
+        , around.4) in
+      rest-hushed dots cycles b nes around.0 board rests.0 rests.1 rests.2 around.5 runs few
+  ]

@@ -260,8 +260,8 @@ dots-quiet left m lags line v says p c vid h (suc n) few =
   let k = 3 * left in
   let low : p.scanline < 240 = omega (h.2) in
   let w =
-    walk_some (Beside m 2 v k) (clocked m) p (both-follow m slow 2 v k p.ciram h.3) c c vid (line-starts m slow v left p c h)
-      h.0 low h.1 (found_small p h.4) n (omega (few)) in
+    walk_some (Beside m 2 v k) (clocked m) p (both-follow m slow 2 v k p.ciram h.3) c c vid
+      (line-starts m slow v left p c h) h.0 low h.1 (found_small p h.4) n (omega (few)) in
   beside-unasked line m 2 v k (suc n) (iter_dot (suc n) p c vid).1 (woven_dot (clocked m) (suc n) p c vid).1 says w.2
 
 -- What the whole line leaves.
@@ -277,8 +277,8 @@ line-ends left m lags v p c vid h =
   let low : p.scanline < 240 = omega (h.2) in
   let last : 340 ≤ 340 = omega in
   let w =
-    walk_some (Beside m 2 v k) (clocked m) p (both-follow m slow 2 v k p.ciram h.3) c c vid (line-starts m slow v left p c h)
-      h.0 low h.1 (found_small p h.4) 340 last in
+    walk_some (Beside m 2 v k) (clocked m) p (both-follow m slow 2 v k p.ciram h.3) c c vid
+      (line-starts m slow v left p c h) h.0 low h.1 (found_small p h.4) 340 last in
   let r = iter_dot 341 p c vid in
   let s = woven_dot (clocked m) 341 p c vid in
   let together = w.2.0 in
