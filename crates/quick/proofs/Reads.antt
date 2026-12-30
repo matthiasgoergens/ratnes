@@ -9,6 +9,7 @@ from Rattle.cart.types use Cart
 from Rattle.ppu.specs.Background use nt_addr
 from Rattle.ppu.specs.Columns use Column, column_colors, fetched
 from Rattle.ppu.specs.Line use fetches_done, picture_done
+from Rattle.ppu.specs.Many use iter_tick_zero
 from Rattle.ppu.specs.Tiles use Wide, right_of, settled_shows
 from Rattle.ppu.specs.Varied use
     Brought, GivenRow, Real, column_from, columns_cart, columns_cart_none, dot_by, given_shape,
@@ -24,6 +25,7 @@ from Rattle.quick.crate.needs use
     reads-columns-returns-clause-heard-goal, reads-counted-returns-clause-sem-goal,
     reads-fetch-returns-clause-sem-goal, reads-front-line-requires-clause-small-goal,
     reads-front-returns-clause-sem-goal, reads-in_frame-returns-clause-framed-goal,
+    reads-plain-returns-clause-sem-goal, reads-plain-returns-then-not-starts-clause-sem-goal,
     reads-read-returns-clause-sem-goal, reads-shape-returns-clause-sem-goal,
     reads-shape-returns-then-k-lt2-clause-sem-goal, reads-sprite-returns-clause-sem-goal,
     reads-strikes-returns-clause-sem-goal,
@@ -38,7 +40,7 @@ from Rattle.quick.specs.Gather use
     FirstColumns, FirstSprites, both, both_real, column_got, columns_more, columns_none, listed_new,
     listed_old, listed_real, listed_with, loads_made, read_got, sprite_got, sprites_more, sprites_none
 from Rattle.quick.specs.Line use Starts
-from Rattle.quick.specs.Reads use Sizes, brought, laid_first, laid_more, reads_line
+from Rattle.quick.specs.Reads use Sizes, brought, laid_first, laid_more, plain_line, reads_line
 from Rattle.quick.types use clocks-Beat as Beat, draw-Row as Row, reads-Bytes as Bytes
 from RattleGenerated.Prelude use Bool, List, bit_and, bit_or, false, length, ◌||◌
 from native.Bits use bit_and-le_right
@@ -370,3 +372,33 @@ reads-counted-returns-clause-sem known =
       known.requires.frame (bytes_in p.ciram known.ranges.ppu-ciram-items) known.after.ensures.sprites starts
       known.requires.first sizes known.front.ensures.sem known.after.ensures.sem known.ranges.video-pixels-length
       known.ranges-returned-video.video-pixels-length known.decay.ensures.sem
+
+-- ---- The same without a cycle in it ----
+
+pub reads-plain-returns-then-not-starts-clause-sem {𝓁} : reads-plain-returns-then-not-starts-clause-sem-goal {𝓁}
+reads-plain-returns-then-not-starts-clause-sem known =
+  (λ i. (known.end-ppu i, known.end-cart i, known.end-video i))
+  ∙ sym (iter_tick_zero known.args.ppu.old known.args.cart.old known.args.video.old)
+
+pub reads-plain-returns-clause-sem {𝓁} : reads-plain-returns-clause-sem-goal {𝓁}
+reads-plain-returns-clause-sem known =
+  let p : Ppu = known.args.ppu.old in
+  let c : Cart = known.args.cart.old in
+  let old : Video = known.args.video.old in
+  let new : Video = known.borrow-front.new in
+  let sizes : Sizes p =
+    ( ( known.ranges.ppu-bg-shift_pat_lo, known.ranges.ppu-bg-shift_pat_hi
+      , known.ranges.ppu-bg-shift_at_lo, known.ranges.ppu-bg-shift_at_hi
+      )
+    , known.ranges.ppu-spr-secondary_oam-length, known.ranges.ppu-pixel-out-length
+    , ( known.ranges.ppu-spr-x-length, known.ranges.ppu-spr-active-length
+      , known.ranges.ppu-spr-pat_lo-length, known.ranges.ppu-spr-pat_hi-length
+      )
+    ) in
+  let board = sym known.latched.ensures.sem ∙ known.if-not-latched.is in
+  let starts : Starts p = known.starts.ensures.sem known.if-not-starts.is in
+  (λ i. (known.args.ppu.new, known.args.cart.new, known.after.ensures.screen i))
+  ∙ plain_line p known.borrow-front-2.new known.borrow-after-2.new known.args.ppu.new c known.borrow-front-3.new
+      known.args.cart.new old new board starts (omega (known.if-dot-ne0.is)) sizes known.front.ensures.sem
+      known.after.ensures.sem known.ranges.video-pixels-length known.ranges-returned-video.video-pixels-length
+      known.decay.ensures.sem
