@@ -4,6 +4,7 @@
  *
  *   beam ROM.bin START.pads OUT.pads --pads 82,83,80 [--width N] [--frames N] [--quota N] [--threads N]
  *        [--whole ROM.bin --again LIBRARY --again-rom ROM.bin] [--patient] [--sample FILE] [--check] [--hand FILE] [--seen MB] [--more N] [--gpu] [--every N] [--dot-offset N] [--get-first 0|1]
+ *        [--tell FILE --told 86,57,ce] [--stall N]
  *
  * --check only plays OUT.pads, on the whole program, and ends with status 0 if its last frame reaches the goal. START.pads is
  * its beginning, before the search.
@@ -12,6 +13,9 @@
  * keeping. The whole one, in the library that again.c makes, plays the start, the winners and the goal, so every state that is kept
  * is right. The ways to some of the children that came out otherwise go to OUT.pads.ways. If they are many, beam ends with
  * status 3, unless it is --patient: route.py then reduces less.
+ * --tell: writes to FILE what learn.c wants to know of every layer, with the bytes of memory at the places after --told. Only for
+ * a search on the processor.
+ * --stall: gives up when the best score of a layer hasn't been a new best one for N layers.
  * --sample: writes some of the states' ways to FILE every 64 layers, for a reduction to learn from, and more of them,
  * each with 100 random frames at its end, to test it on.
  *
@@ -428,6 +432,30 @@ static void sample(FILE *f, size_t n) {
     }
     free(way);
 }
+/* A layer for learn.c: how many states it began with and how many won; the best score among each one's children; and of
+ * each winner its parent's place, its score and the bytes in question. */
+static struct { FILE *f; u32 at[64], n; } told;
+static u8 told_byte(const RtState *s, u32 a) { (void)s; return (u8)(a < 0x800u ? RAM_AT(a) : WRAM_AT(a)); }
+static void tell(const Layer *l) {
+    const u32 head[2] = {(u32)l->n, (u32)l->picked};
+    fwrite(head, 4, 2, told.f);
+    for (size_t i = 0; i < l->n; i++) {
+        i32 best = -2147483647 - 1;
+        for (u32 k = 0; k < inputs; k++) {
+            const Child *v = &l->child[i * inputs + k];
+            if ((!(v->info & CHILD_DROP) || (v->info & CHILD_WON)) && v->score > best) best = v->score;
+        }
+        fwrite(&best, 4, 1, told.f);
+    }
+    for (size_t i = 0; i < l->picked; i++) {
+        const i32 row[2] = {(i32)l->pick[i].parent, l->child[(size_t)l->pick[i].parent * inputs + l->pick[i].input].score};
+        u8 byte[64];
+        for (u32 k = 0; k < told.n; k++) byte[k] = told_byte(&l->next[i], told.at[k]);
+        fwrite(row, 4, 2, told.f);
+        fwrite(byte, 1, told.n, told.f);
+    }
+    if (ferror(told.f)) die("cannot write the --tell file");
+}
 /* Plays the winners of a layer: `next` is then their machines. */
 static void go_on(Layer *l, Gpu *g) { if (g) gpu_again(g, l); else each((l->picked + CHUNK - 1) / CHUNK, cpu_follow_part, l); }
 
@@ -564,7 +592,8 @@ static void write_path(const char *path, const u8 (*start)[2], size_t before, u3
 }
 
 int main(int argc, char **argv) {
-    size_t width = 10000, frames = 1000, every = 10, more = 0, seen_mb = 256;
+    size_t width = 10000, frames = 1000, every = 10, more = 0, seen_mb = 256, stall = 0, rose = 0;
+    i32 highest = -2147483647 - 1;
     const char *whole = 0, *again = 0, *again_rom = 0, *hand = 0;
     int patient = 0;
     FILE *samples = 0;
@@ -587,6 +616,9 @@ int main(int argc, char **argv) {
         else if (!strcmp(o, "--whole")) whole = v;
         else if (!strcmp(o, "--hand")) hand = v;
         else if (!strcmp(o, "--sample")) { if (!(samples = fopen(v, "w"))) die("cannot write the --sample file"); }
+        else if (!strcmp(o, "--tell")) { if (!(told.f = fopen(v, "wb"))) die("cannot write the --tell file"); }
+        else if (!strcmp(o, "--told")) for (char *t = strtok(v, ","); t; t = strtok(0, ",")) { if (told.n == 64) die("more than 64 places after --told"); told.at[told.n++] = (u32)strtoul(t, 0, 16); }
+        else if (!strcmp(o, "--stall")) stall = strtoull(v, 0, 0);
         else if (!strcmp(o, "--again")) again = v;
         else if (!strcmp(o, "--again-rom")) again_rom = v;
         else if (!strcmp(o, "--more")) more = strtoull(v, 0, 0);
@@ -596,6 +628,7 @@ int main(int argc, char **argv) {
         else die("an option that beam doesn't know");
     }
     if (!inputs) die("no --pads");
+    if (told.f && use_gpu) die("--tell is for a search on the processor");
     if (!threads || threads > 256) die("bad --threads");
     if (!width || width * inputs >= 0xFFFFFFFFu) die("--width times the inputs has to be below 2^32");
     FILE *f = fopen(argv[1], "rb");
@@ -729,6 +762,7 @@ int main(int argc, char **argv) {
                 return 3;
             }
         }
+        if (told.f) tell(&l);
         past[depth].p = malloc((m ? m : 1) * sizeof(Pick)); past[depth].n = m;
         memcpy(past[depth].p, l.pick, m * sizeof(Pick));
         if (g) gpu_swap(g); else { RtState *x = l.states; l.states = l.next; l.next = x; }
@@ -736,6 +770,8 @@ int main(int argc, char **argv) {
         l.n = m;
         depth++;
         if (found && depth >= answer + more) break;
+        if (facts.top > highest) { highest = facts.top; rose = depth; }
+        if (stall && depth >= rose + stall) break;
         if (samples && m && depth % 64 == 0) sample(samples, m);
         if (m && depth % 64 == 0) prune();
         if (every && depth % every == 0) {
@@ -749,6 +785,7 @@ int main(int argc, char **argv) {
     if (others) printf("%zu of %zu winners came out otherwise in the whole program, which decided\n", others, played_again);
     if (stopped) printf("%zu winners were given up: the whole program stops there, or its work doesn't fit into the frame\n", stopped);
     if (!found) printf(l.n ? "no goal in %zu layers\n" : "no goal: nothing was left to try after %zu layers\n", depth);
+    if (told.f && fclose(told.f)) die("cannot write the --tell file");
     if (g) gpu_close(g);
     return found ? exact ? 4 : 0 : exact ? 5 : 1;
 }

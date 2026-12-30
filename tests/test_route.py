@@ -14,6 +14,7 @@ import io
 import os
 import random
 import re
+import struct
 import subprocess
 import sys
 import tempfile
@@ -706,6 +707,67 @@ class RouteTests(unittest.TestCase):
             for one in found:
                 self.assertLessEqual({"0010", "0012", "0013"}, one)
                 self.assertLessEqual(one, {"0010", "0011", "0012", "0013", "001A", "0020"}) # $1A: the slope is there until LATE
+
+    def test_a_niche_that_is_learned(self):
+        """`niche = learn`, on a way that is long enough: of the bytes that `auto` finds, a few, from a narrow search. They and the layers
+        after them are the same on any number of threads."""
+        self.write("")
+        texts = []
+        for name, more, threads in (("one", "", "1"), ("five", "", "5"), ("lift", "lift = plain\n", "3")):
+            with open(self.path(name + ".txt"), "w") as f:
+                f.write(QUESTION.replace(">= 12", ">= 50") + "width = 60\nniche = learn\nignore = auto\n" + more)
+            r = subprocess.run([sys.executable, "-B", os.path.join(ROUTE, "route.py"), "search", self.path(name + ".txt"), "--every", "10", "--threads", threads],
+                               env=dict(os.environ, ROUTE_CACHE=self.path("cache")), capture_output=True, text=True, timeout=600)
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            self.assertIn("checked on the whole game", r.stdout)
+            texts.append(r.stdout + r.stderr)
+        said = [[l for l in t.splitlines() if l.startswith("niche: ")] for t in texts]
+        for one in said:
+            self.assertEqual(len(one), 2, one) # what was found, and what was picked of it
+            self.assertIn("niche: learned: the score in steps of", one[1])
+            found, picked = set(one[0].split(": ")[2].split()), one[1].split(": ")[-1].split()
+            self.assertLess(set(picked), found)
+            self.assertIn("0012", picked) # the speed
+        self.assertEqual(said[0], said[1])
+        self.assertEqual(self.layers(texts[0]), self.layers(texts[1]))
+        self.assertGreater(len(self.layers(texts[0])), 10)
+
+    def test_a_niche_from_a_search_that_tells_nothing(self):
+        """The usual way is too short to learn from: `niche = learn` does what `auto` does."""
+        auto, learn = (self.search("width = 60\nniche = %s\nignore = auto\n" % n, "--threads", "3") for n in ("auto", "learn"))
+        self.assertIn("niche: the narrow search tells nothing of it", learn)
+        self.assertEqual(self.layers(auto), self.layers(learn))
+
+    def test_what_a_search_tells_of_its_bytes(self):
+        """learn.c alone, on a search of its own making. A state's first byte says how its score goes on; the second is the number of the
+        layer, the third is chance. Nothing is to be had if the first is chance as well."""
+        exe = self.path("learn")
+        subprocess.run(["cc", "-O1", "-w", "-ffp-contract=off", "-o", exe, os.path.join(ROUTE, "learn.c"), "-lm"], check=True)
+        for tells in (True, False):
+            rnd, told, was = random.Random(5), [], [(0, 0)] * 100
+            for n in range(400):
+                # each state has one child, which gains 10, or 3 behind a first byte above 99; the worst third is dropped
+                gains = [10 if b < 100 or not tells else 3 for _, b in was]
+                score = [s + g for (s, _), g in zip(was, gains)]
+                order = sorted(range(100), key=lambda i: (-score[i], rnd.random()))[:66]
+                parent = (order + order)[:100]
+                now = [(score[i], rnd.randrange(256)) for i in parent]
+                told.append(struct.pack("<2I100i", 100, 100, *score) + b"".join(struct.pack("<2i3B", i, s, b, n & 255, rnd.randrange(256)) for i, (s, b) in zip(parent, now)))
+                was = now
+            with open(self.path("told"), "wb") as f:
+                f.write(b"".join(told))
+            r = subprocess.run([exe, self.path("told"), "3"], capture_output=True, text=True, check=True)
+            rows = [tuple(map(str, l.split())) for l in r.stdout.splitlines()]
+            self.assertEqual(rows[0][0], "usual")
+            self.assertEqual(rows[1][0], "holds")
+            if tells:
+                self.assertIn(int(rows[0][1]), (9, 10))
+                self.assertGreater(int(rows[1][1]), route.HOLDS)
+                self.assertEqual(rows[2][0], "0")
+                self.assertGreater(int(rows[2][1]), 750) # the rest goes to chance
+                self.assertNotIn("1", [k for k, _ in rows[2:]]) # the same for a whole layer
+            else:
+                self.assertLess(int(rows[1][1]), route.HOLDS)
 
     def test_the_movie_plays_on_ratnes(self):
         """The file that a search writes, from a start in another phase of the console, as `ratnes run --movie` plays it."""

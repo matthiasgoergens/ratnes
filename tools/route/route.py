@@ -13,7 +13,8 @@ A question is a text file of "name = value" lines:
   stage  = x >= 200              on the way, before the goal: one line for each place to come by, in their order
   goal   = x >= 430              reached?
   dead   = ram[0x0E] == 11       not worth going on?
-  niche  = ram[0xCE] // 16       keep some of each (quota says how many), or auto: found by trying
+  niche  = ram[0xCE] // 16       keep some of each (quota says how many), or auto: found by trying,
+                                 or learn: from a narrow search that goes first
   ignore = auto 0x200-0x2FF 0x7E0  memory that doesn't make two states different; auto: all that no
                                  frame reads after an earlier one wrote it, as far as tries show
   lift   = plain                 search with the program alone, without clock, picture and sound,
@@ -37,6 +38,10 @@ from tools.kit import image, pads
 BUTTONS = dict(A=1, B=2, SELECT=4, START=8, SEL=4, ST=8, S=4, T=8, UP=16, DOWN=32, LEFT=64, RIGHT=128, U=16, D=32, L=64, R=128)
 RUNS = 32 # so many random runs show a reduction what matters
 QUOTA = 3 # so many states of a niche go on, if the question doesn't say
+STALL = 200 # `niche = learn`: the narrow search that it learns from ends when the score hasn't risen for so many layers
+HOLDS = 50 # ... of what was held out, what it learned has to explain so many thousandths, or it doesn't count
+SHARE = 900 # ... the bytes that make up so many thousandths of what it explains make the niche
+STEPS = 4 # ... together with the score, in steps of so many layers' progress
 DECIDES = 80 # `niche = auto`: in so many of 1,000 tries a byte has to change the score to count
 NUMBERS = dict(width=10000, quota=None, hold=1, frames=1000, more=0, picture=0, seen=256, time=0, memory=4096)
 
@@ -121,14 +126,24 @@ def formula(text, names):
     except SyntaxError: raise Mistake('cannot read the formula "%s"' % text)
 
 
-def niche(text, names):
-    """One formula is a number below 65,536. Several, with commas, are mixed into one: states are in the same niche if all agree."""
+def mixed(text, names, out='1u'):
+    """The values of several formulas, with commas between them, in one number. Or None if there is only one, without a comma."""
     try: t = ast.parse('(%s)' % text.strip(), mode='eval').body
     except SyntaxError: raise Mistake('cannot read the formula "%s"' % text)
-    if not isinstance(t, ast.Tuple): return formula(text, names)
-    out = '1u'
+    if not isinstance(t, ast.Tuple): return None
     for x in t.elts: out = 'seek_mix(%s, %s)' % (out, Formula(names).visit(x))
-    return '(i32)(%s & 0xFFFFu)' % out
+    return out
+
+
+def niche(text, names):
+    """One formula is a number below 65,536. Several, with commas, are mixed into one: states are in the same niche if all agree."""
+    out = mixed(text, names)
+    return '(i32)(%s & 0xFFFFu)' % out if out else formula(text, names)
+
+
+def bytes_at(places):
+    """These bytes of memory as formulas with commas."""
+    return ', '.join(('ram[%d]' if a < 0x800 else 'wram[%d]') % a for a in places) + ','
 
 
 # ---- movies
@@ -176,7 +191,9 @@ class Question:
         self.numbers = dict(NUMBERS)
         self.learn, self.reduce, self.lift, self.carried = [], 'no', 'no', None
         self.stages = []
-        self.sense = False # is the niche to be found?
+        self.sense = self.picks = False # is the niche to be found? And are some of what was found to be picked?
+        self.found = [] # the bytes of memory that were found
+        self.threads = None # how many the tools may take; None: one for each core
         self.needed = set() # the calls that a reduction could not leave out
         self.tests = [] # inputs on which a reduction is tried when it is ready
         self.ways = [] # (n, inputs after the start): what a reduction has to keep right, from frame n on
@@ -191,7 +208,9 @@ class Question:
                 if let and name in ('stage', 'pad', 'ram', 'wram'): raise Mistake('"%s" has a meaning already' % name)
                 if let: self.lets[name] = formula(value, self.lets)
                 elif name in NUMBERS: self.numbers[name] = int(value, 0)
-                elif name == 'niche': self.sense, self.text[name] = value == 'auto', '0' if value == 'auto' else niche(value, self.lets)
+                elif name == 'niche':
+                    self.sense, self.picks = value in ('auto', 'learn'), value == 'learn'
+                    self.text[name] = '0' if self.sense else niche(value, self.lets)
                 elif name == 'stage': self.stages.append(formula(value, self.lets))
                 elif name in ('score', 'goal', 'dead'): self.text[name] = formula(value, self.lets)
                 elif name in ('rom', 'start', 'inputs', 'ignore'): self.text[name] = value
@@ -326,7 +345,7 @@ class Build:
         self.image = os.path.join(self.dir, 'rom.bin')
         with open(self.image, 'wb') as f: f.write(self.game.image())
         self.plain = self.start = self.image # as it is in the file; as a reduction finds it
-        self.sources = [os.path.join(HERE, n) for n in ('machine.h', 'lifted.h', 'layer.h', 'beam.c', 'again.c', 'gpu.h', 'replay.c', 'reduce.c', 'sense.c', 'slice.h', 'plain.h', 'mmc3.h', 'choose.cl')]
+        self.sources = [os.path.join(HERE, n) for n in ('machine.h', 'lifted.h', 'layer.h', 'beam.c', 'again.c', 'gpu.h', 'replay.c', 'reduce.c', 'sense.c', 'learn.c', 'slice.h', 'plain.h', 'mmc3.h', 'choose.cl')]
         self.fast, self.translated, self.whole, self.lifted, self.hand = translated, False, None, False, None
         self.auto = 'auto' in q.text.get('ignore', '').split()
         self.own = q.lift if q.lift not in ('plain', 'no') else None
@@ -489,13 +508,32 @@ class Build:
         write_pads(start, self.q.start)
         put_ways(path, [(0, w) for w in ways])
         m = self.q.mask(2048, 0) + bytes(0x5800) + self.q.mask(self.game.wram, 0x6000)
-        r = subprocess.run([tool, self.image, self.hand or start, path, ','.join('%x' % p for p in self.q.pads), str(os.cpu_count() or 4)],
+        r = subprocess.run([tool, self.image, self.hand or start, path, ','.join('%x' % p for p in self.q.pads), str(self.q.threads or os.cpu_count() or 4)],
                            input=''.join('%x\n' % i for i, v in enumerate(m) if v), capture_output=True, text=True)
         if r.returncode: raise Mistake('cannot find a niche: %s' % r.stderr.strip()[:300])
         rows = [(int(a, 16), int(n), v == '1') for a, n, v in (line.split() for line in r.stdout.splitlines())]
-        found = sorted((a for a, n, v in rows if v and n >= DECIDES), key=lambda a: -dict((x, n) for x, n, _ in rows)[a])[:32]
-        self.q.text['niche'] = niche(', '.join(('ram[%d]' if a < 0x800 else 'wram[%d]') % a for a in found) + ',', {}) if found else '0'
+        found = self.q.found = sorted((a for a, n, v in rows if v and n >= DECIDES), key=lambda a: -dict((x, n) for x, n, _ in rows)[a])[:32]
+        self.q.text['niche'] = niche(bytes_at(found), {}) if found else '0'
         print('niche: %s' % ('the score hangs on %d bytes: %s' % (len(found), ' '.join('%04X' % a for a in found)) if found else 'no byte decides how the score comes out'), file=sys.stderr)
+
+    def pick_niche(self, told):
+        """Of the bytes that find_niche found, those that tell how a state of the narrow search did later on: learn.c. States that agree in
+        them, and in the score to some layers' progress, are in one niche. 0 if they tell nothing: then the niche stays as it is."""
+        found = self.q.found
+        r = subprocess.run([self.compile('learn', 'learn.c', ['-ffp-contract=off']), told, str(len(found))], capture_output=True, text=True)
+        if r.returncode: raise Mistake('cannot learn a niche: %s' % r.stderr.strip()[:300])
+        (_, usual), (_, holds), *worth = ((a, int(b)) for a, b in (line.split() for line in r.stdout.splitlines()))
+        if holds < HOLDS:
+            print('niche: the narrow search tells nothing of it: %.1f %% of what was held out' % (holds / 10), file=sys.stderr)
+            return False
+        picked, sum_ = [], 0
+        for k, part in worth:
+            if sum_ >= SHARE: break
+            picked.append(found[int(k)])
+            sum_ += part
+        self.q.text['niche'] = '(i32)(%s & 0xFFFFu)' % mixed(bytes_at(picked), {}, 'seek_mix(1u, over(seek_score(s, pad), %d))' % (STEPS * usual))
+        print('niche: learned: the score in steps of %d, and %d of the %d bytes, which explain %.0f %% of what was held out: %s' % (STEPS * usual, len(picked), len(found), holds / 10, ' '.join('%04X' % a for a in picked)), file=sys.stderr)
+        return True
 
     def find_carried(self):
         """The memory in which one frame leaves something for a later one. States that only differ elsewhere are the same."""
@@ -520,7 +558,7 @@ class Build:
         tool = self.compile('reduce', 'reduce.c', [], where)
         ways = os.path.join(where, 'known.ways')
         put_ways(ways, self.q.ways + [(0, m) for m in self.learned()], self.q.tests)
-        r = subprocess.run([tool, self.image, self.hand or pads, str(RUNS), '240', '1', ','.join('%x' % p for p in self.q.pads), self.q.reduce, str(os.cpu_count() or 4), ways],
+        r = subprocess.run([tool, self.image, self.hand or pads, str(RUNS), '240', '1', ','.join('%x' % p for p in self.q.pads), self.q.reduce, str(self.q.threads or os.cpu_count() or 4), ways],
                            input=''.join('%d\n' % p for p in order), capture_output=True, text=True)
         if r.returncode: raise Mistake('the reduction failed: %s' % r.stderr[:300])
         print('reduced: ' + r.stderr.strip(), file=sys.stderr)
@@ -614,7 +652,8 @@ def scout(b, q, a):
     out = os.path.join(b.dir, 'scout.pads')
     print('a narrow search on the whole program first:')
     if os.path.exists(out): os.remove(out)
-    run(b, s, argparse.Namespace(threads=a.threads, gpu=False), out, '--every', '0', '--sample', out + '.sample')
+    more = ['--tell', out + '.told', '--told', ','.join('%x' % p for p in q.found), '--stall', str(STALL)] if q.picks and q.found else []
+    run(b, s, argparse.Namespace(threads=a.threads, gpu=False), out, '--every', '0', '--sample', out + '.sample', *more)
     ways, tests = read_ways(out + '.sample')
     q.ways += ways
     q.tests += tests
@@ -654,6 +693,7 @@ def reaches(judge, b, path):
 
 def search(a):
     q = Question(a.question)
+    q.threads = a.threads
     for k in NUMBERS:
         if getattr(a, k, None) is not None: q.numbers[k] = getattr(a, k)
     if q.numbers['quota'] is None: q.numbers['quota'] = QUOTA if 'niche' in q.text else 0
@@ -673,7 +713,10 @@ def search(a):
         q = copy.copy(q)
         movie = scout(b, q, a)
         along = [movie[len(q.start):]] if movie else [w for _, w in q.ways[-3:]]
-        if q.sense and along: b.find_niche(along + b.learned()) # now all along the way
+        told = os.path.join(b.dir, 'scout.pads.told')
+        picked = q.picks and os.path.exists(told) and b.pick_niche(told)
+        if os.path.exists(told): os.remove(told)
+        if q.sense and along and not picked: b.find_niche(along + b.learned()) # now all along the way
         if movie:
             path = b.write('scout.found', ''.join('%02X %02X\n' % p for p in movie))
             if reaches(judge, first, path): best = keep(a, q, movie, 0)
