@@ -1,0 +1,174 @@
+# The route planner (`tools/route`)
+
+`tools/route` looks for the inputs that reach a goal in a game in the fewest frames. It is a beam search over
+states of the console, on all cores of a processor or on a graphics card. Every run that it writes has first been
+played from power-on on the whole machine, one instruction after another.
+
+```sh
+python3 tools/route/route.py search QUESTION [-o OUT.fm2] [--gpu]
+```
+
+It needs Python 3.9, a C compiler and nothing else; `--gpu` needs a driver with OpenCL 1.2. No game comes with it.
+What it makes from a game (its translated code) stays in a private folder, `~/.cache/ratnes-route` or `$ROUTE_CACHE`.
+
+The planner's machine is written in C and is not proved. [Tests](../tests/test_route.py) compare it with `ratnes`.
+To be sure of a run, play it on `ratnes`: `ratnes run GAME.nes --movie OUT.fm2`.
+
+## A question
+
+A question is a text file. This one asks for the fastest way to a pipe:
+
+```
+rom    = game.nes
+start  = start.fm2                 # the inputs from power-on to where the search begins
+inputs = R+B R+A+B R+A R -         # what may be pressed in a frame; "-" is nothing, R/A is pad 1 and pad 2
+let x  = word(0x86, 0x6D)          # a name for later lines
+score  = x * 256 + ram[0x400] + s8(ram[0x57]) * 64
+goal   = x >= 430
+dead   = ram[0x0E] == 11
+niche  = x, ram[0x57], ram[0xCE]
+quota  = 3
+ignore = auto
+lift   = plain
+width  = 3000
+```
+
+Formulas have Python's grammar and 32-bit whole numbers. They know `ram[a]`, `wram[a]`, `word(low, high)`, `s8(v)`,
+`bit(v, n)`, `min`, `max`, `abs`, `pad` and the names from `let` lines.
+
+| Line | Meaning |
+|---|---|
+| `rom`, `start`, `inputs` | The game; a movie (`.fm2`, `.rnm`, or two hexadecimal numbers a line); the inputs to try in every frame |
+| `score` | The states with the highest score go on. It decides what the search finds: see below |
+| `goal`, `dead` | When the search has arrived, and which states are given up |
+| `niche`, `quota` | At most `quota` states of a layer are in the same niche. A niche is a number below 65,536, or several things with commas, which must all agree |
+| `ignore` | Memory in which two states may differ and still count as the same: addresses and ranges, and `auto` |
+| `lift` | `no`, `plain`, or the name of a C file: how a frame is played, below |
+| `reduce` | `no`, `safe` or `bold`: leave out calls of the game that the question doesn't need, below |
+| `learn` | Movies from the same start that show more of the game, for `ignore = auto`, `reduce` and the translation |
+| `width` | How many states of a layer go on (10,000) |
+| `frames`, `more` | When to give up (1,000 inputs), and how many layers to go on after the first arrival |
+| `hold` | How many frames each input is held (1) |
+| `seen` | Megabytes for remembering the states of earlier layers (256) |
+| `picture` | 1 if states also differ by their video memory (0) |
+
+The last six can also be given as options, for example `--width 100000`.
+
+### What makes a search good
+
+**Variety matters more than width.** Many states of a layer are nearly the same: same place, same speed, and some
+timer that differs. They push out the others. On a whole level of a platform game, width 1,000 with at most three states
+for each place, speed and height found a run of 1,262 inputs. Without that limit the best was 1,322 inputs, and at width
+3,000 still 1,315.
+
+**The score has to look ahead.** Place alone rewards a jump into a wall. Place plus some frames' worth of speed is a
+good beginning. A detour that pays off later, such as a pipe that lies behind, needs a question of its own.
+
+`ignore = auto` plays random inputs and finds the bytes in which a frame leaves something that a later frame reads. All
+others can't make a difference, as far as these tries show. In one game that leaves 531 of 2,048 bytes.
+
+## Lifts: less work for a frame
+
+The whole machine plays every cycle of processor, picture and sound. Most questions don't need that.
+
+**`lift = plain`** plays only the program: from the interrupt of the vertical blank until the program waits for the next
+one. There is no clock, no picture and no sound. A hit of sprite 0 comes when the program waits for it. Cycles are still
+counted, and a frame whose work would not fit into a frame is given up. Some games can't be played like that, such as those
+that draw random numbers from a loop that runs until the interrupt; the planner says so. It first plays 16 random
+runs of 240 frames on both machines, prints how many frames have the same memory, and stops if most of them differ.
+
+**`reduce`** leaves out calls of the game: those for sound, for drawing, for enemies far away. It replaces one call after
+another by nothing and plays some runs again. With `safe` all memory that isn't ignored has to stay the same, with `bold`
+only the score, the goal, `dead` and the niche. It learns from
+
+1. random runs;
+2. a narrow search on the whole program, which goes first and shows what matters later in the level;
+3. its own mistakes. Every 64 layers and at the goal, some ways of the search are played on both programs. If they
+   differ anywhere, the calls go back in and the search begins again.
+
+That is a test and no proof. A reduced program can hide a faster way that nothing in these runs hints at.
+
+**A lift of your own.** If you know a game well, write its frame yourself: `lift = step.h` names a C file with this function.
+
+```c
+/* one frame: the routine that moves the player, and the frame counter */
+FN u32 lift_step(Ctx *c) {
+    c->s->ram[0x04] = c->pad[0];         /* what the game's own pad routine would leave there */
+    c->s->ram[0x1A]++;
+    return rt_call(c, 0xD02Bu);          /* a routine of the game, until it returns */
+}
+```
+
+`c->s->ram` is the console's memory and `c->pad[0]`, `c->pad[1]` are the pads, A in bit 0 to Right in bit 7. `rt_call` runs a
+routine of the game and returns 0 (`RT_OK`) if all went well; pass on anything else. Between calls the file may compute
+in C whatever it likes, so a lift can begin as one call of the game's frame routine and lose its parts one by one. The file is
+compiled for the processor and for the card, so it has to keep to what both know: no libraries, no pointers to
+functions, no `static` data.
+
+The planner compares your step with the whole machine on the same 16 random runs, in the memory that the question doesn't
+ignore, and tells you where the first difference is. That is the way to work: run, look at the address, add what is
+missing. Even a wrong lift can't give you a wrong run, only no run or a slower one, because the whole machine has
+the last word.
+
+## What a result means
+
+"goal after N inputs" is the shortest way that this search found. With a beam, states were dropped, and a shorter one may
+exist. If nothing was dropped the planner says so, and then no way with these inputs from this start is shorter, provided that
+
+- the memory in `ignore` really makes no difference, and
+- the lift is right, if there is one.
+
+A proof is something else: [optimality.md](optimality.md).
+
+## How fast it is
+
+Frames of the whole game per second, on *Super Mario Bros.*, World 1-1, ten inputs, on a Mac mini (Apple M6) that had other
+work at the same time:
+
+| Machine | Processor, 8 threads | Processor, for each second of its time | Graphics card |
+|---|---:|---:|---:|
+| whole machine, every cycle | 1.3 to 1.8 million | 0.41 million | 1.5 to 1.7 million |
+| `lift = plain` | 2.5 to 2.8 million | 0.70 to 0.85 million | 5.2 million |
+| `lift = plain`, `reduce = bold` | 2.8 to 4.5 million | 0.73 to 1.15 million | 5.7 to 6.9 million |
+
+A search over the whole level (1,262 inputs) at width 3,000 takes 15 seconds, and about two minutes with everything
+before it. At width 100,000 on the card it is 1.38 billion frames in 244 seconds.
+
+A search begins with work of its own: the game is translated and compiled, and `reduce` tries its calls. The card's compiler
+takes the longest, about half a minute for a long search. All of that is kept for the next search with the same files.
+
+## Which games
+
+Boards: NROM, MMC1, UxROM, CNROM, AxROM, BNROM and NINA-001, Color Dreams and GxROM, NTSC. Not yet: the MMC3 and
+all others with interrupts of their own, reads of `$4015`, reads of `$2007` while the picture is drawn, and a program that switches
+interrupts on without a source that is known. The planner stops with a message instead of guessing.
+
+## How it works
+
+- **One machine in one file.** [`machine.h`](../tools/route/machine.h) is C and OpenCL C at once. The processor and the
+  card run the same source and find the same layers.
+- **Translated code.** [`translate.py`](../tools/route/translate.py) turns the places that the game runs into C, with
+  the cycle counts of a whole block added up. What it hasn't seen is interpreted. A bank switch or an interrupt leaves the block.
+- **Forks.** The pads don't matter until the program reads them. The machine runs up to that point once and goes on
+  from there for each input.
+- **Two passes.** A layer first gives 16 bytes for each child: a hash, the score, the niche. The best are chosen, and only
+  those are played again for their full state.
+- **Choosing on the card.** Equal children are found with a table that many lanes fill at once, and the edge of the beam with
+  histograms of the score. Children with equal scores at the edge go out together, so the result doesn't depend on the order
+  of the work, on the number of threads, or on whether a processor or a card did it.
+- **Waiting loops** are skipped after a check at run time that a turn changes nothing.
+
+The ideas come from the literature on beam search and on emulators for graphics cards:
+[beam-stack search](https://cdn.aaai.org/ICAPS/2005/ICAPS05-010.pdf),
+[rectangle search](https://arxiv.org/pdf/2312.12554),
+[monotonic beam search](https://ar5iv.labs.arxiv.org/html/2204.02929),
+[CuLE](https://arxiv.org/abs/1907.08467) and [NeSLE](https://github.com/hbofz/NeSLE).
+[mochiOnSpeed](https://github.com/supermochi64/mochiOnSpeed), another planner for the NES, translates games too.
+
+## Tests
+
+`python3 -m unittest tests.test_route` makes its own games. It compares the machine with `ratnes` in every frame,
+interpreted, translated and forked. It searches a small game whose shortest run a model in Python knows, on
+one and on several threads, with every kind of lift, with a reduction that is wrong at first and with a lift that is wrong.
+Every run found there is played on `ratnes`. The kernels for the card have no test there, because the hosted
+machines have none.
