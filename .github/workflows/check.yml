@@ -143,6 +143,7 @@ jobs:
         with:
           path: ${{ runner.temp }}/roms
           key: test-roms-${{ hashFiles('ratnes/tools/fetch-test-roms.sh') }}
+          restore-keys: test-roms-
       - name: Fetch the pinned test programs
         if: github.ref == 'refs/heads/main'
         run: ratnes/tools/fetch-test-roms.sh "$RUNNER_TEMP/roms"
@@ -283,6 +284,7 @@ jobs:
         with:
           path: ${{ runner.temp }}/roms
           key: test-roms-${{ hashFiles('ratnes/tools/fetch-test-roms.sh') }}
+          restore-keys: test-roms-
       - name: Fetch the pinned test programs
         run: ratnes/tools/fetch-test-roms.sh "$RUNNER_TEMP/roms"
       - name: Test the checked executables
