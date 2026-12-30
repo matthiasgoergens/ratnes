@@ -13,6 +13,26 @@ from statistics import median
 from .smb_beam import RUN, camera, sprite
 
 
+def paired(samples):
+    """An explicit two-row clock needs regular PTS and sustained five-pixel scroll."""
+    pairs = [(a, b) for rows in samples for a, b in zip(rows, rows[1:])]
+    if len(pairs) < 128 or any(b[0] != a[0]+1 for a, b in pairs):
+        return False
+    regular = sum(abs(b[1]-a[1]-2) <= .17 for a, b in pairs)
+    long = sum(b[4]-a[4] > 5 for a, b in pairs)
+    running = sum(b[4]-a[4] == 5 for a, b in pairs)
+    return regular >= .99*len(pairs) and running >= max(40, len(pairs)*.15) and long <= .01*len(pairs)
+
+
+def detect(scenes):
+    groups = [s["points"] for s in scenes]
+    if any(s.get("paired") for s in scenes):
+        if not all(s.get("paired") is True for s in scenes) or not paired(groups):
+            raise ValueError("two-row search requires regular 30 fps pictures and sustained running")
+        return 2, 0, []
+    return cadence(groups)
+
+
 def cadence(samples):
     """Separate a regular sampling interval from conspicuously longer strides."""
     dts = [b[1]-a[1] for rows in samples for a, b in zip(rows, rows[1:])]
@@ -117,7 +137,7 @@ class Display:
     def __init__(self, scenes):
         groups = [s["points"] for s in scenes]
         self.first = groups[0][0][0]
-        detected = cadence(groups)
+        detected = detect(scenes)
         if not detected:
             raise ValueError("no regular sparse strides")
         self.stride, self.extra, hits = detected

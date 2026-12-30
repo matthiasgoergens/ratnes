@@ -14,6 +14,10 @@ for a trimmed two-warp attempt. It fits a fixed TV camera, reads the scenes
 and searches from reset without a guide. It then uses the replay to refine
 jump timing and rank possible starts. Check [the picture-by-picture fit](../docs/sentar/route.md#check-the-fit-to-the-recording)
 in `alignment.csv`, including timing alternatives and residual errors.
+For a steady 30 fps transfer with two display frames per picture, try
+[`--paired`](../docs/sentar/route.md#recordings-with-two-display-frames-per-picture).
+Add [`--refine-positions`](../docs/sentar/route.md#refine-controls-on-a-fixed-picture-grid)
+to revisit steering and jump timing while holding the picture clock fixed.
 The `route` command can also
 [find a TV in a stream](../docs/sentar/route.md#find-the-tv-in-a-stream),
 measure a short opening, [read a video with a guide](../docs/sentar/route.md#measure-a-guided-tv-recording)

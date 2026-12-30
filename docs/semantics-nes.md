@@ -83,6 +83,11 @@ Hardware sources for console variants:
 - [`crates/nes/specs/Vaus.antt`](../crates/nes/specs/Vaus.antt): the Arkanoid controller
   (`crates/nes/src/vaus.rt`), a device beside the console that makes such lines from its knob, its button and
   the console's OUT0 and read strobes.
+- [`crates/nes/specs/Zapper.antt`](../crates/nes/specs/Zapper.antt): the light gun (`crates/nes/src/zapper.rt`), a
+  device of the same kind: a charge that light fills and time drains, with two thresholds, and the trigger's line. How much
+  light comes in is the host's to say (`src/zapper.rt`), and nothing is proved about that.
+- [`crates/nes/specs/FourPads.antt`](../crates/nes/specs/FourPads.antt): the adapters for four controllers
+  (`crates/nes/src/fourpads.rt`), two shift registers that follow OUT0 and the read strobes.
 - [`crates/nes/specs/Vs.antt`](../crates/nes/specs/Vs.antt): the panel of the Vs. System
   (`crates/nes/src/vs.rt`), a device of the same kind: coin slots, switches and a watchdog. `vs_cycle_post` is a cycle of that
   console, whose PPU may be a 2C05 ([docs/vs-system.md](vs-system.md)).

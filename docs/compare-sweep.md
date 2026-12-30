@@ -956,9 +956,12 @@ Summary: **2,182 / 2,182** exited cleanly after 600 frames (`0` refused, `0` cra
   no static or stuck entries booted `100%` active, including all `25 / 25` mapper-5 (MMC5) ROMs.
   The `8` static-in-both ROMs (2 on mapper 19, 1 on mapper 139, 3 on mapper 185, 2 on mapper 206)
   match Mesen 2.1.1 bit-for-bit on frames 2 and 599.
-- **1 open boot lead (mapper 206):** `1` of `37` mapper-206 ROMs has static RAM after frame 2 in
-  `ratnes` while Mesen 2.1.1 shows active RAM at both its default start and `--mesen-start ratnes`
-  (investigated as a follow-up lead; not fixed in this pass).
+- **1 boot lead (mapper 206), explained since:** `1` of `37` mapper-206 ROMs has static RAM after frame 2 in
+  `ratnes` while Mesen 2.1.1 shows active RAM at both its default start and `--mesen-start ratnes`. The board is not
+  at fault. The game, made for the Famicom, writes `$2006` before the end of the first picture, and an NES-001's PPU
+  ignores that ([`PPU_power_up_state`](https://www.nesdev.org/wiki/PPU_power_up_state)), so it waits for a value that
+  never got there. A Famicom's PPU starts before its CPU and takes the write: with `--console famicom` the game's
+  picture comes and moves. The sweep ran with the default console, and its counts stay as they were.
 
 ### 0.7 Boot sweep: the mappers left out before, and the earlier boot leads
 

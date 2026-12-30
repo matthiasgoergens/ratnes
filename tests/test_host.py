@@ -1004,10 +1004,10 @@ class HostTests(unittest.TestCase):
             return ("\n".join(lines) + "\n").encode("utf-8")
 
         cases = [
-            ("fourscore.rnm", rnm(extra_hdrs=["fourscore 1"], body=["f . ........ ........"]), 9, "fourscore"),
+            ("fourscore.rnm", rnm(extra_hdrs=["fourscore 1"], body=["f . ........ ........"]), 10, "fourscore"),
             ("fds.rnm", rnm(extra_hdrs=["fds 1"]), 9, "fds"),
             ("savestate.rnm", rnm(extra_hdrs=["savestate abcdef"]), 9, "savestate"),
-            ("zapper.rnm", rnm(p1="zapper", body=["f . ........ -"]), 7, "zapper"),
+            ("zapper.rnm", rnm(p1="zapper", body=["f . ........ -"]), 9, "zapper"),
             ("powerpad.rnm", rnm(p1="powerpad", body=["f . ........ -"]), 7, "powerpad"),
             ("arkanoid.rnm", rnm(p0="arkanoid", body=["f . - -"]), 6, "arkanoid"),
             ("other_p0.rnm", rnm(p0="other:99", body=["f . - -"]), 6, "other:99"),
@@ -1023,7 +1023,6 @@ class HostTests(unittest.TestCase):
         # FM2 refusal cases (including line number skipping lead frame).
         fm2_hdr = "version 3\nport0 1\nport1 0\nport2 0\n"
         cases.extend([
-            ("fs.fm2", (fm2_hdr + "fourscore 1\n").encode(), 5, "fourscore"),
             ("fds.fm2", (fm2_hdr + "FDS 1\n").encode(), 5, "fds"),
             ("ss.fm2", (fm2_hdr + "savestate deadbeef\n").encode(), 5, "savestate"),
             ("unk.fm2", (fm2_hdr + "RAMInitOption 2\n").encode(), 5, "RAMInitOption"),

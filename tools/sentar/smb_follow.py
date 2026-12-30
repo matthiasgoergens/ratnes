@@ -28,7 +28,12 @@ def split(job, targets):
         for p in rows:
             p[4] -= base
         signals = [v for v in job["signals"] if rows[0][1]-1 <= v[0] <= rows[-1][1]+1]
-        parts.append((dict(room, width=job["width"], signals=signals), rows))
+        settings = dict(room, width=job["width"], signals=signals)
+        if job.get("paired"):
+            settings["paired"] = True
+        if room["level"] == 82 and "menu_delays" in job:
+            settings["menu_delays"] = job["menu_delays"]
+        parts.append((settings, rows))
         i = end
     for (a, _), (b, pic) in zip(parts, parts[1:]):
         if a["goal"] == "pipe":
@@ -77,6 +82,13 @@ def phase_probe(lift, state, history, room, rows, marks):
     from .smb_route import phase
     if len(marks) < 4:
         return None
+    if room.get("paired"):
+        from .smb_menu import rank
+        stop = marks[-1][0]
+        if not len(history) < marks[0][0] <= stop < room["end"]:
+            raise Miss("projectile observations outside paired room")
+        proposal = track(lift, state, len(history)+1, dict(room, width=24), rows, until=stop)
+        return rank(lift, history+proposal, marks, selected=room.get("menu_delays"))
     prefix = marks[:8]
     stop = prefix[-1][0]
     if not len(history) < prefix[0][0] <= stop < room["end"]:
@@ -153,11 +165,11 @@ def fallback(trial, chosen, exhausted):
     return result
 
 
-def confirm(lift, delay, path, marks, exhausted=()):
+def confirm(lift, delay, path, marks, exhausted=(), peers=None):
     """Rank with the entire generated path, including late launcher tracks."""
     from .smb_route import phase
     try:
-        _, trial = phase(lift, path, dict(marks=marks, delays=DELAYS))
+        _, trial = phase(lift, path, dict(marks=marks, delays=peers or DELAYS))
     except ValueError as exc:
         raise Miss(str(exc)) from exc
     chosen = next((q for q in trial["trials"] if q["boot"] == delay), None)
@@ -186,7 +198,7 @@ def recheck(lift, initial, delay, path, track, report):
 
 class Branch(NamedTuple):
     state: bytes
-    delay: int
+    delay: int | dict
     path: bytes
     reports: list[dict]
     phase: dict
@@ -252,6 +264,8 @@ class Search:
                 try:
                     trial = phase_probe(self.lift, state, path, room, rows, self.marks)
                 except Miss as exc:
+                    if room.get("menu_delays"):
+                        raise
                     trial = self.scout(path, reports, str(exc))
                 if trial:
                     return self.launchers(path, reports, *trial)
@@ -345,7 +359,8 @@ class Search:
         for delay, state, exits, base in viable:
             keys = exits[0][0]
             try:
-                full = confirm(self.lift, delay, path+keys, self.marks, exhausted)
+                peers = delays+DELAYS if isinstance(delay, dict) else None
+                full = confirm(self.lift, delay, path+keys, self.marks, exhausted, peers)
             except Miss as exc:
                 self.rejected.append(dict(room=depth, level=room["level"], after=len(path), delay=delay,
                                           pictures=[targets[0][0], targets[-1][0]], reason=str(exc)))

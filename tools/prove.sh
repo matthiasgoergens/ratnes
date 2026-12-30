@@ -6,7 +6,7 @@
 #
 #   tools/prove.sh NAME          # NAME: letters, digits and dashes; one per piece of work
 #   tools/prove.sh --test NAME   # the proofs, then the whole test suite on the checked
-#                                # executables (branch try/NAME; about eleven minutes more)
+#                                # executables (branch try/NAME; about four minutes more)
 #
 # It snapshots the tree as it is (tracked and new files, not ignored ones)
 # into a commit that no local branch points to, pushes that to proof/NAME on

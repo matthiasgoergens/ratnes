@@ -18,7 +18,7 @@ def stable_clock(rows):
     if len(rows) < 128 or any("nominal" not in row for row in rows):
         return False
     stride = rows[1]["nominal"]-rows[0]["nominal"]
-    if stride not in (3, 4, 5):
+    if stride not in (2, 3, 4, 5):
         return False
     if any(b["nominal"]-a["nominal"] != stride for a, b in zip(rows, rows[1:])):
         return False

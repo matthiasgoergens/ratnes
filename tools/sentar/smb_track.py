@@ -26,11 +26,17 @@ def timer(c):
     return 100*c[0x7f8]+10*c[0x7f9]+c[0x7fa]
 
 
+def vine(c, job):
+    """The upper 4-2 route can exit by climbing instead of entering a pipe."""
+    return (job.get("paired") and job.get("goal") == "pipe" and job.get("destination") == 47
+            and c[0x1d] == 3 and 0x2f in c[0x16:0x1c])
+
+
 def valid(c, job):
     if job["goal"] == "axe":
         if c[0x770] != 2:
             return False
-    elif c[14] not in {"pipe": (2, 3), "flag": (5,)}[job["goal"]]:
+    elif c[14] not in {"pipe": (2, 3), "flag": (5,)}[job["goal"]] and not (c[14] == 1 and vine(c, job)):
         return False
     if (points(c), coins(c), timer(c)) != (job["score"], job["coins"], job["timer"]):
         return False
@@ -502,7 +508,8 @@ def expand(lift, front, job, t, travel, picture, audio, active, wide, water=None
     exits, candidates, work = {}, {}, 0
     for price, state, path, recent in front:
         old = path[-1] if path else 0
-        for pad in controls(state, travel, entering):
+        climbing = state[14] == 8 and vine(state, job)
+        for pad in ((16, 16 | 64, 16 | 128, 0) if climbing else controls(state, travel, entering)):
             c = lift.step(state, pad)
             work += 1
             if pad & DOWN and state[0x1d] != 0 and c[14] != 3:
@@ -525,8 +532,9 @@ def expand(lift, front, job, t, travel, picture, audio, active, wide, water=None
                 loss += .65
             if picture and active:
                 loss += picture_cost(c, picture[0], mode, picture[1], soft, horizontal)
-            if active and (c[14] in (2, 3, 5) or c[0x770] == 2):
-                if valid(c, job) and ("destination" not in job or
+            climbed = c[14] == 1 and vine(c, job) and t > job["end"]-160
+            if climbed or (active and (c[14] in (2, 3, 5) or c[0x770] == 2)):
+                if valid(c, job) and (climbed or "destination" not in job or
                                       advance(lift, c, bytes(51))[0x750] == job["destination"]):
                     key = exit_key(lift, c, job["goal"])
                     if key not in exits or loss < exits[key][0]:
@@ -964,5 +972,28 @@ class Beam:
         return bool(self.clutter or stationary_clutter([v[:] for v in self.rows]))
 
 
+def stationary_exits(lift, seed, start, job, targets):
+    """A stationary camera supplies no scroll clock for the basement exit.
+
+    Compare neighbouring phases of the position measurements. Keep the HUD
+    and actual deadline fixed, then carry the best exits into the next room.
+    """
+    results = []
+    last = next((p[1] for p in targets if p[5] == job["coins"] and p[6] == job["score"]), job["end"])
+    for delta in (0, -1, 1, -2, 2):
+        shifted = [[p[0], p[1]+delta, *p[2:]] for p in targets]
+        beam = Beam(lift, seed, start, dict(job, width=min(job["width"], 22)), shifted)
+        beam.end = min(beam.end, last+72)
+        for keys, stats in beam.run(beam.first, "observe"):
+            results.append((keys, dict(stats, expanded=beam.work, trials=beam.trials,
+                                       search_shift=delta, recovered=bool(delta))))
+    return sorted(results, key=lambda pair: pair[1]["loss"])[:7]
+
+
 def track(lift, seed, start, job, targets, until=None):
+    if (until is None and job.get("paired") and job["goal"] == "pipe" and targets
+            and all(p[4] == targets[0][4] for p in targets)):
+        result = stationary_exits(lift, seed, start, job, targets)
+        if result:
+            return result
     return Beam(lift, seed, start, job, targets).solve(until)

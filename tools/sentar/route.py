@@ -27,6 +27,10 @@ def options(argv):
     parser.add_argument("--guide", type=Path, help="visual annotations for --video (requires Node)")
     parser.add_argument("--auto", action="store_true",
                         help="infer the SMB two-warp route from a complete attempt clip (requires Node)")
+    parser.add_argument("--paired", action="store_true",
+                        help="use two display rows per picture for regular 30 fps SMB video (--auto, NumPy)")
+    parser.add_argument("--refine-positions", action="store_true",
+                        help="revisit SMB steering and A timing on a fixed grid (--auto, NumPy)")
     parser.add_argument("--find-attempt", action="store_true",
                         help="look for the first 1-1 and the 8-4 finish in a fixed-camera upload")
     parser.add_argument("--locate-screen", action="store_true",
@@ -61,6 +65,10 @@ def validate_options(parser, opts):
             parser.error("--auto requires --video and cannot take --plan, --guide or opening settings")
         if not (opts.raw or opts.crop or opts.corners or opts.overscan or opts.scale_filter != "area"):
             opts.locate_screen = True
+    if opts.paired and not opts.auto:
+        parser.error("--paired requires --auto")
+    if opts.refine_positions and (not opts.auto or opts.measure_only):
+        parser.error("--refine-positions requires --auto with a replay")
     if opts.find_attempt and (not opts.auto or opts.frames or opts.skip or not opts.locate_screen
                               or opts.fps is not None):
         parser.error("--find-attempt requires --auto with a full video, automatic screen and timestamps")
@@ -80,6 +88,38 @@ def validate_options(parser, opts):
           or opts.overscan or opts.scale_filter != "area" or opts.boot != 26 or opts.width != 64):
         parser.error("use clip and opening options with --video only")
     return opts
+
+
+def polish(opts, folder, args, plan, metadata, result, alignment, rows):
+    """Measure once on the verified baseline. Rerun every stage from power-on."""
+    from .smb_audit import audit
+    from .smb_precision import compare, prepare
+
+    packet = result["replay"]
+    check_replay(packet)
+    grid = {r["picture"]: r["fixed_row"] for r in rows if "fixed_row" in r}
+    job, points, sounds = prepare(opts, folder, metadata, args[0], grid, packet, metadata.pop("_poses"))
+    name = job["observations"]
+    if name in plan["observations"]:
+        raise ValueError("duplicate position refinement stage")
+    new = dict(plan, stages=plan["stages"]+[job], observations={**plan["observations"], name: points})
+    (folder / "alignment.csv").rename(folder / "before-refinement.csv")
+    alignment.update(movie_sha256=packet["movie_sha256"], plan_sha256=result["plan_sha256"])
+    # The comparison only needs RAM and the display clock from the earlier run.
+    packet["video"] = []
+    final = copy(opts)
+    final.auto = False
+    refined = execute(final, new)
+    replay = refined["replay"]
+    if ((packet["rom"], result["ratnes"]) != (replay["rom"], refined["ratnes"])
+            or result["stages"] != refined["stages"][:-1]):
+        raise ValueError("position refinement did not reproduce its baseline")
+    check_replay(replay)
+    metrics = compare(folder, job, points, packet, replay, refined["stages"][-1])
+    metadata.update(before_refinement=alignment, positions=dict(metrics, audio=sounds),
+                    plan_sha256=identity(new))
+    metadata["alignment"], _ = audit(folder, replay, *args)
+    return new, refined
 
 
 def automatic(opts, folder, scenes, metadata):
@@ -107,20 +147,32 @@ def automatic(opts, folder, scenes, metadata):
     software = packet["rom"], draft["ratnes"]
     del draft, titles, packet, rows, patches
 
-    second = copy(opts)
+    second = copy(first if opts.refine_positions else opts)
     second.auto = False
     result = execute(second, plan)
     if software != (result["replay"]["rom"], result["ratnes"]):
         raise ValueError("ROM or emulator changed between searches")
     if stages != result["stages"][:len(stages)]:
         raise ValueError("initial search did not reproduce from its measurements")
-    metadata["alignment"], _ = audit(folder, result["replay"], *args)
+    alignment, rows = audit(folder, result["replay"], *args)
+    if opts.refine_positions:
+        plan, result = polish(opts, folder, args, plan, metadata, result, alignment, rows)
+    else:
+        metadata["alignment"] = alignment
     if not opts.pictures:
         result["replay"]["video"] = []
     return plan, result
 
 
 def solve(opts, folder):
+    if opts.refine_positions or opts.paired:
+        try:
+            from . import smb_outline
+        except ModuleNotFoundError as exc:
+            if exc.name != "numpy":
+                raise
+            flag = "--paired" if opts.paired else "--refine-positions"
+            raise ValueError(flag+" requires NumPy on the video host") from exc
     if opts.guide or opts.auto or opts.measure_only:
         from .smb_screen import measure
         plan, metadata = measure(opts, folder, opts.ratnes)
@@ -183,6 +235,10 @@ def execute(opts, plan):
             raise ValueError("received results for a different recording survey")
         plan = result["plan"]
         check(plan)
+    if plan["stages"][-1]["method"] == "polish":
+        from .smb_precision import timing
+        if timing(result["replay"]) != plan["stages"][-1]["timing"]:
+            raise ValueError("position refinement changed the display clock")
     if result["plan_sha256"] != identity(plan):
         raise ValueError("received results for a different observation plan")
     return result
@@ -219,6 +275,10 @@ def route_main(argv):
         for mode, check in stats.get("hud_checks", {}).items():
             print("Different readable HUD fields", mode, check["different"], "/", check["both_readable"],
                   "unreadable in replay", check["replay_unreadable"], "outside movie", check["outside"])
+    if "positions" in report.get("source", {}):
+        stats = report["source"]["positions"]
+        print("Fixed pictures within", stats["tolerance"], "px of the blended estimate",
+              stats["blended"][0], "->", stats["blended"][1], "/", stats["compared"])
     for alt in report["alternatives"]:
         print(alt["name"], "changes", alt["changes"], "rows with identical Ratnes picture and sound.")
     print(report["scope"])

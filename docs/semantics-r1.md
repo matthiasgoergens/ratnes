@@ -1040,8 +1040,21 @@ starts with a read. The registers at power-on are a parameter, so
 `BankLaunch.mmc1-lower` holds for a chip that starts in any mode, while
 `mmc1-from-file` starts where `Nes::power_on` does, in mode 3.
 
+`mmc1_ram` is the same chip with 8 KB of cartridge RAM as one more
+register, so every run carries the RAM along.
+[`Mmc1Ram.answers`](../crates/lift/proofs/Mmc1Ram.antt) says that a read
+at `$6000` to `$7FFF` gives the byte that the model holds.
+[On an SNROM a CHR register can turn the RAM
+off](https://www.nesdev.org/wiki/MMC1#SNROM), and which of the two counts
+depends on the PPU's address lines, which the machine doesn't have. So a
+store there counts only where the registers leave the RAM on whatever
+those lines say. After any other store there the model says that it no
+longer knows the RAM. `BankLaunch.mmc1-ram-from-file` starts from what the
+loader puts in it.
+
 This is still no bound for a game. The Legend of Zelda, for one, runs code
-in cartridge RAM, which is outside the machine.
+in cartridge RAM. The machine now holds those bytes, but its instructions
+don't read them yet.
 
 ### Gauges: runs that no console can do
 
@@ -1117,7 +1130,8 @@ game. It asks the same of the console and the cartridge as `prompted`.
 To add a chip, give a `Chip` and prove `Laws` for it. If its registers do
 more than hold a bank number, `Holds true` describes them right after a
 store and `Holds false` between two instructions. Cartridge RAM is not in
-view yet: the machine leaves reads from `$4020` to `$7FFF` open.
+view yet: the machine leaves reads from `$4020` to `$7FFF` open, also
+where the chip's registers hold it.
 
 ## Using a movie with one input per frame
 
