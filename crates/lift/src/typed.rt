@@ -5,7 +5,7 @@
 
 use crate::abs::{AbsByte, AbsState};
 use crate::state::prg_read;
-use crate::typed_step;
+use crate::{typed_hint, typed_step};
 
 use std::simd::cmp::SimdPartialEq;
 use std::simd::{Select, Simd};
@@ -239,16 +239,21 @@ pub(crate) fn narrower(sets: &[u8], p: u32, q: u32) -> bool
     p == q || subset(sets, (p as usize) * 256, sets, (q as usize) * 256)
 }
 
+// A fact of the list us says that cell c doesn't have the value v. The search
+// needs the list in the order of the cells. In any other list it can miss a
+// fact. Then a value too many is looked at, never one too few, so a wrong book
+// is refused as before.
 pub(crate) fn barred(t: &Table, us: &[One], c: u16, v: u8) -> bool
     ensures sem {
         result ≡ true → (s : specs.LState) → specs.typed.Ones t.now us.now s →
         specs.typed.cell s c ≡ v → ⊥
     }
 {
-    let mut i: usize = 0;
+    let mut i = typed_hint::find(us, c);
     while i < us.len() {
         let u = us[i];
-        if u.c == c && !member(&t.sets, u.p, v) { return true; }
+        if u.c != c { return false; }
+        if !member(&t.sets, u.p, v) { return true; }
         i += 1;
     }
     false
