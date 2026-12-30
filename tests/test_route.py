@@ -492,8 +492,7 @@ class RouteTests(unittest.TestCase):
             self.machine(counted_game(seed), seed, (seed % 3, seed // 2 % 2))
 
     def test_reads_while_the_picture_is_drawn_are_those_of_ratnes(self):
-        # in 14 an interrupt comes so late that a read falls below the picture, which the planner refuses
-        for seed in range(14):
+        for seed in range(16):
             self.machine(counted_game(seed, reads=True), seed, (seed % 3, seed // 2 % 2))
 
     def test_the_sound_chip_s_counters_are_those_of_the_chip(self):
