@@ -91,7 +91,7 @@ fn turn(cart: &mut Cart, way: &mut Way, beat: &Beat, on: bool, dot: u32, high: b
 
 /// How many cycles are over before the dot that comes `n` after the next one.
 #[inline(always)]
-fn before(beat: &Beat, n: u32) -> u32
+pub fn before(beat: &Beat, n: u32) -> u32
     requires regular { specs.Regular beat.now }
     requires inside { n < 341 }
     ensures sem { result ≡ specs.before beat.now n }

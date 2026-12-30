@@ -7,10 +7,12 @@ use nes::clock;
 use nes::ports::Ports;
 use nes::{Input, Nes, Output};
 use ppu::timing::region_timing;
+use ppu::{Ppu, Video};
 use crate::clocks::{self, Beat};
 use crate::dots::{low, stretch, ticks};
 use crate::line;
 use crate::look::{self, Look};
+use crate::reads;
 
 /// Runs the picture chip through `cycles` cycles in which nobody accesses it.
 pub fn picture(nes: &mut Nes, cycles: u32, out: &mut Output)
@@ -147,6 +149,17 @@ fn one_by_one(nes: &mut Nes, left: u32, out: &mut Output) -> u32
     over
 }
 
+/// Where the board's memories lie, if `line::counted` can follow it. One that hears every read is
+/// asked for its bytes instead (`reads::counted`).
+fn known(cart: &Cart) -> Option<Look>
+    ensures sem { specs.Known result cart.now }
+{
+    if !clocks::follows(cart) || !look::covers(cart) {
+        return None;
+    }
+    Some(look::find(cart))
+}
+
 /// Whole lines of the picture on a board that counts in them, as many as the `left` cycles have. Returns
 /// how many cycles are over: none where no line begins, or on another board.
 fn counted(nes: &mut Nes, left: u32, out: &mut Output) -> u32
@@ -156,10 +169,7 @@ fn counted(nes: &mut Nes, left: u32, out: &mut Output) -> u32
         specs.picture (left - result) (nes.new, out.new) ≡ specs.picture left (nes.old, out.old)
     }
 {
-    if !line::starts(&nes.ppu) || !clocks::follows(&nes.cart) || !look::covers(&nes.cart) {
-        return 0;
-    }
-    let look = look::find(&nes.cart);
+    let look = known(&nes.cart);
     let mut done: u32 = 0;
     while done < left {
         let over = one_line(nes, &look, left - done, out);
@@ -173,22 +183,20 @@ fn counted(nes: &mut Nes, left: u32, out: &mut Output) -> u32
 
 /// One such line, if all its dots are in the `left` cycles. Returns how many of them are over: none if no
 /// line begins here or it is too long.
-fn one_line(nes: &mut Nes, look: &Look, left: u32, out: &mut Output) -> u32
+fn one_line(nes: &mut Nes, look: &Option<Look>, left: u32, out: &mut Output) -> u32
     requires some { 0 < left }
-    requires sees { specs.Sees look.now nes.old.cart }
-    requires board { specs.Counted nes.old.cart }
+    requires board { specs.Known look.now nes.old.cart }
     ensures within { result ≤ left }
     ensures sem {
         specs.picture (left - result) (nes.new, out.new) ≡ specs.picture left (nes.old, out.old)
     }
-    ensures sees { specs.Sees look.now nes.new.cart }
-    ensures board { specs.Counted nes.new.cart }
+    ensures board { specs.Known look.now nes.new.cart }
 {
     let timing = clock::timing(nes.region);
     let step = timing.ppu_div;
     let length = timing.cpu_div;
     let wait = nes.clock.ppu_wait;
-    if !line::starts(&nes.ppu) || wait == 0 || wait > length {
+    if !line::starts(&nes.ppu) || wait == 0 || wait > length || !fits(look, &nes.ppu, &nes.cart) {
         return 0;
     }
     let from = nes.ppu.dot as u32;
@@ -201,11 +209,41 @@ fn one_line(nes: &mut Nes, look: &Look, left: u32, out: &mut Output) -> u32
     let beat = Beat { wait: wait as u32, step: step as u32, length: length as u32, from };
     let frames = nes.ppu.frame;
     let vblanks = nes.ppu.vblanks;
-    line::counted(&mut nes.ppu, &mut nes.cart, look, &beat, over, &mut out.video);
+    whole(&mut nes.ppu, &mut nes.cart, look, &beat, over, &mut out.video);
     nes.clock.ppu_wait = next - over as u64 * length;
     nes.counters.frames = nes.counters.frames.wrapping_add(nes.ppu.frame.wrapping_sub(frames));
     nes.counters.vblanks = nes.counters.vblanks.wrapping_add(nes.ppu.vblanks.wrapping_sub(vblanks));
     over
+}
+
+/// Whether the line can be taken in one piece as far as the board goes. One that has to be asked for its
+/// bytes gets all of the line's reads.
+fn fits(look: &Option<Look>, ppu: &Ppu, cart: &Cart) -> bool
+    ensures sem { result ≡ true → specs.Asked look.now ppu.now cart.now }
+{
+    match look {
+        Some(_) => true,
+        None => ppu.dot == 0 && reads::follows(cart),
+    }
+}
+
+/// That line. `beat` says how the processor's cycles lie in it, and `over` of them are over at its end.
+fn whole(ppu: &mut Ppu, cart: &mut Cart, look: &Option<Look>, beat: &Beat, over: u32, video: &mut Video)
+    requires board { specs.Known look.now cart.old }
+    requires asked { specs.Asked look.now ppu.old cart.old }
+    requires starts { specs.Starts ppu.old }
+    requires regular { specs.Regular beat.now }
+    requires from { beat.now.from ≡ ppu.old.dot }
+    requires enough { specs.past beat.now 341 ≤ over }
+    ensures sem {
+        (ppu.new, cart.new, video.new) ≡ specs.after_line beat.now over (ppu.old, cart.old, video.old)
+    }
+    ensures board { specs.Known look.now cart.new }
+{
+    match look {
+        Some(look) => line::counted(ppu, cart, look, beat, over, video),
+        None => reads::counted(ppu, cart, beat, over, video),
+    }
 }
 
 /// On a board whose clock has nothing to do with the chip's bus all the dots come one after the other.
