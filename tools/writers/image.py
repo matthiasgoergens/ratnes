@@ -42,10 +42,7 @@ class Image:
             return [(mode, bank, None) for mode in ((3,) if fixed else (3, 2, 0)) for bank in range(self.banks)]
         if fixed or not self.switches:
             return [(self.board.start, None, False)]
-        unknown = (tuple(None for _ in self.board.start), None, False)
-        if self.board.byte(unknown[0], 0xFFFC) is not None:
-            return [unknown]
-        return [((n,), None, False) for n in range(len(self.prg) // self.board.unit)]
+        return [(state, None, False) for state in self.board.powers()]
 
     def rom(self, m, addr):
         """The PRG offset that a CPU address from $8000 on names, or None."""

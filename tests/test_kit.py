@@ -67,6 +67,10 @@ class Cpu(unittest.TestCase):
                 if op.name not in ("JSR", "BRK"):
                     self.assertEqual(wrote, op.tail, (op, row["name"]))
 
+    def test_the_header_is_current(self):
+        with open(os.path.join(ROOT, "tools/kit/cpu6502.h")) as f:
+            self.assertEqual(f.read(), cpu.header(), "run python3 -m tools.kit header")
+
     def test_operands(self):
         self.assertEqual(cpu.operand(cpu.OPS[0xD0], 0x8000, b"\xfd"), 0x7FFF)
         self.assertEqual(cpu.operand(cpu.OPS[0x6C], 0x8000, b"\x34\x12"), 0x1234)

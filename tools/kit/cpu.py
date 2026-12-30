@@ -2,7 +2,8 @@
 
 Everything follows from the grid below, which has the names and modes of crates/cpu/src/decode.rt, and
 from four short rules for time. tests/test_kit.py compares the grid with that file and the times with
-recorded bus traces of the chip. `python3 -m tools.kit header` writes the same table for C.
+recorded bus traces of the chip. `python3 -m tools.kit header` writes the same table for C,
+tools/kit/cpu6502.h.
 
 An addressing mode is one of imp acc imm zp zpx zpy izx izy abs abx aby ind rel.
 
@@ -103,3 +104,54 @@ def text(name, mode, value=None):
     """An instruction as an assembler writes it."""
     shape = FORMAT[mode]
     return (name + " " + (shape % value if "%" in shape else shape)).strip()
+
+
+# For C: the modes that crates/cpu keeps apart by what the instruction does to the flow.
+_SHAPES = {"JMP": {"abs": "JMP_ABS", "ind": "JMP_IND"}, "JSR": "JSR", "RTS": "RTS", "RTI": "RTI", "BRK": "BRK"}
+_KINDS = """ORA AND EOR ADC SBC CMP CPX CPY BIT LDA LDX LDY STA STX STY ASL LSR ROL ROR INC DEC INX INY DEX DEY TAX TAY TSX
+TXA TXS TYA CLC CLD CLI CLV SEC SED SEI NOP PHA PHP PLA PLP BPL BMI BVC BVS BCC BCS BNE BEQ JMP JSR RTS RTI BRK
+JAM SLO RLA SRE RRA SAX LAX DCP ISC ANC ALR ARR SBX ANE LXA LAS SHA SHX SHY TAS""".split()
+_AREAS = "IMP ACC IMM ZP ZPX ZPY ABS ABX ABY IZX IZY REL JMP_ABS JMP_IND JSR RTS RTI BRK".split()
+
+
+def _lines(words, prefix):
+    out, line = [], "   "
+    for w in words:
+        if len(line) + len(w) + len(prefix) > 98:
+            out, line = out + [line], "   "
+        line += " %s%s," % (prefix, w)
+    return "\n".join(out + [line])
+
+
+def header():
+    """The table as a C header."""
+    rows = []
+    for o in OPS:
+        shape = _SHAPES.get(o.name, o.mode.upper())
+        shape = shape[o.mode] if isinstance(shape, dict) else shape
+        rows.append("    X(0x%02X, %s, %s, %d, %d, %d, %s, %d, %d)" % (
+            o.code, o.name, shape, o.length, o.cycles, o.cross, {"r": "READ", "w": "WRITE", "m": "MODIFY"}.get(o.access, "NONE"),
+            o.tail, o.official))
+    return """/* The processor's opcodes, written by `python3 -m tools.kit header` from tools/kit/cpu.py: don't edit.
+ * That file says what the columns mean and where they come from. */
+#ifndef KIT_CPU6502_H
+#define KIT_CPU6502_H
+
+typedef enum {
+    AM_ILL = 0,
+%s
+} AddrMode;
+
+typedef enum {
+    OP_ILL = 0,
+%s
+} OpKind;
+
+enum { ACCESS_NONE, ACCESS_READ, ACCESS_WRITE, ACCESS_MODIFY };
+
+/* X(code, name, mode, length, cycles, one more if a page is crossed, access, writes at the end, official) */
+#define KIT_OPS(X) \\
+%s
+
+#endif
+""" % (_lines(_AREAS, "AM_"), _lines(_KINDS, "OP_"), " \\\n".join(rows))

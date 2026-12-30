@@ -96,6 +96,9 @@ DEC = bytes((i - 1) & 255 for i in range(256))
 ASL = bytes(i << 1 & 255 for i in range(256))
 LSR = bytes(i >> 1 for i in range(256))
 ODD = setof(range(1, 256, 2))
+# What any byte AND v can be, and any byte ORA v.
+UNDER = [setof(i for i in range(256) if not i & ~v) for v in range(256)]
+ABOVE = [setof(i for i in range(256) if i & v == v) for v in range(256)]
 
 
 def _calc(op, a, b, c):
@@ -148,13 +151,10 @@ def _sets(op, a, b, cm):
         r, _ = _sets("add", a, setof(255 - x for x in bits(b)), 2)
         return r, (2 if a.bit_length() > low(b) else 0) | (1 if low(a) < b.bit_length() - 1 else 0)
     if a == ANY or b == ANY:
-        x = b if a == ANY else a
-        if op == "eor":
-            return ANY, 1
-        keep = 0 if op == "and" else 255
-        for v in bits(x):
-            keep = keep | v if op == "and" else keep & v
-        return setof(v for v in range(256) if (v & ~keep == 0 if op == "and" else v & keep == keep)), 1
+        r = 0
+        for v in bits(b if a == ANY else a):
+            r |= ANY if op == "eor" else UNDER[v] if op == "and" else ABOVE[v]
+        return r, 1
     return setof({_calc(op, x, y, 0)[0] for x in bits(a) for y in bits(b)}), 1
 
 

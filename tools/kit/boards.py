@@ -5,7 +5,7 @@ isn't known is None, and so is every place that depends on it. Only what the pro
 program is here: no CHR banks, no nametables, no interrupts of the board (`irq` says that it has some).
 
     b = board(image)                 # Unsupported if the board isn't listed
-    s = b.start                      # the registers at power-on, as `ratnes` has them
+    s = b.start                      # the registers at power-on, as `ratnes` has them; b.powers(): all cases
     s = b.write(s, 0x8000, 3)        # after a write; the byte in ROM counts where there are bus conflicts
     b.offset(s, 0xC000)              # the place in PRG ROM, or None: RAM, nothing, or not known
     b.name(offset)                   # "BB:AAAA", as tools/banked and tools/writers write places
@@ -54,6 +54,11 @@ class Board:
     def __init__(self, image):
         self.mapper, self.submapper, self.prg = image.mapper, image.submapper, image.prg
         self.size = len(image.prg)
+
+    def powers(self):
+        """States that together cover everything the board can hold at power-on, each with a known reset vector."""
+        unknown = tuple(None for _ in self.start)
+        return [unknown] if self.byte(unknown, 0xFFFC) is not None else [(n,) for n in range(self.size // self.unit)]
 
     def write(self, state, addr, value):
         return state
@@ -111,7 +116,7 @@ class LatchBoard(Board):
             return state
         if self.conflicts:
             value = self.conflict(state, addr, value)
-        return (None if value is None else value >> r.shift & r.mask,)
+        return (None if value is None else (value >> r.shift & r.mask) % (self.size // r.size),)
 
     def home(self, n):
         return 0xC000 if self.rule.fixed == "first" and n else super().home(n)
@@ -141,6 +146,10 @@ class Mmc1(Board):
         super().__init__(image)
         if self.size > 0x40000:
             raise Unsupported("an MMC1 with more than 256 KiB of PRG ROM")
+
+    def powers(self):
+        # In mode 3 the last bank has the vectors, in the others any bank can have them.
+        return [(None, None, 3, None)] + [(None, None, m, b) for m in (0, 2) for b in range(self.size // 0x4000)]
 
     def write(self, state, addr, value):
         n, bits, mode, prg = state
@@ -186,7 +195,9 @@ class Mmc3(Board):
         if not 0x8000 <= addr < 0xA000:
             return state
         if not addr & 1:
-            return value, r6, r7
+            return None if value is None else value & 0x47, r6, r7
+        if value is not None:
+            value = (value & 0x3F) % (self.size // 0x2000)
         if select is None:
             return None, None, None
         if select & 7 == 6:
@@ -201,13 +212,13 @@ class Mmc3(Board):
         if slot == 3:
             return last, 0x2000
         if slot == 1:
-            return None if r7 is None else r7 & 0x3F, 0x2000
+            return r7, 0x2000
         if not self.swaps:
-            return (last - 1 if slot == 2 else None if r6 is None else r6 & 0x3F), 0x2000
+            return (last - 1 if slot == 2 else r6), 0x2000
         if select is None:
             return None, 0x2000
         swapped = select >> 6 & 1
-        return (last - 1 if (slot == 2) != bool(swapped) else None if r6 is None else r6 & 0x3F), 0x2000
+        return (last - 1 if (slot == 2) != bool(swapped) else r6), 0x2000
 
 
 class Namco108(Mmc3):
