@@ -6,7 +6,7 @@
 //! Format specification: `docs/semantics-lift.md`.
 #![dialect(Rust)]
 
-use crate::abs::{AbsByte, AbsState, ExecNode, TB_FALSE, TB_TRUE, tb_contains};
+use crate::abs::{AbsByte, AbsRegs, AbsState, CostBound, ExecNode, TB_FALSE, TB_TRUE, tb_contains};
 use crate::abs_step::{
     InputLeaf, StepOut, abs_step_irq, abs_step_nmi, abs_step_tick,
     tick_self_subsumed,
@@ -1038,10 +1038,40 @@ fn node_v3_subsumes(sup: &ExecNodeV3, sub: &ExecNodeV3) -> bool
 // so an empty chain needs no sentinel arithmetic. A candidate is never
 // accepted from its key alone. Both users still test the full node.
 // Unknown instruction addresses fall back to a complete scan.
+//
+// tags holds the registers and the cost of each node side by side. A node has
+// more than 4,000 bytes, and most candidates already differ in these few, so
+// that the search need not fetch the nodes themselves.
 struct PcIndex {
     heads: [usize; 4096],
     prev: Vec<usize>,
+    tags: Vec<Tag>,
     scan: bool,
+}
+
+#[derive(Copy, Clone)]
+struct Tag {
+    regs: AbsRegs,
+    cost: CostBound,
+}
+
+// False only if node number j can't subsume the target, as its registers show.
+fn may_subsume(idx: &PcIndex, j: usize, target: &ExecNodeV3) -> bool {
+    if j >= idx.tags.len() { return true; }
+    let t = idx.tags[j];
+    let r = target.exec.st.regs;
+    t.regs.a.subsumes(r.a) && t.regs.x.subsumes(r.x) && t.regs.y.subsumes(r.y)
+        && t.regs.s.subsumes(r.s) && t.regs.p.subsumes(r.p) && t.cost.subsumes(target.exec.cost)
+}
+
+// False only if node number j differs from the target in a register or in its
+// cost, so that they are no partners.
+fn may_partner(idx: &PcIndex, j: usize, target: &ExecNodeV3) -> bool {
+    if j >= idx.tags.len() { return true; }
+    let t = idx.tags[j];
+    let r = target.exec.st.regs;
+    t.cost == target.exec.cost && t.regs.a == r.a && t.regs.x == r.x && t.regs.y == r.y
+        && t.regs.s == r.s && t.regs.p == r.p
 }
 
 fn index_v3(idx: &mut PcIndex, node: &ExecNodeV3) {
@@ -1051,6 +1081,7 @@ fn index_v3(idx: &mut PcIndex, node: &ExecNodeV3) {
     }
     let last = idx.heads[key];
     idx.prev.push(last);
+    idx.tags.push(Tag { regs: node.exec.st.regs, cost: node.exec.cost });
     idx.heads[key] = idx.prev.len();
 }
 
@@ -1101,7 +1132,7 @@ fn find_subsuming_v3(nodes: &[ExecNodeV3], target: &ExecNodeV3, idx: &PcIndex) -
     let mut j = first_v3(idx, target, nodes.len());
     while j > 0 && j <= nodes.len() {
         let n = &nodes[j - 1];
-        if n.exec.st.non_ram_subsumes(&target.exec.st) {
+        if may_subsume(idx, j - 1, target) && n.exec.st.non_ram_subsumes(&target.exec.st) {
             match n.exec.st.uncovered(&target.exec.st, spot) {
                 Some(i) => { spot = i; }
                 None => { if node_v3_subsumes(n, target) { return true; } }
@@ -1118,7 +1149,8 @@ fn count_loop_partners_v3(nodes: &[ExecNodeV3], target: &ExecNodeV3, idx: &PcInd
     let mut j = first_v3(idx, target, nodes.len());
     while j > 0 && j <= nodes.len() {
         let pos = j - 1;
-        if target.exec.same_but_ram(&nodes[pos].exec)
+        if may_partner(idx, pos, target)
+            && target.exec.same_but_ram(&nodes[pos].exec)
             && wt_subsumes(&nodes[pos].wt0, &target.wt0)
             && wt_subsumes(&nodes[pos].wt1, &target.wt1)
             && bt_subsumes(&nodes[pos].bt0, &target.bt0)
@@ -1601,7 +1633,7 @@ fn check_member_stepped_v3(
         gt: gt_seed(p_src, &seed_st),
     };
     wl.clear();
-    let mut idx = PcIndex { heads: [0; 4096], prev: Vec::new(), scan: false };
+    let mut idx = PcIndex { heads: [0; 4096], prev: Vec::new(), tags: Vec::new(), scan: false };
     index_v3(&mut idx, &seed);
     wl.push(seed);
     let mut head: usize = 0;
