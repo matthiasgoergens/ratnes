@@ -11,6 +11,7 @@ from Rattle.ppu.specs.Background use nt_addr, pt_addr
 from Rattle.ppu.specs.Columns use Column, column_colors, fetched, fits_bus
 from Rattle.ppu.specs.Line use fetches_done, picture_done
 from Rattle.ppu.specs.Many use iter_tick_zero
+from Rattle.ppu.specs.Plain use first_read
 from Rattle.ppu.specs.Tiles use Wide, right_of, settled_shows
 from Rattle.ppu.specs.Varied use
     Brought, GivenRow, Real, column_from, columns_cart, columns_cart_none, dot_by, given_shape,
@@ -24,11 +25,15 @@ from Rattle.quick.crate.needs use
     reads-columns-loop-i-init-goal, reads-columns-loop-i-preserved-goal,
     reads-columns-returns-clause-brings-goal, reads-columns-returns-clause-filled-goal,
     reads-columns-returns-clause-heard-goal, reads-counted-returns-clause-sem-goal,
-    reads-fetch-returns-clause-sem-goal, reads-front-line-requires-clause-small-goal,
+    reads-fetch-returns-clause-sem-goal, reads-fetch-returns-then-plain_tile-clause-sem-goal,
+    reads-fetch-returns-then-unlatching_tile-clause-sem-goal,
+    reads-front-line-requires-clause-small-goal,
     reads-front-returns-clause-sem-goal, reads-in_frame-returns-clause-framed-goal,
     reads-plain-returns-clause-sem-goal, reads-plain-returns-then-not-starts-clause-sem-goal,
     reads-read-returns-clause-sem-goal, reads-shape-returns-clause-sem-goal,
     reads-shape-returns-then-k-lt2-clause-sem-goal, reads-sprite-returns-clause-sem-goal,
+    reads-sprite-returns-then-plain_sprite-clause-sem-goal,
+    reads-sprite-returns-then-unlatching_row-clause-sem-goal,
     reads-strikes-returns-clause-sem-goal,
     reads-strikes-returns-then-bits-eq0-clause-sem-goal
 from Rattle.quick.crate.proofs.Draw use blank_row
@@ -38,10 +43,12 @@ from Rattle.quick.specs.Clocks use before, past, past_after
 from Rattle.quick.specs.Columns use bytes_of
 from Rattle.quick.specs.Draw use Laid, at, code_small, fine, painted_same, shown, shown_by
 from Rattle.quick.specs.Gather use
-    FirstColumns, FirstSprites, both, both_real, column_got, columns_more, columns_none, listed_new,
+    FirstColumns, FirstSprites, both, both_real, column_got, columns_more, columns_none, held_v, listed_new,
     listed_old, listed_real, listed_with, loads_made, read_got, sprite_got, sprites_more, sprites_none
 from Rattle.quick.specs.Line use Starts
 from Rattle.quick.specs.Reads use Drawn, Sizes, brought, laid_first, laid_more, plain_line, reads_line
+from Rattle.quick.specs.TilesLatched use latched_bytes, latched_in_turns, latched_sprite
+from Rattle.quick.specs.TilesMmc5 use passed, sprite_in_turns, tile_bytes, tile_in_turns
 from Rattle.quick.types use clocks-Beat as Beat, draw-Row as Row, reads-Bytes as Bytes
 from RattleGenerated.Prelude use Bool, List, bit_and, bit_or, false, length, ◌||◌
 from native.Bits use bit_and-le_right
@@ -89,6 +96,33 @@ reads-fetch-returns-clause-sem known =
     known.read-lo.ensures.sem
     (known.read-hi.ensures.sem
       ∙ from _ _ (ap (λ (x : ℕ). bit_and x 16383) known.wrapping_add.ensures.value) _)
+
+-- In the middle of a line on an MMC5 the four come in one piece.
+pub reads-fetch-returns-then-plain_tile-clause-sem {𝓁} : reads-fetch-returns-then-plain_tile-clause-sem-goal {𝓁}
+reads-fetch-returns-then-plain_tile-clause-sem known =
+  let v : ℕ = known.args.v in
+  let ctrl : ℕ = known.args.ctrl in
+  let ciram : List ℕ = known.args.ciram.now in
+  let c : Cart = known.args.cart.old in
+  let found = known.tile.ensures.sem in
+  let small : (tile_bytes v ctrl ciram c).0 < 256 =
+    subst (λ (k : Column). k.0 < 256) found.0 known.tile.ensures.real in
+  (λ i. (found.0 i, found.1 i))
+  ∙ tile_in_turns v ctrl ciram c (known.plain_tile.ensures.sem known.if-plain_tile.is) small
+
+-- And on an MMC2 or an MMC4 the four of a tile that turns no latch.
+pub reads-fetch-returns-then-unlatching_tile-clause-sem {𝓁} :
+  reads-fetch-returns-then-unlatching_tile-clause-sem-goal {𝓁}
+reads-fetch-returns-then-unlatching_tile-clause-sem known =
+  let v : ℕ = known.args.v in
+  let ctrl : ℕ = known.args.ctrl in
+  let ciram : List ℕ = known.args.ciram.now in
+  let c : Cart = known.args.cart.old in
+  let found = known.latched_tile.ensures.sem in
+  let small : (latched_bytes v ctrl ciram c).0 < 256 =
+    subst (λ (k : Column). k.0 < 256) found known.latched_tile.ensures.real in
+  (λ i. (found i, known.end-cart i))
+  ∙ latched_in_turns v ctrl ciram c (known.unlatching_tile.ensures.sem known.if-unlatching_tile.is) small
 
 -- The bytes of a column that has been fetched.
 pub reads-column-returns-clause-sem {𝓁} : reads-column-returns-clause-sem-goal {𝓁}
@@ -270,6 +304,35 @@ reads-sprite-returns-clause-sem known =
     (known.nt_addr-shown.ensures.sem ∙ ap nt_addr known.held_v.ensures.sem)
     known.nt_addr-name.ensures.sem known.ppu_addr.ensures.sem known.first.is known.ppu_read.ensures.sem_state
     known.read.ensures.sem known.sprite_address-at.ensures.sem known.read-lo.ensures.sem known.read-hi.ensures.sem
+
+pub reads-sprite-returns-then-plain_sprite-clause-sem {𝓁} : reads-sprite-returns-then-plain_sprite-clause-sem-goal {𝓁}
+reads-sprite-returns-then-plain_sprite-clause-sem known =
+  let q : Ppu = known.args.ppu.now in
+  let v : ℕ = known.args.v in
+  let i : ℕ = known.args.i in
+  let c : Cart = known.args.cart.old in
+  let at : ℕ = known.sprite_address-at.result in
+  let u : ℕ = held_v q.v v i in
+  let first : known.first.result ≡ first_read u v =
+    known.first.is
+    ∙ (λ j. bit_or (bit_and (known.nt_addr-name.ensures.sem j) 16128)
+        (bit_and ((known.nt_addr-shown.ensures.sem ∙ ap nt_addr known.held_v.ensures.sem) j) 255)) in
+  let found = known.row.ensures.sem in
+  let turns = sprite_in_turns v i at q c known.sprite_address-at.ensures.sem
+    (known.plain_sprite.ensures.sem known.if-plain_sprite.is) in
+  ( found.0 ∙ turns.0
+  , found.1 ∙ turns.1
+  , found.2 ∙ ap (λ (a : ℕ). passed a 0 c) first ∙ turns.2
+  )
+
+pub reads-sprite-returns-then-unlatching_row-clause-sem {𝓁} :
+  reads-sprite-returns-then-unlatching_row-clause-sem-goal {𝓁}
+reads-sprite-returns-then-unlatching_row-clause-sem known =
+  let found = known.latched_row.ensures.sem in
+  let turns = latched_sprite known.args.v known.args.i known.sprite_address-at.result known.args.ppu.now
+    known.args.cart.old known.sprite_address-at.ensures.sem
+    (known.unlatching_row.ensures.sem known.if-unlatching_row.is) in
+  (found.0 ∙ turns.0, found.1 ∙ turns.1, known.end-cart ∙ turns.2)
 
 pub reads-after-loop-i-init {𝓁} : reads-after-loop-i-init-goal {𝓁}
 reads-after-loop-i-init known =

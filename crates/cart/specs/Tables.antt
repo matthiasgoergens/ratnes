@@ -25,9 +25,8 @@ from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌
 from Rattle.cart.specs.Addressing use bank_offset, ciram_index, read_chr
 from Rattle.cart.specs.Boards use
     latch_chr_184, latch_chr_bank, latch_chr_disabled, latch_open_chr, latch_ppu_read_chr, mmc3_chr_bank,
-    paged_arrangement, paged_chr_page, paged_ciram_index, paged_mirror_code, paged_ppu_read_chr, paged_wire,
-    vrc24_chr_bank
-from Rattle.cart.specs.Cart use cart_arrangement, cart_ciram_index, cart_ppu_read_val
+    paged_chr_page, paged_chr_rambo, paged_ciram_index, paged_nametable, paged_ppu_read_chr, vrc24_chr_bank
+from Rattle.cart.specs.Cart use cart_arrangement, cart_ppu_read_val
 from Rattle.cart.specs.Fcg use fcg_plain_chr, fcg_reg
 from Rattle.cart.specs.Iterate use either
 from Rattle.cart.specs.Ntbank use
@@ -67,8 +66,8 @@ latch_tables_sided b h =
         | _ ↦ λ _. refl
     ] h
 
--- Of those with a register file some listen to the picture chip, and some wire the nametables in a way
--- that has no name.
+-- Of those with a register file some listen to the picture chip, and one can have pattern RAM without its
+-- banks. Some wire the nametables in a way that has no name (`paged_ciram_index`).
 -- https://www.nesdev.org/wiki/INES_Mapper_095
 -- https://www.nesdev.org/wiki/INES_Mapper_150
 -- https://www.nesdev.org/wiki/Sachen_8259
@@ -80,13 +79,6 @@ paged_tabled kind =
         | PagedKind.M158 ↦ false
         | PagedKind.Vs126 ↦ false
         | PagedKind.Vs127 ↦ false
-        | PagedKind.M95 ↦ false
-        | PagedKind.M207 ↦ false
-        | PagedKind.M150 ↦ false
-        | PagedKind.M243 ↦ false
-        | PagedKind.M137 ↦ false
-        | PagedKind.M138 ↦ false
-        | PagedKind.M139 ↦ false
         | PagedKind.M141 ↦ false
         | _ ↦ true
     ]
@@ -582,102 +574,47 @@ chr_place_inside b len a hl =
 -- Nametables
 -- ============================================================================
 
--- The layout of the nametables by the line that a register file makes high for the second of them and for
--- the third.
-abbrev named : (right below : Bool) → Arrangement
-named right below =
-    cond right
-        (cond below Arrangement.SingleUpper Arrangement.Vertical)
-        (cond below Arrangement.Horizontal Arrangement.SingleLower)
-
--- `ciram_index` by the number of the nametable and the place in it.
-abbrev placed : Arrangement → (n rest : ℕ) → ℕ
-placed way n rest =
-    elim way [
-        Arrangement.Horizontal ↦ cond (ltb n 2) rest (1024 + rest)
-        | Arrangement.Vertical ↦ cond (eqb (n % 2) 0) rest (1024 + rest)
-        | Arrangement.SingleLower ↦ rest
-        | Arrangement.SingleUpper ↦ 1024 + rest
-        | Arrangement.FourScreen ↦ cond (eqb (n % 2) 0) rest (1024 + rest)
-    ]
-
--- `paged_wire` by whether the code is 0, 1 or 2.
-abbrev wire : (p q r : Bool) → (n : ℕ) → Bool
-wire p q r n =
-    cond p (not (eqb (bit_and n 1) 0)) (cond q (not (eqb (bit_and n 2) 0)) (cond r false true))
-
-by_columns : (n rest : ℕ) → n < 4
-    → cond (wire true false false n) 1024 0 + rest ≡ placed Arrangement.Vertical n rest
-by_columns zero rest _ = omega
-by_columns (suc zero) rest _ = omega
-by_columns (suc (suc zero)) rest _ = omega
-by_columns (suc (suc (suc zero))) rest _ = omega
-by_columns (suc (suc (suc (suc n)))) rest bad = absurd (omega (bad))
-
-by_rows : (n rest : ℕ) → n < 4
-    → cond (wire false true false n) 1024 0 + rest ≡ placed Arrangement.Horizontal n rest
-by_rows zero rest _ = omega
-by_rows (suc zero) rest _ = omega
-by_rows (suc (suc zero)) rest _ = omega
-by_rows (suc (suc (suc zero))) rest _ = omega
-by_rows (suc (suc (suc (suc n)))) rest bad = absurd (omega (bad))
-
-wired_slot : (p q r : Bool) (n rest : ℕ) → n < 4
-    → cond (wire p q r n) 1024 0 + rest ≡ placed (named (wire p q r 1) (wire p q r 2)) n rest
-wired_slot true _ _ n rest few = by_columns n rest few
-wired_slot false true _ n rest few = by_rows n rest few
-wired_slot false false true n rest _ = omega
-wired_slot false false false n rest _ = refl
-
+-- The line that a register file makes high picks the page, and the rest of the address the byte in it.
 joined : (high : Bool) (rest : ℕ) → rest < 1024 → bit_or (cond high 1024 0) rest ≡ cond high 1024 0 + rest
 joined true rest small = bit_or-eq-add 1024 rest (bit_and-eq-zero 10 1024 rest omega (omega (small)))
 joined false rest small = bit_or-eq-add 0 rest (bit_and-eq-zero 10 0 rest omega (omega (small)))
 
-wired_page : (code a : ℕ)
-    → bit_or (cond (paged_wire code (bit_and (a / 1024) 3)) 1024 0) (bit_and a 1023)
-        ≡ ciram_index (named (paged_wire code 1) (paged_wire code 2)) a
-wired_page code a =
-    let n : ℕ = a / 1024 % 4 in
-    let rest : ℕ = a % 1024 in
-    let slot : bit_and (a / 1024) 3 ≡ n = bit_and-two-pow-sub-one 2 (a / 1024) in
-    let within : bit_and a 1023 ≡ rest = bit_and-two-pow-sub-one 10 a in
-    let small : rest < 1024 = omega in
-    let few : n < 4 = omega in
-    (λ i. bit_or (cond (paged_wire code (slot i)) 1024 0) (within i))
-    ∙ joined (paged_wire code n) rest small
-    ∙ wired_slot (eqb code 0) (eqb code 1) (eqb code 2) n rest few
+wired_page : (high : ℕ → Bool) (a : ℕ)
+    → let first = 8192 + a / 1024 % 4 * 1024 in
+        bit_or (cond (high (bit_and (a / 1024) 3)) 1024 0) (bit_and a 1023)
+            ≡ bit_or (cond (high (bit_and (first / 1024) 3)) 1024 0) (bit_and first 1023) + a % 1024
+wired_page high a =
+    let first : ℕ = 8192 + a / 1024 % 4 * 1024 in
+    let up : Bool = high (bit_and (a / 1024) 3) in
+    let slot : bit_and (a / 1024) 3 ≡ bit_and (first / 1024) 3 =
+        omega (bit_and-two-pow-sub-one 2 (a / 1024), bit_and-two-pow-sub-one 2 (first / 1024)) in
+    let start : 0 ≡ bit_and first 1023 = omega (bit_and-two-pow-sub-one 10 first) in
+    let rest : bit_and a 1023 ≡ a % 1024 = bit_and-two-pow-sub-one 10 a in
+    let page : cond up 1024 0 ≡ bit_or (cond up 1024 0) 0 = omega (joined up 0 omega) in
+    (λ i. bit_or (cond up 1024 0) (rest i))
+    ∙ joined up (a % 1024) omega
+    ∙ (λ i. page i + a % 1024)
+    ∙ (λ i. bit_or (cond (high (slot i)) 1024 0) (start i) + a % 1024)
 
-paged_names : (b : Paged) (header : Mirroring) (a : ℕ) → paged_tabled b.kind ≡ true
-    → paged_ciram_index b header a ≡ ciram_index (paged_arrangement b header) a
-paged_names b header a h =
+-- On all of these boards the page goes by the number of the nametable. (One other looks at A12 too.)
+-- https://www.nesdev.org/wiki/INES_Mapper_158
+paged_names_page : (b : Paged) (header : Mirroring) (a : ℕ) → paged_tabled b.kind ≡ true
+    → paged_ciram_index b header a ≡ paged_ciram_index b header (8192 + a / 1024 % 4 * 1024) + a % 1024
+paged_names_page b header a h =
     elim b.kind as (λ (k : PagedKind). let u = record b { kind = k } in
-        paged_tabled k ≡ true → paged_ciram_index u header a ≡ ciram_index (paged_arrangement u header) a) [
+        paged_tabled k ≡ true
+        → paged_ciram_index u header a ≡ paged_ciram_index u header (8192 + a / 1024 % 4 * 1024) + a % 1024) [
         PagedKind.M158 ↦ λ bad. absurd (cc only (bad))
-        | PagedKind.M95 ↦ λ bad. absurd (cc only (bad))
-        | PagedKind.M207 ↦ λ bad. absurd (cc only (bad))
-        | PagedKind.M150 ↦ λ bad. absurd (cc only (bad))
-        | PagedKind.M243 ↦ λ bad. absurd (cc only (bad))
-        | PagedKind.M137 ↦ λ bad. absurd (cc only (bad))
-        | PagedKind.M138 ↦ λ bad. absurd (cc only (bad))
-        | PagedKind.M139 ↦ λ bad. absurd (cc only (bad))
-        | PagedKind.M141 ↦ λ bad. absurd (cc only (bad))
-        | other ↦ λ _. wired_page (paged_mirror_code (record b { kind = other }) header) a
+        | other ↦ λ _. wired_page (paged_nametable (record b { kind = other }) header) a
     ] h
 
--- The cartridge with another word in its header about the nametables.
-abbrev headed : Cart → Mirroring → Cart
-headed c m = record c { rom = record c.rom { header = record c.rom.header { mirroring = m } } }
-
-paged_cart_names : (c : Cart) (b : Paged) (a : ℕ) → paged_tabled b.kind ≡ true → four_screens c ≡ false
-    → cart_ciram_index (record c { board = Board.Paged b }) a
-        ≡ ciram_index (cart_arrangement (record c { board = Board.Paged b })) a
-paged_cart_names c b a h four =
-    elim c.rom.header.mirroring as (λ (m : Mirroring). let k = headed (record c { board = Board.Paged b }) m in
-        four_screens k ≡ false → cart_ciram_index k a ≡ ciram_index (cart_arrangement k) a) [
-        Mirroring.Horizontal ↦ λ _. paged_names b Mirroring.Horizontal a h
-        | Mirroring.Vertical ↦ λ _. paged_names b Mirroring.Vertical a h
-        | Mirroring.FourScreen ↦ λ bad. absurd (cc only (bad))
-    ] four
+wired_inside : (high : Bool) (a : ℕ) → a % 1024 ≡ 0 → bit_or (cond high 1024 0) (bit_and a 1023) + 1023 < 2048
+wired_inside true a h =
+    let start : bit_and a 1023 ≡ 0 = omega (bit_and-two-pow-sub-one 10 a, h) in
+    omega (joined true (bit_and a 1023) (omega (start)), start)
+wired_inside false a h =
+    let start : bit_and a 1023 ≡ 0 = omega (bit_and-two-pow-sub-one 10 a, h) in
+    omega (joined false (bit_and a 1023) (omega (start)), start)
 
 -- Whether the nametable of an address is a page of pattern memory. On most boards none is.
 abbrev pub names_outside : Board → (addr : ℕ) → Bool
@@ -692,14 +629,16 @@ chosen_place b len addr =
         (ntbank_ciram_at (ntbank_page b slot) addr)
         (bank_offset len 1024 (ntbank_page b slot) addr)
 
-abbrev pub board_name_place : Board → (len : ℕ) → Arrangement → (addr : ℕ) → ℕ
-board_name_place b len way addr = elim b [
+abbrev pub board_name_place : Board → (len : ℕ) → Mirroring → Arrangement → (addr : ℕ) → ℕ
+board_name_place b len header way addr = elim b [
     Board.Ntbank u ↦ chosen_place u len addr
+    | Board.Paged u ↦ paged_ciram_index u header addr
     | _ ↦ ciram_index way addr
 ]
 
 abbrev pub cart_name_place : Cart → (addr : ℕ) → ℕ
-cart_name_place c addr = board_name_place c.board (length (pattern_memory c)) (cart_arrangement c) addr
+cart_name_place c addr =
+    board_name_place c.board (length (pattern_memory c)) c.rom.header.mirroring (cart_arrangement c) addr
 
 -- The nametables are the last four windows, and are there twice.
 high_window : (a : ℕ) → 8192 ≤ a → a < 16384 → ntbank_window a ≡ 8 + a / 1024 % 4
@@ -802,8 +741,7 @@ names_read c a ciram hb four some ha hl =
         | Board.Irem78 _ ↦ λ _. rw (here, high, none) refl
         | Board.Unrom180 _ ↦ λ _. rw (here, high, none) refl
         | Board.Latch _ ↦ λ _. rw (here, high, none) refl
-        | Board.Paged b ↦ λ h.
-            rw (here, high, none) (ap (λ (i : ℕ). get_or ciram i 0) (paged_cart_names c b a h four))
+        | Board.Paged _ ↦ λ _. rw (here, high, none) refl
         | Board.Vrc24 _ ↦ λ _. rw (here, high, none) refl
         | Board.Fcg _ ↦ λ _. rw (here, high, none) refl
         | Board.Fme7 _ ↦ λ _. rw (here, high, none) refl
@@ -913,12 +851,15 @@ outside_page b a low high =
     ]
 
 pub names_page :
-    (b : Board) (len : ℕ) (way : Arrangement) (a : ℕ) → 0 < len → len % 1024 ≡ 0 → 8192 ≤ a → a < 16384
-    → board_name_place b len way a ≡ board_name_place b len way (8192 + a / 1024 % 4 * 1024) + a % 1024
-names_page b len way a some whole low high =
+    (b : Board) (len : ℕ) (header : Mirroring) (way : Arrangement) (a : ℕ) → tabled b ≡ true → 0 < len
+    → len % 1024 ≡ 0 → 8192 ≤ a → a < 16384
+    → board_name_place b len header way a
+        ≡ board_name_place b len header way (8192 + a / 1024 % 4 * 1024) + a % 1024
+names_page b len header way a known some whole low high =
     let first : ℕ = 8192 + a / 1024 % 4 * 1024 in
-    elim b as (λ (k : Board). board_name_place k len way a ≡ board_name_place k len way first + a % 1024) [
-        Board.Ntbank u ↦
+    elim b as (λ (k : Board). tabled k ≡ true
+        → board_name_place k len header way a ≡ board_name_place k len header way first + a % 1024) [
+        Board.Ntbank u ↦ λ _.
             let s : ℕ = ntbank_window first in
             let page : ℕ = ntbank_page u s in
             let far : bank_offset len 1024 page a ≡ bank_offset len 1024 page first + a % 1024 =
@@ -929,22 +870,31 @@ names_page b len way a some whole low high =
                 (bank_offset len 1024 (ntbank_page u s) a)) (one_window a low high)
             ∙ sum_if (ntbank_in_ciram u s) (ntbank_ciram_at page a) (bank_offset len 1024 page a)
                 (ntbank_ciram_at page first) (bank_offset len 1024 page first) (a % 1024) (ciram_page page a) far
-        | _ ↦ arrangement_page way a
-    ]
+        | Board.Paged u ↦ λ h. paged_names_page u header a h
+        | _ ↦ λ _. arrangement_page way a
+    ] known
 
 pub names_page_inside :
-    (b : Board) (len : ℕ) (way : Arrangement) (n : ℕ) → 0 < len → len % 1024 ≡ 0
-    → board_name_place b len way (8192 + n * 1024) + 1023 < cond (names_outside b (8192 + n * 1024)) len 2048
-names_page_inside b len way n some whole =
+    (b : Board) (len : ℕ) (header : Mirroring) (way : Arrangement) (n : ℕ) → 0 < len → len % 1024 ≡ 0
+    → board_name_place b len header way (8192 + n * 1024) + 1023
+        < cond (names_outside b (8192 + n * 1024)) len 2048
+names_page_inside b len header way n some whole =
     let first : ℕ = 8192 + n * 1024 in
     let start : bit_and first 1023 ≡ first % 1024 = bit_and-two-pow-sub-one 10 first in
     let inside : (page : ℕ) → ntbank_ciram_at page first + 1023 < 2048 = λ page.
         let half : bit_and page 1 ≡ page % 2 = bit_and-two-pow-sub-one 1 page in
         omega (start, half) in
-    elim b as (λ (k : Board). board_name_place k len way first + 1023 < cond (names_outside k first) len 2048) [
+    elim b as (λ (k : Board).
+        board_name_place k len header way first + 1023 < cond (names_outside k first) len 2048) [
         Board.Ntbank u ↦
             let page : ℕ = ntbank_page u (ntbank_window first) in
             room_if (ntbank_in_ciram u (ntbank_window first)) (ntbank_ciram_at page first)
                 (bank_offset len 1024 page first) len (inside page) (bank_inside len page first some whole omega)
+        | Board.Paged u ↦
+            let high : Bool = elim u.kind [
+                PagedKind.M158 ↦ not (eqb (bit_and (paged_chr_rambo u (bit_and (first / 1024) 7)) 128) 0)
+                | _ ↦ paged_nametable u header (bit_and (first / 1024) 3)
+            ] in
+            wired_inside high first omega
         | _ ↦ arrangement_page_inside way n
     ]

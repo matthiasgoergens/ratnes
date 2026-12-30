@@ -156,7 +156,7 @@ Walks alike own x n p c e vid =
   let s = woven_dot (λ k. own (x + k)) n p e vid in
   (s.0 ≡ r.0) × (s.2 ≡ r.2) × alike (x + n) r.1 s.1
 
-walk :
+pub walk :
   (alike : ℕ → Cart → Cart → Type 0) (own : ℕ → Cart → Cart) (ciram : List ℕ) → Follows alike own ciram →
   (inv : ℕ → Ppu → Type 0) (n x : ℕ) → 1 ≤ x → x + n ≤ 341 →
   ((d : ℕ) (q : Ppu) (vid : Video) → x ≤ d → d < x + n → inv d q → Asks inv ciram d q vid) →
@@ -204,7 +204,7 @@ walk alike own ciram ok inv (suc n) x h1 h2 dots p c e vid h hp =
   , subst (λ m. inv m (iter_dot (suc n) p c vid).0) count on)
 
 -- `m` such dots and then `n` more.
-walks-on :
+pub walks-on :
   (alike : ℕ → Cart → Cart → Type 0) (own : ℕ → Cart → Cart) (x m n : ℕ)
   (p : Ppu) (c e : Cart) (vid : Video) →
   Walks alike own x m p c e vid →
@@ -443,7 +443,7 @@ column-asks p d q vid h1 feeds h =
        (λ i. not_first i && (after byte).spr.counting_reset_pending)) in
   (a, after, out, dot, held, placed, place.2, line.6, more)
 
-seen-asks :
+pub seen-asks :
   (p : Ppu) (d : ℕ) (q : Ppu) (vid : Video) → p.scanline < 240 → 1 ≤ d → d < 257 → Fetching p d q →
   Asks (Fetching p) p.ciram d q vid
 seen-asks p d q vid hl h1 h2 h =
@@ -454,7 +454,7 @@ seen-asks p d q vid hl h1 h2 h =
     (judge_dot x d, w.0, w.1, (λ c. picture_dot q q q q d c vid line h1 (omega (h2)) h.3)) in
   column-asks p d q vid h1 feeds h
 
-ahead-asks :
+pub ahead-asks :
   (p : Ppu) → Fetches p → (d : ℕ) (q : Ppu) (vid : Video) → 321 ≤ d → d < 337 → Fetching p d q →
   Asks (Fetching p) p.ciram d q vid
 ahead-asks p hl d q vid h1 h2 h =
@@ -579,10 +579,10 @@ first-at p h =
 -- ---- The last four dots ----
 
 -- The chip `q` at dot `d` of 337 to 340. What follows is another line.
-abbrev Ending : Ppu → ℕ → Ppu → Type 0
+abbrev pub Ending : Ppu → ℕ → Ppu → Type 0
 Ending p d q = d < 341 → InLine p d q × EndAt d q
 
-end-asks :
+pub end-asks :
   (p : Ppu) → Fetches p → skips_last p ≡ false → (d : ℕ) (q : Ppu) (vid : Video) → 337 ≤ d → d < 341 →
   Ending p d q → Asks (Ending p) p.ciram d q vid
 end-asks p hl skip d q vid h1 h2 h =
@@ -719,7 +719,7 @@ walk_from_start alike own p ks ok c e vid h takes hl dot bytes =
 -- ---- Some of a line's dots ----
 
 -- The first `n` of dots 257 to 340.
-walk-rest-some :
+pub walk-rest-some :
   (alike : ℕ → Cart → Cart → Type 0) (own : ℕ → Cart → Cart) (p : Ppu) → Follows alike own p.ciram →
   (c e : Cart) (vid : Video) → alike 257 c e →
   settled p ≡ true → p.rendering_active ≡ true → Fetches p → skips_last p ≡ false → p.dot ≡ 257 →
@@ -876,7 +876,7 @@ held-zero n i p c =
   let r = sprite_of v1 p i c in
   (loads-leave n (i + 1) (take_sprite v1 (reloaded_v false (p.dot + 7) p.t v1) p i r.0) r.1).4 refl
 
-found-long : (k n : ℕ) (p : Ppu) (found : Found) → length (look_at_all k n p found).1 ≡ length found.1
+pub found-long : (k n : ℕ) (p : Ppu) (found : Found) → length (look_at_all k n p found).1 ≡ length found.1
 unfolding look_at_all
 found-long zero _ _ _ = refl
 found-long (suc k) n p found =
@@ -892,7 +892,7 @@ abbrev pub Follow : Ppu → Ppu → Type 0
 Follow p q =
   Ready q × (q.scanline ≡ p.scanline + 1) × (q.dot ≡ 0) × (q.ciram ≡ p.ciram) × (q.oam ≡ p.oam)
 
-rest-leaves :
+pub rest-leaves :
   (p : Ppu) (c : Cart) (vid : Video) →
   length p.spr.secondary_oam ≡ 32 → length p.pixel.out ≡ 2 →
   Follow p (rest_of_line p c vid).0

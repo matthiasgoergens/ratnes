@@ -111,9 +111,10 @@ from Rattle.lift.specs.TypedGate use
 from Rattle.lift.specs.TypedLaw use Lawful
 from Rattle.lift.specs.TypedPrice use toll_to
 from Rattle.lift.specs.Typed use Pair
-from Rattle.lift.specs.RingGate use Has, Held as MembersHeld, Marked
+from Rattle.lift.specs.RingGate use Guest, Has, Held as MembersHeld, Marked
 from Rattle.lift.specs.Ring use whole
-from Rattle.lift.types use typed-One as One, typed-Row as Row, typed_gate-Gate as Gate, typed_price-Term as Term
+from Rattle.lift.types use
+    ring_gate-Entrance as Entrance, typed-One as One, typed-Row as Row, typed_gate-Gate as Gate, typed_price-Term as Term
 
 from Prim.Native.Nat use bit_and, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
 from Rattle.cpu.specs.Instructions use Mem, Op, Regs, op_tag
@@ -2664,7 +2665,8 @@ ring_gate-complete = record {
 
 abbrev pub ring_gate-entrance {𝓁} : ring_gate-entrance-given {𝓁, _}
 ring_gate-entrance = record {
-    loop-k = λ now. now.k ≤ length now.gs.now.enters;
+    loop-k = λ now. (now.k ≤ length now.gs.now.enters)
+        × ((j : ℕ) (e : Entrance) → j < now.k → get_elem? now.gs.now.enters j ≡ some e → e.member ≡ now.i → ⊥);
     loop-k-measure = λ now. length now.gs.enters - now.k;
 }
 
@@ -2676,7 +2678,8 @@ ring_gate-guests = record {
 
 abbrev pub ring_gate-others {𝓁} : ring_gate-others-given {𝓁, _}
 ring_gate-others = record {
-    loop-i = λ now. now.i ≤ now.o.now.end;
+    loop-i = λ now. (now.i ≤ now.o.now.end) × (length now.out ≡ now.i)
+        × ((j : ℕ) → get_elem? now.out j ≡ some true → Guest now.gs.now.enters j → ⊥);
     loop-i-measure = λ now. now.o.end - now.i;
 }
 
@@ -2686,7 +2689,10 @@ ring_gate-all_hold = record {
         × (AllServed now.prg.now (whole now.d.now now.o.now) now.o.now.table.pots now.gs.now.gates →
             MembersHeld now.prg.now now.d.now now.o.now now.marks.now →
             (j : ℕ) → j < now.i → MemberOkV3 now.prg.now (whole now.d.now now.o.now) now.o.now.table.pots j)
-        × Booked now.prg.now now.o.now.table.cert.goals now.cache;
+        × Booked now.prg.now now.o.now.table.cert.goals now.cache
+        × (MembersHeld now.prg.now now.d.now now.o.now now.marks.now →
+            (j : ℕ) → j < now.i → (Guest now.gs.now.enters j → ⊥) →
+            MemberOkV3 now.prg.now (whole now.d.now now.o.now) now.o.now.table.pots j);
     loop-i-measure = λ now. now.o.end - now.i;
 }
 

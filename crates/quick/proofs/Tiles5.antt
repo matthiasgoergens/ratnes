@@ -1,0 +1,112 @@
+from RattleGenerated.Prelude use ThisTarget
+mod Tiles5 ⦃this_target : ThisTarget⦄ where
+
+-- `src/tiles5.rt`: the bytes that an MMC5 answers to a tile's reads and to a sprite's.
+
+from Prim.Native.Nat use ℕ, ◌*◌, ◌+◌, ◌/◌, ◌<◌, ◌≤◌
+from Rattle.cart.specs.Addressing use bank_offset
+from Rattle.cart.specs.Mmc5 use mmc5_nt_source, mmc5_own_byte
+from Rattle.cart.types use board-mmc5-Mmc5 as Mmc5
+from Rattle.quick.crate.needs use
+    tiles5-byte_or_zero-returns-clause-sem-goal, tiles5-coloured-returns-clause-sem-goal,
+    tiles5-named-returns-clause-sem-goal, tiles5-pattern-returns-clause-sem-goal
+from Rattle.quick.crate.proofs.Look use element
+from RattleGenerated.Prelude use Bool, List, Some, bit_and, cond, eqb, false, length, ltb, true, ◌≡◌, ◌⊎◌
+from native.Bool use eqb-eq-false_iff, ltb-eq-false_iff, ltb-eq-true_iff
+from native.List use get_elem?, get_or, get_or-eq_default
+from std.Logic use inl, inr
+from std.Path use ap, sym, ◌∙◌
+
+-- A byte of the console's memory, if `source` is one of its two pages, or else `own`.
+from-source :
+  (s source place own value : ℕ) (ciram : List ℕ) → s ≡ source →
+  ((s < 2) × (get_elem? ciram (s * 1024 + place) ≡ Some value)) ⊎ ((2 ≤ s) × (value ≡ own)) →
+  value ≡ cond (ltb source 2) (get_or ciram (source * 1024 + place) 0) own
+from-source s source place own value ciram is way =
+  let there : ℕ = get_or ciram (source * 1024 + place) 0 in
+  elim way [
+    inl page ↦
+      let low : ltb source 2 ≡ true = (ltb-eq-true_iff source 2).1 (omega (is, page.0)) in
+      sym (element ciram (s * 1024 + place) value page.1)
+      ∙ (λ i. get_or ciram (is i * 1024 + place) 0)
+      ∙ (λ i. cond (sym low i) there own)
+    | inr other ↦
+      let high : ltb source 2 ≡ false = (ltb-eq-false_iff source 2).1 (omega (is, other.0)) in
+      other.1 ∙ (λ i. cond (sym high i) there own)
+  ]
+
+pub tiles5-named-returns-clause-sem {𝓁} : tiles5-named-returns-clause-sem-goal {𝓁}
+tiles5-named-returns-clause-sem known =
+  let b : Mmc5 = known.args.b.now in
+  let addr : ℕ = known.args.addr in
+  let ciram : List ℕ = known.args.ciram.now in
+  let s : ℕ = known.nt_source-source.result in
+  let source : ℕ = mmc5_nt_source b addr in
+  let own : ℕ = mmc5_own_byte b known.args.vram.now addr false (eqb b.exram_mode 1) in
+  let is : s ≡ source = known.nt_source-source.ensures.sem in
+  elim known.if-source-lt2.branch [
+    inl way ↦
+      way.value-is
+      ∙ from-source s source (bit_and addr 1023) own way.element-ciram.value ciram is
+          (inl (way.if-source-lt2.is, way.element-ciram.is))
+    | inr way ↦
+      way.value-is
+      ∙ from-source s source (bit_and addr 1023) own way.own_byte.result ciram is
+          (inr (way.if-source-lt2.is, way.own_byte.ensures.sem))
+  ]
+
+-- Without extended attributes.
+pub tiles5-coloured-returns-clause-sem {𝓁} : tiles5-coloured-returns-clause-sem-goal {𝓁}
+tiles5-coloured-returns-clause-sem known =
+  let b : Mmc5 = known.args.b.now in
+  let addr : ℕ = known.args.addr in
+  let ciram : List ℕ = known.args.ciram.now in
+  let s : ℕ = known.nt_source-source.result in
+  let source : ℕ = mmc5_nt_source b addr in
+  let own : ℕ = mmc5_own_byte b known.args.vram.now addr false false in
+  let is : s ≡ source = known.nt_source-source.ensures.sem in
+  let plain : eqb b.exram_mode 1 ≡ false = (eqb-eq-false_iff b.exram_mode 1).1 known.if-exram_mode-eq1.is in
+  let turn : ℕ → ℕ = λ i. cond (eqb b.exram_mode 1) (known.args.own / 64 * 85) i in
+  let byte : known.if-source-lt2.value ≡ cond (ltb source 2) (get_or ciram (source * 1024 + bit_and addr 1023) 0) own =
+    elim known.if-source-lt2.branch [
+      inl way ↦
+        way.value-is
+        ∙ from-source s source (bit_and addr 1023) own way.element-ciram.value ciram is
+            (inl (way.if-source-lt2.is, way.element-ciram.is))
+      | inr way ↦
+        way.value-is
+        ∙ from-source s source (bit_and addr 1023) own way.own_byte.result ciram is
+            (inr (way.if-source-lt2.is, way.own_byte.ensures.sem))
+    ] in
+  (λ i. cond (sym plain i) (known.args.own / 64 * 85) known.if-source-lt2.value) ∙ ap turn byte
+
+pub tiles5-pattern-returns-clause-sem {𝓁} : tiles5-pattern-returns-clause-sem-goal {𝓁}
+tiles5-pattern-returns-clause-sem known =
+  let chr : List ℕ = known.args.chr.now in
+  let size : ℕ = known.args.size in
+  let bank : ℕ = known.args.bank in
+  let at : ℕ = known.args.at in
+  let from : ℕ = known.bank_offset-from.result in
+  let there : ℕ = bank_offset (length chr) size bank at in
+  let full : eqb (length chr) 0 ≡ false = sym known.is_empty.ensures.value ∙ known.if-is_empty.is in
+  let is : from ≡ there =
+    known.bank_offset-from.ensures.sem ∙ (λ i. bank_offset (known.len.ensures.value i) size bank at) in
+  let first : from ≡ there + 0 = omega (is) in
+  ( sym (element chr from known.element-chr.value known.element-chr.is)
+    ∙ (λ i. get_or chr (first i) 0)
+    ∙ (λ i. cond (sym full i) 0 (get_or chr (there + 0) 0))
+  , known.byte_or_zero.ensures.sem
+    ∙ (λ i. get_or chr (is i + 8) 0)
+    ∙ (λ i. cond (sym full i) 0 (get_or chr (there + 8) 0))
+  )
+
+-- Past the end of the memory there is 0.
+pub tiles5-byte_or_zero-returns-clause-sem {𝓁} : tiles5-byte_or_zero-returns-clause-sem-goal {𝓁}
+tiles5-byte_or_zero-returns-clause-sem known =
+  let chr : List ℕ = known.args.chr.now in
+  let at : ℕ = known.args.at in
+  elim known.if-at-len.branch [
+    inl way ↦ way.value-is ∙ sym (element chr at way.element-chr.value way.element-chr.is)
+    | inr way ↦
+      way.value-is ∙ sym (get_or-eq_default chr 0 {n = at} (omega (way.if-at-len.is, known.len.ensures.value)))
+  ]

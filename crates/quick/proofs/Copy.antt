@@ -8,9 +8,10 @@ from Rattle.apu.specs use apu_irq
 from Rattle.apu.specs.Held use levels_each
 from Rattle.apu.specs.Many use apu_clocks
 from Rattle.apu.types use Apu
+from Rattle.cart.specs.Boards use mmc5_vram_flag
 from Rattle.cart.specs.Cart use cart_irq
-from Rattle.cart.specs.Many use cart_clocks
-from Rattle.cart.types use Cart, Dendy, Ntsc, Pal, Region
+from Rattle.cart.specs.Many use cart_clocks, cart_clocks_none
+from Rattle.cart.types use Cart, Dendy, Ntsc, Pal, Region, board-mmc5-Mmc5 as Mmc5
 from Rattle.cpu.specs.Block use may_start
 from Rattle.cpu.specs.ClockFn use cpu_clock_fn, cpu_pins_eq_fn, cpu_pins_fn
 from Rattle.cpu.specs.CycleStep use bus_write, core_pins
@@ -26,10 +27,11 @@ from Rattle.ppu.specs.Stretches use decay_dots_latch, fades
 from Rattle.ppu.specs.Timing use lines_for
 from Rattle.ppu.types use Ppu
 from Rattle.quick.crate.needs use
-    copy-catch_up-returns-clause-sem-goal, copy-copy-catch_up-requires-clause-beam-goal,
-    copy-copy-returns-clause-sem-goal, copy-fill-loop-n-preserved-goal,
-    copy-run_copy-returns-clause-shorter-goal, copy-run_copy-returns-clause-went-goal,
-    copy-waits-returns-clause-sem-goal
+    copy-board_rests-returns-clause-calm-goal, copy-catch_up-returns-clause-sem-goal,
+    copy-copy-catch_up-requires-clause-beam-goal, copy-copy-returns-clause-sem-goal,
+    copy-fill-loop-n-preserved-goal, copy-mmc5_rests-returns-clause-calm-goal,
+    copy-room-board_rests-requires-clause-sided-goal, copy-run_copy-returns-clause-shorter-goal,
+    copy-run_copy-returns-clause-went-goal, copy-waits-returns-clause-sem-goal
 from Rattle.quick.crate.proofs.Look use element
 from Rattle.quick.specs.Behind use Ahead, Went, real, real_none, to_blank, told
 from Rattle.quick.specs.Blank use blank_end, caught, late_dots, wait_falls
@@ -38,14 +40,52 @@ from Rattle.quick.specs.Copy use
     wait_after
 from Rattle.quick.specs.CopyGoes use copy_goes, told_louder
 from Rattle.quick.specs.Halted use halted_clock_is, waiting
+from Rattle.quick.specs.Pages use covered_sides
+from Rattle.quick.specs.RestsMmc5 use mmc5_calm
 from Rattle.quick.types use Quick
 from RattleGenerated.Prelude use
-    Bool, List, Some, bit_and, cond, eqb, false, refl, true, ◌∷◌, ◌≡◌, ◌⊎◌, ◌||◌, []
+    Bool, List, Some, bit_and, cond, eqb, false, refl, true, ◌&&◌, ◌∷◌, ◌≡◌, ◌⊎◌, ◌||◌, []
 from native.Bits use bit_and-two-pow-sub-one
 from native.List use get_elem?, get_or, set
 from std.Bool use true≢false
 from std.Logic use inl, inr
 from std.Path use ap, subst, sym, ◌∙◌
+
+-- ============================================================================
+-- The board's interrupt line
+-- ============================================================================
+
+-- For `n` cycles without a read of the picture chip the line stays.
+abbrev Calm : Cart → ℕ → Type 0
+Calm c n = (k : ℕ) → k ≤ n → cart_irq (cart_clocks k c) ≡ cart_irq c
+
+calm-from : (c : Cart) (n : ℕ) → (0 < n → Calm c n) → Calm c n
+calm-from c zero _ k few =
+  let none : k ≡ 0 = omega (few) in
+  ap (λ (j : ℕ). cart_irq (cart_clocks j c)) none ∙ ap cart_irq (cart_clocks_none c)
+calm-from c (suc n) h k few = h omega k few
+
+pub copy-mmc5_rests-returns-clause-calm {𝓁} : copy-mmc5_rests-returns-clause-calm-goal {𝓁}
+copy-mmc5_rests-returns-clause-calm known = λ _ k _.
+  let b : Mmc5 = known.args.b.now in
+  let c : Cart = known.args.cart.now in
+  let quiet : (b.irq_enabled && mmc5_vram_flag c.vram 1024) ≡ false =
+    subst (λ (v : List ℕ). (b.irq_enabled && mmc5_vram_flag v 1024) ≡ false) known.deref.ensures.value
+      (sym known.asks.ensures.sem ∙ known.if-asks.is) in
+  mmc5_calm b c known.requires.board known.requires.sided quiet k
+
+pub copy-board_rests-returns-clause-calm {𝓁} : copy-board_rests-returns-clause-calm-goal {𝓁}
+copy-board_rests-returns-clause-calm known =
+  let c : Cart = known.args.cart.now in
+  elim known.match-board.branch [
+    inl way ↦ subst (Calm c) (sym way.value-is)
+      (calm-from c way.mmc5_rests.result way.mmc5_rests.ensures.calm)
+    | inr way ↦ subst (Calm c) (sym way.value-is) way.quiet.ensures.calm
+  ]
+
+pub copy-room-board_rests-requires-clause-sided {𝓁} : copy-room-board_rests-requires-clause-sided-goal {𝓁}
+copy-room-board_rests-requires-clause-sided known =
+  covered_sides known.args.nes.now.cart (known.covers.ensures.sem known.if-not-covers.is)
 
 -- ============================================================================
 -- The bytes

@@ -35,7 +35,7 @@
 #define RT_BACK 0x5FFFu /* an address without memory: where a routine called by rt_call returns to */
 
 FN u32 rt_read(Ctx *c, u32 a, u32 cyc);
-FN u32 rt_run(Ctx *c);
+FN u32 rt_run(Ctx *c, RtState *s);
 
 /* What the rest of machine.h asks of the clock, the picture and the sample channel. */
 FN void draw(Ctx *c, u32 m) { (void)c; (void)m; }
@@ -120,15 +120,14 @@ SLOW void rt_lines(Ctx *c) {
         s->p |= FI;
         s->pc = (u16)(rt_read(c, 0xFFFEu, 0) | rt_read(c, 0xFFFFu, 0) << 8);
         s->cyc += 7u;
-        rt_run(c);
+        rt_run(c, s);
         if (c->err || c->fork == 3u) return;
     }
 }
 #endif
 
-FN u32 rt_go(Ctx *c) {
-    RtState *s = c->s;
-    rt_run(c);
+FN u32 rt_go_on(Ctx *c, RtState *s) {
+    rt_run(c, s);
     if (c->err) return c->err;
 #if RT_MAPPER == 4
     if (c->fork != 3u) rt_lines(c);
@@ -149,7 +148,7 @@ FN u32 rt_call(Ctx *c, u32 routine) {
     s->ram[0x100u | s->s--] = (u8)(back >> 8);
     s->ram[0x100u | s->s--] = (u8)back;
     s->pc = (u16)routine;
-    rt_run(c);
+    rt_run(c, s);
     s->pc = (u16)pc;
     s->cyc = 0;
     return c->err;
