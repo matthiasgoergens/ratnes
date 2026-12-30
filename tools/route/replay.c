@@ -80,6 +80,7 @@ static int save_cover(const char *path, int status) {
 /* The ways of --ways: where each begins, in frames. Threads take them one after another. */
 static u8 (*way)[2];
 static size_t *way_at, ways_n, next_way;
+static u32 unmodelled; /* where a way stopped at something that the machine leaves out */
 static const RtState *ways_from;
 static void *play_some(void *arg) {
     (void)arg;
@@ -101,7 +102,9 @@ static void *play_some(void *arg) {
             c.now = (u32)(i - way_at[k]) + 1u;
 #endif
             rt_context(&c, &rom, &s, way[i][0], way[i][1]);
-            if (rt_frame(&c)) break;
+            const u32 e = rt_frame(&c);
+            if (e == RT_UNMODELLED) __atomic_store_n(&unmodelled, c.err_at | 1u << 31, __ATOMIC_RELAXED);
+            if (e) break;
         }
     }
     static pthread_mutex_t one = PTHREAD_MUTEX_INITIALIZER;
@@ -138,6 +141,7 @@ static int play_ways(const char *path, const char *then, const RtState *from, co
     if (k > THREADS) k = THREADS;
     for (long i = 0; i < k; i++) if (pthread_create(&t[i], 0, play_some, 0)) exit(2);
     for (long i = 0; i < k; i++) pthread_join(t[i], 0);
+    if (unmodelled) printf("a way ends at %04X, which the machine leaves out\n", unmodelled & 0xFFFFu);
     return save_cover(cov, 0);
 }
 

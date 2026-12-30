@@ -12,6 +12,7 @@ The kernels for a graphics card are the same source, but no test here runs them:
 import contextlib
 import io
 import os
+import random
 import re
 import subprocess
 import sys
@@ -21,6 +22,7 @@ import unittest.mock
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import harness
+import test_apu_edges
 from test_clocked import FRAMES, asm, game, h, inputs, split_game
 
 ROUTE = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "tools", "route")
@@ -29,6 +31,49 @@ import lift
 import route
 import translate
 from tools.kit import pads as kit
+
+
+def heard_game(seed):
+    """A program that hears of the sound chip: it reads $4015 at changing moments and lets in the interrupts of the frame
+    counter and of the sample channel, also inside its NMI handler. $34 is stirred until the next interrupt, $61 counts
+    interrupts, $62 to $64 hold what $4015 said. The buttons start and stop samples, load length counters and change
+    $4017."""
+    rnd = random.Random(seed)
+    lda_sta = lambda v, reg: bytes([0xA9, v, 0x8D, reg & 0xFF, reg >> 8])
+    from_34 = lambda *regs: h("A5 34") + b"".join(bytes([0x8D, r & 0xFF, r >> 8]) for r in regs)
+    on = lambda bit, name, code: [bytes([0xA5, 0x04, 0x29, bit]), (0xF0, name)] + code + [(name,)]
+    reset = asm(0xC000, [
+        h("78 D8 A2 FF 9A A9 00 8D 00 20 8D 01 20 AA"), ("ram",), h("95 00 CA"), (0xD0, "ram"),
+        ("w1",), h("2C 02 20"), (0x10, "w1"), ("w2",), h("2C 02 20"), (0x10, "w2"),
+        lda_sta(0x1E, 0x2001), lda_sta(rnd.choice([0, 0x40, 0x80]), 0x4017), lda_sta(0x90, 0x2000), h("58")] + rnd.choice([
+        [("idle",), h("A5 1A 65 34 85 34"), (0x4C, "idle")],
+        [("idle",), h("A5 1A"), ("same",), h("C5 1A"), (0xF0, "same"), h("E6 35"), (0x4C, "idle")],
+        [("idle",), h("AD 15 40 85 64 E6 34"), (0x4C, "idle")]]))
+    busy = []
+    for i in range(4):
+        busy += [bytes([0xA6, rnd.choice([0x34, 0x34, 0x04, 0x1A])]), ("b%d" % i,), h("CA"), (0xD0, "b%d" % i),
+                 rnd.choice([h("AD 15 40 65 34 85 34"), h("AD 15 40 85 62 45 34 85 34"), h("2C 02 20 A5 34 69 07 85 34"), h("00 EA A5 34 69 03 85 34")])]
+    nmi = asm(0xD000, [
+        h("48 8A 48 98 48 A5 1B"), (0xF0, "first"), (0x4C, "nested"), ("first",), h("E6 1B E6 1A"),
+        lda_sta(0, 0x2003), lda_sta(2, 0x4014), h("A2 01 8E 16 40 CA 8E 16 40 A0 08"),
+        ("pad",), h("AD 16 40 4A 26 04 AD 17 40 4A 26 05 88"), (0xD0, "pad")] + busy
+        + on(0x80, "a", [h("A5 34 29") + bytes([rnd.choice([0x8F, 0xCF, 0x4F])]) + h("8D 10 40 A5 34 8D 12 40 29 03 8D 13 40"), lda_sta(0x0F, 0x4015), lda_sta(0x1F, 0x4015)])
+        + on(0x40, "b", [lda_sta(0x0F, 0x4015)])
+        + on(0x20, "s", [from_34(0x4017)])
+        + on(0x10, "t", [lda_sta(0x1F, 0x4015), from_34(0x4003, 0x4007), h("49 FF 8D 0B 40 8D 0F 40")])
+        + on(0x08, "u", [from_34(0x4000, 0x4008, 0x400C), h("0A 8D 04 40")])
+        + on(0x04, "d", [from_34(0x4015)])
+        + on(0x02, "l", [h("58 E6 36 EA EA 78")])
+        + on(0x01, "r", [h("A0") + bytes([rnd.randrange(20, 50)]) + h("A2 00"), ("long",), h("CA"), (0xD0, "long"), h("88"), (0xD0, "long")])
+        + [h("AD 15 40 85 63 A9 00 85 1B"), (0x4C, "out"), ("nested",), h("E6 50"), ("out",), h("68 A8 68 AA 68 40")])
+    # one way to let go of the line and then the other; a sample's flag stays up until $4015 or $4010 is written
+    irq = asm(0xE000, [h("48 E6 61 A5 61 4A"), (0x90, "even"), h("AD 15 40 65 34 85 34"), lda_sta(0x0F, 0x4010), (0x4C, "end"),
+                       ("even",), h("AD 15 40 85 62"), lda_sta(rnd.choice([0x0F, 0x1F]), 0x4015), ("end",), h("68 40")])
+    prg = bytearray(rnd.randrange(256) for _ in range(0x4000))
+    for at, code in ((0xC000, reset), (0xD000, nmi), (0xE000, irq), (0xFFFA, h("00 D0 00 C0 00 E0"))):
+        prg[at - 0xC000:at - 0xC000 + len(code)] = code
+    return harness.ines(bytes(prg), bytes(0x2000))
+
 
 START = 12
 PIT, SLOPE, END, AIR, FAST = 8, 10, 12, 12, 0x3C
@@ -173,6 +218,42 @@ class RouteTests(unittest.TestCase):
     def test_the_picture_is_that_of_ratnes(self):
         for seed in range(4):
             self.machine(split_game(seed), seed, (seed % 3, seed // 2 % 2))
+
+    def test_the_sound_chip_s_counters_are_those_of_ratnes(self):
+        for seed in range(10):
+            self.machine(heard_game(seed), seed, (seed % 3, seed // 2 % 2))
+
+    def test_the_sound_chip_s_counters_are_those_of_the_chip(self):
+        """The programs whose results a simulation of the 2A03's netlist has recorded: tests/test_apu_edges.py."""
+        d, r = self.path("edges"), None
+        os.mkdir(d)
+        at = lambda n: os.path.join(d, n)
+        with open(at("pads"), "w") as f:
+            f.write("00 00\n" * 4)
+        n = 0
+        for group, number, _, program, handler, want in test_apu_edges.rows():
+            if group == "early":  # an older chip than this machine's
+                continue
+            with open(at("g.nes"), "wb") as f:
+                f.write(test_apu_edges.image(program, handler))
+            g = lift.Game(at("g.nes"), sound=True)
+            if not n:
+                with open(at("spec.h"), "w") as f:
+                    f.write(g.spec())
+                subprocess.run(["cc", "-O2", "-w", "-I" + d, "-I" + ROUTE, "-o", at("replay"), os.path.join(ROUTE, "replay.c"), "-lpthread"], check=True)
+            with open(at("rom.bin"), "wb") as f:
+                f.write(g.image())
+            r = subprocess.run([at("replay"), at("rom.bin"), at("pads"), "--trace", at("ram")], capture_output=True, text=True, timeout=60)
+            self.assertEqual(r.returncode, 0, r.stdout)
+            with open(at("ram"), "rb") as f:
+                ram = f.read()[2 * 2048:3 * 2048]
+            # the results in the order of their addresses; what the handler wrote went to one address, last to first
+            told = [e.split(":")[1] for e in want if ":" in e]
+            inside = [e for e in want if e.endswith("!")]
+            if not inside:
+                self.assertEqual(["%02X" % v for v in ram[0x300:0x300 + len(told)]], told, "%s %d" % (group, number))
+            n += 1
+        self.assertGreater(n, 300)
 
     # -- searches
 

@@ -15,11 +15,23 @@ BOARDS = {0: (lambda s: False, 0x8000), 1: (lambda s: False, 0x4000), 2: (lambda
 LOOK, POLL, STIR = 1, 2, 255   # the marks at waiting loops, as in machine.h
 
 
+READS = {op for op in OPS if OPS[op] in LOADS and MODES[op] in ('AB', 'AX', 'AY')}
+
+
 class Refused(Exception): pass
 
 
+def places(data, what):
+    at = data.find(what)
+    while at >= 0:
+        yield at
+        at = data.find(what, at + 1)
+
+
 class Game:
-    def __init__(self, path, ram_code=False, phase=(0, 0)):
+    def __init__(self, path, ram_code=False, phase=(0, 0), sound=None):
+        """sound: does the program hear of the sound chip's counters (RT_SOUND)? None: only if it holds a read of $4015.
+        Whether it lets interrupts in is only known when it runs."""
         try: i = self.file = image.read(path)
         except (image.ImageError, OSError) as e: raise Refused('%s: %s' % (path, e))
         self.mapper, self.sub, self.prg, self.chr = i.mapper, i.submapper, i.prg, i.chr
@@ -29,6 +41,7 @@ class Game:
         if i.region != 'ntsc': raise Refused('only NTSC consoles are supported')
         for part, size in (('program', len(self.prg)), ('characters', len(self.chr))):
             if size & (size - 1): raise Refused('the size of the %s is not a power of two' % part)
+        self.sound = any(self.prg[at - 1] in READS for at in places(self.prg, b'\x15\x40') if at) if sound is None else sound
         conflicts, self.window = BOARDS[self.mapper]
         self.conflicts = int(conflicts(self.sub))
         self.wram = 0
@@ -90,8 +103,8 @@ class Game:
         return 0
 
     def spec(self):
-        return ('#define RT_MAPPER %d\n#define RT_PRG 0x%X\n#define RT_CHR 0x%X\n#define RT_MIRROR %d\n#define RT_WRAM %d\n#define RT_CONFLICTS %d\n#define RT_RAM_CODE %d\n#define RT_DOT_OFFSET %d\n#define RT_GET_FIRST %d\n'
-                % ((self.mapper, len(self.prg), len(self.chr), self.vertical, self.wram, self.conflicts, self.ram_code) + self.phase)) + m6502.table()
+        return ('#define RT_MAPPER %d\n#define RT_PRG 0x%X\n#define RT_CHR 0x%X\n#define RT_MIRROR %d\n#define RT_WRAM %d\n#define RT_CONFLICTS %d\n#define RT_RAM_CODE %d\n#define RT_DOT_OFFSET %d\n#define RT_GET_FIRST %d\n#define RT_SOUND %d\n'
+                % ((self.mapper, len(self.prg), len(self.chr), self.vertical, self.wram, self.conflicts, self.ram_code) + self.phase + (self.sound,))) + m6502.table()
 
     def image(self): return self.prg + (self.chr or bytes(16)) + self.waits()
 

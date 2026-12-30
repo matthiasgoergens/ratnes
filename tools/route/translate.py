@@ -21,6 +21,7 @@ SHIFT = dict(ASL='cf = m >> 7; m = m << 1 & 0xFFu;', LSR='cf = m & 1u; m >>= 1;'
              INC='m = (m + 1u) & 0xFFu;', DEC='m = (m - 1u) & 0xFFu;')
 TAKEN = {0x10: '!(nz & 0x180u)', 0x30: '(nz & 0x180u)', 0x50: '!VF', 0x70: 'VF', 0x90: '!cf', 0xB0: 'cf', 0xD0: '(nz & 0xFFu)', 0xF0: '!(nz & 0xFFu)'}
 SILENT = set(range(0x4000, 0x4010)) | {0x4011}  # writes that only the sound hears
+LENGTHS = {0x4000, 0x4003, 0x4004, 0x4007, 0x4008, 0x400B, 0x400C, 0x400F}  # ... but for the length counters, which $4015 shows
 
 
 class Translator:
@@ -197,7 +198,7 @@ class Translator:
                 out.append(s)
                 p, pc = after, nxt
                 continue
-            if what in STORES and mode == 'AB' and arg in SILENT:
+            if what in STORES and mode == 'AB' and arg in SILENT and not (g.sound and arg in LENGTHS):
                 spent[-1] += cost; pend += cost
                 out.append('INSTR;')
                 p, pc = after, nxt
