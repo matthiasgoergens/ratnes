@@ -175,7 +175,8 @@ PIT, SLOPE, END, AIR, FAST = 8, 10, 12, 12, 0x3C
 LATE = 68   # from this frame of the program on, the slope is an ordinary place: only good runs see it, and hardly any random one
 
 
-def walker():
+def walker(long=False):
+    """`long`: in column 5 at full speed the program does so much that nobody needs that the frame doesn't end in time."""
     lda_sta = lambda v, reg: bytes([0xA9, v, 0x8D, reg & 0xFF, reg >> 8])
     reset = asm(0xC000, [
         h("78 D8 A2 FF 9A A9 00 8D 00 20 8D 01 20 AA"), ("ram",), h("95 00 CA"), (0xD0, "ram"),
@@ -197,7 +198,9 @@ def walker():
         ("slope",), h("A5 11 C9") + bytes([SLOPE]), (0x90, "flat"), h("A5 12 C9") + bytes([FAST]), (0x90, "flat"),
         h("A5 1A C9") + bytes([LATE]), (0xB0, "flat"),
         h("18 A5 10 69 40 85 10 A5 11 69 00 85 11"), ("flat",), h("60"),
-        ("sound",), h("A2 0F"), ("s",), h("B5 70 65 1A 95 70 CA"), (0x10, "s"), h("60")])
+        ("sound",)] + long * [h("A5 11 C9 05"), (0xD0, "short"), h("A5 12 C9") + bytes([FAST]), (0x90, "short"),
+        h("A2 20 A0 00"), ("long",), h("88"), (0xD0, "long"), h("CA"), (0xD0, "long"), ("short",)] + [
+        h("A2 0F"), ("s",), h("B5 70 65 1A 95 70 CA"), (0x10, "s"), h("60")])
     prg = bytearray(b"\xEA" * 0x4000)
     for at, code in ((0xC000, reset), (0xD000, nmi), (0xFFFA, h("00 D0 00 C0 00 C0"))):
         prg[at - 0xC000:at - 0xC000 + len(code)] = code
@@ -595,6 +598,17 @@ class RouteTests(unittest.TestCase):
         self.assertIn("reduced: 2 of 3 calls can be left out", err.getvalue())
         self.assertIn("round 2", err.getvalue())
         self.assertEqual(len(route.read_pads(self.path("q.fm2"))), START + self.best)
+
+    def test_work_that_does_not_fit_into_a_frame(self):
+        """The reduced program leaves the work out and would run through column 5. The search on the whole one can't."""
+        with open(self.path("long.nes"), "wb") as f: f.write(walker(long=True))
+        more = "rom = long.nes\nwidth = 300\nlift = plain\nignore = auto\n"
+        best, self.best = self.best, None
+        self.assertIn("doesn't fit into a frame", self.search(more))
+        self.assertGreater(self.best, best)
+        text = self.search(more + "reduce = bold\n")
+        self.assertIn("winners were given up: the whole program stops there, or its work doesn't fit into the frame", text)
+        self.assertNotIn("round 2:", text)
 
     def test_states_of_one_kind(self):
         """A niche of several things, and at most two states in each: a narrow search keeps its variety."""

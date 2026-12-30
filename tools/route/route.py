@@ -300,7 +300,7 @@ class Build:
         self.image = os.path.join(self.dir, 'rom.bin')
         with open(self.image, 'wb') as f: f.write(self.game.image())
         self.plain = self.image
-        self.sources = [os.path.join(HERE, n) for n in ('machine.h', 'lifted.h', 'layer.h', 'beam.c', 'gpu.h', 'replay.c', 'reduce.c', 'slice.h', 'plain.h', 'mmc3.h', 'choose.cl')]
+        self.sources = [os.path.join(HERE, n) for n in ('machine.h', 'lifted.h', 'layer.h', 'beam.c', 'again.c', 'gpu.h', 'replay.c', 'reduce.c', 'slice.h', 'plain.h', 'mmc3.h', 'choose.cl')]
         self.fast, self.translated, self.whole, self.lifted, self.hand = translated, False, None, False, None
         self.auto = 'auto' in q.text.get('ignore', '').split()
         self.own = q.lift if q.lift not in ('plain', 'no') else None
@@ -316,6 +316,7 @@ class Build:
         b = copy.copy(self)
         b.q, b.game, b.image, b.translated = q, lift.Game(q.rom, phase=q.phase, **self.more), self.plain, False
         b.leave_out()
+        b.first = self # it plays the winners
         if b.auto: b.find_carried()
         if b.fast: b.translate()
         return b
@@ -507,15 +508,16 @@ class Build:
             out.append(w[:frames])
         return out
 
-    def beam(self):
-        where = self.goal()
+    def kernels(self):
+        """The file with the text of the card's kernels."""
         text = ('#define RT_LIFTED\n' if self.translated else '') + ('#define RT_PLAIN 1\n' + ('#define RT_OWN 1\n' if self.own else '') if self.lifted else '')
-        text += inlined(os.path.join(HERE, 'layer.cl'), [where] + ([self.card] if self.translated else []) + [self.dir, HERE])
+        text += inlined(os.path.join(HERE, 'layer.cl'), [self.goal()] + ([self.card] if self.translated else []) + [self.dir, HERE])
         kernel = os.path.join(self.bin, 'kernel-%s.cl' % digest(text)) # gpu.h keeps what the card's compiler makes of it beside it
         with open(kernel + '.%d' % os.getpid(), 'w') as f: f.write(text)
         os.replace(f.name, kernel)
-        self.kernel = kernel
-        return self.compile('beam', 'beam.c', [], where)
+        return kernel
+
+    def beam(self): return self.compile('beam', 'beam.c', [], self.goal())
 
 
 def read_ways(path):
@@ -535,8 +537,8 @@ def put_ways(path, ways, tests=()):
         for w in tests: f.write('test\n' + ''.join('%02x %02x\n' % p for p in w))
 
 
-def run(b, q, a, out, *more):
-    """One search with what was built. Returns the status of beam.c."""
+def run(b, q, a, out, *more, patient=False):
+    """One search with what was built. Returns the status of beam.c. patient: a reduction may be wrong as often as it likes."""
     beam = b.beam()
     start = os.path.join(b.goal(), 'start.pads')
     write_pads(start, q.start)
@@ -546,24 +548,33 @@ def run(b, q, a, out, *more):
     for k in ('width', 'quota', 'frames', 'more', 'seen'): cmd += ['--' + k, str(q.numbers[k])]
     if a.threads: cmd += ['--threads', str(a.threads)]
     if a.gpu: cmd.append('--gpu')
-    if b.whole: cmd += ['--whole', b.whole]
+    env = dict(os.environ)
+    if b.whole:
+        library = b.first.compile('again', 'again.c', ['-shared', '-fPIC', '-fvisibility=hidden'], b.first.goal())
+        cmd += ['--whole', b.whole, '--again', library, '--again-rom', b.first.image] + ['--patient'] * patient
+    for x, end in ((b, ''), (b.first, '_WHOLE')) if a.gpu and b.whole else ((b, ''),) if a.gpu else ():
+        env['ROUTE_KERNEL' + end] = x.kernels()
+        if x.translated: env['ROUTE_CARD_ROM' + end] = os.path.join(x.card, 'lifted.bin')
     if b.hand: cmd += ['--hand', b.hand]
     sys.stdout.flush()
-    env = dict(os.environ, ROUTE_KERNEL=b.kernel, **({'ROUTE_CARD_ROM': os.path.join(b.card, 'lifted.bin')} if b.translated else {}))
     return subprocess.run(cmd + list(more), env=env).returncode
 
 
 def scout(b, q, a):
-    """A narrow search on the program as it is. Its ways show a reduction what matters later on."""
+    """A narrow search on the program as it is. Its ways show a reduction what matters later on. Returns what it found."""
     s = copy.copy(q)
     s.numbers = dict(q.numbers, width=min(q.numbers['width'], 300), more=0)
     out = os.path.join(b.dir, 'scout.pads')
     print('a narrow search on the whole program first:')
+    if os.path.exists(out): os.remove(out)
     run(b, s, argparse.Namespace(threads=a.threads, gpu=False), out, '--every', '0', '--sample', out + '.sample')
     ways, tests = read_ways(out + '.sample')
     q.ways += ways
     q.tests += tests
-    if os.path.exists(out): q.tests.append(read_pads(out)[len(q.start):])
+    if not os.path.exists(out): return None
+    movie = read_pads(out)
+    q.tests.append(movie[len(q.start):])
+    return movie
 
 
 def wider(b, q, last, began):
@@ -576,6 +587,15 @@ def wider(b, q, last, began):
     q.numbers = dict(q.numbers, width=n)
     print('%.0f seconds are left: a search of width %d for something shorter' % (left, n), flush=True)
     return True
+
+
+def keep(a, q, movie, less=1):
+    """Writes a movie that was played on the whole game. What is searched for from now on has to be shorter by `less` frames."""
+    path = a.out or os.path.splitext(a.question)[0] + '.fm2'
+    pads.write(path, q.movie._replace(pads=movie), image.read(q.rom), None if os.path.splitext(path)[1].lower() in pads.WRITE else '.fm2')
+    print('%s: %d frames, checked on the whole game' % (path, len(movie)), flush=True)
+    q.numbers = dict(q.numbers, frames=(len(movie) - len(q.start) - less) // q.numbers['hold'], more=q.numbers['more'] * (not less))
+    return len(movie)
 
 
 def search(a):
@@ -595,13 +615,16 @@ def search(a):
     began, best, last, stale = time.time(), None, 0, q.reduce != 'no'
     if q.reduce != 'no':
         q = copy.copy(q)
-        scout(b, q, a)
+        movie = scout(b, q, a)
+        if movie:
+            path = b.write('scout.found', ''.join('%02X %02X\n' % p for p in movie))
+            if not subprocess.run([judge, first.plain, os.path.join(b.goal(), 'start.pads'), path, '--pads', '0', '--check']).returncode: best = keep(a, q, movie, 0)
     for round_ in range(1, 41):
         if stale: b, stale = first.reduced(q), False
         work = b.goal()
         out = os.path.join(work, 'found.pads')
         t = time.time()
-        r = run(b, q, a, out, *(['--every', str(a.every)] if a.every is not None else []))
+        r = run(b, q, a, out, *(['--every', str(a.every)] if a.every is not None else []), patient=round_ > 8)
         last = time.time() - t
         if r == 3 and b.whole:
             wrong = [w for w in read_ways(out + '.ways')[0] if w not in q.ways]
@@ -624,11 +647,7 @@ def search(a):
             print('the found inputs do not reach the goal in the whole game; round %d learns from them' % (round_ + 1), file=sys.stderr)
             continue
         movie = read_pads(out)
-        path = a.out or os.path.splitext(a.question)[0] + '.fm2'
-        pads.write(path, q.movie._replace(pads=movie), image.read(q.rom), None if os.path.splitext(path)[1].lower() in pads.WRITE else '.fm2')
-        print('%s: %d frames, checked on the whole game' % (path, len(movie)))
-        best = len(movie)
-        q.numbers = dict(q.numbers, frames=(best - len(q.start) - 1) // q.numbers['hold'], more=0)
+        best = keep(a, q, movie)
         if r == 4 or q.numbers['frames'] < 1 or not wider(b, q, last, began): return 0
     if best: return 0
     raise Mistake('the reduction was still wrong after 40 rounds: use reduce = safe or no')

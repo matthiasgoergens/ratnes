@@ -3,14 +3,15 @@
  * question (spec.h, goal.h, blocks.inc). Its answers don't depend on threads or on where it runs.
  *
  *   beam ROM.bin START.pads OUT.pads --pads 82,83,80 [--width N] [--frames N] [--quota N] [--threads N]
- *        [--whole ROM.bin] [--watch N] [--sample FILE] [--check] [--hand FILE] [--seen MB] [--more N] [--gpu] [--every N] [--dot-offset N] [--get-first 0|1]
+ *        [--whole ROM.bin --again LIBRARY --again-rom ROM.bin] [--patient] [--sample FILE] [--check] [--hand FILE] [--seen MB] [--more N] [--gpu] [--every N] [--dot-offset N] [--get-first 0|1]
  *
  * --check only plays OUT.pads, on the whole program, and ends with status 0 if its last frame reaches the goal. START.pads is
  * its beginning, before the search.
  * --hand writes the machine after OUT.pads for a search with RT_PLAIN, which begins from that file instead.
- * --whole: the start is played on this program and only the search on ROM.bin, a reduced one (reduce.c).
- * Every N layers, and at the goal, some of the states' ways are played on both. If score, goal, dead or niche differ anywhere,
- * those ways go to OUT.pads.ways and beam ends with status 3: route.py then reduces less.
+ * --whole: ROM.bin is a reduced program (reduce.c), and this the whole one. The reduced one only says which children are worth
+ * keeping. The whole one, in the library that again.c makes, plays the start, the winners and the goal, so every state that is kept
+ * is right. The ways to some of the children that came out otherwise go to OUT.pads.ways. If they are many, beam ends with
+ * status 3, unless it is --patient: route.py then reduces less.
  * --sample: writes some of the states' ways to FILE every 64 layers, for a reduction to learn from, and more of them,
  * each with 100 random frames at its end, to test it on.
  *
@@ -34,7 +35,7 @@
 typedef struct { u64 key; i32 score; u32 at, niche; } Cand; /* at: the child's place in the layer */
 typedef struct { u32 parent, input; } Pick;
 
-static RtRom rom;
+static RtRom rom, entire, blocks; /* the program to search on; the whole one, or the same; and that with the numbers of its blocks */
 static u16 pads[256];
 static u32 inputs, threads = 1;
 
@@ -75,6 +76,9 @@ typedef struct {
     Child *child;
     Pick *pick;
     size_t picked;
+    u32 (*again)(const RtRom *, RtState *, u32, const Child *); /* the whole program's step, if `rom` is a reduced one */
+    u32 *came;  /* what it said of each winner */
+    u8 *known;  /* winners that were played already, or 0 */
 } Layer;
 typedef struct { u64 frames, errors, goals, goal_at, twins, old, lost; i32 top; } Facts; /* about a layer's children */
 
@@ -88,8 +92,11 @@ static void cpu_expand_part(size_t k, void *arg) {
 static void cpu_follow_part(size_t k, void *arg) {
     Layer *l = arg;
     for (size_t i = k * CHUNK; i < l->picked && i < (k + 1) * CHUNK; i++) {
-        l->next[i] = l->states[l->pick[i].parent];
-        follow(&rom, &l->next[i], pads[l->pick[i].input]);
+        const Pick p = l->pick[i];
+        if (l->known && l->known[i]) continue;
+        l->next[i] = l->states[p.parent];
+        if (l->again) l->came[i] = l->again(&blocks, &l->next[i], pads[p.input], &l->child[(size_t)p.parent * inputs + p.input]);
+        else follow(&rom, &l->next[i], pads[p.input]);
     }
 }
 
@@ -281,7 +288,7 @@ static void look(Child *child, size_t n, Facts *f) {
         f->errors += (v->info >> 24) != 0;
         if ((v->info & (CHILD_DROP | CHILD_GOAL)) != CHILD_GOAL) continue;
         if (!f->goals++ || v->score > child[f->goal_at].score) f->goal_at = i;
-        v->info |= CHILD_DROP;
+        v->info |= CHILD_DROP | CHILD_WON;
     }
 }
 #include "gpu.h"
@@ -321,23 +328,6 @@ static void prune(void) {
 static void way_to(size_t layers, u32 at, u16 *way) {
     for (size_t d = layers; d-- > 0;) { way[d] = pads[past[d].p[at].input]; at = past[d].p[at].parent; }
 }
-/* How many of the inputs both programs agree on. */
-static size_t agree(const RtRom *whole, const RtState *first, const u16 *way, size_t n) {
-    RtState a = *first, b = *first;
-    Ctx c, d;
-    memset(&c, 0, sizeof c);
-    memset(&d, 0, sizeof d);
-    for (size_t i = 0; i < n; i++) for (u32 h = 0; h < SEEK_HOLD; h++) {
-        const u32 pad = way[i];
-        rt_context(&c, whole, &a, pad & 255u, pad >> 8);
-        rt_context(&d, &rom, &b, pad & 255u, pad >> 8);
-        const u32 e = rt_frame(&c), f = rt_frame(&d);
-        seek_on(&a, pad); seek_on(&b, pad);
-        if (e || f || seek_score(&a, pad) != seek_score(&b, pad) || !seek_goal(&a, pad) != !seek_goal(&b, pad)
-            || !seek_dead(&a, pad) != !seek_dead(&b, pad) || (seek_niche(&a, pad) & 0xFFFFu) != (seek_niche(&b, pad) & 0xFFFFu)) return i;
-    }
-    return n;
-}
 static void put_way(FILE *f, const u16 *way, size_t n) {
     for (size_t i = 0; i < n; i++) for (u32 h = 0; h < SEEK_HOLD; h++) fprintf(f, "%02x %02x\n", way[i] & 255, way[i] >> 8);
 }
@@ -362,29 +352,103 @@ static void sample(FILE *f, size_t n) {
     }
     free(way);
 }
-typedef struct { const RtRom *whole; const RtState *first; u16 *way; size_t stride, n[17], good[17]; } Watch;
-static void watch_part(size_t k, void *arg) { Watch *w = arg; w->good[k] = agree(w->whole, w->first, w->way + k * w->stride, w->n[k]); }
-/* Looks at up to 16 states spread over the layer that was just reached, and at the child that `goal` names if it isn't 0.
- * 1 if all is well. */
-static int watch(const RtRom *whole, const RtState *first, const char *out, size_t n, const Pick *goal) {
-    size_t many = n < 16 ? n : 16;
-    Watch w = {whole, first, malloc(2 * (depth + 1) * (many + 1)), depth + 1, {0}, {0}};
-    char name[4096];
-    FILE *f = 0;
-    for (size_t k = 0; k < many; k++) { way_to(depth, (u32)(k * n / many), w.way + k * w.stride); w.n[k] = depth; }
-    if (goal) { u16 *to = w.way + many * w.stride; way_to(depth, goal->parent, to); to[depth] = pads[goal->input]; w.n[many++] = depth + 1; }
-    each(many, watch_part, &w);
-    snprintf(name, sizeof name, "%s.ways", out);
-    for (size_t k = 0; k < many; k++) {
-        const size_t upto = w.good[k] + 60 / SEEK_HOLD + 1;
-        if (w.good[k] == w.n[k]) continue;
-        if (!f && !(f = fopen(name, "w"))) die("cannot write the ways");
-        fprintf(f, "way 0\n");
-        put_way(f, w.way + k * w.stride, upto < w.n[k] ? upto : w.n[k]);
+/* Plays the winners of a layer: `next` is then their machines. */
+static void go_on(Layer *l, Gpu *g) { if (g) gpu_again(g, l); else each((l->picked + CHUNK - 1) / CHUNK, cpu_follow_part, l); }
+
+/* Children that came out otherwise when the whole program played them, for reduce.c to learn from: a few of each layer, and
+ * of those what is shown after the last input only. */
+static struct { FILE *f; const char *out; size_t ways, layer, last; } other;
+static void put_other(Pick p) {
+    if (other.ways == 64u || (other.last == depth + 1u && other.layer == 4u)) return;
+    if (!other.f) {
+        char name[4096];
+        snprintf(name, sizeof name, "%s.ways", other.out);
+        if (!(other.f = fopen(name, "w"))) die("cannot write the ways");
     }
-    free(w.way);
-    if (f) { fclose(f); printf("the reduced program differs from the whole one after %zu layers\n", depth); }
-    return !f;
+    if (other.last != depth + 1u) { other.last = depth + 1u; other.layer = 0; }
+    other.ways++; other.layer++;
+    u16 *way = malloc(2 * (depth + 1));
+    if (!way) die("not enough memory");
+    way_to(depth, p.parent, way);
+    way[depth] = pads[p.input];
+    fprintf(other.f, "way %zu\n", depth * SEEK_HOLD);
+    put_way(other.f, way, depth + 1);
+    fflush(other.f);
+    free(way);
+}
+static size_t stopped, others, played_again; /* winners that are gone; that came out otherwise; all */
+/* Counts what became of the winners that `go_on` played. The place of one that is at the goal, or `picked`. */
+static size_t look_again(const Layer *l) {
+    size_t goal = l->picked;
+    for (size_t i = 0; i < l->picked; i++) {
+        if (l->known && l->known[i]) continue;
+        played_again++;
+        const u32 r = l->came[i];
+        if (r & CAME_STOPPED) stopped++;
+        if (r & CAME_OTHER) { others++; put_other(l->pick[i]); }
+        if ((r & CAME_GOAL) && goal == l->picked) goal = i;
+    }
+    return goal;
+}
+/* Others for the winners that are gone, as long as there are any: the next in the order, with the rest of the places as `width`.
+ * Returns what `look_again` does. */
+static size_t refill(Layer *l, Gpu *g, Choice *q, u64 **keys, size_t goal) {
+    Pick *const pick = l->pick, *more = 0;
+    const size_t picked = l->picked;
+    u8 *known = 0;
+    for (;;) {
+        size_t gone = 0, k = 0;
+        for (size_t i = 0; i < picked; i++) gone += (!known || !known[i]) && (l->came[i] & (CAME_STOPPED | CAME_DEAD));
+        if (!gone) break;
+        if (!known && (!(known = malloc(picked)) || !(more = malloc((picked + 1) * sizeof(Pick))))) die("not enough memory");
+        for (size_t i = 0; i < picked; i++) known[i] = !(l->came[i] & (CAME_STOPPED | CAME_DEAD));
+        if (g) gpu_used(g, l); else for (size_t i = 0; i < picked; i++) l->child[(size_t)pick[i].parent * inputs + pick[i].input].info |= CHILD_DROP;
+        l->pick = more;
+        gone = 0;
+        for (size_t i = 0; i < picked; i++) gone += !known[i];
+        Facts facts;
+        if (g) gpu_choose(g, l, gone, &facts); else l->picked = choose(q, more, gone, keys);
+        for (size_t i = 0; i < picked; i++) if (!known[i]) { if (k < l->picked) pick[i] = more[k++]; else known[i] = 1; }
+        l->pick = pick; l->picked = picked;
+        if (g) gpu_pick(g, l);
+        if (!k) break;
+        l->known = known;
+        go_on(l, g);
+        const size_t late = look_again(l);
+        if (goal == picked) goal = late;
+        l->known = 0;
+    }
+    free(known); free(more);
+    return goal;
+}
+/* A child that the reduced program has at the goal and the whole one too: the best, or if that isn't, any other. */
+static int one_goal(Layer *l, Gpu *g, size_t goals, size_t width, Pick *best) {
+    Pick *const pick = l->pick, *all = 0;
+    const size_t picked = l->picked;
+    size_t at = 0, n = 1;
+    int found = 0;
+    l->pick = best;
+    for (;;) {
+        l->picked = n - at < width ? n - at : width;
+        if (g) gpu_pick(g, l);
+        go_on(l, g);
+        const size_t i = look_again(l);
+        if (i < l->picked) { const Pick p = l->pick[i]; *best = p; found = 1; break; }
+        at += l->picked;
+        if (!all) {
+            Child *child = g ? gpu_children(g, l->n * inputs) : l->child;
+            if (!(all = malloc((goals + 1) * sizeof(Pick)))) die("not enough memory");
+            at = n = 0;
+            for (size_t k = 0; k < l->n * inputs; k++) if (child[k].info & CHILD_WON) all[n++] = (Pick){(u32)(k / inputs), (u32)(k % inputs)};
+            if (g) free(child);
+        }
+        if (at == n) break;
+        l->pick = all + at;
+    }
+    free(all);
+    l->pick = pick; l->picked = picked;
+    if (g) gpu_pick(g, l);
+    return found;
 }
 static void write_path(const char *path, const u8 (*start)[2], size_t before, u32 parent, u32 input, size_t frames_last) {
     u16 *way = malloc(2 * (depth + 1) * SEEK_HOLD);
@@ -404,8 +468,9 @@ static void write_path(const char *path, const u8 (*start)[2], size_t before, u3
 }
 
 int main(int argc, char **argv) {
-    size_t width = 10000, frames = 1000, every = 10, more = 0, seen_mb = 256, watched = 64;
-    const char *whole = 0, *hand = 0;
+    size_t width = 10000, frames = 1000, every = 10, more = 0, seen_mb = 256;
+    const char *whole = 0, *again = 0, *again_rom = 0, *hand = 0;
+    int patient = 0;
     FILE *samples = 0;
     u32 check = 0, quota = 0, dot = RT_DOT_OFFSET, get = RT_GET_FIRST, use_gpu = 0;
     if (argc < 4) die("usage: beam ROM.bin START.pads OUT.pads --pads 82,83 [options]; see beam.c");
@@ -414,6 +479,7 @@ int main(int argc, char **argv) {
         const char *o = argv[i];
         if (!strcmp(o, "--gpu")) { use_gpu = 1; continue; }
         if (!strcmp(o, "--check")) { check = 1; continue; }
+        if (!strcmp(o, "--patient")) { patient = 1; continue; }
         if (i + 1 >= argc) die("an option without its value");
         char *v = argv[++i];
         if (!strcmp(o, "--pads")) for (char *t = strtok(v, ","); t; t = strtok(0, ",")) { if (inputs == 256) die("more than 256 inputs"); pads[inputs++] = (u16)strtoul(t, 0, 16); }
@@ -425,7 +491,8 @@ int main(int argc, char **argv) {
         else if (!strcmp(o, "--whole")) whole = v;
         else if (!strcmp(o, "--hand")) hand = v;
         else if (!strcmp(o, "--sample")) { if (!(samples = fopen(v, "w"))) die("cannot write the --sample file"); }
-        else if (!strcmp(o, "--watch")) watched = strtoull(v, 0, 0);
+        else if (!strcmp(o, "--again")) again = v;
+        else if (!strcmp(o, "--again-rom")) again_rom = v;
         else if (!strcmp(o, "--more")) more = strtoull(v, 0, 0);
         else if (!strcmp(o, "--every")) every = strtoull(v, 0, 0);
         else if (!strcmp(o, "--dot-offset")) dot = (u32)atoi(v);
@@ -435,7 +502,6 @@ int main(int argc, char **argv) {
     if (!inputs) die("no --pads");
     if (!threads || threads > 256) die("bad --threads");
     if (!width || width * inputs >= 0xFFFFFFFFu) die("--width times the inputs has to be below 2^32");
-    static RtRom entire;
     FILE *f = fopen(argv[1], "rb");
     if (!f || fread(&rom, sizeof rom, 1, f) != 1) die("cannot read the ROM file");
     fclose(f);
@@ -485,12 +551,19 @@ int main(int argc, char **argv) {
 #endif
     size_t slots = 1;
     while (seen_mb && slots * 16 <= seen_mb << 20) slots *= 2;
-    Gpu *g = use_gpu ? gpu_open(width, quota, seen_mb ? slots : 0) : 0;
+    Gpu *g = use_gpu ? gpu_open(width, quota, seen_mb ? slots : 0, whole != 0) : 0;
     if (g) gpu_put(g, &first);
     else { l.states = room(width * sizeof(RtState)); l.next = room(width * sizeof(RtState)); l.states[0] = first; }
-    const RtState origin = first;
     l.n = 1;
     l.pick = room((width + 1) * sizeof(Pick));
+    if (whole) {
+        void *lib = again ? dlopen(again, RTLD_NOW) : 0;
+        if (!lib || !(l.again = (u32 (*)(const RtRom *, RtState *, u32, const Child *))dlsym(lib, "play_again"))) die("--whole needs the library that again.c makes: --again");
+        if (!again_rom || !(f = fopen(again_rom, "rb")) || fread(&blocks, sizeof blocks, 1, f) != 1) die("cannot read the --again-rom file");
+        fclose(f);
+        l.came = room((width + 1) * 4);
+        other.out = argv[3];
+    }
     Choice q = {0};
     u64 *keys = 0, total = 0, errors = 0;
     if (!g) {
@@ -513,7 +586,7 @@ int main(int argc, char **argv) {
         if (g) gpu_expand(g, &l); else each((l.n + CHUNK - 1) / CHUNK, cpu_expand_part, &l);
         t_expand += now() - t; t = now();
         Facts facts;
-        if (g) gpu_choose(g, &l, &facts);
+        if (g) gpu_choose(g, &l, width, &facts);
         else {
             q.n = l.n * inputs;
             look(l.child, q.n, &facts);
@@ -524,24 +597,40 @@ int main(int argc, char **argv) {
         total += facts.frames * SEEK_HOLD;
         errors += facts.errors;
         if (facts.goals && !found) {
-            const Pick at = {(u32)(facts.goal_at / inputs), (u32)(facts.goal_at % inputs)};
-            if (whole && watched && !watch(&entire, &origin, argv[3], l.n, &at)) return 3;
+            Pick best = {(u32)(facts.goal_at / inputs), (u32)(facts.goal_at % inputs)};
+            if (whole && !one_goal(&l, g, facts.goals, width, &best)) facts.goals = 0;
+            else write_path(argv[3], (const u8 (*)[2])start, before, best.parent, best.input, SEEK_HOLD);
+        }
+        if (facts.goals && !found) {
             found = facts.goals; answer = depth + 1;
-            write_path(argv[3], (const u8 (*)[2])start, before, (u32)(facts.goal_at / inputs), (u32)(facts.goal_at % inputs), SEEK_HOLD);
             printf("goal after %zu inputs, frame %zu from power-on, in %zu ways%s%s\n", answer, before + answer * SEEK_HOLD, found, exact ? "; nothing was left out, so no way with these inputs is shorter" : "", exact && RT_PLAIN ? ", if the lift is right" : "");
             fflush(stdout);
         }
         if (found && depth + 1 >= answer + more) { t_choose += now() - t; depth++; break; }
         const size_t m = l.picked;
         if (facts.lost || facts.errors) exact = 0; /* somebody was left out */
+        t_choose += now() - t; t = now();
+        go_on(&l, g);
+        if (whole) {
+            const size_t late = refill(&l, g, &q, &keys, look_again(&l)); /* a goal that the reduced program didn't see */
+            if (late < m && !found) {
+                found = 1; answer = depth + 1;
+                write_path(argv[3], (const u8 (*)[2])start, before, l.pick[late].parent, l.pick[late].input, SEEK_HOLD);
+                printf("goal after %zu inputs, frame %zu from power-on, seen only by the whole program\n", answer, before + answer * SEEK_HOLD);
+                fflush(stdout);
+            }
+            if (!patient && others > 64u + played_again / 256u) {
+                printf("the reduced program differs from the whole one: %zu of %zu winners by frame %zu\n", others, played_again, before + (depth + 1) * SEEK_HOLD);
+                return 3;
+            }
+        }
         past[depth].p = malloc((m ? m : 1) * sizeof(Pick)); past[depth].n = m;
         memcpy(past[depth].p, l.pick, m * sizeof(Pick));
-        t_choose += now() - t; t = now();
-        if (g) gpu_follow(g, &l); else { each((m + CHUNK - 1) / CHUNK, cpu_follow_part, &l); RtState *x = l.states; l.states = l.next; l.next = x; }
+        if (g) gpu_swap(g); else { RtState *x = l.states; l.states = l.next; l.next = x; }
         t_follow += now() - t;
         l.n = m;
         depth++;
-        if (whole && watched && m && depth % watched == 0 && !watch(&entire, &origin, argv[3], m, 0)) return 3;
+        if (found && depth >= answer + more) break;
         if (samples && m && depth % 64 == 0) sample(samples, m);
         if (m && depth % 64 == 0) prune();
         if (every && depth % every == 0) {
@@ -552,6 +641,8 @@ int main(int argc, char **argv) {
     const double s = now() - t0, cs = cpu_now() - c0;
     printf("%zu layers, %llu frames in %.2f s: %.0f frames/s, %.0f per second of processor time (playing on %.2f s, choosing %.2f s, playing the winners again %.2f s)\n", depth, (unsigned long long)total, s, (double)total / s, (double)total / cs, t_expand, t_choose, t_follow);
     if (errors) printf("%llu children were dropped because the machine doesn't model what they do%s\n", (unsigned long long)errors, RT_PLAIN ? ", or because their work doesn't fit into a frame" : "");
+    if (others) printf("%zu of %zu winners came out otherwise in the whole program, which decided\n", others, played_again);
+    if (stopped) printf("%zu winners were given up: the whole program stops there, or its work doesn't fit into the frame\n", stopped);
     if (!found) printf(l.n ? "no goal in %zu layers\n" : "no goal: nothing was left to try after %zu layers\n", depth);
     if (g) gpu_close(g);
     return found ? exact ? 4 : 0 : exact ? 5 : 1;

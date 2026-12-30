@@ -51,7 +51,7 @@ static u32 slice_saw(u32 at);
 static RtRom rom;
 static RtState begin;
 static u16 pads[256], *way;
-static u32 inputs, runs, bold, threads, chance; /* chance: the first runs, those by chance */
+static u32 inputs, runs, bold, threads;
 /* A run: where its inputs are, how many, and how many of them come before the comparison; the state after those;
  * the instructions it took, takes on trial and took in the whole program; and whether it is played now. */
 typedef struct { size_t at, n, before; RtState from; u64 took, takes, whole; u8 now; } Run;
@@ -78,7 +78,8 @@ static u64 seen(const RtState *s, u32 pad, u32 e) {
     return ((u64)key[1] << 32 | key[0]) | 1u;
 }
 
-/* A run by chance ends before a frame that the machine gives up: a shorter program may well finish it. */
+/* A run ends before a frame that the whole program gives up, for example because its work doesn't fit into a frame. A
+ * shorter program may well finish it. The search takes out such ways itself. */
 static void *play(void *arg) {
     const int learn = arg != 0;
     u32 *cover = calloc(4u * RT_PRG, 4);
@@ -100,8 +101,11 @@ static void *play(void *arg) {
             seek_on(&s, pad);
             const u64 v = seen(&s, pad, e);
             if (learn) want[f] = v;
-            if (learn && v == 2 && r < chance) { run[r].n = f - run[r].at; want[f] = 0; break; }
-            else if (v != want[f]) { __atomic_store_n(&failed, 1, __ATOMIC_RELAXED); break; }
+            if (learn && v == 2) {
+                run[r].n = f - run[r].at; want[f] = 0;
+                if (f <= first) { run[r].before = 0; run[r].from = begin; started = 0; }
+                break;
+            } else if (v != want[f]) { __atomic_store_n(&failed, 1, __ATOMIC_RELAXED); break; }
             if (!v || v == 2) break;
         }
         run[r].takes = c.instrs - started;
@@ -131,8 +135,9 @@ static void *check(void *arg) {
             const u32 e = rt_frame(&c), g = rt_frame(&d);
             seek_on(&s, pad); seek_on(&t, pad);
             const u64 v = seen(&s, pad, e);
+            if (v == 2) break;
             if (v != seen(&t, pad, g)) { test[r].takes = f; break; }
-            if (!v || v == 2) break;
+            if (!v) break;
         }
     }
 }
@@ -197,7 +202,6 @@ int main(int argc, char **argv) {
     for (char *t = strtok(argv[6], ","); t && inputs < 256; t = strtok(0, ",")) pads[inputs++] = (u16)strtoul(t, 0, 16);
     bold = !strcmp(argv[7], "bold");
     threads = (u32)atoi(argv[8]);
-    chance = runs;
     if (!inputs || !runs || runs > 1024u || !frames || frames > 4096u || !threads || threads > 256) return 2;
     Ctx c;
     unsigned a, b;

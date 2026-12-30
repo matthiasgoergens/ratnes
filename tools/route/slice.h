@@ -408,7 +408,8 @@ static void where_wrong(const RtRom *whole) {
         RtState s[2] = {run[r].from, run[r].from};
         for (size_t f = run[r].before; f < run[r].n; f++) {
             const Run one = {run[r].at, f + 1u, 0, run[r].from, 0, 0, 0, 0};
-            for (u32 k = 0; k < 2u; k++) { rom = k ? changed : *whole; record(&c[k], &s[k], &t[k], &one, f); }
+            u32 goes_on = 1;
+            for (u32 k = 0; k < 2u; k++) { rom = k ? changed : *whole; const u32 played = record(&c[k], &s[k], &t[k], &one, f); if (!k) goes_on = played; }
             for (size_t i = 0, j = 0;; i++, j++) {
                 while (i < t[0].n && !(t[0].step[i].kind == STEP && stays[t[0].step[i].place])) i++;
                 while (j < t[1].n && !(t[1].step[j].kind == STEP && stays[t[1].step[j].place])) j++;
@@ -426,6 +427,7 @@ static void where_wrong(const RtRom *whole) {
                 rom = changed;
                 return;
             }
+            if (!goes_on) break;
         }
     }
     rom = changed;

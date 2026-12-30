@@ -12,9 +12,10 @@
 typedef struct {
     u32 key[2]; /* equal for states that the search takes for the same */
     i32 score;
-    u32 info;   /* bits 0-15 the niche, 16-18 below, 24-31 the machine's error */
+    u32 info;   /* bits 0-15 the niche, 16-19 below, 24-31 the machine's error */
 } Child;
-enum { CHILD_DROP = 1 << 16, CHILD_GOAL = 1 << 17, CHILD_SAME = 1 << 18 /* as the first child: not computed */ };
+enum { CHILD_DROP = 1 << 16, CHILD_GOAL = 1 << 17, CHILD_SAME = 1 << 18 /* as the first child: not computed */,
+       CHILD_WON = 1 << 19 /* it reached the goal and left the race */ };
 
 #ifdef __OPENCL_VERSION__
 #define FROM __global const
@@ -29,6 +30,7 @@ enum { CHILD_DROP = 1 << 16, CHILD_GOAL = 1 << 17, CHILD_SAME = 1 << 18 /* as th
 #endif
 
 #define STAGE(s) (s)->pad_[0] /* how many of the question's stages are behind a state */
+#define GONE 255u /* ... or this: the search doesn't go on from it */
 #include "goal.h"
 
 FN u32 mixed(u32 h) { h ^= h >> 16; h *= 0x85EBCA6Bu; h ^= h >> 13; h *= 0xC2B2AE35u; return h ^ h >> 16; }
@@ -92,6 +94,22 @@ FN void key_of(const RtState *s, u32 key[2]) {
     key[1] = (u32)(h >> 32);
 }
 
+/* What became of a winner when the whole program played it. */
+enum { CAME_STOPPED = 1 /* an error, or work that doesn't fit into a frame */, CAME_GOAL = 2, CAME_OTHER = 4 /* not as `said` */, CAME_DEAD = 8 };
+FN u32 came_out(RtState *s, u32 pad, FROM Child *said) {
+    if (STAGE(s) == GONE) return CAME_STOPPED;
+    if (seek_dead(s, pad)) { STAGE(s) = GONE; return CAME_OTHER | CAME_DEAD; }
+    const u32 goal = seek_goal(s, pad) ? CHILD_GOAL : 0u;
+    return (goal ? CAME_GOAL : 0u) | (seek_score(s, pad) != said->score || ((seek_niche(s, pad) & 0xFFFFu) | goal) != (said->info & (0xFFFFu | CHILD_GOAL)) ? CAME_OTHER : 0u);
+}
+
+/* The children of a state that is gone. */
+FN void no_children(u32 n, INTO Child *out) {
+    Child v;
+    v.key[0] = v.key[1] = 0; v.score = 0; v.info = CHILD_DROP | CHILD_SAME;
+    for (u32 i = 0; i < n; i++) out[i] = v;
+}
+
 FN void judge(const RtState *s, u32 pad, u32 e, INTO Child *out) {
     Child v;
     v.key[0] = v.key[1] = 0; v.score = 0; v.info = CHILD_DROP | e << 24;
@@ -107,6 +125,7 @@ FN void judge(const RtState *s, u32 pad, u32 e, INTO Child *out) {
 /* A lift of one's own knows nothing of forks. */
 FN void expand(ROMQ RtRom *rom, FROM RtState *from, RtState *mid, RtState *s, PADS u16 *pads, u32 n, INTO Child *out, INTO RtState *keep) {
     (void)mid;
+    if (STAGE(from) == GONE) { if (keep) *keep = *from; else no_children(n, out); return; }
     for (u32 i = 0; i < n; i++) {
         const u32 pad = pads[i];
         u32 e = 0;
@@ -117,7 +136,7 @@ FN void expand(ROMQ RtRom *rom, FROM RtState *from, RtState *mid, RtState *s, PA
             e = rt_frame(&c);
             seek_on(s, pad);
         }
-        if (keep) { *keep = *s; return; }
+        if (keep) { *keep = *s; if (e) STAGE(keep) = GONE; return; }
         judge(s, pad, e, &out[i]);
     }
 }
@@ -128,6 +147,7 @@ FN void expand(ROMQ RtRom *rom, FROM RtState *from, RtState *mid, RtState *s, PA
 FN void expand(ROMQ RtRom *rom, FROM RtState *from, RtState *mid, RtState *s, PADS u16 *pads, u32 n, INTO Child *out, INTO RtState *keep) {
     Ctx c, fork;
     u32 how = RT_FORKED, i = 0, frames = 0, pad = 0, go = 0; /* go: 0 up to the pads, 1 an input's first frame, 2 a later one */
+    if (STAGE(from) == GONE) { if (keep) *keep = *from; else no_children(n, out); return; }
     COPY(mid, from);
     rt_context(&c, rom, mid, 0, 0);
     c.fork = 1;
@@ -140,7 +160,7 @@ FN void expand(ROMQ RtRom *rom, FROM RtState *from, RtState *mid, RtState *s, PA
             seek_on(s, pad);
             if (!e && frames < SEEK_HOLD && !seek_goal(s, pad)) go = 2;
             else {
-                if (keep) { *keep = *s; return; }
+                if (keep) { *keep = *s; if (e) STAGE(keep) = GONE; return; }
                 judge(s, pad, e, &out[i]); i++; go = 0;
             }
         }
@@ -160,16 +180,12 @@ FN void expand(ROMQ RtRom *rom, FROM RtState *from, RtState *mid, RtState *s, PA
                 seek_on(mid, pad);
                 if (keep) { *keep = *mid; return; }
                 judge(mid, pad, 0, &out[0]);
-                for (i = 1; i < n; i++) {
-                    Child v;
-                    v.key[0] = v.key[1] = 0; v.score = 0; v.info = CHILD_DROP | CHILD_SAME;
-                    out[i] = v;
-                }
+                no_children(n - 1u, &out[1]);
                 return;
             }
             COPY(s, from);
             if (how != RT_OK && how != RT_NO_FORK) {
-                if (keep) { *keep = *s; return; }
+                if (keep) { *keep = *s; STAGE(keep) = GONE; return; }
                 for (; i < n; i++) judge(s, pad, how, &out[i]);
                 return;
             }
@@ -187,6 +203,7 @@ FN u32 follow(ROMQ RtRom *rom, RtState *s, u32 pad) {
         rt_context(&c, rom, s, pad & 255u, pad >> 8);
         const u32 e = rt_frame(&c);
         seek_on(s, pad);
+        if (e) STAGE(s) = GONE;
         if (e || ++n >= SEEK_HOLD || seek_goal(s, pad)) return e;
     }
 }
