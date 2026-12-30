@@ -81,6 +81,22 @@ Inputs from the start of World 1-1 of *Super Mario Bros.* to the flagpole, with 
 
 A niche of place, speed and height written by hand has the 1,262 at width 300 already.
 
+Seven games, each from the start of a level to a place further on, with a score that is no more than the place, for the first two
+with some speed. Inputs to the goal; a dash means that the search got stuck before it:
+
+| Game | Board | No niche, width 3,000 | No niche, 100,000 | `niche = auto`, 3,000 | `niche = auto`, 100,000 |
+|---|---|---:|---:|---:|---:|
+| *Super Mario Bros.* | NROM | 1,322 | 1,262 | 1,262 | 1,262 |
+| *Super Mario Bros. 3* | MMC3 | – | – | 1,039 | 968 |
+| *Batman* | MMC3 | – | – | 701 | 707 |
+| *Mega Man 2* | MMC1 | – | – | 653 | 654 |
+| *Ninja Gaiden* | MMC1 | – | – | – | 796 |
+| *Castlevania* | UxROM | 650 | 650 | 650 | 650 |
+| *Contra* | UxROM | 1,369 | not measured | 1,369 | not measured |
+
+So a niche is worth more than 30 times the width where there is something in the way. A wider beam isn't always better: with a niche it
+keeps other states, not only more of them. The searches at 100,000 took 1 to 5 minutes on a GeForce RTX 5090, with everything around them.
+
 **The score has to look ahead.** Place alone rewards a jump into a wall. Place plus some frames' worth of speed is a
 good beginning.
 
