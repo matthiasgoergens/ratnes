@@ -20,6 +20,7 @@ pub mod Copy
 pub mod CopyGoes
 pub mod Turns
 pub mod WaitsMmc5
+pub mod QuietMmc5
 pub mod Gather
 pub mod Reads
 
@@ -40,6 +41,7 @@ pub from Heard use Quiet, counts, heard
 pub from Line use Fetched, Pictured, Starts, Struck
 pub from Look use Looked, Paged, Sees, away, name_place, pattern_place, tables_in
 pub from Pages use Covered, Table, ram_length, ram_page
+pub from QuietMmc5 use Fits5, Has5
 pub from Reads use Asked, Drawn, Known, brought, latched
 pub from Turns use CountsOn, NeedsClocks
 pub from Waiting use Waits
@@ -72,6 +74,7 @@ pub from Rattle.nes.specs.Clock use ppu_div
 pub from Rattle.nes.specs.Hushed use Hushed
 pub from Rattle.nes.specs.NesCycle use CpuPinsOf, run_ppu_spec
 pub from Rattle.nes.specs.Picture use DmaIdle, picture, picture_cycle
+pub from Rattle.nes.specs.Woven use due
 pub from Rattle.ppu.specs.Columns use column_colors, fetched
 pub from Rattle.ppu.specs.Commute use iter_dot
 pub from Rattle.ppu.specs.Counters use sprites_show

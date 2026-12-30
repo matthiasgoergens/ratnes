@@ -128,7 +128,7 @@ pub fn blank(ppu: &mut Ppu, t: &timing::RegionTiming, left: u32) -> u32
 /// How many dots [`blank`] takes: up to the one that starts the vertical
 /// blank, or to the pre-render line. A forced refresh counts within its line.
 /// https://www.nesdev.org/wiki/PPU_frame_timing
-fn blank_room(ppu: &Ppu, t: &timing::RegionTiming, left: u32) -> u32
+pub fn blank_room(ppu: &Ppu, t: &timing::RegionTiming, left: u32) -> u32
     requires timing { t.now ≡ specs.region_timing ppu.now.region }
     requires after_picture { 240 ≤ ppu.now.scanline }
     requires before_last { ppu.now.scanline < t.now.pre_render_line }

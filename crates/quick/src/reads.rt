@@ -51,7 +51,7 @@ pub fn follows(cart: &Cart) -> bool
 
 /// The same for the MMC5's own registers and the flags that it keeps in its memory.
 /// https://www.nesdev.org/wiki/MMC5#Scanline_IRQ_Status_.28.245204.2C_read.2Fwrite.29
-fn in_frame(b: &Mmc5, vram: &[u8]) -> bool
+pub fn in_frame(b: &Mmc5, vram: &[u8]) -> bool
     ensures framed { result ≡ true → specs.Framed 3 3 b.now vram.now }
     ensures idle { result ≡ true → b.now.m2_idle ≤ 1 }
 {
