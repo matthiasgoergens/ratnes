@@ -6,10 +6,14 @@
 #   tools/builder.sh test           # make test  (unproved build + test suite)
 #   tools/builder.sh trial CRATE    # try one crate's proofs, with caches; no verdict
 #   tools/builder.sh run CMD ARG..  # any command inside the sandbox, at /ratnes
+#   tools/builder.sh files          # only list the files that would be sent
 #
 # tools/matrix.sh uses it to rerun every test ROM and update tests/expected.
 #
-# It copies the working tree (not .git) to the builder, then runs make inside
+# It copies the files that git tracks, as they are in the working tree, to the
+# builder. A new file goes along after `git add` (or `git add -N`), or with
+# RATNES_SEND_NEW=1, which takes every new file that git doesn't ignore. Others
+# are named and stay here. ROM images are never sent. Then it runs make inside
 # tools/sandbox.sh there: no network, read-only sources, output under /work.
 # Runs are serialized with a lock, since builders are small and shared.
 #
@@ -22,12 +26,50 @@
 #   RATNES_TIMEOUT       seconds before a run is killed (default 900; 1800 for
 #                        `games`, whose eight whole-game checks take about 1000)
 set -euo pipefail
+root=$(cd -- "$(dirname -- "$0")/.." && pwd -P)
+
+# The names of the files to send, each with a NUL behind it. The comparison
+# tools put their job lists into .compare_batch_tmp, which git ignores.
+to_send() {
+    local name
+    {
+        git ls-files -z --cached
+        [[ -z ${RATNES_SEND_NEW:-} ]] || git ls-files -z --others --exclude-standard
+        [[ ! -d .compare_batch_tmp ]] || find .compare_batch_tmp -type f -print0
+    } | while IFS= read -r -d '' name; do
+        case $name in
+            *.[nN][eE][sS] | *.[fF][dD][sS] | *.[uU][nN][fF] | *.[uU][nN][iI][fF]) continue ;;
+        esac
+        # A file that is deleted here but not yet in git has no contents to send.
+        if [[ -f $name || -L $name ]]; then
+            printf '%s\0' "$name"
+        fi
+    done
+}
+
+cd -- "$root"
+if [[ $(git rev-parse --show-toplevel 2>/dev/null) != "$root" ]]; then
+    echo "builder.sh: $root is not a git checkout, so it can't tell which files belong to it" >&2
+    exit 2
+fi
+if [[ ${1:-} == files ]]; then
+    to_send | tr '\0' '\n'
+    exit 0
+fi
+if [[ -z ${RATNES_SEND_NEW:-} ]]; then
+    new=$(git ls-files --others --exclude-standard)
+    if [[ -n $new ]]; then
+        echo "builder.sh: not sent, since git doesn't track them (git add -N, or RATNES_SEND_NEW=1):" >&2
+        head -n 10 <<< "$new" | sed 's/^/    /' >&2
+        count=$(wc -l <<< "$new")
+        (( count <= 10 )) || echo "    and $(( count - 10 )) more" >&2
+    fi
+fi
 env_file=${RATNES_BUILDER_ENV:-$HOME/.config/ratnes/builder.env}
 # shellcheck disable=SC1090
 [[ -f $env_file ]] && source "$env_file"
 host=${RATNES_BUILDER_SSH:?set RATNES_BUILDER_SSH (see tools/builder.sh)}
 dir=${RATNES_BUILDER_DIR:?set RATNES_BUILDER_DIR (see tools/builder.sh)}
-root=$(cd -- "$(dirname -- "$0")/.." && pwd -P)
 tree=${RATNES_TREE:-$(basename -- "$root")}
 if [[ ! $tree =~ ^[A-Za-z0-9._-]+$ || ! $dir =~ ^/[A-Za-z0-9._/-]+$ ]]; then
     echo "builder.sh: unsafe tree or directory name" >&2
@@ -63,8 +105,7 @@ ssh_opts=(-o BatchMode=yes -o ConnectTimeout=15 -o ClearAllForwardings=yes)
 # sweep of abandoned copies below goes by date, so a waiting copy would be swept.
 stamp=$$-$RANDOM
 # COPYFILE_DISABLE keeps macOS tar from adding ._ files.
-COPYFILE_DISABLE=1 tar -C "$root" --no-xattrs --no-mac-metadata --exclude .git --exclude './build' --exclude './bazel-*' \
-    --exclude '__pycache__' --exclude '*.nes' -cf - . |
+to_send | COPYFILE_DISABLE=1 tar -C "$root" --no-xattrs --no-mac-metadata --null -T - -cf - |
     ssh "${ssh_opts[@]}" "$host" "set -e; s=$dir/trees/$tree.in.$stamp; rm -rf \"\$s\"; mkdir -p \"\$s\"; \
         tar -C \"\$s\" -xf -; touch \"\$s\""
 

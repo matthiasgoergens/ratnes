@@ -58,6 +58,12 @@ def open_lines_rom(byte):
     return looping(code + b"\xBD\x18\x3F\x85\x01")
 
 
+def early_rom():
+    """Writes $5A to the video memory at $2000 at once after power-on, and reads it back into $00."""
+    to_2000 = b"\xA9\x20\x8D\x06\x20\xA9\x00\x8D\x06\x20"
+    return looping(b"\x78" + to_2000 + b"\xA9\x5A\x8D\x07\x20" + to_2000 + b"\xAD\x07\x20\xAD\x07\x20\x85\x00")
+
+
 def listening_rom():
     """Puts what $4016 gives into $0300-$03FF, once in about 29,780 cycles, and the second pad's buttons into $10."""
     code = bytearray(b"\x78\xA2\x00\x9A")
@@ -177,7 +183,7 @@ class ConsoleModelTests(unittest.TestCase):
         record = ("--record", os.path.join(self.dir.name, "x.rnm"))
         both = (("--ppu-warmup", "off"), ("--ppu", "2c02e"), ("--oam-addr-copies", "on"), ("--slow-rise", "on"),
                 ("--reset-wiring", "ignored"), ("--reset-dot-offset", "1"), ("--console", "nes-101"), ("--console", "av-famicom"),
-                ("--console", "famicom", "--reset-wiring", "front-loader"))
+                ("--console", "famicom", "--reset-wiring", "front-loader"), ("--console", "famicom", "--ppu-warmup", "on"))
         cases = [(("run", path, "--frames", "1"), options) for options in (*both, ("--reset-hold", "9"), ("--board-revision", "alt"))]
         cases += [(("pipe", path), options) for options in both]
         for command, options in cases:
@@ -185,9 +191,31 @@ class ConsoleModelTests(unittest.TestCase):
             self.assertNotEqual(done.returncode, 0, (command[0], options))
             self.assertIn(b"--record cannot be used with ", done.stderr, (command[0], options))
         for command in (("run", path, "--frames", "1"), ("pipe", path)):
-            for options in (("--ppu-warmup", "on"), ("--reset-wiring", "front-loader"), ("--console", "nes-001"), ("--console", "famicom")):
+            for options in (("--ppu-warmup", "on"), ("--reset-wiring", "front-loader"), ("--console", "nes-001"), ("--console", "famicom"),
+                            ("--console", "famicom", "--ppu-warmup", "off")):
                 done = subprocess.run([RATNES, *command, *options, *record], input=b"quit\n", capture_output=True, timeout=60)
                 self.assertEqual(done.returncode, 0, (command[0], options, done.stderr))
+
+    def test_a_famicoms_picture_chip_is_ready_for_the_first_writes(self):
+        """It starts about a frame before the processor (https://www.nesdev.org/wiki/PPU_power_up_state). A game
+        that checks its cartridge at once by way of $2006 and $2007 stops for good where the writes are ignored."""
+        path = self.rom(early_rom())
+        movie = os.path.join(self.dir.name, "early.rnm")
+        for options, want in (((), 0), (("--console", "nes-001"), 0), (("--console", "nes-101"), 0),
+                              (("--console", "av-famicom"), 0), (("--console", "famicom"), 0x5A),
+                              (("--console", "famicom", "--ppu-warmup", "on"), 0),
+                              (("--console", "nes-001", "--ppu-warmup", "off"), 0x5A)):
+            peek = self.pipe(path, ["step_cycles 400 00 00", "peek 0000 1"], *options)[0]
+            self.assertEqual(int(peek.split()[-1], 16), want, options)
+            done = ratnes("run", path, "--frames", "2", "--peek", "0000", *options)
+            self.assertIn(b"0000=%02X" % want, done.stdout.upper(), options)
+        # A recording that says Famicom plays on one.
+        for command in (("run", path, "--frames", "2"), ("pipe", path)):
+            done = subprocess.run([RATNES, *command, "--console", "famicom", "--record", movie],
+                                  input=b"step_n 2 00 00\nquit\n", capture_output=True, timeout=60)
+            self.assertEqual(done.returncode, 0, done.stderr)
+            again = ratnes("run", path, "--movie", movie, "--peek", "0000")
+            self.assertIn(b"0000=5A", again.stdout.upper(), command[0])
 
     def test_what_the_reset_reaches(self):
         # https://www.nesdev.org/wiki/PPU_power_up_state

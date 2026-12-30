@@ -12,6 +12,7 @@
 
 pub mod apart;
 pub mod clocks;
+pub mod copy;
 pub mod dots;
 pub mod draw;
 pub mod lag;
@@ -82,6 +83,9 @@ pub fn advance(nes: &mut Nes, quick: &mut Quick, input: Input, out: &mut Output)
     }
 {
     if run_block(nes, quick, input) {
+        return;
+    }
+    if copy::run_copy(nes, quick, input, out) {
         return;
     }
     if apart::alone(nes, quick, input, out.want_audio) {

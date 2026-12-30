@@ -242,7 +242,8 @@ ROM header, in this order:
 
 A movie with `microphone 1` runs on a Famicom (`--console famicom`, see [nondeterminism.md](nondeterminism.md)): nothing
 else has a microphone. `--record` with `--console famicom` writes it. It refuses the other consoles and every option
-that a movie has no field for.
+that a movie has no field for. Its PPU also takes the
+program's first writes, which an NES-001's ignores until the end of the first picture.
 
 `--record` always writes the region the console actually ran in. `ratnes info`
 continues to report what the ROM header says, and `ratnes movie info` continues

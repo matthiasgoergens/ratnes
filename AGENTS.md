@@ -87,7 +87,9 @@ known there, the goal, and how to answer it in the crate's `proofs/` folder. It 
 tree to a scratch branch of the public repository, so it refuses ROM images, binaries and
 anything that looks private; never work around a refusal. `NAME` is the one your brief gives.
 
-They copy your working tree to a shared Linux builder and run inside a sandbox with no network.
+They copy the files that git tracks, with your changes, to a shared Linux builder and run inside a
+sandbox with no network. If you have made new files, put `RATNES_SEND_NEW=1` in front: it takes along
+every new file that git doesn't ignore. The script names the ones that it leaves behind.
 Inside it the tree is at `/ratnes` (read-only), build output is in `/work/build`, and test ROMs
 are in `/roms` (also `$RATNES_ROMS`). The builder is small and shared: runs queue behind a lock,
 so compile when you have something to check, not in a tight loop, and never start more than one
