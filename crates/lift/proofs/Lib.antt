@@ -531,6 +531,7 @@ pub mod TypedLine
 pub mod TypedEdge
 pub mod TypedPass
 pub mod TypedSpan
+pub mod TypedAlike
 pub mod TypedCross
 pub mod TypedServe
 pub mod TypedGate
@@ -743,7 +744,7 @@ pub mod TypedDeep
 pub mod TypedDeepProofs
 pub from Rattle.lift.crate.proofs.TypedDeepProofs use
     typed_sum-grounds-loop-i-preserved,
-    typed_side-hunt-returns-then-fits-clause-sem,
+    typed_side-holds-returns-then-fits-clause-sem,
     typed_side-facts_ok-loop-i-preserved,
     typed_side-deep-returns-then-k-len-clause-sem,
     typed_side-deep-returns-clause-sem,
@@ -786,13 +787,22 @@ pub from Rattle.lift.crate.proofs.TypedGateProofs use
     typed_gate-inside-returns-clause-sem,
     typed_gate-counted-loop-i-preserved,
     typed_gate-cell_span-loop-v-preserved,
-    typed_gate-names-loop-i-preserved,
     typed_gate-numbers-loop-v-preserved,
-    typed_gate-span-loop-c-preserved,
     typed_gate-span-returns-clause-sem,
     typed_gate-spelled-loop-i-preserved,
     typed_gate-dearer-returns-clause-sem,
     typed_gate-crosses-returns-clause-sem
+pub mod TypedQuickProofs
+pub from Rattle.lift.crate.proofs.TypedQuickProofs use
+    typed_gate-byte_ok-returns-clause-sem,
+    typed_gate-quick-returns-then-subset-clause-sem,
+    typed_gate-quick-returns-then-subset-2-clause-sem,
+    typed_gate-quick-returns-clause-sem,
+    typed_gate-named-loop-i-preserved,
+    typed_gate-same-loop-v-preserved,
+    typed_gate-same-returns-clause-sem,
+    typed_gate-alike-loop-i-preserved,
+    typed_gate-span-loop-c-preserved
 pub mod TypedServeProofs
 pub from Rattle.lift.crate.proofs.TypedServeProofs use
     typed_serve-exists-returns-clause-sem,
