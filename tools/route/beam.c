@@ -32,6 +32,7 @@ static u32 inputs, threads = 1;
 
 static void die(const char *what) { fprintf(stderr, "beam: %s\n", what); exit(2); }
 static double now(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return (double)t.tv_sec + 1e-9 * (double)t.tv_nsec; }
+static double cpu_now(void) { struct timespec t; clock_gettime(CLOCK_PROCESS_CPUTIME_ID, &t); return (double)t.tv_sec + 1e-9 * (double)t.tv_nsec; }
 static void *room(size_t bytes) {
     void *p = mmap(0, bytes ? bytes : 1, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
     if (p == MAP_FAILED) die("not enough memory");
@@ -397,6 +398,7 @@ int main(int argc, char **argv) {
     if (seen_mb) { q.seen = room(slots * 8); q.seen_mask = slots - 1; }
     u64 *keys = room((width + 1) * 8), total = 0, errors = 0;
     past = calloc(frames + 1, sizeof *past);
+    const double c0 = cpu_now();
     double t0 = now(), t_expand = 0, t_choose = 0, t_follow = 0;
     size_t found = 0, answer = 0;
     int exact = 1;
@@ -441,8 +443,8 @@ int main(int argc, char **argv) {
             fprintf(stderr, "%5zu: %zu states, %zu equal, %zu seen before, best score %d, %.0f frames/s\n", depth, m, q.twins, q.old, top, (double)total / s);
         }
     }
-    const double s = now() - t0;
-    printf("%zu layers, %llu frames in %.2f s: %.0f frames/s (playing on %.2f s, choosing %.2f s, playing the winners again %.2f s)\n", depth, (unsigned long long)total, s, (double)total / s, t_expand, t_choose, t_follow);
+    const double s = now() - t0, cs = cpu_now() - c0;
+    printf("%zu layers, %llu frames in %.2f s: %.0f frames/s, %.0f per second of processor time (playing on %.2f s, choosing %.2f s, playing the winners again %.2f s)\n", depth, (unsigned long long)total, s, (double)total / s, (double)total / cs, t_expand, t_choose, t_follow);
     if (errors) printf("%llu children were dropped because the machine doesn't model what they do\n", (unsigned long long)errors);
     if (!found) printf(l.n ? "no goal in %zu layers\n" : "no goal: nothing was left to try after %zu layers\n", depth);
     if (g) gpu_close(g);

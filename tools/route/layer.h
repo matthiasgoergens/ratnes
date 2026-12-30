@@ -20,43 +20,55 @@ enum { CHILD_DROP = 1 << 16, CHILD_GOAL = 1 << 17, CHILD_SAME = 1 << 18 /* as th
 #define FROM __global const
 #define PADS __global const
 #define INTO __global
-#define WORD_AT(p, i) (((const u32 *)(p))[i])
+#define LONG_AT(p, i) (((const u64 *)(p))[i])
 #define COPY(d, s) do { *(d) = *(s); } while (0)
 #else
 #define FROM const
 #define PADS const
 #define INTO
-FN u32 WORD_AT(const void *p, u32 i) { u32 w; memcpy(&w, (const u8 *)p + 4u * i, 4); return w; }
+FN u64 LONG_AT(const void *p, u32 i) { u64 w; memcpy(&w, (const u8 *)p + 8u * i, 8); return w; }
 #define COPY(d, s) memcpy(d, s, sizeof(RtState))
 #endif
 
 #include "goal.h"
 
-FN u32 turned(u32 v, u32 n) { return v << n | v >> (32u - n); }
 FN u32 mixed(u32 h) { h ^= h >> 16; h *= 0x85EBCA6Bu; h ^= h >> 13; h *= 0xC2B2AE35u; return h ^ h >> 16; }
 
-/* 64 bits of the words of memory that the search looks at (SEEK_MASK), and of the board and the picture's settings. */
+/* 64 bits of the memory that the search looks at (SEEK_MASK), of the board and of the picture's settings.
+ * Each 8 bytes are multiplied half by half and added up in one of eight sums, as XXH3 does it, so nothing
+ * has to wait for the step before: https://github.com/Cyan4973/xxHash/blob/dev/doc/xxhash_spec.md */
+TABLE u64 SEEK_SALT[8] = {
+    0xBE4BA423396CFEB8ul, 0x1CAD21F72C81017Cul, 0xDB979083E96DD4DEul, 0x1F67B3B7A4A44072ul,
+    0x78E5C0CC4EE679CBul, 0x2172FFCC7DD05A82ul, 0x8E2443F7744608B8ul, 0x4C263A81E69035E0ul};
+#define SUM_UP(where, words, mask) \
+    for (i = 0; i < (words); i += 8u) { \
+        for (k = 0; k < 8u; k++) { \
+            const u64 d = LONG_AT(where, i + k) & (mask), v = d ^ (SEEK_SALT[k] + i * 0x9E3779B97F4A7C15ul); \
+            sum[k] += (v & 0xFFFFFFFFul) * (v >> 32) + (d << 32 | d >> 32); \
+        } \
+        if ((i & 120u) == 120u) for (k = 0; k < 8u; k++) sum[k] = (sum[k] ^ sum[k] >> 47 ^ SEEK_SALT[k]) * 0x9E3779B1ul; \
+    }
 FN void key_of(const RtState *s, u32 pad, u32 key[2]) {
-    u32 h[8], i, k;
-    for (k = 0; k < 8u; k++) h[k] = 0x9E3779B9u * (k + 1u);
-    for (i = 0; i < 512u; i += 8u)
-        for (k = 0; k < 8u; k++) h[k] = turned(h[k] ^ (WORD_AT(s->ram, i + k) & SEEK_MASK[i + k]) * 0xCC9E2D51u, 13u) * 5u + 0xE6546B64u;
+    u64 sum[8];
+    u32 i, k;
+    for (k = 0; k < 8u; k++) sum[k] = SEEK_SALT[k ^ 5u];
+    SUM_UP(s->ram, 256u, SEEK_MASK[i + k])
 #if RT_WRAM
-    for (i = 0; i < RT_WRAM / 4u; i += 8u)
-        for (k = 0; k < 8u; k++) h[k] = turned(h[k] ^ (WORD_AT(s->wram, i + k) & SEEK_WRAM_MASK[i + k]) * 0xCC9E2D51u, 13u) * 5u + 0xE6546B64u;
+    SUM_UP(s->wram, RT_WRAM / 8u, SEEK_WRAM_MASK[i + k])
 #endif
 #if SEEK_PICTURE
-    for (i = 0; i < sizeof(s->nt) / 4u; i += 8u)
-        for (k = 0; k < 8u; k++) h[k] = turned(h[k] ^ WORD_AT(s->nt, i + k) * 0xCC9E2D51u, 13u) * 5u + 0xE6546B64u;
+    SUM_UP(s->nt, sizeof(s->nt) / 8u, ~(u64)0)
 #endif
-    h[0] ^= s->b[0] | (u32)s->b[1] << 8 | (u32)s->b[2] << 16 | (u32)s->b[3] << 24;
-    h[1] ^= s->b[4] | (u32)s->b[5] << 8 | (u32)s->ctrl << 16 | (u32)s->mask << 24;
-    h[2] ^= s->pc | (u32)s->s << 16 | (u32)s->nmi << 24;
+    sum[0] ^= s->b[0] | (u32)s->b[1] << 8 | (u32)s->b[2] << 16 | (u32)s->b[3] << 24;
+    sum[1] ^= s->b[4] | (u32)s->b[5] << 8 | (u32)s->ctrl << 16 | (u32)s->mask << 24;
+    sum[2] ^= s->pc | (u32)s->s << 16 | (u32)s->nmi << 24;
     (void)pad;
-    u32 a = 0, b = 0x1B873593u;
-    for (k = 0; k < 8u; k++) { a = mixed(a ^ h[k]) + b; b = turned(b, 5u) * 0x2545F491u ^ h[k]; }
-    key[0] = mixed(a ^ b >> 7);
-    key[1] = mixed(b ^ a);
+    u64 h = 0x9E3779B185EBCA87ul;
+    for (k = 0; k < 8u; k++) { h ^= sum[k]; h ^= h >> 33; h *= 0xC2B2AE3D27D4EB4Ful; h ^= h >> 29; }
+    h *= 0x165667B19E3779F9ul;
+    h ^= h >> 32;
+    key[0] = (u32)h;
+    key[1] = (u32)(h >> 32);
 }
 
 FN void judge(const RtState *s, u32 pad, u32 e, INTO Child *out) {

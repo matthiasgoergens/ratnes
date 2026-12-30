@@ -8,7 +8,7 @@ A question is a text file of "name = value" lines:
   rom    = game.nes
   start  = start.fm2             inputs from power-on to where the search begins
   inputs = R+B R+A+B R -         what may be pressed ("-": nothing)
-  let x  = word(0x6D, 0x86)      names for later lines
+  let x  = word(0x86, 0x6D)      names for later lines; word: low byte, high byte
   score  = x * 4 + s8(ram[0x57]) the larger the better
   goal   = x >= 430              reached?
   dead   = ram[0x0E] == 11       not worth going on?
@@ -36,7 +36,7 @@ class Mistake(Exception): pass
 # ---- formulas: Python's grammar, C's 32-bit numbers
 
 class Formula(ast.NodeVisitor):
-    """An expression over ram[..], wram[..], word(high, low), s8(..), min, max, abs, bit(value, n), pad and names, as C."""
+    """An expression over ram[..], wram[..], word(low, high), s8(..), min, max, abs, bit(value, n), pad and names, as C."""
     OPS = {ast.Add: '+', ast.Sub: '-', ast.Mult: '*', ast.BitAnd: '&', ast.BitOr: '|', ast.BitXor: '^', ast.LShift: '<<', ast.RShift: '>>'}
     TESTS = {ast.Eq: '==', ast.NotEq: '!=', ast.Lt: '<', ast.LtE: '<=', ast.Gt: '>', ast.GtE: '>='}
 
@@ -88,7 +88,7 @@ class Formula(ast.NodeVisitor):
     def visit_Call(self, n):
         if not isinstance(n.func, ast.Name) or n.keywords: self.generic_visit(n)
         f, a = n.func.id, [self.visit(x) for x in n.args]
-        if f == 'word' and len(a) == 2: return '((i32)(RAM_AT((u32)(%s)) << 8 | RAM_AT((u32)(%s))))' % tuple(a)
+        if f == 'word' and len(a) == 2: return '((i32)(RAM_AT((u32)(%s)) | RAM_AT((u32)(%s)) << 8))' % tuple(a)
         if f == 's8' and len(a) == 1: return 'signed_byte(%s)' % a[0]
         if f == 'abs' and len(a) == 1: return 'far_from_0(%s)' % a[0]
         if f in ('min', 'max') and len(a) >= 2:
@@ -184,13 +184,13 @@ class Question:
             a, b = int(a, 0), int(b or a, 0)
             if not 0 <= a <= b <= 0x7FFF: raise Mistake('cannot ignore %s' % t)
             for i in range(max(a, first), min(b, first + size - 1) + 1): m[i - first] = 0
-        return ', '.join('0x%08Xu' % int.from_bytes(m[i:i + 4], 'little') for i in range(0, size, 4))
+        return ', '.join('0x%016Xul' % int.from_bytes(m[i:i + 8], 'little') for i in range(0, size, 8))
 
     def goal_h(self, wram):
         f = ['/* made by route.py */', '#define SEEK_HOLD %d' % self.numbers['hold'], '#define SEEK_PICTURE %d' % self.numbers['picture'],
              '#define RAM_AT(a) s->ram[(a) & 0x7FFu]', '#define WRAM_AT(a) %s' % ('s->wram[(a) & (RT_WRAM - 1u)]' if wram else '0u'),
-             'TABLE u32 SEEK_MASK[512] = {%s};' % self.mask(2048, 0)]
-        if wram: f.append('TABLE u32 SEEK_WRAM_MASK[%d] = {%s};' % (wram // 4, self.mask(wram, 0x6000)))
+             'TABLE u64 SEEK_MASK[256] = {%s};' % self.mask(2048, 0)]
+        if wram: f.append('TABLE u64 SEEK_WRAM_MASK[%d] = {%s};' % (wram // 8, self.mask(wram, 0x6000)))
         f += ['FN i32 signed_byte(i32 v) { return (v & 255) >= 128 ? (v & 255) - 256 : v & 255; }',
               'FN i32 far_from_0(i32 v) { return v < 0 ? -v : v; }',
               'FN i32 min_of(i32 a, i32 b) { return a < b ? a : b; }', 'FN i32 max_of(i32 a, i32 b) { return a > b ? a : b; }',
