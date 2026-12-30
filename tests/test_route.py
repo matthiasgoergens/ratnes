@@ -175,8 +175,9 @@ PIT, SLOPE, END, AIR, FAST = 8, 10, 12, 12, 0x3C
 LATE = 68   # from this frame of the program on, the slope is an ordinary place: only good runs see it, and hardly any random one
 
 
-def walker(long=False):
-    """`long`: in column 5 at full speed the program does so much that nobody needs that the frame doesn't end in time."""
+def walker(long=False, wind=False):
+    """`long`: in column 5 at full speed the program does so much that nobody needs that the frame doesn't end in time.
+    `wind`: $14 changes in every frame by the place and the speed before it, whatever the input is, and helps in column 6."""
     lda_sta = lambda v, reg: bytes([0xA9, v, 0x8D, reg & 0xFF, reg >> 8])
     reset = asm(0xC000, [
         h("78 D8 A2 FF 9A A9 00 8D 00 20 8D 01 20 AA"), ("ram",), h("95 00 CA"), (0xD0, "ram"),
@@ -186,7 +187,7 @@ def walker(long=False):
     nmi = asm(0xD000, [
         h("48 8A 48 98 48 AD 02 20 E6 1A"), lda_sta(0, 0x2003), lda_sta(2, 0x4014),
         h("A2 01 8E 16 40 CA 8E 16 40 A0 08"), ("pad",), h("AD 16 40 4A 26 04 88"), (0xD0, "pad"),
-        (0x20, "move"), (0x20, "slope"), (0x20, "sound"), h("68 A8 68 AA 68 40"),
+        *wind * [(0x20, "wind")], (0x20, "move"), (0x20, "slope"), (0x20, "sound"), h("68 A8 68 AA 68 40"),
         ("move",), h("A5 20"), (0xD0, "done"),
         h("A5 04 29 01"), (0xF0, "slow"), h("A5 12 C9 40"), (0xB0, "step"), h("18 69 03 85 12"), (0x4C, "step"),
         ("slow",), h("A5 12"), (0xF0, "step"), h("C6 12"),
@@ -200,7 +201,9 @@ def walker(long=False):
         h("18 A5 10 69 40 85 10 A5 11 69 00 85 11"), ("flat",), h("60"),
         ("sound",)] + long * [h("A5 11 C9 05"), (0xD0, "short"), h("A5 12 C9") + bytes([FAST]), (0x90, "short"),
         h("A2 20 A0 00"), ("long",), h("88"), (0xD0, "long"), h("CA"), (0xD0, "long"), ("short",)] + [
-        h("A2 0F"), ("s",), h("B5 70 65 1A 95 70 CA"), (0x10, "s"), h("60")])
+        h("A2 0F"), ("s",), h("B5 70 65 1A 95 70 CA"), (0x10, "s"), h("60"),
+        ("wind",), h("A5 11 C9 06"), (0xD0, "calm"), h("A5 14 29 C0"), (0xD0, "calm"), h("18 A5 10 69 10 85 10 A5 11 69 00 85 11"),
+        ("calm",), h("A2 0A"), ("gust",), h("18 A5 14 65 12 45 10 85 14 CA"), (0xD0, "gust"), h("60")])
     prg = bytearray(b"\xEA" * 0x4000)
     for at, code in ((0xC000, reset), (0xD000, nmi), (0xFFFA, h("00 D0 00 C0 00 C0"))):
         prg[at - 0xC000:at - 0xC000 + len(code)] = code
@@ -564,6 +567,20 @@ class RouteTests(unittest.TestCase):
         text = self.search("width = 300\nlift = plain\nreduce = bold\nignore = auto\n")
         self.assertRegex(text, r"reduced: 1 of 3 calls can be left out: (\d+) instructions")
         self.assertRegex(text, r"[1-9]\d single instructions can be left out too")
+
+    def test_what_changes_for_all_children_alike(self):
+        """The wind doesn't depend on the input, but children of two states are only equal if it is. So a reduced search
+        has to find the same states equal as one with nothing left out."""
+        with open(self.path("wind.nes"), "wb") as f: f.write(walker(wind=True))
+        more = "rom = wind.nes\nwidth = 300\nlift = plain\nignore = 0x04 0x1A 0x70-0x7F 0x100-0x1FF\n"
+        best, self.best = self.best, None
+        try:
+            whole, less = self.search(more), self.search(more + "reduce = bold\n")
+        finally:
+            self.best = best
+        self.assertIn("for the children", less, less)
+        self.assertGreater(len(self.layers(whole)), 3)
+        self.assertEqual(self.layers(whole), self.layers(less)[-len(self.layers(whole)):])
 
     def test_what_can_be_left_out_of_a_busy_program(self):
         """The tool plays the shorter program against the whole one, on all the runs that it was made from."""

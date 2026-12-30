@@ -197,15 +197,19 @@ static void needs_of_children(u8 *need);
  *
  * beam.c only asks a reduced program what each input makes of a state that is right, and plays the winners on the whole
  * program. So nothing has to be right from frame to frame, and the answer may be wrong now and then. This one is tried on
- * right states from the tests, with all inputs. It has to get right what the question shows, and which children of a state are
- * equal in the memory that a later frame needs: not what is in that memory. */
+ * right states from the tests, with all inputs. It has to get right what the question shows, and all memory that the frame
+ * changes and a later frame needs, because the key of a child is made of that. (Which children of one state are equal is not
+ * enough: what changes in the same way for all of them would keep its old value, and children of two states would seem equal.)
+ * What the reduced program itself often has wrong, because calls are out that the question doesn't need, may be wrong here too. */
 enum { TRIES_ = 12000 };
 typedef struct { RtState from; u64 took, takes; u8 now, wrong; } Try; /* wrong: how many of its children */
 static Try *try_;
 static u32 tries, stride;
-static u16 *tell;         /* the memory that tells children of a state from each other */
+static u16 *tell;         /* the memory that has to be right in a child */
 static u32 tells;
-static u8 differs[65536];
+static u8 changes[65536];
+static u32 off[65536];    /* by place in tell: in how many children the reduced program has it wrong */
+static u8 *all_right;     /* [(try * inputs + input) * tells]: what the whole program leaves there, while off is counted */
 static u64 *right;        /* [try * inputs + input]: what child_seen says of the whole program */
 
 static u8 byte_at(const RtState *s, u32 at) {
@@ -246,7 +250,7 @@ static u64 child_of(Ctx *c, const RtRom *of, RtState *s, u32 pad) {
     }
     return v;
 }
-/* Plays the tries that are marked, on `entire` to learn what is right, or on `rom`. With `differs` to be filled if tells is 0. */
+/* Plays the tries that are marked, on `entire` to learn what is right, or on `rom`. With `changes` to be filled if tells is 0. */
 static void *play_tries(void *arg) {
     const int learn = arg != 0;
     u32 *cover = calloc(4u * RT_PRG, 4);
@@ -266,18 +270,21 @@ static void *play_tries(void *arg) {
             u64 v = child_of(&c, learn ? &entire : &rom, &child[i], pads[i]);
             u8 *b = bytes + (size_t)i * tells;
             if (v != 0 && v != 2) {
-                u32 same_as = 0;
-                for (u32 k = 0; k < tells; k++) b[k] = byte_at(&child[i], tell[k]);
-                while (same_as < i && memcmp(bytes + (size_t)same_as * tells, b, tells)) same_as++;
-                v = (v ^ same_as) * 0x9E3779B185EBCA87ull | 1u;
+                for (u32 k = 0; k < tells; k++) { b[k] = byte_at(&child[i], tell[k]); v = (v ^ b[k]) * 0x9E3779B185EBCA87ull; v ^= v >> 29; }
+                v |= 1u << 3 | 1u; /* neither 0 nor 2 */
                 if (!tells) {
-                    for (u32 k = 0; k < 2048u; k++) if (child[0].ram[k] != child[i].ram[k]) differs[k] = 1;
+                    for (u32 k = 0; k < 2048u; k++) if (try_[t].from.ram[k] != child[i].ram[k]) changes[k] = 1;
 #if RT_WRAM
-                    for (u32 k = 0; k < RT_WRAM; k++) if (child[0].wram[k] != child[i].wram[k]) differs[0x6000u + k] = 1;
+                    for (u32 k = 0; k < RT_WRAM; k++) if (try_[t].from.wram[k] != child[i].wram[k]) changes[0x6000u + k] = 1;
 #endif
                 }
             } else for (u32 k = 0; k < tells; k++) b[k] = (u8)v;
             if (learn) right[(size_t)t * inputs + i] = v;
+            if (all_right && tells) {
+                u8 *whole_ = all_right + ((size_t)t * inputs + i) * tells;
+                if (learn) memcpy(whole_, b, tells);
+                else for (u32 k = 0; k < tells; k++) if (whole_[k] != b[k]) __atomic_fetch_add(&off[k], 1, __ATOMIC_RELAXED);
+            }
             try_[t].wrong += right[(size_t)t * inputs + i] != v && right[(size_t)t * inputs + i] != 2u;
         }
         try_[t].takes = c.instrs;
@@ -302,7 +309,7 @@ static double each_takes(void) { u64 n = 0; for (u32 t = 0; t < tries; t++) n +=
 static void needs_of_children(u8 *need) { for (u32 k = 0; k < tells; k++) need[tell[k]] = 1; }
 static void what_tells(void) {
     tells = 0;
-    for (u32 q = 0; q < 0x8000u; q++) if (lives_on[q] && differs[q]) tell[tells++] = (u16)q;
+    for (u32 q = 0; q < 0x8000u; q++) if (lives_on[q] && changes[q]) tell[tells++] = (u16)q;
 }
 
 /* Changes rom, if there is something to gain. The calls that are out now stay out. `took`: its instructions a frame. */
@@ -323,9 +330,19 @@ static void for_children(double took) {
     next_test = 0;
     on_all(gather);
     if (tries > room_) tries = room_;
-    if (tries < 100u) return;
+    if (tries < 40u) { fprintf(stderr, "for the children nothing more: only %u states to try it on\n", tries); return; }
     on_tries(1);
     what_tells();
+    const RtRom sliced_ = rom;
+    all_right = malloc((size_t)tries * inputs * tells + 1u);
+    if (!all_right) exit(2);
+    on_tries(1);
+    rom = sliced_;
+    on_tries(0);
+    free(all_right); all_right = 0;
+    u32 kept_ = 0, often = 0;
+    for (u32 k = 0; k < tells; k++) if (off[k] <= tries * inputs / 400u) tell[kept_++] = tell[k]; else often++;
+    tells = kept_;
     on_tries(1);
     rom = entire;
     for (u32 k = 0; k < calls_n; k++) if (how[k] == OUT) leave_out(calls[k]);
@@ -351,30 +368,21 @@ static void for_children(double took) {
         else { put_back(calls[k]); for (u32 t = 0; t < tries; t++) try_[t].wrong = was[t]; }
     }
     for (u32 t = 0; t < tries; t++) try_[t].now = 1;
-    /* Now single instructions. What tells the children of this program from each other has to stay. */
+    /* Now single instructions. */
     const RtRom unsliced = rom;
-    u16 *of_all = tell;
-    const u32 of_all_n = tells;
-    tell = malloc(2u * 65536u);
-    if (!tell) exit(2);
-    memset(differs, 0, sizeof differs);
-    tells = 0;
-    on_tries(0);
-    what_tells();
     runs = 0;
     for (u32 i = 0; i < inputs; i++) for (u32 h = 0; h < SEEK_HOLD; h++) way[i * SEEK_HOLD + h] = pads[i];
     for (u32 t = 0; t < tries; t++) for (u32 i = 0; i < inputs && runs < RUNS_; i++)
         if (right[(size_t)t * inputs + i] != 2u) run[runs++] = (Run){i * SEEK_HOLD, SEEK_HOLD, 0, try_[t].from, 0, 0, 0, 1};
     children_only = 1;
     u32 out = slice();
-    free(tell); tell = of_all; tells = of_all_n;
     on_tries(0);
     if (count_wrong() > bad + children / 200u) { rom = unsliced; out = 0; on_tries(0); }
     take_tries();
     const double takes = each_takes();
     if (takes > 0.9 * took) rom = before;
-    fprintf(stderr, "for the children %s: %u more calls and %u instructions out, %.0f instructions a frame, wrong in %.2f %% of %u tries (%.2f %% before), %u bytes tell them from each other\n",
-            takes > 0.9 * took ? "nothing more" : "less is enough", more, out, takes, 100. * count_wrong() / children, children, 100. * first / children, tells);
+    fprintf(stderr, "for the children %s: %u more calls and %u instructions out, %.0f instructions a frame, wrong in %.2f %% of %u tries (%.2f %% before), %u bytes have to be right, %u are not right before either\n",
+            takes > 0.9 * took ? "nothing more" : "less is enough", more, out, takes, 100. * count_wrong() / children, children, 100. * first / children, tells, often);
     free(was);
 }
 #endif
