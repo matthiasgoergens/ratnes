@@ -6,7 +6,7 @@
  * It stops every few frames on the ways in the file WAYS and plays some random inputs from there. Then it does the same
  * with one byte of memory 1 larger, and 1 smaller, for each address (hexadecimal, on stdin), and looks whether the score at
  * the end is another, or whether only one of the two gets that far. For each address it prints in how many of a thousand such
- * pairs it was, and whether the byte was the same at all stops: then it can't tell two states apart.
+ * pairs it was, and whether the byte was the same at all stops: then it can't tell two states apart, and isn't tried.
  *
  * START is the --hand file of beam.c with RT_PLAIN, else the inputs from power-on.
  */
@@ -62,7 +62,7 @@ static void *work(void *arg) {
         i32 with, without;
         if (!comes_to(stop[job / TRIES], way, &without)) continue; /* it says nothing */
         n++;
-        for (u32 k = 0; k < bytes; k++) for (u32 less = 0; less < 2u; less++) {
+        for (u32 k = 0; k < bytes; k++) for (u32 less = 0; varies[k] && less < 2u; less++) {
             RtState s = stop[job / TRIES];
             *byte_at(&s, at[k]) += less ? 255u : 1u;
             mine[k] += !comes_to(s, way, &with) || with != without;

@@ -70,9 +70,11 @@ static void play_known(const Layer *l, RtState *s, const u16 *way) {
 }
 /* The highest score of the run by layer `at`. After its end it stands still. */
 static i32 top_at(size_t at) { return road.top[at < road.n ? at : road.n]; }
-/* By how many layers is a state with this score ahead at layer `at`? *near: where to look first, and what was found. */
+/* By how many layers is a state with this score ahead at layer `at`? *near: where to look first, and what was found. Whoever
+ * is further than a run that doesn't arrive is always ahead. */
 static size_t ahead_by(i32 score, size_t at, size_t *near) {
     size_t k = *near > at ? *near : at;
+    if (!road.arrives && score > road.top[road.n]) return at < road.n ? road.n - at + 1 : 1;
     if (k > road.n) k = road.n;
     while (k > at && top_at(k) > score) k--;
     while (k < road.n && top_at(k + 1) <= score) k++;
@@ -82,7 +84,13 @@ static size_t ahead_by(i32 score, size_t at, size_t *near) {
 /* The states that are worth going on from: that which is ahead the most, and the last one that is ahead by half of that. */
 typedef struct { size_t by, at, n; i32 score; u16 *way; } Reach;
 static Reach most, last;
-/* A state that is ahead: `rest` inputs of the run, without the next `less`, behind state k of this layer. */
+/* Beyond the end of a run that doesn't arrive the score counts, and then the time. */
+static int beyond(i32 score) { return !road.arrives && score > road.top[road.n]; }
+static int is_more(size_t by, size_t at, i32 score) {
+    if (!most.by) return 1;
+    if (beyond(score) || beyond(most.score)) return score > most.score || (score == most.score && at < most.at);
+    return by > most.by || (by == most.by && at > most.at);
+}
 static void keep_reach(Reach *r, size_t by, i32 score, u32 k, size_t less, size_t rest) {
     r->by = by; r->score = score; r->n = depth + rest; r->at = road.from + r->n;
     if (!(r->way = realloc(r->way, 2 * r->n + 2))) die("not enough memory");
@@ -92,7 +100,7 @@ static void keep_reach(Reach *r, size_t by, i32 score, u32 k, size_t less, size_
 static void reached(size_t by, i32 score, u32 k, size_t less, size_t rest) {
     const size_t at = road.from + depth + rest;
     if (!by) return;
-    if (by > most.by || (by == most.by && at > most.at)) keep_reach(&most, by, score, k, less, rest);
+    if (is_more(by, at, score)) keep_reach(&most, by, score, k, less, rest);
     if (2 * last.by < most.by || (2 * by >= most.by && at > last.at)) keep_reach(&last, by, score, k, less, rest);
 }
 /* The rest of the run from state k of this layer, without the next `less` inputs. Is it the best so far? */
