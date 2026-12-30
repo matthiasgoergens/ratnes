@@ -86,6 +86,32 @@ fn member(
     check_member_stepped_raw(hints, prg, &p.cert, data, p.off, p.count, p.raw, i, out, wl)
 }
 
+/// How many rows there are.
+pub fn size(p: &Plan) -> usize { p.cert.members.len() }
+
+/// Marks the rows from number from to number to that are right. Rows that hand
+/// a run over are left out, and nothing comes after a row that is wrong. The
+/// check of all rows, link, then only looks at those without a mark.
+pub fn ahead(
+    prg: &[u8], data: &[u8], p: &Plan, delay: u32, from: usize, to: usize, hints: &[u8], marks: &mut Vec<bool>,
+) -> bool
+    requires checked { specs.batch.Valid prg.now data.now p.now }
+    requires before { specs.batch.Marked prg.now data.now p.now marks.old }
+    ensures after { specs.batch.Marked prg.now data.now p.now marks.new }
+{
+    let mut wl = new_worklist();
+    let mut out: Vec<StepOut> = Vec::new();
+    let mut i = from;
+    while i < to && i < p.cert.members.len() && i < marks.len() {
+        if !cut(p, i, delay) {
+            if member(hints, prg, data, p, i, &mut out, &mut wl).is_err() { return false; }
+            marks[i] = true;
+        }
+        i += 1;
+    }
+    true
+}
+
 fn owner(i: usize) -> bool
     ensures lane { result ≡ specs.batch.owner i }
 {
@@ -467,12 +493,16 @@ fn funds(ys: &[u8], f: &Suffix, a: &AbsState, j: usize, r: u32) -> bool
 }
 
 pub(crate) fn link(
-    prg: &[u8], data: &[u8], p: &Plan, ys: &[u8], f: &Suffix,
+    prg: &[u8], data: &[u8], p: &Plan, marks: &[bool], ys: &[u8], f: &Suffix,
     delay: u32, r: u32, gs: &[GoalRec], hints: &[u8],
     log: &mut Location,
 ) -> Result<(), CertError>
     requires checked { specs.batch.Valid prg.now data.now p.now }
-    requires tail { specs.batch.Priced prg.now ys.now f.now }
+    requires marked { specs.batch.Marked prg.now data.now p.now marks.now }
+    requires tail {
+        (f.now.off + f.now.count * 4 ≤ length ys.now)
+        × specs.CertStructOk (specs.batch.remainder f.now ys.now)
+    }
     ensures links {
         result ≡ Ok tt → specs.batch.Linked prg.now data.now p.now ys.now f.now delay r gs.now
             (length p.now.cert.members)
@@ -483,7 +513,9 @@ pub(crate) fn link(
     let mut i = 0usize;
     let mut j = 1usize;
     while i < p.cert.members.len() {
-        if cut(p, i, delay) {
+        if i < marks.len() && marks[i] {
+            // A worker has found it right.
+        } else if cut(p, i, delay) {
             let a = member_to_abs_state_raw(&p.cert, data, p.off, p.count, p.raw, i);
             if !tagged(&a, gs) {
                 log.start(i, p.cert.members[i], Stage::Marker);
@@ -758,7 +790,7 @@ pub fn chain_joined(
     if !same_goals(&p.cert.goals, &f.cert.goals) {
         return Err(CertError::BadMask);
     }
-    link(prg, data, &p, ys, &f, delay, r, gs, hints, log)?;
+    link(prg, data, &p, &[], ys, &f, delay, r, gs, hints, log)?;
     Ok(Via {
         sampled: false,
         before: p.cert.bound_t,

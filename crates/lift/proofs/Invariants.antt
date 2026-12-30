@@ -59,7 +59,7 @@ from Rattle.lift.specs.TypedFast use Settles
 from Rattle.lift.specs.TypedPass use AllLeave, GoalsTo, SoundTo
 from Rattle.lift.specs.TypedDeep use Grounds, Strip, Twin
 from Rattle.lift.specs.TypedPlace use CellsTo, Covers, KindsIn, Pieces, PutsTo, Returns, TiesIn, TiesTo, VowsTo
-from Rattle.lift.specs.TypedBond use CellsOwned, DoorsTo, SidesTo, SwornTo, TiesOwned
+from Rattle.lift.specs.TypedBond use CellsOwned, DoorsTo, SidesTo, Sound, SwornTo, TiesOwned
 from Rattle.lift.specs.TypedLine use Backs, Inside, LandsUpTo, Parts, RowsTo
 from Rattle.lift.specs.Parts use DoneTo, MarkedTo
 from Rattle.lift.specs.TypedPrice use AboveTo, BelowTo, SpendsTo, share
@@ -73,9 +73,10 @@ from Rattle.lift.crate.given use ring-asked-given, ring-target-given, ring-decod
 from Rattle.lift.specs.Ring use Crossed, DecodedTo, LandsTo as LeavesTo
 from Rattle.lift.types use ring-Open as Open
 from Rattle.lift.crate.given use batch-check-given, batch-scan-given, batch-opening-given, batch-tagged-given, batch-alternatives-given, batch-link-given, batch-same_goals-given
+from Rattle.lift.crate.given use batch-ahead-given
 from Rattle.lift.crate.given use cert_v3-step_options_v3-given
 from Rattle.lift.specs.PotV3 use StepUptoV3
-from Rattle.lift.specs.Batch use Alternatives, Linked, ObservedThrough, Paired, Partial, Tagged, Through as LanePrefix
+from Rattle.lift.specs.Batch use Alternatives, Linked, Marked as RowsMarked, ObservedThrough, Paired, Partial, Tagged, Through as LanePrefix
 
 from Rattle.lift.crate.given use
     witness_cycles-normal_frames-given, witness_cycles-normal_events-given,
@@ -94,13 +95,14 @@ from Rattle.lift.crate.given use
     typed_gate-all_in-given, typed_gate-all_fit-given, typed_gate-bytes_ok-given, typed_gate-sets_ok-given,
     typed_gate-table_denies-given, typed_gate-row_denies-given, typed_gate-line_ok-given,
     typed_gate-pair_ok-given, typed_gate-pairs_ok-given, typed_gate-twos_ok-given, typed_gate-counted-given,
-    typed_gate-cell_span-given, typed_gate-names-given, typed_gate-inside-given, typed_gate-span-given,
+    typed_gate-cell_span-given, typed_gate-named-given, typed_gate-allowed-given, typed_gate-same-given,
+    typed_gate-alike-given, typed_gate-inside-given, typed_gate-span-given,
     typed_gate-numbers-given, typed_gate-spelled-given, typed_gate-cap_ok-given, typed_gate-caps_ok-given,
     typed_serve-doors-given, typed_serve-all_leave-given,
     ring_gate-rows-given, ring_gate-entrances-given, ring_gate-read-given, ring_gate-serve_all-given,
     ring_gate-has-given, ring_gate-all_rows-given, ring_gate-complete-given, ring_gate-entrance-given, ring_gate-all_hold-given
 from Rattle.lift.specs.TypedGate use
-    AllCells, LeaveTo, Obeys, OpenAt, RowAt, Small, Suits, counted, counted_to, gathered
+    AllCells, AllServed, LeaveTo, Obeys, OpenAt, RowAt, Small, Suits, counted, counted_to, gathered
 from Rattle.lift.specs.TypedLaw use Lawful
 from Rattle.lift.specs.TypedPrice use toll_to
 from Rattle.lift.specs.Typed use Pair
@@ -1083,6 +1085,15 @@ batch-link = record {
     loop-i-measure = λ now. length now.p.cert.members - now.i;
 }
 
+abbrev pub batch-ahead {𝓁} : batch-ahead-given {𝓁, _}
+batch-ahead = record {
+    loop-i = λ now.
+        (length now.wl.ex_buckets ≡ 16384)
+        × (length now.wl.wl_buckets ≡ 4096)
+        × RowsMarked now.prg.now now.data.now now.p.now now.marks.old;
+    loop-i-measure = λ now. length now.p.cert.members - now.i;
+}
+
 abbrev pub batch-tagged {𝓁} : batch-tagged-given {𝓁, _}
 batch-tagged = record {
     loop-j = λ now. (now.j ≤ length now.gs.now) × Tagged now.a.now now.gs.now now.j;
@@ -1922,8 +1933,8 @@ typed_side-among = record {
 
 abbrev pub typed_side-hunt {𝓁} : typed_side-hunt-given {𝓁, _}
 typed_side-hunt = record {
-    loop-j = λ now. now.j ≤ now.j;
-    loop-j-measure = λ now. now.j;
+    loop-left = λ now. now.left ≤ now.left;
+    loop-left-measure = λ now. now.left;
 }
 
 abbrev pub typed_side-astray {𝓁} : typed_side-astray-given {𝓁, _}
@@ -2480,10 +2491,33 @@ typed_gate-cell_span = record {
     loop-v-measure = λ now. 256 - now.v;
 }
 
-abbrev pub typed_gate-names {𝓁} : typed_gate-names-given {𝓁, _}
-typed_gate-names = record {
-    loop-i = λ now. (now.i ≤ length now.ys.now) × ((v : ℕ) → counted_to now.ys.now now.c v now.i ≡ 0);
+abbrev pub typed_gate-named {𝓁} : typed_gate-named-given {𝓁, _}
+typed_gate-named = record {
+    loop-i = λ now. (now.i ≤ length now.ys.now)
+        × ((c : ℕ) → c < 2051 → get_or now.out c 0 ≡ 0 → (v : ℕ) → counted_to now.ys.now c v now.i ≡ 0);
     loop-i-measure = λ now. length now.ys - now.i;
+}
+
+abbrev pub typed_gate-allowed {𝓁} : typed_gate-allowed-given {𝓁, _}
+typed_gate-allowed = record {
+    loop-i = λ now. (now.i ≤ length now.ts.now)
+        × ((s : LState) → Twos now.t.now now.ts.now now.r.now.st s → cell s now.f.c ≡ now.v →
+            cell s now.f.d < 256 → Shown now.ws.now (cell s now.f.d) → Shown now.out (cell s now.f.d));
+    loop-i-measure = λ now. length now.ts - now.i;
+}
+
+abbrev pub typed_gate-same {𝓁} : typed_gate-same-given {𝓁, _}
+typed_gate-same = record {
+    loop-v = λ now. (now.v ≤ length now.xs.now)
+        × ((u : ℕ) → u < now.v → get_or now.xs.now u 0 ≡ get_or now.ys.now u 0);
+    loop-v-measure = λ now. length now.xs - now.v;
+}
+
+abbrev pub typed_gate-alike {𝓁} : typed_gate-alike-given {𝓁, _}
+typed_gate-alike = record {
+    loop-i = λ now. (now.i ≤ length now.xs.now)
+        × ((s : LState) → toll_to now.xs.now s now.i ≡ toll_to now.ys.now s now.i);
+    loop-i-measure = λ now. length now.xs - now.i;
 }
 
 abbrev pub typed_gate-inside {𝓁} : typed_gate-inside-given {𝓁, _}
@@ -2567,7 +2601,9 @@ ring_gate-read = record {
 abbrev pub ring_gate-serve_all {𝓁} : ring_gate-serve_all-given {𝓁, _}
 ring_gate-serve_all = record {
     loop-i = λ now. (now.i ≤ length now.j.now.bonds)
-        × Marked now.prg.now now.d.now now.o.now now.gs.now.gates now.done;
+        × (Sound now.prg.now now.o.now.table.cert.goals now.aid.now →
+            Marked now.prg.now now.d.now now.o.now now.gs.now.gates (now.args.done) →
+            Marked now.prg.now now.d.now now.o.now now.gs.now.gates now.done);
     loop-i-measure = λ now. length now.j.bonds - now.i;
 }
 
@@ -2599,7 +2635,8 @@ ring_gate-entrance = record {
 abbrev pub ring_gate-all_hold {𝓁} : ring_gate-all_hold-given {𝓁, _}
 ring_gate-all_hold = record {
     loop-i = λ now. (now.i ≤ now.o.now.end)
-        × ((j : ℕ) → j < now.i → MemberOkV3 now.prg.now (whole now.d.now now.o.now) now.o.now.table.pots j)
+        × (AllServed now.prg.now (whole now.d.now now.o.now) now.o.now.table.pots now.gs.now.gates →
+            (j : ℕ) → j < now.i → MemberOkV3 now.prg.now (whole now.d.now now.o.now) now.o.now.table.pots j)
         × Booked now.prg.now now.o.now.table.cert.goals now.cache;
     loop-i-measure = λ now. now.o.end - now.i;
 }

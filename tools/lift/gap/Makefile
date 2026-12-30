@@ -9,13 +9,13 @@ BIN = lift-gap
 
 all: $(BIN)
 
-%.o: %.c lifted.h io.h phi.h phi_check.h members.h
+%.o: %.c lifted.h io.h phi.h phi_check.h members.h ../../kit/ines.h ../../kit/known.h
 	$(CC) $(CFLAGS) -c -o $@ $<
 
-abs_rom.o: ../abs/rom.c ../abs/rom.h
+abs_rom.o: ../abs/rom.c ../abs/rom.h ../../kit/ines.h ../../kit/known.h
 	$(CC) $(CFLAGS) -I../abs -c -o $@ ../abs/rom.c
 
-abs_step.o: ../abs/step.c ../abs/step.h ../abs/state.h ../abs/domain.h ../abs/rom.h ../abs/decode.h
+abs_step.o: ../abs/step.c ../abs/step.h ../abs/state.h ../abs/domain.h ../abs/rom.h ../abs/decode.h ../../kit/cpu6502.h
 	$(CC) $(CFLAGS) -I../abs -c -o $@ ../abs/step.c
 
 $(BIN): $(OBJS)

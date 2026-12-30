@@ -34,7 +34,8 @@ pub fn advance(apu: &mut Apu, cycles: u32)
 /// For how many cycles nothing but sound comes out of the chip if nothing
 /// touches it: the interrupt line, the DMC's request for a byte and its sample
 /// buffer stay as they are. `u32::MAX` if they do so for good, and 0 while the
-/// DMC waits for a byte.
+/// DMC waits for a byte. A fetch under way touches the chip, also when the DMC was
+/// stopped since: ask this only while the DMA unit is idle.
 pub fn quiet(apu: &Apu) -> u32
     ensures steady { specs.Quiet result apu.now }
     ensures served { 0 < result → specs.apu_dmc_request apu.now ≡ None }

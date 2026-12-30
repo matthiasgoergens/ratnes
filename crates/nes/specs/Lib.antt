@@ -43,7 +43,7 @@ pub from Clock use
 pub from Ports use
     ports_end, ports_finish_bus, ports_power_on, ports_read_port, ports_tick, ports_write
 pub from Dma use
-    dma_advance_dmc_trigger, dma_end_late, dma_finish_dmc_read, dma_finish_oam_read,
+    dma_advance_dmc_trigger, dma_end_late, dma_finish_dmc_read, dma_finish_oam_read, dma_loads_early,
     dma_is_repeated_joy_read, dma_note_dmc_output_empty, dma_power_on, dma_record_bus,
     dma_reset, dma_start_dmc_abort, dma_start_dmc_disable, dma_start_dmc_enable_delay,
     dma_start_dmc_load, dma_start_dmc_reload, dma_start_oam, dma_step, dma_step_oam,

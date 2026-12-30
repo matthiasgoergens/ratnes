@@ -245,6 +245,14 @@ impl Dma {
         }
     }
 
+    /// Whether the byte that arrives now is a load's on a chip from before the middle of 1990.
+    /// `dmc_wait_get` tells a load from a refill. See `Dmc::unseen`.
+    pub fn loads_early(&self) -> bool
+        ensures sem { result ≡ specs.dma_loads_early self.now }
+    {
+        self.dmc_wait_get && !self.unexpected_dmc_reload
+    }
+
     /// Finishes a DMC sample read: when the completed transfer was a load DMA
     /// (`dmc_wait_get == true`), opens the 3-cycle post-load window for
     /// implicit-stop unexpected reload / abort detection.
