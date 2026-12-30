@@ -1253,17 +1253,19 @@ fn step_all_v3(
     }
     let mut k: usize = 0;
     while k < raw_outs.len() {
-        let so = raw_outs[k];
+        let so = &raw_outs[k];
         let wt0 = wt_step_instr(prg, &cur.exec.st, cur.wt0, &so.node.st);
         let wt1 = wt_step_instr(prg, &cur.exec.st, cur.wt1, &so.node.st);
         let bt0 = bt_step_instr(prg, &cur.exec.st, cur.bt0, &so.node.st);
         let bt1 = bt_step_instr(prg, &cur.exec.st, cur.bt1, &so.node.st);
         let wt_f = wt_step_instr(prg, &cur.exec.st, cur.wt_f, &so.node.st);
         let gt = gt_step_instr(prg, &cur.exec.st, cur.gt, &so.node.st);
-        let next_n = ExecNodeV3 { exec: so.node, wt0, wt1, bt0, bt1, wt_f, gt };
-        if !node_v3_is_dead(&next_n) {
-            out.push(StepOutV3 { node: next_n, is_nmi: so.is_nmi, is_rti: so.is_rti });
-        }
+        let next = StepOutV3 {
+            node: ExecNodeV3 { exec: so.node, wt0, wt1, bt0, bt1, wt_f, gt },
+            is_nmi: so.is_nmi,
+            is_rti: so.is_rti,
+        };
+        if !node_v3_is_dead(&next.node) { out.push(next); }
         k += 1;
     }
     if cur.exec.st.min_until_tick == 0 && !tick_self_subsumed(&cur.exec) {
