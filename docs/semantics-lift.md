@@ -2211,8 +2211,9 @@ answer is for the way there. Before a bound is published, run the command once w
 `--receipts`: then nothing is left to believe, and the statement is the one from before.
 
 The digest can't protect against a line that somebody wrote by hand. The number after `form=`
-goes up when the check changes or a fault in it is repaired, and then all older lines are
-refused. Books and members have a number each.
+goes up when the check of books or members changes or a fault in it is repaired, and then all
+older lines are refused. Both kinds share it: a member can be right by the books of its table,
+so its line is only as good as the check of books was.
 
 #### Locating a failed check
 

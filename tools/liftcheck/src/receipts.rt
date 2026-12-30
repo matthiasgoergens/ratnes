@@ -32,17 +32,21 @@ pub struct Receipts {
     pub fresh: Vec<String>,
 }
 
-// How a receipt begins. The number has to go up when the check of a book changes
-// in what it means, and also whenever a fault in it is repaired: otherwise old
-// receipts would keep a wrong book alive.
-const FORM: &str = "books form=1 sha256=";
+// The number in every receipt. It has to go up when the check of a book or of a
+// member changes in what it means, and also whenever a fault in one of them is
+// repaired: otherwise old receipts would keep a wrong one alive. Both kinds share
+// it, because a member can be right by the books of its table, and so by the
+// check of a book.
+const FORM: u32 = 1;
 
-// The same for the members of a table.
-const MEMBERS: &str = "members form=1 sha256=";
+// How a receipt for this kind of thing begins.
+fn head(kind: &str) -> String {
+    format!("{} form={} sha256=", kind, FORM)
+}
 
 // What was checked: the bytes of the file, for these goals in this program.
 fn line(file: &[u8], gs: &[GoalRec], prg: &str) -> String {
-    format!("{}{} goals={} prg_sha256={} right", FORM, to_hex(&sha256(file)), crate::format_goals(gs), prg)
+    format!("{}{} goals={} prg_sha256={} right", head("books"), to_hex(&sha256(file)), crate::format_goals(gs), prg)
 }
 
 // What was checked: the members of the table with these bytes that come before
@@ -56,7 +60,7 @@ fn members_line(table: &[u8], to: usize, but: &[u32], prg: &str) -> String {
         i += 1;
     }
     if but.is_empty() { names.push_str("none"); }
-    format!("{}{} to={} but={} prg_sha256={} right", MEMBERS, to_hex(&sha256(table)), to, names, prg)
+    format!("{}{} to={} but={} prg_sha256={} right", head("members"), to_hex(&sha256(table)), to, names, prg)
 }
 
 impl Receipts {
@@ -75,8 +79,9 @@ impl Receipts {
             if !text.ends_with("\n") {
                 return Err(format!("the last line of the receipts {} is cut off", name));
             }
+            let (books, members) = (head("books"), head("members"));
             for l in text.lines() {
-                if !(l.starts_with(FORM) || l.starts_with(MEMBERS)) || !l.ends_with(" right") {
+                if !(l.starts_with(books.as_str()) || l.starts_with(members.as_str())) || !l.ends_with(" right") {
                     return Err(format!("receipts {}: line {} is no receipt", name, lines.len() + 1));
                 }
                 lines.push(l.to_string());
