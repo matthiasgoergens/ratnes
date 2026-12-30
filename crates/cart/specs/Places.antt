@@ -4,7 +4,8 @@
 -- the address and the board's bank registers alone (`rom_place`). If program ROM is made of whole
 -- 4 KiB pages, a page of the processor's is a page of it (`rom_place_page`), so eight places say it
 -- all. The same holds for cartridge RAM at $6000 (`ram_place`), while the board lets the program at it
--- (`ram_open`, `ram_writes`).
+-- (`ram_open`, `ram_writes`). An MMC5 can have RAM at $8000 to $DFFF too: a page of that has no place in
+-- program ROM (`rom_here`).
 --
 -- None of this looks at what a board heard on the picture chip's bus (`bare` of `Sides.antt`).
 --
@@ -15,6 +16,8 @@
 -- - https://www.nesdev.org/wiki/MMC2#Banks
 -- - https://www.nesdev.org/wiki/MMC3#Banks
 -- - https://www.nesdev.org/wiki/MMC4#Banks
+-- - https://www.nesdev.org/wiki/MMC5#PRG_Bankswitching_.28.245113-.245117.29
+-- - https://www.nesdev.org/wiki/MMC5#PRG-RAM_configurations
 -- - https://www.nesdev.org/wiki/INES_Mapper_078
 -- - https://www.nesdev.org/wiki/INES_Mapper_180
 -- - https://www.nesdev.org/wiki/INES_Mapper_246
@@ -38,15 +41,20 @@ from Rattle.cart.specs.Boards use
 from Rattle.cart.specs.Cart use cart_cpu_read, cart_cpu_write, cart_is_snrom
 from Rattle.cart.specs.Fcg use fcg_prg_page, fcg_reg
 from Rattle.cart.specs.Iterate use either, if_false, if_true
+from Rattle.cart.specs.ManyAccess use unwritten_mmc5
+from Rattle.cart.specs.Mmc5 use
+    mmc5_cpu_read, mmc5_cpu_write_board, mmc5_cpu_write_ram, mmc5_cpu_write_vram, mmc5_prg_ram_writable,
+    mmc5_prg_slot_mapping, mmc5_ram_answers, mmc5_ram_page
 from Rattle.cart.specs.Ntbank use
     ntbank_cpu_write_reg, ntbank_cpu_write_vram, ntbank_prg_page, ntbank_ram_readable, ntbank_ram_writable,
     ntbank_reg
 from Rattle.cart.specs.Sides use
-    Like, bare, bare_through, chr_seen, latch_sided, ntbank_sided, paged_sided, read_rests, worked
+    Like, bare, bare_through, chr_seen, latch_sided, ntbank_sided, paged_sided, read_rests, rom_top, worked
+from Rattle.cart.specs.Sound use mmc5_sound_read, mmc5_sound_write
 from Rattle.cart.types use
     Board, Cart, Rom, board-fcg-Fcg as Fcg, board-fcg-FcgKind as FcgKind, board-fme7-Fme7 as Fme7,
     board-latch-Latch as Latch, board-latch-LatchKind as LatchKind, board-mmc1-Mmc1 as Mmc1,
-    board-mmc24-Mmc24 as Mmc24, board-mmc3-Mmc3 as Mmc3, board-ntbank-Ntbank as Ntbank,
+    board-mmc24-Mmc24 as Mmc24, board-mmc3-Mmc3 as Mmc3, board-mmc5-Mmc5 as Mmc5, board-ntbank-Ntbank as Ntbank,
     board-ntbank-NtbankKind as NtbankKind, board-paged-Paged as Paged, board-paged-PagedKind as PagedKind,
     board-vrc24-Vrc24 as Vrc24
 from RattleGenerated.Prelude use
@@ -94,6 +102,7 @@ rom_paged b = elim b [
     | Board.Fcg _ ↦ true
     | Board.Fme7 _ ↦ true
     | Board.Ntbank u ↦ ntbank_sided u.kind
+    | Board.Mmc5 u ↦ eqb (bit_and u.split_mode 128) 0
     | _ ↦ false
 ]
 
@@ -151,6 +160,41 @@ mmc24_place b len addr =
         (upper_fixed len b.prg_bank addr)
         (bank_offset len 8192 (mmc2_prg_bank b len addr) addr)
 
+-- The MMC5's four windows of 8 KiB, by the window and not by the address.
+abbrev mmc5_window : Mmc5 → (slot : ℕ) → (Bool × ℕ)
+mmc5_window b slot =
+    cond (eqb b.prg_mode 0)
+        (false, bit_and (get_or b.prg_banks 3 0) 124 + slot)
+        (cond (eqb b.prg_mode 1)
+            (cond (ltb slot 2)
+                (let r = get_or b.prg_banks 1 0 in
+                 (eqb (bit_and r 128) 0, bit_and r 126 + slot))
+                (let r = get_or b.prg_banks 3 0 in
+                 (false, bit_and r 126 + (slot - 2))))
+            (cond (eqb b.prg_mode 2)
+                (cond (ltb slot 2)
+                    (let r = get_or b.prg_banks 1 0 in
+                     (eqb (bit_and r 128) 0, bit_and r 126 + slot))
+                    (cond (eqb slot 2)
+                        (let r = get_or b.prg_banks 2 0 in
+                         (eqb (bit_and r 128) 0, bit_and r 127))
+                        (let r = get_or b.prg_banks 3 0 in
+                         (false, bit_and r 127))))
+                (let r = get_or b.prg_banks slot 0 in
+                 cond (ltb slot 3)
+                     (eqb (bit_and r 128) 0, bit_and r 127)
+                     (false, bit_and r 127))))
+
+-- RAM in a window has no place in program ROM (`cpu::block::NONE`).
+abbrev pub mmc5_place : Mmc5 → (len addr : ℕ) → ℕ
+mmc5_place b len addr =
+    let m = mmc5_prg_slot_mapping b addr in
+    cond m.0 4294967295 (bank_offset len 8192 m.1 addr)
+
+-- Whether the board has program ROM at `addr`, from $8000 on.
+abbrev pub rom_here : Board → (addr : ℕ) → Bool
+rom_here b addr = elim b [ Board.Mmc5 u ↦ not (mmc5_prg_slot_mapping u addr).0 | _ ↦ true ]
+
 -- Where in `len` bytes of program ROM the board puts `addr`.
 abbrev pub rom_place : (mmc1a : Bool) → Board → (len addr : ℕ) → ℕ
 rom_place mmc1a b len addr = elim b [
@@ -172,6 +216,7 @@ rom_place mmc1a b len addr = elim b [
     | Board.Fcg u ↦ bank_offset len 16384 (fcg_prg_page u len (bit_and (addr / 16384) 1)) addr
     | Board.Fme7 u ↦ bank_offset len 8192 (fme7_prg_bank u len addr) addr
     | Board.Ntbank u ↦ bank_offset len 8192 (ntbank_prg_page u len (bit_and (addr / 8192) 3)) addr
+    | Board.Mmc5 u ↦ mmc5_place u len addr
     | _ ↦ (addr - 32768) % len
 ]
 
@@ -249,42 +294,80 @@ ntbank_reads c b a s h0 h1 =
         | _ ↦ λ bad. absurd (cc only (bad))
     ] s
 
+-- None of the MMC5's sound registers is from $6000 on.
+mmc5_reads :
+    (c : Cart) (b : Mmc5) (a : ℕ)
+    → 24576 ≤ a
+    → cart_cpu_read (record c { board = Board.Mmc5 b }) a ≡ mmc5_cpu_read b c.rom.prg c.prg_ram c.vram a
+mmc5_reads c b a high =
+    let mode : eqb a 20496 ≡ false = grind only (high) in
+    let enabled : eqb a 20501 ≡ false = grind only (high) in
+    let none : mmc5_sound_read c.vram a ≡ None = if_false _ _ mode ∙ if_false _ _ enabled in
+    ap (λ (o : Option ℕ). elim o as (λ _. Option ℕ) [
+        Some byte ↦ Some byte
+        | None ↦ mmc5_cpu_read b c.rom.prg c.prg_ram c.vram a
+    ]) none
+
+unflipped : (t : Bool) → not t ≡ true → t ≡ false
+unflipped true h = absurd (cc only (h))
+unflipped false h = refl
+
+mmc5_rom_reads :
+    (c : Cart) (b : Mmc5) (a : ℕ)
+    → 32768 ≤ a
+    → not (mmc5_prg_slot_mapping b a).0 ≡ true
+    → leb 32768 a ≡ true
+    → eqb (length c.rom.prg) 0 ≡ false
+    → cart_cpu_read (record c { board = Board.Mmc5 b }) a
+        ≡ get_elem? c.rom.prg (mmc5_place b (length c.rom.prg) a)
+mmc5_rom_reads c b a high here h0 h1 =
+    let m : Bool × ℕ = mmc5_prg_slot_mapping b a in
+    let rom : m.0 ≡ false = unflipped m.0 here in
+    let at : ℕ = bank_offset (length c.rom.prg) 8192 m.1 a in
+    mmc5_reads c b a (omega (high))
+    ∙ if_true _ _ h0
+    ∙ if_false _ _ rom
+    ∙ if_false None (get_elem? c.rom.prg at) h1
+    ∙ ap (get_elem? c.rom.prg) (sym (if_false 4294967295 at rom))
+
 pub rom_read :
     (c : Cart) (a : ℕ)
     → rom_paged c.board ≡ true
+    → rom_here c.board a ≡ true
     → 32768 ≤ a
     → 0 < length c.rom.prg
     → cart_cpu_read c a ≡ get_elem? c.rom.prg (cart_rom_place c a)
-rom_read c a hb ha hl =
+rom_read c a hb here ha hl =
     let h0 : leb 32768 a ≡ true = grind (ha) in
     let h1 : eqb (length c.rom.prg) 0 ≡ false = grind (hl) in
     let P : Board → Type 0 = λ k.
         cart_cpu_read (record c { board = k }) a
             ≡ get_elem? c.rom.prg (rom_place (has_mmc1a c) k (length c.rom.prg) a) in
-    elim c.board as (λ k. rom_paged k ≡ true → P k) [
-        Board.Nrom ↦ λ _. rw (h0, h1) refl
-        | Board.Mmc1 b ↦ λ _. mmc1_reads c b a h0 h1
-        | Board.Uxrom _ ↦ λ _. rw (h0, h1) refl
-        | Board.Cnrom _ ↦ λ _. rw (h0, h1) refl
-        | Board.Mmc3 _ ↦ λ _. rw (h0, h1) refl
-        | Board.Axrom _ ↦ λ _. rw (h0, h1) refl
-        | Board.Bnrom _ ↦ λ _. rw (h0, h1) refl
-        | Board.Nina001 _ ↦ λ _. rw (h0, h1) refl
-        | Board.Gxrom _ ↦ λ _. rw (h0, h1) refl
-        | Board.ColorDreams _ ↦ λ _. rw (h0, h1) refl
-        | Board.Cprom _ ↦ λ _. rw (h0, h1) refl
-        | Board.Camerica _ ↦ λ _. rw (h0, h1) refl
-        | Board.Mmc24 b ↦ λ _. mmc24_reads c b a h0 h1
-        | Board.Irem78 _ ↦ λ _. rw (h0, h1) refl
-        | Board.Unrom180 _ ↦ λ _. rw (h0, h1) refl
-        | Board.Latch _ ↦ λ _. rw (h0, h1) refl
-        | Board.Paged b ↦ λ w. paged_reads c b a w h0 h1
-        | Board.Vrc24 _ ↦ λ _. rw (h0, h1) refl
-        | Board.Fcg _ ↦ λ _. rw (h0, h1) refl
-        | Board.Fme7 _ ↦ λ _. rw (h0, h1) refl
-        | Board.Ntbank b ↦ λ s. ntbank_reads c b a s h0 h1
-        | _ ↦ λ bad. absurd (cc only (bad))
-    ] hb
+    elim c.board as (λ k. rom_paged k ≡ true → rom_here k a ≡ true → P k) [
+        Board.Nrom ↦ λ _ _. rw (h0, h1) refl
+        | Board.Mmc1 b ↦ λ _ _. mmc1_reads c b a h0 h1
+        | Board.Uxrom _ ↦ λ _ _. rw (h0, h1) refl
+        | Board.Cnrom _ ↦ λ _ _. rw (h0, h1) refl
+        | Board.Mmc3 _ ↦ λ _ _. rw (h0, h1) refl
+        | Board.Axrom _ ↦ λ _ _. rw (h0, h1) refl
+        | Board.Bnrom _ ↦ λ _ _. rw (h0, h1) refl
+        | Board.Nina001 _ ↦ λ _ _. rw (h0, h1) refl
+        | Board.Gxrom _ ↦ λ _ _. rw (h0, h1) refl
+        | Board.ColorDreams _ ↦ λ _ _. rw (h0, h1) refl
+        | Board.Cprom _ ↦ λ _ _. rw (h0, h1) refl
+        | Board.Camerica _ ↦ λ _ _. rw (h0, h1) refl
+        | Board.Mmc24 b ↦ λ _ _. mmc24_reads c b a h0 h1
+        | Board.Irem78 _ ↦ λ _ _. rw (h0, h1) refl
+        | Board.Unrom180 _ ↦ λ _ _. rw (h0, h1) refl
+        | Board.Latch _ ↦ λ _ _. rw (h0, h1) refl
+        | Board.Paged b ↦ λ w _. paged_reads c b a w h0 h1
+        | Board.Vrc24 _ ↦ λ _ _. rw (h0, h1) refl
+        | Board.Fcg _ ↦ λ _ _. rw (h0, h1) refl
+        | Board.Fme7 _ ↦ λ _ _. rw (h0, h1) refl
+        | Board.Ntbank b ↦ λ s _. ntbank_reads c b a s h0 h1
+        | Board.Mmc5 b ↦ λ _ rom. mmc5_rom_reads c b a ha rom h0 h1
+        | _ ↦ λ bad _. absurd (cc only (bad))
+    ] hb here
 
 -- Registers that answer a read at $4020 to $7FFF: these have some.
 -- https://www.nesdev.org/wiki/INES_Mapper_132
@@ -313,19 +396,27 @@ paged_mute kind =
 abbrev pub ntbank_mute : NtbankKind → Bool
 ntbank_mute kind = elim kind [ NtbankKind.N163 ↦ false | _ ↦ true ]
 
--- Whether nothing of the cartridge answers below $6000.
+-- Whether nothing of the cartridge answers below $6000. The MMC5 has its status, its multiplier and its own
+-- RAM there.
 abbrev pub hollow : Board → Bool
-hollow board = elim board [ Board.Paged u ↦ paged_mute u.kind | Board.Ntbank u ↦ ntbank_mute u.kind | _ ↦ true ]
+hollow board =
+    elim board [
+        Board.Paged u ↦ paged_mute u.kind
+        | Board.Ntbank u ↦ ntbank_mute u.kind
+        | Board.Mmc5 _ ↦ false
+        | _ ↦ true
+    ]
 
 -- A board on which nothing answers takes no notice of a read either.
-pub hollow_stays : (b : Board) (a : ℕ) → hollow b ≡ true → read_rests b a ≡ true
-hollow_stays b a h =
-    elim b as (λ (k : Board). hollow k ≡ true → read_rests k a ≡ true) [
+pub hollow_stays : (c : Cart) (a : ℕ) → hollow c.board ≡ true → read_rests c a ≡ true
+hollow_stays c a h =
+    elim c.board as (λ (k : Board). hollow k ≡ true → read_rests (record c { board = k }) a ≡ true) [
         Board.Ntbank u ↦ λ m. elim u.kind as (λ (k : NtbankKind). ntbank_mute k ≡ true
-            → read_rests (Board.Ntbank (record u { kind = k })) a ≡ true) [
+            → read_rests (record c { board = Board.Ntbank (record u { kind = k }) }) a ≡ true) [
             NtbankKind.N163 ↦ λ bad. absurd (cc only (bad))
             | _ ↦ λ _. refl
         ] m
+        | Board.Mmc5 _ ↦ λ bad. absurd (cc only (bad))
         | _ ↦ λ _. refl
     ] h
 
@@ -417,6 +508,7 @@ low_read c b a hb hh hl =
         | Board.Fcg _ ↦ λ _ _. rw (h0, h1) refl
         | Board.Fme7 _ ↦ λ _ _. rw (h0, h1) refl
         | Board.Ntbank u ↦ λ _ m. ntbank_low c u a m h0 h1
+        | Board.Mmc5 _ ↦ λ _ bad. absurd (cc only (bad))
         | _ ↦ λ bad _. absurd (cc only (bad))
     ] hb hh
 
@@ -473,9 +565,9 @@ fcg_ram_open b = elim b.kind [ FcgKind.Jump2 ↦ not (eqb (bit_and (fcg_reg b 13
 abbrev pub fme7_ram_open : Fme7 → Bool
 fme7_ram_open b = not (eqb (bit_and b.prg0_ctrl 64) 0) && not (eqb (bit_and b.prg0_ctrl 128) 0)
 
--- Whether a read at $6000-$7FFF is one of cartridge RAM.
-abbrev pub opened : (snrom mmc1a : Bool) → Board → Bool
-opened snrom mmc1a board = elim board [
+-- Whether a read at $6000-$7FFF is one of cartridge RAM. `len` is how much of it there is.
+abbrev pub opened : (len : ℕ) → (snrom mmc1a : Bool) → Board → Bool
+opened len snrom mmc1a board = elim board [
     Board.Mmc1 b ↦ mmc1_ram_open snrom mmc1a b
     | Board.Mmc3 b ↦ not (mmc3_is_mmc6 b) && b.prg_ram_enable
     | Board.Latch b ↦ latch_has_ram b.kind
@@ -484,11 +576,12 @@ opened snrom mmc1a board = elim board [
     | Board.Fcg b ↦ fcg_ram_open b
     | Board.Fme7 b ↦ fme7_ram_open b
     | Board.Ntbank b ↦ ntbank_ram_readable b
+    | Board.Mmc5 b ↦ mmc5_ram_answers len b.prg_ram_bank
     | _ ↦ true
 ]
 
 abbrev pub ram_open : Cart → Bool
-ram_open c = opened (snrom_seen c) (has_mmc1a c) c.board
+ram_open c = opened (length c.prg_ram) (snrom_seen c) (has_mmc1a c) c.board
 
 -- Boards that find their register by three of the address lines, on which it is told from RAM.
 -- https://www.nesdev.org/wiki/INES_Mapper_079
@@ -517,6 +610,7 @@ ram_writes board = elim board [
     | Board.Paged b ↦ paged_ram_writable b
     | Board.Fme7 b ↦ eqb (bit_and b.prg0_ctrl 192) 192
     | Board.Ntbank b ↦ ntbank_ram_writes b
+    | Board.Mmc5 b ↦ mmc5_prg_ram_writable b
     | _ ↦ true
 ]
 
@@ -525,6 +619,7 @@ abbrev pub ram_place : (large : Bool) → Board → (len addr : ℕ) → ℕ
 ram_place large board len addr = elim board [
     Board.Mmc1 b ↦ mmc1_prg_ram_offset b len large addr
     | Board.Fme7 b ↦ bank_offset len 8192 (bit_and b.prg0_ctrl 63) addr
+    | Board.Mmc5 b ↦ bank_offset len 8192 (mmc5_ram_page len b.prg_ram_bank) addr
     | _ ↦ (addr - 24576) % len
 ]
 
@@ -642,6 +737,18 @@ fme7_ram_read c b a o h0 h1 h2 =
     let on : eqb (bit_and b.prg0_ctrl 128) 0 ≡ false = grind only (o) in
     rw (h0, h1, chosen, on, h2) refl
 
+mmc5_ram_read :
+    (c : Cart) (b : Mmc5) (a : ℕ)
+    → mmc5_ram_answers (length c.prg_ram) b.prg_ram_bank ≡ true
+    → 24576 ≤ a
+    → leb 32768 a ≡ false
+    → leb 24576 a ≡ true
+    → cart_cpu_read (record c { board = Board.Mmc5 b }) a
+        ≡ get_elem? c.prg_ram
+            (bank_offset (length c.prg_ram) 8192 (mmc5_ram_page (length c.prg_ram) b.prg_ram_bank) a)
+mmc5_ram_read c b a o high h0 h1 =
+    mmc5_reads c b a high ∙ if_false _ _ h0 ∙ if_true _ _ h1 ∙ if_true _ _ o
+
 pub ram_read :
     (c : Cart) (a : ℕ)
     → rom_paged c.board ≡ true
@@ -685,6 +792,7 @@ ram_read c a hb ho ha hl some =
         | Board.Fcg b ↦ λ _ o. fcg_ram_read c b a o h0 h1 h2
         | Board.Fme7 b ↦ λ _ o. fme7_ram_read c b a o h0 h1 h2
         | Board.Ntbank b ↦ λ _ o. rw (h0, h1, o, h2) refl
+        | Board.Mmc5 b ↦ λ _ o. mmc5_ram_read c b a o ha h0 h1
         | _ ↦ λ bad _. absurd (cc only (bad))
     ] hb ho
 
@@ -969,6 +1077,31 @@ ntbank_writes c b a v s w high small h1 h2 h4 =
         vram = kept.1 i;
     }
 
+-- The MMC5's registers are below, and its RAM bank at $6000 takes the byte if both locks are open.
+mmc5_writes :
+    (c : Cart) (b : Mmc5) (a v : ℕ)
+    → mmc5_ram_answers (length c.prg_ram) b.prg_ram_bank ≡ true
+    → mmc5_prg_ram_writable b ≡ true
+    → 24576 ≤ a
+    → leb 32768 a ≡ false
+    → leb 24576 a ≡ true
+    → cart_cpu_write (record c { board = Board.Mmc5 b }) a v
+        ≡ record c {
+            board = Board.Mmc5 b;
+            prg_ram = set c.prg_ram
+                (bank_offset (length c.prg_ram) 8192 (mmc5_ram_page (length c.prg_ram) b.prg_ram_bank) a) v;
+        }
+mmc5_writes c b a v o w high h0 h1 =
+    let above : leb 23552 a ≡ true = grind (high) in
+    let kept : mmc5_cpu_write_board b a v ≡ b = if_true _ _ above in
+    let open_ : (leb 24576 a && mmc5_prg_ram_writable b) ≡ true = (λ i. h1 i && mmc5_prg_ram_writable b) ∙ w in
+    let stored : mmc5_cpu_write_ram b c.prg_ram a v
+        ≡ set c.prg_ram
+            (bank_offset (length c.prg_ram) 8192 (mmc5_ram_page (length c.prg_ram) b.prg_ram_bank) a) v =
+        if_false _ _ h0 ∙ if_true _ _ open_ ∙ if_true _ _ o in
+    let bytes : mmc5_sound_write (mmc5_cpu_write_vram b c.vram a v) a v ≡ c.vram = unwritten_mmc5 b c.vram a v high in
+    λ i. record c { board = Board.Mmc5 (kept i); prg_ram = stored i; vram = bytes i }
+
 -- An MMC1 remembers the write.
 pub ram_write :
     (c : Cart) (a v : ℕ)
@@ -1016,6 +1149,7 @@ ram_write c a v hb ho hw ha hl some =
         | Board.Fcg b ↦ λ _ o _. fcg_writes c b a v o h0 h1 h2 h4
         | Board.Fme7 b ↦ λ _ _ w. fme7_writes c b a v w hl h1 h2 h4
         | Board.Ntbank b ↦ λ s _ w. ntbank_writes c b a v s w ha hl h1 h2 h4
+        | Board.Mmc5 b ↦ λ _ o w. mmc5_writes c b a v o w ha h0 h1
         | _ ↦ λ bad _ _. absurd (cc only (bad))
     ] hb ho hw
 
@@ -1304,6 +1438,25 @@ mmc24_page b len a hl hlen =
         | false ↦ small
     ]
 
+-- The bank that an MMC5 has at an address is the one of its page.
+mmc5_mapped : (b : Mmc5) (a : ℕ) → 32768 ≤ a → mmc5_prg_slot_mapping b a ≡ mmc5_prg_slot_mapping b (page_of a)
+mmc5_mapped b a ha =
+    let slot : (a - 32768) / 8192 ≡ (page_of a - 32768) / 8192 = omega (ha) in
+    ap (mmc5_window b) slot
+
+mmc5_page :
+    (b : Mmc5) (len a : ℕ) → not (mmc5_prg_slot_mapping b a).0 ≡ true → 32768 ≤ a → 0 < len → len % 4096 ≡ 0
+    → mmc5_place b len a ≡ mmc5_place b len (page_of a) + a % 4096
+mmc5_page b len a here ha hl hlen =
+    let m : Bool × ℕ = mmc5_prg_slot_mapping b a in
+    let rom : m.0 ≡ false = unflipped m.0 here in
+    let at : ℕ = bank_offset len 8192 m.1 (page_of a) in
+    if_false 4294967295 (bank_offset len 8192 m.1 a) rom
+    ∙ place_8k len m.1 a hl hlen
+    ∙ ap (λ (x : ℕ). x + a % 4096) (sym (if_false 4294967295 at rom))
+    ∙ ap (λ (w : Bool × ℕ). cond w.0 4294967295 (bank_offset len 8192 w.1 (page_of a)) + a % 4096)
+        (mmc5_mapped b a ha)
+
 place_flat :
     (len a : ℕ) → 32768 ≤ a → 0 < len → len % 4096 ≡ 0
     → (a - 32768) % len ≡ (page_of a - 32768) % len + a % 4096
@@ -1316,31 +1469,52 @@ place_flat len a ha hl hlen =
 
 -- What follows a page's beginning follows its place.
 pub rom_place_page :
-    (mmc1a : Bool) (b : Board) (len a : ℕ) → 32768 ≤ a → 0 < len → len % 4096 ≡ 0
+    (mmc1a : Bool) (b : Board) (len a : ℕ) → rom_here b a ≡ true → 32768 ≤ a → 0 < len → len % 4096 ≡ 0
     → rom_place mmc1a b len a ≡ rom_place mmc1a b len (page_of a) + a % 4096
-rom_place_page mmc1a b len a ha hl hlen =
+rom_place_page mmc1a b len a here ha hl hlen =
     let flat = place_flat len a ha hl hlen in
-    elim b as (λ k. rom_place mmc1a k len a ≡ rom_place mmc1a k len (page_of a) + a % 4096) [
-        Board.Mmc1 u ↦ mmc1_page mmc1a u len a hl hlen
-        | Board.Uxrom u ↦ place_fixed len u.bank a hl hlen
-        | Board.Mmc3 u ↦ mmc3_page u len a ha hl hlen
-        | Board.Camerica u ↦ place_fixed len u.prg_bank a hl hlen
-        | Board.Axrom u ↦ place_32k len u.prg_bank a hl hlen
-        | Board.Bnrom u ↦ place_32k len u.prg_bank a hl hlen
-        | Board.Nina001 u ↦ place_32k len u.prg_bank a hl hlen
-        | Board.Gxrom u ↦ place_32k len u.prg_bank a hl hlen
-        | Board.ColorDreams u ↦ place_32k len u.prg_bank a hl hlen
-        | Board.Mmc24 u ↦ mmc24_page u len a hl hlen
-        | Board.Irem78 u ↦ place_fixed len u.prg_bank a hl hlen
-        | Board.Unrom180 u ↦ place_first len u.prg_bank a hl hlen
-        | Board.Latch u ↦ latch_page u len a hl hlen
-        | Board.Paged u ↦ paged_page u len a hl hlen
-        | Board.Vrc24 u ↦ vrc24_page u len a ha hl hlen
-        | Board.Fcg u ↦ fcg_page u len a hl hlen
-        | Board.Fme7 u ↦ fme7_page u len a hl hlen
-        | Board.Ntbank u ↦ ntbank_place_page u len a hl hlen
-        | _ ↦ flat
-    ]
+    elim b as (λ k. rom_here k a ≡ true
+        → rom_place mmc1a k len a ≡ rom_place mmc1a k len (page_of a) + a % 4096) [
+        Board.Mmc1 u ↦ λ _. mmc1_page mmc1a u len a hl hlen
+        | Board.Uxrom u ↦ λ _. place_fixed len u.bank a hl hlen
+        | Board.Mmc3 u ↦ λ _. mmc3_page u len a ha hl hlen
+        | Board.Camerica u ↦ λ _. place_fixed len u.prg_bank a hl hlen
+        | Board.Axrom u ↦ λ _. place_32k len u.prg_bank a hl hlen
+        | Board.Bnrom u ↦ λ _. place_32k len u.prg_bank a hl hlen
+        | Board.Nina001 u ↦ λ _. place_32k len u.prg_bank a hl hlen
+        | Board.Gxrom u ↦ λ _. place_32k len u.prg_bank a hl hlen
+        | Board.ColorDreams u ↦ λ _. place_32k len u.prg_bank a hl hlen
+        | Board.Mmc24 u ↦ λ _. mmc24_page u len a hl hlen
+        | Board.Irem78 u ↦ λ _. place_fixed len u.prg_bank a hl hlen
+        | Board.Unrom180 u ↦ λ _. place_first len u.prg_bank a hl hlen
+        | Board.Latch u ↦ λ _. latch_page u len a hl hlen
+        | Board.Paged u ↦ λ _. paged_page u len a hl hlen
+        | Board.Vrc24 u ↦ λ _. vrc24_page u len a ha hl hlen
+        | Board.Fcg u ↦ λ _. fcg_page u len a hl hlen
+        | Board.Fme7 u ↦ λ _. fme7_page u len a hl hlen
+        | Board.Ntbank u ↦ λ _. ntbank_place_page u len a hl hlen
+        | Board.Mmc5 u ↦ λ rom. mmc5_page u len a rom ha hl hlen
+        | _ ↦ λ _. flat
+    ] here
+
+unturned : (t : Bool) → not t ≡ false → t ≡ true
+unturned true h = refl
+unturned false h = absurd (cc only (h))
+
+-- A page of anything else has no place there.
+pub no_rom_page :
+    (mmc1a : Bool) (b : Board) (len a : ℕ) → rom_here b a ≡ false → 32768 ≤ a
+    → rom_place mmc1a b len (page_of a) ≡ 4294967295
+no_rom_page mmc1a b len a other ha =
+    elim b as (λ k. rom_here k a ≡ false → rom_place mmc1a k len (page_of a) ≡ 4294967295) [
+        Board.Mmc5 u ↦ λ ram.
+            let there : (mmc5_prg_slot_mapping u (page_of a)).0 ≡ true =
+                sym (ap (λ (w : Bool × ℕ). w.0) (mmc5_mapped u a ha))
+                ∙ unturned (mmc5_prg_slot_mapping u a).0 ram in
+            if_true 4294967295
+                (bank_offset len 8192 (mmc5_prg_slot_mapping u (page_of a)).1 (page_of a)) there
+        | _ ↦ λ bad. absurd (cc only (bad))
+    ] other
 
 flat_page :
     (len a : ℕ) → 24576 ≤ a → 0 < len → len % 4096 ≡ 0
@@ -1367,6 +1541,7 @@ ram_place_page large b len a ha hl hlen =
                     (bank (bit_and (u.chr_bank0 / 16) 1))
                     (bank (bit_and (u.chr_bank0 / 8) 1)))
         | Board.Fme7 u ↦ bank (bit_and u.prg0_ctrl 63)
+        | Board.Mmc5 u ↦ bank (mmc5_ram_page len u.prg_ram_bank)
         | _ ↦ flat
     ]
 
@@ -1388,18 +1563,31 @@ same_rom_place c k a h =
             ≡ rom_place (has_mmc1a c) x (length c.rom.prg) a) [ Board.Mmc1 _ ↦ refl | _ ↦ refl ])
         k.board c.board h.0
 
+pub same_rom_here : (c k : Cart) (a : ℕ) → Like c k → rom_here k.board a ≡ rom_here c.board a
+same_rom_here c k a h =
+    bare_through (λ (b : Board). rom_here b a)
+        (λ b. elim b as (λ x. rom_here (bare x) a ≡ rom_here x a) [ Board.Mmc1 _ ↦ refl | _ ↦ refl ])
+        k.board c.board h.0
+
+pub same_rom_top : (c k : Cart) → Like c k → rom_top k.board ≡ rom_top c.board
+same_rom_top c k h =
+    bare_through rom_top
+        (λ b. elim b as (λ x. rom_top (bare x) ≡ rom_top x) [ Board.Mmc1 _ ↦ refl | _ ↦ refl ])
+        k.board c.board h.0
+
 pub same_ram_open : (c k : Cart) → Like c k → ram_open k ≡ ram_open c
 same_ram_open c k h =
-    (λ i. opened
+    (λ i. opened (h.2 i)
         (eqb (length (h.1 i).chr) 0
             && leb (h.3 i) 8192
             && leb (length (h.1 i).prg) 262144
             && leb (h.2 i) 8192)
         (eqb (h.1 i).header.mapper 155)
         k.board)
-    ∙ bare_through (opened (snrom_seen c) (has_mmc1a c))
+    ∙ bare_through (opened (length c.prg_ram) (snrom_seen c) (has_mmc1a c))
         (λ b. elim b as (λ x.
-            opened (snrom_seen c) (has_mmc1a c) (bare x) ≡ opened (snrom_seen c) (has_mmc1a c) x) [
+            opened (length c.prg_ram) (snrom_seen c) (has_mmc1a c) (bare x)
+                ≡ opened (length c.prg_ram) (snrom_seen c) (has_mmc1a c) x) [
             Board.Mmc1 _ ↦ refl
             | _ ↦ refl
         ])

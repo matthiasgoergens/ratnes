@@ -79,14 +79,17 @@ pub fn line_cycles(nes: &Nes) -> u32
 }
 
 /// For how many cycles the cartridge's interrupt line certainly stays as it is, whatever the picture
-/// chip does. This is about the boards that `pages::covers` knows. The counters of those but the MMC3 go by
-/// the processor's cycles. https://www.nesdev.org/wiki/VRC_IRQ
+/// chip does. This is about the boards that `pages::covers` knows. The MMC5 counts lines, and with its
+/// interrupt off the line is the converter's alone, which goes by what the program reads and writes. The
+/// counters of the others but the MMC3 go by the processor's cycles. https://www.nesdev.org/wiki/VRC_IRQ
+/// https://www.nesdev.org/wiki/MMC5#Scanline_Detection_and_Scanline_IRQ
 pub fn board_cycles(cart: &Cart) -> u32
     ensures sem { result ≡ specs.cart_hush cart.now }
     ensures bytes { specs.hush_fits cart.now }
 {
     match &cart.board {
         Board::Mmc3(b) => mmc3_cycles(b),
+        Board::Mmc5(b) => if b.irq_enabled { 0 } else { FOREVER },
         _ => many::quiet(cart),
     }
 }

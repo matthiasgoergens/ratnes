@@ -149,13 +149,14 @@ fn columns(ppu: &Ppu, cart: &Cart, look: &Look, v: u16, first: u16, count: u16, 
     let chr: &[u8] = look.memory(cart);
     let names = look.name_place(nt_addr(v));
     let attrs = look.name_place(at_addr(v & 0x7FE0));
+    let screen: &[u8] = look.tables(cart, &ppu.ciram, nt_addr(v));
     let table = table(ppu) | (v >> 12) & 7;
     let down = (v >> 4) & 4;
     let x = v & 0x1F;
     let mut i: u16 = 0;
     while i < count {
-        let name = ppu.ciram[names + i as usize];
-        let attr = ppu.ciram[attrs + ((x + i) >> 2) as usize];
+        let name = screen[names + i as usize];
+        let attr = screen[attrs + ((x + i) >> 2) as usize];
         let at = look.pattern_place(table | (name as u16) << 4);
         row.put((first + i) as usize, chr[at], chr[at + 8], (attr >> (down | (x + i) & 2)) & 3);
         i += 1;
