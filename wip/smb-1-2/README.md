@@ -2,7 +2,7 @@
 
 Work in progress, 30 December 2026. This folder is about the lower bound for the part after
 [1-1](../smb-1-1/). Two sections are checked so far, for small Mario only. They are not part of the
-bound for the whole game yet.
+bound for the whole game yet: that one, 1,421 frames, ends at the moment at which these begin.
 
 ## In short
 

@@ -3,12 +3,14 @@
 Each JSON file records a completed check of a lower bound **in frames from Start**.
 The [proof notes](../../../docs/optimality.md) describe the machine model, the
 goal and the limits of this result. The bound applies to the full game.
-The record for 769 is a new certificate that covers World 1-1 up to the
-flagpole; the [parent directory](../README.md) explains how it is put together.
-The records from 424 to 435 belong to an older series of certificates.
+The records for 1,421 and 769 are new certificates. The one for 1,421 covers all
+of World 1-1 until the player controls Mario in 1-2, the one for 769 the level up
+to its flagpole. The [parent directory](../README.md) explains how they are put
+together. The records from 424 to 435 belong to an older series of certificates.
 
 | Frames | Split | Inputs including controls | Bytes | Claim time |
 | ---: | ---: | ---: | ---: | ---: |
+| [1,421](1421.json) | 152 + 1,269 | 66 | 3,496,707,011 | 689.9 s |
 | [769](769.json) | 152 + 617 | 36 | 2,132,915,749 | 6,178.4 s |
 | [435 compact](compact/435.json) | 152 + 283 | 105 | 10,381,013,616 | 4,891.27 s |
 | [435](435.json) | 152 + 283 | 222 | 11,281,068,220 | 4,928.48 s |
@@ -93,9 +95,15 @@ allow the changed byte. **more** fails only after all books have been read, so
 it takes about as long as the claim. The run needs less than 7 GB of memory
 with three threads.
 
+1,421 works the same way, but with a newer checker: the
+[checked Linux binary of 30 December](https://github.com/mikolalysenko/ratnes/actions/runs/52809867561).
+The tool compares its SHA-256 with the one in the record and refuses any
+other. With 14 threads the claim took 690 seconds and **more** 696, each
+with less than 8 GB of memory.
+
 ## Record format
 
-This describes version 1, used from 424 to 435. Version 2, used for 769, is at the end.
+This describes version 1, used from 424 to 435. Version 2, used for 769 and 1,421, is at the end.
 
 The checkpoint number is the lower bound. Each row of `files` holds
 `[name, bytes, sha256]` in the order of the original input manifest.
