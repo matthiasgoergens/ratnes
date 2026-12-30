@@ -8,35 +8,44 @@ from Rattle.cart.specs.Cart use cart_ppu_read_val
 from Rattle.cart.types use Cart
 from Rattle.ppu.specs.Choice use and_false, eqb_no, eqb_yes
 from Rattle.ppu.specs.Columns use Column
-from Rattle.ppu.specs.Evaluation use on_line
+from Rattle.ppu.specs.Evaluation use count_on_line, on_line
 from Rattle.ppu.specs.Finds use ListedOn, at_line, how_many, oam_address, oam_sprite_on, put_on, which
 from Rattle.ppu.specs.Line use picture_done, turned
 from Rattle.ppu.specs.Loads use sprite_row
 from Rattle.ppu.specs.ManyLines use
     GivenLines, TakesMany, front_on, hit_first, lines_hit, lines_over, meets_on, over_none, skipped, tile_on,
     value_on
-from Rattle.ppu.specs.Numbered use oam_sprite
+from Rattle.ppu.specs.Numbered use oam_sprite, room_bounds
 from Rattle.ppu.specs.Plain use column_read
 from Rattle.ppu.specs.Scroll use lines_v, row_start
 from Rattle.ppu.specs.SpriteLine use Sprite, front_next, front_none, front_of
-from Rattle.ppu.specs.Tiles use Bytes, right_of, sprites_on, tile_at
+from Rattle.ppu.specs.Tiles use Bytes, right_edge, right_of, sprites_on, tile_at
 from Rattle.ppu.specs.ZeroHit use countable, meets_at, shape_of
 from Rattle.ppu.types use Ppu, Video, jump-OnLines as OnLines
 from Rattle.quick.crate.needs use
-    jump-last-returns-clause-sem-goal, jump-later-loop-k-init-goal, jump-later-loop-k-preserved-goal,
+    jump-last-returns-clause-sem-goal, jump-last-sprites-requires-clause-empty-goal,
+    jump-later-last-front-requires-clause-listed-goal,
+    jump-later-loop-k-init-goal, jump-later-loop-k-preserved-goal,
+    jump-later-one-requires-clause-at-goal, jump-later-one-requires-clause-listed-goal,
     jump-later-returns-clause-sem-goal, jump-lines-later-seen-requires-clause-many-goal,
     jump-lines-returns-clause-board-goal, jump-lines-returns-clause-sem-goal,
     jump-meets-returns-clause-sem-goal, jump-meets-returns-then-bits-eq0-clause-sem-goal,
     jump-meets-returns-then-mask_out-ne24-clause-sem-goal,
     jump-meets-returns-then-not-on_line-clause-sem-goal, jump-one-returns-clause-sem-goal,
+    jump-one-both-requires-clause-small-goal, jump-one-sprites-requires-clause-empty-goal,
+    jump-one-sprites-requires-clause-listed-goal,
     jump-pass-returns-clause-sem-goal, jump-pattern-returns-clause-sem-goal,
     jump-sprites-loop-i-init-goal, jump-sprites-loop-i-preserved-goal,
-    jump-sprites-returns-clause-sem-goal, jump-tiles-returns-clause-sem-goal
+    jump-sprites-number-n-requires-clause-place-goal, jump-sprites-pattern-lo-requires-clause-on-goal,
+    jump-sprites-pattern-lo-requires-clause-sprite-goal, jump-sprites-returns-clause-sem-goal,
+    jump-tiles-returns-clause-sem-goal, jump-tiles-run-2-requires-clause-side-goal,
+    jump-tiles-run-2-requires-clause-small-goal, jump-tiles-run-requires-clause-side-goal
 from Rattle.quick.crate.proofs.Draw use blank_row
 from Rattle.quick.crate.proofs.Lines use Sizes, or_false, takes_here
 from Rattle.quick.crate.proofs.Look use bytes_in, element
 from Rattle.quick.specs.Columns use bytes_of, tiled_row
-from Rattle.quick.specs.Draw use Painted, at, both_value, clipped, eight_over, fine, painted_same, sprite_more
+from Rattle.quick.specs.Draw use
+    Painted, at, both_value, clipped, code_small, eight_over, fine, painted_same, sprite_more
 from Rattle.quick.specs.Heard use Quiet, quiet_heard, sees_heard
 from Rattle.quick.specs.Jump use
     Begins, DrawnMany, Rows, Shows, drawn_more, drawn_none, found_front, found_show, hit_more, hit_stays,
@@ -47,7 +56,7 @@ from Rattle.quick.specs.Look use Sees
 from Rattle.quick.types use jump-Seen as Seen
 from RattleGenerated.Prelude use
     Bool, List, bit_and, bit_or, cond, eqb, false, length, ltb, not, true, ◌&&◌, ◌≡◌, ◌||◌
-from native.Bits use zero-bit_and
+from native.Bits use bit_and-le_right, bit_and-two-pow-sub-one, zero-bit_and
 from native.List use get_or
 from std.Logic use inl, inr
 from std.Path use ap, subst, sym, ◌∙◌
@@ -82,6 +91,33 @@ jump-pattern-returns-clause-sem known =
   ( known.turned.ensures.sem ∙ (λ i. turned (lo i) (colors i)) ∙ (λ i. (sym is i).1)
   , known.turned-2.ensures.sem ∙ (λ i. turned (hi i) (colors i)) ∙ (λ i. (sym is i).2)
   )
+
+-- What the search says of the sprite with `i` others before it.
+place_listed :
+  (p : Ppu) (line i : ℕ) (o : OnLines) → ListedOn 64 p line o → i < how_many o line → i < 8
+place_listed p line i o listed inside =
+  let most = room_bounds (count_on_line 64 0 (at_line line p)) (how_many o line) listed.0 in
+  omega (inside, most.0)
+
+pub jump-sprites-number-n-requires-clause-place {𝓁} : jump-sprites-number-n-requires-clause-place-goal {𝓁}
+jump-sprites-number-n-requires-clause-place known =
+  place_listed known.args.ppu.now known.args.line known.i.result known.args.on.now known.requires.listed
+    (omega (known.i.is, known.loop-i-test.is, known.loop-i.invariant.0))
+
+pub jump-sprites-pattern-lo-requires-clause-sprite {𝓁} :
+  jump-sprites-pattern-lo-requires-clause-sprite-goal {𝓁}
+jump-sprites-pattern-lo-requires-clause-sprite known =
+  let nth =
+    known.requires.listed.1 known.i.result
+      (omega (known.i.is, known.loop-i-test.is, known.loop-i.invariant.0)) in
+  omega (known.number-n.ensures.sem, nth.0)
+
+pub jump-sprites-pattern-lo-requires-clause-on {𝓁} : jump-sprites-pattern-lo-requires-clause-on-goal {𝓁}
+jump-sprites-pattern-lo-requires-clause-on known =
+  let nth =
+    known.requires.listed.1 known.i.result
+      (omega (known.i.is, known.loop-i-test.is, known.loop-i.invariant.0)) in
+  ap (on_line (at_line known.args.line known.args.ppu.now)) known.number-n.ensures.sem ∙ nth.1
 
 pub jump-sprites-loop-i-init {𝓁} : jump-sprites-loop-i-init-goal {𝓁}
 jump-sprites-loop-i-init known =
@@ -125,10 +161,10 @@ jump-sprites-loop-i-preserved known =
   let left_edge : known.element-ppu-oam-2.value ≡ get_or p.oam (4 * w + 3) 0 =
     byte 3 known.element-ppu-oam-2.value
       (element p.oam (n * 4 + 3) known.element-ppu-oam-2.value known.element-ppu-oam-2.is) in
-  let shows = known.pattern.ensures.sem in
-  let lo : known.pattern.result.0 ≡ (sprite i).1 =
+  let shows = known.pattern-lo.ensures.sem in
+  let lo : known.pattern-lo.result.0 ≡ (sprite i).1 =
     shows.0 ∙ (λ k. (oam_sprite (at_line line p) c (who k)).1) in
-  let hi : known.pattern.result.1 ≡ (sprite i).2 =
+  let hi : known.pattern-lo.result.1 ≡ (sprite i).2 =
     shows.1 ∙ (λ k. (oam_sprite (at_line line p) c (who k)).2) in
   let more : known.colors_of-more.result ≡ sprite_more (get_or p.oam (4 * w + 2) 0) (eqb w 0) =
     known.colors_of-more.ensures.sem ∙ (λ k. sprite_more (attr k) (eqb (who k) 0)) in
@@ -157,6 +193,9 @@ jump-sprites-returns-clause-sem known x =
   ∙ known.loop-i.invariant.1 x
   ∙ (λ k. front_of (all k) (none k) sprite x)
 
+pub jump-last-sprites-requires-clause-empty {𝓁} : jump-last-sprites-requires-clause-empty-goal {𝓁}
+jump-last-sprites-requires-clause-empty known = blank_row 272
+
 pub jump-last-returns-clause-sem {𝓁} : jump-last-returns-clause-sem-goal {𝓁}
 jump-last-returns-clause-sem known =
   sym (element known.borrow-sprites.new 255 known.element-front.value known.element-front.is)
@@ -164,13 +203,44 @@ jump-last-returns-clause-sem known =
 
 -- ---- The tiles of a later line, and the line ----
 
+pub jump-tiles-run-requires-clause-side {𝓁} : jump-tiles-run-requires-clause-side-goal {𝓁}
+jump-tiles-run-requires-clause-side known =
+  omega (bit_and-two-pow-sub-one 5 known.args.v, known.here.is)
+
+pub jump-tiles-run-2-requires-clause-small {𝓁} : jump-tiles-run-2-requires-clause-small-goal {𝓁}
+jump-tiles-run-2-requires-clause-small known = known.right.ensures.small known.requires.small
+
+pub jump-tiles-run-2-requires-clause-side {𝓁} : jump-tiles-run-2-requires-clause-side-goal {𝓁}
+jump-tiles-run-2-requires-clause-side known =
+  let v : ℕ = known.args.v in
+  let low : known.here.result ≡ 32 - v % 32 = omega (bit_and-two-pow-sub-one 5 v, known.here.is) in
+  let edge : known.right.result % 32 ≡ 0 =
+    ap (λ (u : ℕ). u % 32) (known.right.ensures.sem ∙ ap (right_of v) low)
+    ∙ right_edge v known.requires.small in
+  omega (edge, low)
+
 pub jump-tiles-returns-clause-sem {𝓁} : jump-tiles-returns-clause-sem-goal {𝓁}
 jump-tiles-returns-clause-sem known =
   let v : ℕ = known.args.v in
-  let low : known.here.result ≡ 32 - v % 32 = known.here.is in
+  let low : known.here.result ≡ 32 - v % 32 = omega (bit_and-two-pow-sub-one 5 v, known.here.is) in
   tiled_row known.args.ppu.now known.args.cart.now v known.here.result known.right.result
     known.args.row.old.codes known.borrow-run.new.codes known.args.row.new.codes known.requires.small low
     known.right.ensures.sem known.run.ensures.laid known.run-2.ensures.laid
+
+pub jump-one-sprites-requires-clause-empty {𝓁} : jump-one-sprites-requires-clause-empty-goal {𝓁}
+jump-one-sprites-requires-clause-empty known = blank_row 272
+
+pub jump-one-sprites-requires-clause-listed {𝓁} : jump-one-sprites-requires-clause-listed-goal {𝓁}
+jump-one-sprites-requires-clause-listed known =
+  subst (λ (l : ℕ). ListedOn 64 known.args.ppu.now l known.args.on.now) (sym known.line.is) known.requires.listed
+
+pub jump-one-both-requires-clause-small {𝓁} : jump-one-both-requires-clause-small-goal {𝓁}
+jump-one-both-requires-clause-small known x hx =
+  let p : Ppu = known.args.ppu.now in
+  let j : ℕ = x + fine p in
+  let inside : j < 8 * 33 = omega (hx, bit_and-le_right p.pixel.fine_x 7) in
+  let is = known.tiles.ensures.sem j inside in
+  omega (is, code_small (tile_at p (right_of known.args.v (j / 8)) known.args.cart.now) (j % 8))
 
 pub jump-one-returns-clause-sem {𝓁} : jump-one-returns-clause-sem-goal {𝓁}
 jump-one-returns-clause-sem known =
@@ -303,11 +373,11 @@ jump-meets-returns-then-bits-eq0-clause-sem known =
   let p : Ppu = known.args.ppu.now in
   let c : Cart = known.args.cart.now in
   let k : ℕ = known.args.k in
-  let lo : ℕ = known.pattern.result.0 in
-  let hi : ℕ = known.pattern.result.1 in
+  let lo : ℕ = known.pattern-lo.result.0 in
+  let hi : ℕ = known.pattern-lo.result.1 in
   let x : ℕ = known.element-ppu-oam.value in
   none-met k p c x lo hi (sym (element p.oam 3 x known.element-ppu-oam.is))
-    (subst (λ (l : ℕ). Shows p c l 0 lo hi) known.line.is known.pattern.ensures.sem)
+    (subst (λ (l : ℕ). Shows p c l 0 lo hi) known.line.is known.pattern-lo.ensures.sem)
     (sym known.countable-bits.ensures.sem ∙ known.if-bits-eq0.is)
 
 pub jump-meets-returns-clause-sem {𝓁} : jump-meets-returns-clause-sem-goal {𝓁}
@@ -316,8 +386,8 @@ jump-meets-returns-clause-sem known =
   let c : Cart = known.args.cart.now in
   let k : ℕ = known.args.k in
   let v : ℕ = known.args.v in
-  let lo : ℕ = known.pattern.result.0 in
-  let hi : ℕ = known.pattern.result.1 in
+  let lo : ℕ = known.pattern-lo.result.0 in
+  let hi : ℕ = known.pattern-lo.result.1 in
   let x : ℕ = known.element-ppu-oam.value in
   let a : Column = bytes_of known.column-a.result in
   let b : Column = bytes_of known.column-b.result in
@@ -333,7 +403,7 @@ jump-meets-returns-clause-sem known =
     met-line p k known.line.result known.line.is true known.on_line.result known.on_line.ensures.sem
       known.if-not-on_line.is in
   let shows : Shows p c (p.scanline + k) 0 lo hi =
-    subst (λ (l : ℕ). Shows p c l 0 lo hi) known.line.is known.pattern.ensures.sem in
+    subst (λ (l : ℕ). Shows p c l 0 lo hi) known.line.is known.pattern-lo.ensures.sem in
   known.meets_at.ensures.sem
   ∙ (λ i. meets_at (place i) (known.countable-bits.ensures.sem i) (bit_or a.2 a.3) (bit_or b.2 b.3))
   ∙ met k p c v x lo hi a b known.requires.at (sym (element p.oam 3 x known.element-ppu-oam.is)) shows one two
@@ -352,6 +422,22 @@ jump-later-loop-k-init known =
   , known.requires.first ∙ sym (hit_first p c)
   , drawn_none p c known.args.video.old
   )
+
+pub jump-later-one-requires-clause-at {𝓁} : jump-later-one-requires-clause-at-goal {𝓁}
+jump-later-one-requires-clause-at known =
+  known.below-v.ensures.sem
+  ∙ started_next known.loop-k.k known.loop-k.v known.args.ppu.now known.requires.many.0.3.2
+      known.loop-k.invariant.2
+
+pub jump-later-one-requires-clause-listed {𝓁} : jump-later-one-requires-clause-listed-goal {𝓁}
+jump-later-one-requires-clause-listed known =
+  known.find-on.ensures.sem (known.args.ppu.now.scanline + known.loop-k.k) omega
+    (omega (known.loop-k-test.is))
+
+pub jump-later-last-front-requires-clause-listed {𝓁} : jump-later-last-front-requires-clause-listed-goal {𝓁}
+jump-later-last-front-requires-clause-listed known =
+  known.find-on.ensures.sem (known.args.ppu.now.scanline + known.args.n - 1) (omega (known.requires.some))
+    (omega (known.requires.some))
 
 pub jump-later-loop-k-preserved {𝓁} : jump-later-loop-k-preserved-goal {𝓁}
 jump-later-loop-k-preserved known =
@@ -408,7 +494,7 @@ jump-later-returns-clause-sem known =
   let done : known.loop-k.k ≡ n = omega (before.0, known.loop-k-test.is) in
   let m : ℕ = n - 1 in
   let more : suc m ≡ n = omega (known.requires.some) in
-  let line : known.first.result + n - 1 ≡ p.scanline + m = omega (known.first.is, known.requires.some) in
+  let line : p.scanline + n - 1 ≡ p.scanline + m = omega (known.requires.some) in
   let bytes : (a : ℕ) → at p.oam a < 256 = bytes_in p.oam known.ranges.ppu-oam-items in
   let inside : p.scanline + m < 240 = omega (known.requires.inside, known.requires.some) in
   let listed : ListedOn 64 p (p.scanline + m) o =
@@ -426,6 +512,14 @@ jump-later-returns-clause-sem known =
 
 -- ---- The chip ----
 
+-- A column that is read after the chip has been put `n` lines on: of what a column reads, only `v` is new.
+read_on :
+  (n : ℕ) (over : Bool) (p q : Ppu) (c : Cart) (i w : ℕ) → q ≡ skipped n over p → w ≡ right_of q.v i
+  → column_read (record q { v = w }) c ≡ column_read (record p { v = right_of (lines_v n p.t p.v) i }) c
+read_on n over p q c i w there is =
+  (λ k. column_read (record q { v = is k }) c)
+  ∙ (λ k. column_read (record (there k) { v = right_of (there k).v i }) c)
+
 pub jump-pass-returns-clause-sem {𝓁} : jump-pass-returns-clause-sem-goal {𝓁}
 jump-pass-returns-clause-sem known =
   let p : Ppu = known.args.ppu.old in
@@ -437,15 +531,18 @@ jump-pass-returns-clause-sem known =
   let place : known.right.result ≡ v =
     known.right.ensures.sem ∙ ap (λ (u : ℕ). right_of u 2) later.0
     ∙ started_v n p known.requires.some known.requires.small in
-  let there : known.borrow-skip.new ≡ skipped n s.over p =
+  let q : Ppu = known.borrow-skip.new in
+  let there : q ≡ skipped n s.over p =
     known.skip.ensures.sem ∙ ap (λ (u : ℕ). put_on n u s.over p) place in
-  let column : ℕ → Column = λ u. column_read (record p { v = u }) c in
   let given : GivenLines n p c s.over s.hit s.front (bytes_of known.column-a.result)
       (bytes_of known.column-b.result) (bytes_of known.column-c.result) =
     ( later.1, later.2, later.3
     , known.column-a.ensures.sem
+      ∙ read_on n s.over p q c 29 known.right-2.result there known.right-2.ensures.sem
     , known.column-b.ensures.sem
+      ∙ read_on n s.over p q c 30 known.right-3.result there known.right-3.ensures.sem
     , known.column-c.ensures.sem
+      ∙ read_on n s.over p q c 31 known.right-4.result there known.right-4.ensures.sem
     ) in
   ( bytes_of known.column-a.result, bytes_of known.column-b.result, bytes_of known.column-c.result, given
   , known.picture.ensures.sem
