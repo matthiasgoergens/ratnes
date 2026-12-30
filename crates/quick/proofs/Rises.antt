@@ -147,22 +147,26 @@ pub rises-mmc5_cycles-mmc5_picture-requires-clause-fits {𝓁} : rises-mmc5_cycl
 rises-mmc5_cycles-mmc5_picture-requires-clause-fits known =
   let own = known.requires.board in
   let whole = (eqb-eq-true_iff (bit_and known.args.b.now.split_mode 128) 0).1 (omega (known.if-split_mode-ne0.is)) in
+  let length_is : known.timing.result.cpu_div ≡ (timing_spec known.args.nes.now.region).cpu_div =
+    λ i. (known.timing.ensures.sem i).cpu_div in
   ( own
   , ap two_sided own ∙ whole
   , sym known.vram_flag.ensures.sem ∙ known.if-vram_flag.is
   , omega (known.if-wait-eq0.is)
-  , omega (known.if-wait-cpu_div.is, (λ i. (known.timing.ensures.sem i).cpu_div))
+  , omega (known.if-wait-cpu_div.is, length_is)
   )
 
 pub rises-mmc5_cycles-mmc5_blank-requires-clause-fits {𝓁} : rises-mmc5_cycles-mmc5_blank-requires-clause-fits-goal {𝓁}
 rises-mmc5_cycles-mmc5_blank-requires-clause-fits known =
   let own = known.requires.board in
   let whole = (eqb-eq-true_iff (bit_and known.args.b.now.split_mode 128) 0).1 (omega (known.if-split_mode-ne0.is)) in
+  let length_is : known.timing.result.cpu_div ≡ (timing_spec known.args.nes.now.region).cpu_div =
+    λ i. (known.timing.ensures.sem i).cpu_div in
   ( own
   , ap two_sided own ∙ whole
   , sym known.vram_flag.ensures.sem ∙ known.if-vram_flag.is
   , omega (known.if-wait-eq0.is)
-  , omega (known.if-wait-cpu_div.is, (λ i. (known.timing.ensures.sem i).cpu_div))
+  , omega (known.if-wait-cpu_div.is, length_is)
   )
 
 pub rises-over_before-returns-clause-count {𝓁} : rises-over_before-returns-clause-count-goal {𝓁}
@@ -251,6 +255,7 @@ rises-mmc5_blank-returns-clause-hushed known = λ _.
   let fits : Fits5 b nes = known.requires.fits in
   let t = known.region_timing-t in
   let timing : t.result ≡ region_timing p.region = t.ensures.sem in
+  let last : t.result.pre_render_line ≡ (region_timing p.region).pre_render_line = λ i. (timing i).pre_render_line in
   let count_by : RegionTiming → ℕ = λ y. blank_count y p.rendering_active p.scanline p.dot 100000 in
   let count = known.blank_room.ensures.sem ∙ ap count_by timing in
   let few =
@@ -260,7 +265,7 @@ rises-mmc5_blank-returns-clause-hushed known = λ _.
     (sym known.settled.ensures.sem ∙ known.if-not-settled.is)
     known.if-sprite_overflow_pending.is
     (omega (known.if-scanline-lt240.is))
-    (omega (known.if-scanline-pre_render_line.is, (λ i. (timing i).pre_render_line)))
+    (omega (known.if-scanline-pre_render_line.is, last))
     (omega (known.if-dot-ge341.is))
     ( (r.nes-ppu-frame, r.nes-ppu-vblanks)
     , (r.nes-counters-frames, r.nes-counters-vblanks)

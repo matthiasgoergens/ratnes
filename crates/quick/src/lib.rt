@@ -98,11 +98,11 @@ fn go_on(nes: &mut Nes, quick: &mut Quick, input: Input, out: &mut Output)
     ensures count { nes.new.counters.vblanks ≡ nes.old.counters.vblanks }
     ensures closer { specs.to_go quick.new nes.new input ≤ specs.to_go quick.old nes.old input }
 {
-    let cycles = clocks::follows(&nes.cart);
-    if quick.owed == 0 || quick.left >= block::LONGEST || !(cycles || reads::follows(&nes.cart)) {
+    let counting = clocks::follows(&nes.cart);
+    if quick.owed == 0 || quick.left >= block::LONGEST || !(counting || reads::follows(&nes.cart)) {
         return;
     }
-    let first: u64 = if cycles { 1 } else { 0 };
+    let first: u64 = if counting { 1 } else { 0 };
     let turn = rises::last_line(nes, quick.owed, first);
     if turn.cycles == 0 || turn.cycles >= quick.owed {
         return;
