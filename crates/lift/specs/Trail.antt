@@ -1,0 +1,153 @@
+-- What an instruction does, told by the row of its bus operations alone. It reads a few
+-- addresses, and nothing moves by that. The last access is the one that can count: a look at
+-- the status register, a store in the control register, or a store in memory.
+-- https://www.nesdev.org/6502_cpu.txt
+-- https://www.nesdev.org/wiki/CPU_memory_map
+-- https://www.nesdev.org/wiki/PPU_registers
+from Prim.Native.Nat use bit_and, ℕ, ◌%◌, ◌+◌, ◌-◌
+from Rattle.cart.specs.Boards use mmc1_cpu_write_board
+from Rattle.cart.types use board-mmc1-Mmc1 as Mmc1
+from Rattle.cpu.specs.Cycles use BusOp, Read, Write
+from Rattle.cpu.specs.Instructions use
+    MAbs, MAbx, MAby, MIzx, MIzy, MZp, MZpx, MZpy, Mem, Mode, Regs,
+    abs_addr, abx_addr, aby_addr, izx_addr, izx_ptr, izy_addr, izy_base, page_crossed,
+    wrap16_add, zp_addr, zpx_addr, zpy_addr
+from Rattle.lift.specs.Bank use Mmc1Ram, in_cart_ram, mmc1_ram_answers
+from Rattle.lift.specs.Interp use unfixed_addr
+from Rattle.lift.specs.Machine use LState, is_apu_status, is_ppu_ctrl, is_ppu_status
+from RattleGenerated.Prelude use
+    Bool, List, [], cond, eqb, false, leb, ltb, not, true, ◌&&◌, ◌∷◌, ◌≡◌, ◌||◌
+from native.List use set
+
+-- ============================================================================
+-- Rows
+-- ============================================================================
+
+abbrev pub reads : List ℕ → List BusOp
+reads [] = []
+reads (a ∷ ats) = Read a ∷ reads ats
+
+-- Reading there leaves the flag of the vertical blank alone. The controller ports do move, but
+-- nothing here speaks of them.
+abbrev pub mute : ℕ → Bool
+mute a = not (is_ppu_status a)
+
+abbrev pub all_mute : List ℕ → Bool
+all_mute [] = true
+all_mute (a ∷ ats) = mute a && all_mute ats
+
+-- A store that does not turn the sample channel on.
+-- https://www.nesdev.org/wiki/APU#Status_($4015)
+abbrev pub hushed : BusOp → Bool
+hushed (Read a) = true
+hushed (Write a v) = not (is_apu_status a) || eqb (bit_and (v % 256) 16) 0
+
+-- An access that changes nothing but memory, the controller ports or a sprite DMA.
+abbrev pub tame : BusOp → Bool
+tame (Read a) = mute a
+tame (Write a v) = not (is_ppu_ctrl a) && hushed (Write a v)
+
+abbrev pub all_tame : List BusOp → Bool
+all_tame [] = true
+all_tame (x ∷ xs) = tame x && all_tame xs
+
+-- How the machine stands behind an instruction whose last access is `x`, where the ones before
+-- it change nothing. A store that lets the PPU raise an NMI raises one at once if the flag is up,
+-- and in the last cycle it lets one more instruction pass.
+-- https://www.nesdev.org/wiki/NMI
+-- https://www.nesdev.org/wiki/CPU_interrupts
+abbrev pub Moved : LState → LState → BusOp → Type 0
+Moved s z (Read a) =
+    (z.nmi_enabled ≡ s.nmi_enabled) × (z.vblank ≡ (mute a && s.vblank))
+    × (z.nmi_pending ≡ s.nmi_pending) × (z.nmi_inhibit ≡ false)
+Moved s z (Write a v) =
+    let set_ = is_ppu_ctrl a && leb 128 (v % 256) in
+    (z.nmi_enabled ≡ cond (is_ppu_ctrl a) (leb 128 (v % 256)) s.nmi_enabled)
+    × (z.vblank ≡ s.vblank)
+    × (z.nmi_pending ≡ (s.nmi_pending || (set_ && (not s.nmi_enabled && s.vblank))))
+    × (z.nmi_inhibit ≡ (set_ && (not s.nmi_pending && not s.nmi_enabled)))
+
+-- Nothing at all moved.
+abbrev pub Steady : LState → LState → Type 0
+Steady s z =
+    (z.nmi_enabled ≡ s.nmi_enabled) × (z.vblank ≡ s.vblank)
+    × (z.nmi_pending ≡ s.nmi_pending) × (z.nmi_inhibit ≡ false)
+
+-- ============================================================================
+-- Addressing modes
+-- ============================================================================
+
+abbrev pub in_memory : Mode → Bool
+in_memory mode = elim mode [
+  | MZp ↦ true | MZpx ↦ true | MZpy ↦ true | MAbs ↦ true
+  | MAbx ↦ true | MAby ↦ true | MIzx ↦ true | MIzy ↦ true
+  | _ ↦ false
+]
+
+-- The address that the operation works on.
+abbrev pub reach : Regs → Mem → Mode → ℕ
+reach r m mode =
+    let b1 = m (wrap16_add r.pc 1) in
+    let b2 = m (wrap16_add r.pc 2) in
+    elim mode [
+      | MZp ↦ zp_addr b1
+      | MZpx ↦ zpx_addr b1 r.x
+      | MZpy ↦ zpy_addr b1 r.y
+      | MAbs ↦ abs_addr b1 b2
+      | MAbx ↦ abx_addr b1 b2 r.x
+      | MAby ↦ aby_addr b1 b2 r.y
+      | MIzx ↦ izx_addr m b1 r.x
+      | MIzy ↦ izy_addr m b1 r.y
+      | _ ↦ 0
+    ]
+
+-- An index may cost one read more, where the high byte of the address is not right yet. A store
+-- does it always (`sure`), a load only over the end of a page.
+abbrev pub extra : Bool → ℕ → ℕ → List ℕ
+extra sure base i = cond (sure || page_crossed base i) (unfixed_addr base i ∷ []) []
+
+-- What the instruction reads before it comes to that address.
+abbrev pub lead : Regs → Mem → Mode → Bool → List ℕ
+lead r m mode sure =
+    let pc1 = wrap16_add r.pc 1 in
+    let pc2 = wrap16_add r.pc 2 in
+    let b1 = m pc1 in
+    let b2 = m pc2 in
+    elim mode [
+      | MZp ↦ r.pc ∷ pc1 ∷ []
+      | MZpx ↦ r.pc ∷ pc1 ∷ zp_addr b1 ∷ []
+      | MZpy ↦ r.pc ∷ pc1 ∷ zp_addr b1 ∷ []
+      | MAbs ↦ r.pc ∷ pc1 ∷ pc2 ∷ []
+      | MAbx ↦ r.pc ∷ pc1 ∷ pc2 ∷ extra sure (abs_addr b1 b2) r.x
+      | MAby ↦ r.pc ∷ pc1 ∷ pc2 ∷ extra sure (abs_addr b1 b2) r.y
+      | MIzx ↦ r.pc ∷ pc1 ∷ b1 ∷ izx_ptr b1 r.x ∷ ((izx_ptr b1 r.x + 1) % 256) ∷ []
+      | MIzy ↦ r.pc ∷ pc1 ∷ b1 ∷ ((b1 + 1) % 256) ∷ extra sure (izy_base m b1) r.y
+      | _ ↦ []
+    ]
+
+-- The bytes of the instruction itself.
+abbrev pub width : Mode → ℕ
+width mode = elim mode [ | MAbs ↦ 3 | MAbx ↦ 3 | MAby ↦ 3 | _ ↦ 2 ]
+
+-- ============================================================================
+-- The chip
+-- ============================================================================
+
+-- An MMC1 behind an instruction whose only store at 4020h or above is this one. The count that
+-- makes the chip lose a store in the next cycle is over by then.
+-- https://www.nesdev.org/wiki/MMC1#Consecutive-cycle_writes
+abbrev pub latched : Mmc1 → ℕ → ℕ → Mmc1
+latched c a v = cond (leb 32768 a) (record (mmc1_cpu_write_board c a v) { write_cooldown = 0 }) c
+
+abbrev pub placed : Mmc1Ram → ℕ → ℕ → Mmc1Ram
+placed r a v = record {
+    regs = record r.regs { chip = latched r.regs.chip a v };
+    ram = cond (in_cart_ram a) (set r.ram (a - 24576) v) r.ram;
+    known = r.known && (not (in_cart_ram a) || mmc1_ram_answers r.regs.chip)
+}
+
+-- No store of the row reaches the cartridge.
+abbrev pub all_low : List BusOp → Bool
+all_low [] = true
+all_low (Read _ ∷ xs) = all_low xs
+all_low (Write a _ ∷ xs) = ltb a 16416 && all_low xs

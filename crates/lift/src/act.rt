@@ -1,0 +1,429 @@
+//! One instruction at a place of the walker. It is done exactly, or refused: there is one place
+//! behind it, and it holds every state that the instruction can lead to. What a loop or an open
+//! branch needs, a cut or a wider place, the caller sees to.
+//! https://www.nesdev.org/6502_cpu.txt
+//! https://www.nesdev.org/wiki/CPU_addressing_modes
+#![dialect(Rust)]
+
+use crate::abs::{AbsByte, TB_FALSE, TB_TRUE, tb_not, tb_or};
+use crate::abs_ops::{self, abs_store_byte};
+use crate::abs_step::{stack_addr, u16_of};
+use crate::aim::{self, aim, mute};
+use crate::decode;
+use crate::ops::branch_target;
+use crate::spot::{CELLS, Spot, answers, cell};
+
+ghost { from std.List use List };
+ghost { from std.Option use some };
+
+/// What an instruction did besides what the place shows.
+#[derive(Copy, Clone)]
+pub(crate) struct Act {
+    /// Its cycles, without those of a sprite DMA: at least and at most so many.
+    pub least: u32,
+    pub most: u32,
+    /// It started a sprite DMA.
+    /// https://www.nesdev.org/wiki/PPU_registers#OAMDMA
+    pub feeds: bool,
+    /// It read the status register.
+    pub looks: bool,
+    /// It stored in the control register.
+    pub sets: bool,
+}
+
+fn quiet(cycles: u32) -> Act
+    ensures sem { result ≡ specs.act.quiet cycles }
+{
+    Act { least: cycles, most: cycles, feeds: false, looks: false, sets: false }
+}
+
+// ---------------------------------------------------------------------------
+// Instructions that work on a byte of memory
+// ---------------------------------------------------------------------------
+
+// `view` is what a read of the status register gives.
+fn load(p: &mut Spot, img: &[u8], way: u8, op: u8, view: AbsByte) -> Option<Act>
+    requires code { specs.aim.Coded p.old }
+    ensures sem {
+        (w : types.act-Act) → result ≡ some w →
+        specs.act.Done img.now p.old view (specs.act.InMemory way 0) op p.new w
+    }
+{
+    let Some(w) = aim(p, img, way, false) else { return None };
+    let looks = w.sure && !mute(w.at);
+    let v = if looks {
+        view
+    } else if w.sure {
+        p.peek(img, w.at)
+    } else {
+        AbsByte::unknown()
+    };
+    p.regs.pc = p.regs.pc.wrapping_add(w.width);
+    p.regs = abs_ops::read_one(p.regs, op, v);
+    if looks { p.up = TB_FALSE; }
+    p.held = TB_FALSE;
+    Some(Act { least: w.least + 1, most: w.most + 1, feeds: false, looks, sets: false })
+}
+
+// A store that lets the PPU raise an NMI raises one at once if the flag is up, and that one lets
+// one more instruction pass.
+// https://www.nesdev.org/wiki/NMI
+fn control(p: &mut Spot, v: AbsByte) -> bool
+    ensures sem { result ≡ true → specs.act.Controlled p.old v p.new }
+{
+    let b = v.bit_known(7);
+    if b != TB_TRUE && b != TB_FALSE { return false; }
+    let set = b == TB_TRUE;
+    p.held = TB_FALSE;
+    if set && !p.on {
+        p.held = tb_not(p.due);
+        p.due = tb_or(p.due, p.up);
+    }
+    p.on = set;
+    true
+}
+
+// A store below 6000h that meets no memory. The sample channel has to stay off.
+// https://www.nesdev.org/wiki/APU#Status_($4015)
+fn console(p: &mut Spot, a: u16, v: AbsByte) -> bool
+    requires outside { (8192 ≤ a) × (a < 24576) }
+    ensures sem { result ≡ true → specs.act.Sent p.old a v p.new }
+{
+    if a < 0x4000 && a & 7 == 0 { return control(p, v); }
+    p.held = TB_FALSE;
+    a != 0x4015 || v.bit_known(4) == TB_FALSE
+}
+
+// What a store leaves behind, wherever it goes.
+fn drop_at(p: &mut Spot, a: u16, v: AbsByte) -> bool
+    ensures sem { result ≡ true → specs.act.Dropped p.old a v p.new }
+{
+    let i = cell(a);
+    if i < CELLS {
+        if i >= 2048 && !answers(&p.chip) { return false; }
+        p.put(i, v);
+        p.held = TB_FALSE;
+        return true;
+    }
+    if a < 0x8000 { return console(p, a, v); }
+    if !v.is_exact() { return false; }
+    p.chip.write_port(a, v.val);
+    p.chip.write_cooldown = 0;
+    p.held = TB_FALSE;
+    true
+}
+
+fn store(p: &mut Spot, img: &[u8], way: u8, op: u8) -> Option<Act>
+    requires code { specs.aim.Coded p.old }
+    ensures sem {
+        (view : types.abs-AbsByte) (w : types.act-Act) → result ≡ some w →
+        specs.act.Done img.now p.old view (specs.act.InMemory way 1) op p.new w
+    }
+{
+    let Some(w) = aim(p, img, way, true) else { return None };
+    if !w.sure { return None; }
+    let v = abs_store_byte(p.regs, op);
+    p.regs.pc = p.regs.pc.wrapping_add(w.width);
+    if !drop_at(p, w.at, v) { return None; }
+    let sets = w.at >= 0x2000 && w.at < 0x4000 && w.at & 7 == 0;
+    Some(Act { least: w.least + 1, most: w.most + 1, feeds: w.at == 0x4014, looks: false, sets })
+}
+
+// In the console's RAM only. The old byte is written back first, and then the new one.
+fn modify(p: &mut Spot, img: &[u8], way: u8, op: u8) -> Option<Act>
+    requires code { specs.aim.Coded p.old }
+    ensures sem {
+        (view : types.abs-AbsByte) (w : types.act-Act) → result ≡ some w →
+        specs.act.Done img.now p.old view (specs.act.InMemory way 2) op p.new w
+    }
+{
+    let Some(w) = aim(p, img, way, true) else { return None };
+    if !w.sure || w.at >= 0x2000 { return None; }
+    let i = cell(w.at);
+    p.regs.pc = p.regs.pc.wrapping_add(w.width);
+    let (regs, b) = abs_ops::rmw_one(p.regs, op, p.byte(i));
+    p.regs = regs;
+    p.put(i, b);
+    p.held = TB_FALSE;
+    Some(Act { least: w.least + 3, most: w.most + 3, feeds: false, looks: false, sets: false })
+}
+
+/// How an addressing mode of the decoder reaches memory: the way to the address by the numbers of
+/// aim.rt, and 0 for a load, 1 for a store, 2 for both.
+fn sort(mode: u8) -> (u8, u8)
+    ensures sem { specs.act.Sorted mode result }
+{
+    if mode < decode::MODE_ZP_R || mode >= decode::MODE_REL { return (8, 0); }
+    if mode < decode::MODE_ZPY_R { return ((mode - 2) / 3, (mode - 2) % 3); }
+    if mode < decode::MODE_ABS_R { return (2, mode - 8); }
+    (3 + (mode - 10) / 3, (mode - 10) % 3)
+}
+
+fn memory(p: &mut Spot, img: &[u8], mode: u8, op: u8, view: AbsByte) -> Option<Act>
+    requires code { specs.aim.Coded p.old }
+    ensures sem {
+        (w : types.act-Act) → result ≡ some w →
+        specs.act.Done img.now p.old view (specs.act.Tagged mode) op p.new w
+    }
+{
+    let (way, kind) = sort(mode);
+    if way == 8 { return None; }
+    if kind == 0 { return load(p, img, way, op, view); }
+    if kind == 1 { return store(p, img, way, op); }
+    modify(p, img, way, op)
+}
+
+// ---------------------------------------------------------------------------
+// Instructions that work on the registers alone
+// ---------------------------------------------------------------------------
+
+fn implied(p: &mut Spot, op: u8) -> Option<Act>
+    requires code { specs.aim.Coded p.old }
+    ensures sem {
+        (img : List ℕ) (view : types.abs-AbsByte) (w : types.act-Act) → result ≡ some w →
+        specs.act.Done img p.old view (specs.act.Tagged 0) op p.new w
+    }
+{
+    p.regs.pc = p.regs.pc + 1;
+    p.regs = abs_ops::imp_one(p.regs, op);
+    p.held = TB_FALSE;
+    Some(quiet(2))
+}
+
+fn immediate(p: &mut Spot, img: &[u8], op: u8) -> Option<Act>
+    requires code { specs.aim.Coded p.old }
+    ensures sem {
+        (view : types.abs-AbsByte) (w : types.act-Act) → result ≡ some w →
+        specs.act.Done img.now p.old view (specs.act.Tagged 1) op p.new w
+    }
+{
+    let v = p.peek(img, p.regs.pc + 1);
+    p.regs.pc = p.regs.pc + 2;
+    p.regs = abs_ops::read_one(p.regs, op, v);
+    p.held = TB_FALSE;
+    Some(quiet(2))
+}
+
+// ---------------------------------------------------------------------------
+// Jumps
+// ---------------------------------------------------------------------------
+
+// The flag has to be known. A caller cuts the place in two before, if it is not.
+// https://www.nesdev.org/wiki/Instruction_reference
+fn branch(p: &mut Spot, img: &[u8], op: u8) -> Option<Act>
+    requires code { specs.aim.Coded p.old }
+    ensures sem {
+        (view : types.abs-AbsByte) (w : types.act-Act) → result ≡ some w →
+        specs.act.Done img.now p.old view (specs.act.Tagged 25) op p.new w
+    }
+{
+    let taken = abs_ops::abs_branch_taken(p.regs.p, op);
+    let next = p.regs.pc + 2;
+    p.held = TB_FALSE;
+    if taken == TB_FALSE {
+        p.regs.pc = next;
+        return Some(quiet(2));
+    }
+    let b = p.peek(img, next - 1);
+    if taken != TB_TRUE || !b.is_exact() { return None; }
+    let to = branch_target(next, b.val);
+    if to < 0x6000 { return None; }
+    p.regs.pc = to;
+    Some(quiet(if to / 256 == next / 256 { 3 } else { 4 }))
+}
+
+fn word(p: &Spot, img: &[u8], lo: u16, hi: u16) -> Option<u16>
+    ensures sem {
+        (a : ℕ) → result ≡ some a → (m : specs.Mem) → specs.spot.Sees p.now img.now m →
+        a ≡ specs.u16_of (m lo) (m hi)
+    }
+{
+    let x = p.peek(img, lo);
+    let y = p.peek(img, hi);
+    if x.is_exact() && y.is_exact() { Some(u16_of(x.val, y.val)) } else { None }
+}
+
+fn jump(p: &mut Spot, img: &[u8]) -> Option<Act>
+    requires code { specs.aim.Coded p.old }
+    ensures sem {
+        (view : types.abs-AbsByte) (op : ℕ) (w : types.act-Act) → result ≡ some w →
+        specs.act.Done img.now p.old view (specs.act.Tagged 26) op p.new w
+    }
+{
+    let Some(to) = word(p, img, p.regs.pc + 1, p.regs.pc + 2) else { return None };
+    if to < 0x6000 { return None; }
+    p.regs.pc = to;
+    p.held = TB_FALSE;
+    Some(quiet(3))
+}
+
+// The pointer's second byte comes from the same page.
+// https://www.nesdev.org/wiki/Errata
+fn jump_far(p: &mut Spot, img: &[u8]) -> Option<Act>
+    requires code { specs.aim.Coded p.old }
+    ensures sem {
+        (view : types.abs-AbsByte) (op : ℕ) (w : types.act-Act) → result ≡ some w →
+        specs.act.Done img.now p.old view (specs.act.Tagged 27) op p.new w
+    }
+{
+    let Some(at) = word(p, img, p.regs.pc + 1, p.regs.pc + 2) else { return None };
+    let low = at % 256;
+    let second = at - low + (low + 1) % 256;
+    if !mute(at) || !mute(second) { return None; }
+    let Some(to) = word(p, img, at, second) else { return None };
+    if to < 0x6000 { return None; }
+    p.regs.pc = to;
+    p.held = TB_FALSE;
+    Some(quiet(5))
+}
+
+// ---------------------------------------------------------------------------
+// The stack
+// ---------------------------------------------------------------------------
+
+// https://www.nesdev.org/wiki/Stack
+fn call(p: &mut Spot, img: &[u8]) -> Option<Act>
+    requires code { specs.aim.Coded p.old }
+    ensures sem {
+        (view : types.abs-AbsByte) (op : ℕ) (w : types.act-Act) → result ≡ some w →
+        specs.act.Done img.now p.old view (specs.act.Tagged 28) op p.new w
+    }
+{
+    let back = p.regs.pc + 2;
+    let Some(to) = word(p, img, back - 1, back) else { return None };
+    if to < 0x6000 || !p.regs.s.is_exact() { return None; }
+    let s = p.regs.s.val;
+    p.put(stack_addr(s) as usize, AbsByte::exact((back / 256) as u8));
+    p.put(stack_addr(s.wrapping_sub(1)) as usize, AbsByte::exact((back % 256) as u8));
+    p.regs.s = AbsByte::exact(s.wrapping_sub(2));
+    p.regs.pc = to;
+    p.held = TB_FALSE;
+    Some(quiet(6))
+}
+
+fn give_back(p: &mut Spot, img: &[u8]) -> Option<Act>
+    requires code { specs.aim.Coded p.old }
+    ensures sem {
+        (view : types.abs-AbsByte) (op : ℕ) (w : types.act-Act) → result ≡ some w →
+        specs.act.Done img.now p.old view (specs.act.Tagged 29) op p.new w
+    }
+{
+    if !p.regs.s.is_exact() { return None; }
+    let s = p.regs.s.val;
+    let Some(at) = word(p, img, stack_addr(s.wrapping_add(1)), stack_addr(s.wrapping_add(2))) else {
+        return None;
+    };
+    if at < 0x6000 || at == 0xFFFF { return None; }
+    p.regs.s = AbsByte::exact(s.wrapping_add(2));
+    p.regs.pc = at + 1;
+    p.held = TB_FALSE;
+    Some(quiet(6))
+}
+
+fn resume(p: &mut Spot, img: &[u8]) -> Option<Act>
+    requires code { specs.aim.Coded p.old }
+    ensures sem {
+        (view : types.abs-AbsByte) (op : ℕ) (w : types.act-Act) → result ≡ some w →
+        specs.act.Done img.now p.old view (specs.act.Tagged 30) op p.new w
+    }
+{
+    if !p.regs.s.is_exact() { return None; }
+    let s = p.regs.s.val;
+    let flags = p.byte(stack_addr(s.wrapping_add(1)) as usize);
+    let Some(to) = word(p, img, stack_addr(s.wrapping_add(2)), stack_addr(s.wrapping_add(3))) else {
+        return None;
+    };
+    if to < 0x6000 { return None; }
+    p.regs.s = AbsByte::exact(s.wrapping_add(3));
+    p.regs.p = flags.set_bit_tb(5, TB_TRUE).set_bit_tb(4, TB_FALSE);
+    p.regs.pc = to;
+    p.held = TB_FALSE;
+    Some(quiet(6))
+}
+
+fn push(p: &mut Spot, op: u8) -> Option<Act>
+    requires code { specs.aim.Coded p.old }
+    ensures sem {
+        (img : List ℕ) (view : types.abs-AbsByte) (w : types.act-Act) → result ≡ some w →
+        specs.act.Done img p.old view (specs.act.Tagged 31) op p.new w
+    }
+{
+    if !p.regs.s.is_exact() { return None; }
+    let s = p.regs.s.val;
+    p.put(stack_addr(s) as usize, abs_ops::abs_push_val(p.regs, op));
+    p.regs.s = AbsByte::exact(s.wrapping_sub(1));
+    p.regs.pc = p.regs.pc + 1;
+    p.held = TB_FALSE;
+    Some(quiet(3))
+}
+
+fn pull(p: &mut Spot, op: u8) -> Option<Act>
+    requires code { specs.aim.Coded p.old }
+    ensures sem {
+        (img : List ℕ) (view : types.abs-AbsByte) (w : types.act-Act) → result ≡ some w →
+        specs.act.Done img p.old view (specs.act.Tagged 32) op p.new w
+    }
+{
+    if !p.regs.s.is_exact() { return None; }
+    let s = p.regs.s.val.wrapping_add(1);
+    let v = p.byte(stack_addr(s) as usize);
+    p.regs.s = AbsByte::exact(s);
+    p.regs.pc = p.regs.pc + 1;
+    p.regs = abs_ops::pull_one(p.regs, op, v);
+    p.held = TB_FALSE;
+    Some(quiet(4))
+}
+
+// ---------------------------------------------------------------------------
+// All of them
+// ---------------------------------------------------------------------------
+
+fn flow(p: &mut Spot, img: &[u8], mode: u8, op: u8) -> Option<Act>
+    requires code { specs.aim.Coded p.old }
+    requires high { 25 ≤ mode }
+    ensures sem {
+        (view : types.abs-AbsByte) (w : types.act-Act) → result ≡ some w →
+        specs.act.Done img.now p.old view (specs.act.Tagged mode) op p.new w
+    }
+{
+    match mode {
+        decode::MODE_REL => branch(p, img, op),
+        decode::MODE_JMP_ABS => jump(p, img),
+        decode::MODE_JMP_IND => jump_far(p, img),
+        decode::MODE_JSR => call(p, img),
+        decode::MODE_RTS => give_back(p, img),
+        decode::MODE_RTI => resume(p, img),
+        decode::MODE_PUSH => push(p, op),
+        decode::MODE_PULL => pull(p, op),
+        _ => None,
+    }
+}
+
+fn dispatch(p: &mut Spot, img: &[u8], mode: u8, op: u8, view: AbsByte) -> Option<Act>
+    requires code { specs.aim.Coded p.old }
+    ensures sem {
+        (w : types.act-Act) → result ≡ some w →
+        specs.act.Done img.now p.old view (specs.act.Tagged mode) op p.new w
+    }
+{
+    if mode == decode::MODE_IMP { return implied(p, op); }
+    if mode == decode::MODE_IMM { return immediate(p, img, op); }
+    if mode < decode::MODE_REL { return memory(p, img, mode, op, view); }
+    flow(p, img, mode, op)
+}
+
+/// Does the instruction at the program counter. The interrupt flag has to be known to be set, so
+/// that no IRQ can come, and the instruction has to stand at 6000h or above.
+pub(crate) fn act(p: &mut Spot, img: &[u8], view: AbsByte) -> Option<Act>
+    ensures sem {
+        (w : types.act-Act) → result ≡ some w → specs.act.Acted img.now p.old view p.new w
+    }
+{
+    let r = p.regs;
+    if !r.pc_known || r.pc < 0x6000 || r.pc > 0xFFFD { return None; }
+    if p.chip.write_cooldown != 0 || r.p.bit_known(2) != TB_TRUE { return None; }
+    let code = p.peek(img, r.pc);
+    if !code.is_exact() { return None; }
+    let Some((mode, op)) = decode::decode_official(code.val) else { return None };
+    dispatch(p, img, mode, op, view)
+}

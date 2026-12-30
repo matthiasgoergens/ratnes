@@ -1,0 +1,49 @@
+-- What src/aim.rt says of the way to an address (specs/Trail.antt), for every state of a place.
+-- https://www.nesdev.org/wiki/CPU_addressing_modes
+from Prim.Native.Nat use ℕ, ◌%◌, ◌+◌, ◌≤◌
+from Rattle.cpu.specs.Instructions use
+    MAbs, MAbx, MAby, MIzx, MIzy, MZp, MZpx, MZpy, Mem, Mode, Regs, wrap16_add
+from Rattle.lift.specs.Cert use regs_in_abs
+from Rattle.lift.specs.Spot use Sees
+from Rattle.lift.specs.Trail use all_mute, extra, lead, mute, reach, width
+from Rattle.lift.types use aim-Aim as Aim, spot-Spot as Spot
+from RattleGenerated.Prelude use Bool, List, cond, eqb, length, true, ◌≡◌
+
+-- The number of an addressing mode.
+abbrev pub way_of : Mode → ℕ
+way_of mode = elim mode [
+  | MZp ↦ 0 | MZpx ↦ 1 | MZpy ↦ 2 | MAbs ↦ 3
+  | MAbx ↦ 4 | MAby ↦ 5 | MIzx ↦ 6 | MIzy ↦ 7
+  | _ ↦ 8
+]
+
+-- The instruction stands at 6000h or above, and all its bytes too, and the chip is ready for a
+-- store.
+abbrev pub Coded : Spot → Type 0
+Coded p =
+    (p.regs.pc_known ≡ true) × (24576 ≤ p.regs.pc) × (p.regs.pc ≤ 65533)
+    × (p.chip.write_cooldown ≡ 0)
+
+-- The address is the known one, or at least a read there counts for nothing.
+abbrev pub Hits : Aim → ℕ → Type 0
+Hits w a = cond w.sure (eqb a w.at) (mute a) ≡ true
+
+abbrev pub Indexed : ℕ → ℕ → ℕ → ℕ → Bool → Aim → Type 0
+Indexed base x reads bytes always w =
+    (all_mute (extra always base x) ≡ true)
+    × (w.least ≤ reads + length (extra always base x)) × (reads + length (extra always base x) ≤ w.most)
+    × (w.width ≡ bytes) × Hits w (wrap16_add base (x % 256))
+
+abbrev pub ZeroX : ℕ → ℕ → Aim → Type 0
+ZeroX b x w = (w.least ≡ 3) × (w.most ≡ 3) × (w.width ≡ 2) × Hits w ((b + x) % 256)
+
+abbrev pub Leads : Regs → Mem → Mode → Bool → Aim → Type 0
+Leads r m md always w =
+    (all_mute (lead r m md always) ≡ true)
+    × (w.least ≤ length (lead r m md always)) × (length (lead r m md always) ≤ w.most)
+    × (width md ≡ w.width) × Hits w (reach r m md)
+
+abbrev pub Aimed : List ℕ → Spot → ℕ → Bool → Aim → Type 0
+Aimed img p way always w =
+    (r : Regs) (m : Mem) (md : Mode) → regs_in_abs p.regs r → Sees p img m → way_of md ≡ way →
+    Leads r m md always w

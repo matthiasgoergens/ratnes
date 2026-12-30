@@ -6,6 +6,8 @@ mod invariants ⦃this_target : ThisTarget⦄ where
 
 from Rattle.lift.crate.given use hold-stable-given
 from Rattle.lift.specs.Hold use Leads
+from Rattle.lift.crate.given use spot-cells_cover-given
+from Rattle.lift.specs.Spot use Wider
 from Rattle.lift.crate.given use routine-body-given, routine-covered-given, routine-find-given, routine-indexed-given, routine-restore-given, routine-route-given
 from Rattle.lift.specs.Routine use Booked, Lines, Protected, Restored, Routed
 from Rattle.lift.crate.given use
@@ -2709,4 +2711,14 @@ abbrev pub parts-done {𝓁} : parts-done-given {𝓁, _}
 parts-done = record {
     loop-k = λ now. (now.k ≤ length now.p.now.joint.sides) × DoneTo now.p.now now.marks.now now.k;
     loop-k-measure = λ now. length now.p.joint.sides - now.k;
+}
+
+-- ============================================================================
+-- `spot.rt` loop
+-- ============================================================================
+
+abbrev pub spot-cells_cover {𝓁} : spot-cells_cover-given {𝓁, _}
+spot-cells_cover = record {
+  loop-i = λ now. (now.i ≤ 10240) × Wider now.p.now now.q.now now.i;
+  loop-i-measure = λ now. 10240 - now.i;
 }

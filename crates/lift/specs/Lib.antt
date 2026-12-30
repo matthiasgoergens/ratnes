@@ -96,7 +96,7 @@ pub from Rattle.cpu.specs.Ops use
     sbc_p, sbc_value, set_nz_p, with_flag
 
 pub from Rattle.cpu.specs.Instructions use
-    Instr, Mem, Mode, Op, Regs, branch_target, decode_official, mem_write,
+    Instr, Mem, Mode, Op, Regs, branch_target, decode_official, izy_base, mem_write,
     mode_tag, op_tag, page_crossed, stack_addr, u16_of
 
 pub from Pot use
@@ -182,3 +182,12 @@ pub from PotV3 use
     slot_bias_zero, slot_db_spec, slot_max_v3, slot_ram_in_range_v3,
     term_eval_v3_spec, word24_val
 pub mod Bank
+pub use Rattle.lift.specs.Bank as bank
+pub mod Trail
+pub use Rattle.lift.specs.Trail as trail
+pub mod Spot
+pub use Rattle.lift.specs.Spot as spot
+pub mod Aim
+pub use Rattle.lift.specs.Aim as aim
+pub mod Act
+pub use Rattle.lift.specs.Act as act

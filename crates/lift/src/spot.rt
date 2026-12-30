@@ -1,0 +1,145 @@
+//! What is known of the machine between two instructions, for a board with an MMC1 and 8 KB of
+//! cartridge RAM: the known bits of the registers and of every byte of memory, the chip's registers,
+//! and where an NMI stands. The meaning is `In` of specs/Spot.antt, and every function here is
+//! judged by it alone.
+//! https://www.nesdev.org/wiki/CPU_memory_map
+//! https://www.nesdev.org/wiki/MMC1
+#![dialect(Rust)]
+
+use crate::abs::{AbsByte, AbsRegs, TB_ANY, tb_subsumes};
+use cart::board::mmc1::Mmc1;
+
+ghost { from std.Option use some };
+
+/// The bytes of memory in one row: 2 KB in the console, then 8 KB in the cartridge.
+pub(crate) const CELLS: usize = 10240;
+
+#[derive(Copy, Clone)]
+pub struct Spot {
+    pub regs: AbsRegs,
+    pub val: [u8; 10240],
+    pub mask: [u8; 10240],
+    pub chip: Mmc1,
+    /// The PPU may raise an NMI.
+    pub on: bool,
+    /// The flag of the vertical blank: no, yes or unknown.
+    pub up: u8,
+    /// An NMI waits.
+    pub due: u8,
+    /// It has to let one more instruction pass.
+    pub held: u8,
+}
+
+/// The place of an address in the row, or `CELLS` if there is no memory.
+pub(crate) fn cell(a: u16) -> usize
+    ensures sem { result ≡ specs.spot.cell a }
+{
+    if a < 0x2000 { return (a & 0x7FF) as usize; }
+    if a >= 0x6000 && a < 0x8000 { return a as usize - 0x5800; }
+    CELLS
+}
+
+/// The cartridge RAM answers, whatever the PPU does.
+/// https://www.nesdev.org/wiki/MMC1#SNROM
+pub(crate) fn answers(c: &Mmc1) -> bool
+    ensures sem { result ≡ specs.bank.mmc1_ram_answers c.now }
+{
+    c.prg_bank & 0x10 == 0 && c.chr_bank0 & 0x10 == 0
+        && (c.control & 0x10 == 0 || c.chr_bank1 & 0x10 == 0)
+}
+
+impl Spot {
+    pub(crate) fn byte(&self, i: usize) -> AbsByte
+        requires small { i < 10240 }
+        ensures sem { result ≡ specs.spot.byte_at self.now i }
+    {
+        AbsByte { val: self.val[i], mask: self.mask[i] }
+    }
+
+    pub(crate) fn put(&mut self, i: usize, b: AbsByte)
+        requires small { i < 10240 }
+        ensures sem { self.new ≡ specs.spot.filled self.old i b }
+    {
+        self.val[i] = b.val;
+        self.mask[i] = b.mask;
+    }
+
+    /// What the CPU finds at an address. Of a register of the console nothing is known, but for
+    /// the bits of a controller port that are always 0.
+    /// https://www.nesdev.org/wiki/Standard_controller
+    pub(crate) fn peek(&self, img: &[u8], a: u16) -> AbsByte
+        ensures sem { result ≡ specs.spot.look self.now img.now a }
+    {
+        if a >= 0x8000 {
+            return match self.chip.cpu_read_for(img, &[], false, false, false, a) {
+                Some(v) => AbsByte::exact(v),
+                None => AbsByte::exact(0),
+            };
+        }
+        if a == 0x4016 || a == 0x4017 { return AbsByte { val: 0, mask: 0x1E }; }
+        let i = cell(a);
+        if i < 2048 || (i < CELLS && answers(&self.chip)) { return self.byte(i); }
+        AbsByte::unknown()
+    }
+}
+
+fn regs_cover(p: &AbsRegs, q: &AbsRegs) -> bool
+    ensures sem { result ≡ specs.abs_regs_subsumes p.now q.now }
+{
+    p.a.subsumes(q.a) && p.x.subsumes(q.x) && p.y.subsumes(q.y) && p.s.subsumes(q.s)
+        && p.p.subsumes(q.p) && (!p.pc_known || (q.pc_known && p.pc == q.pc))
+}
+
+fn same_chip(c: &Mmc1, d: &Mmc1) -> bool
+    ensures sem { result ≡ true → d.now ≡ c.now }
+{
+    c.shift == d.shift && c.count == d.count && c.control == d.control && c.chr_bank0 == d.chr_bank0
+        && c.chr_bank1 == d.chr_bank1 && c.prg_bank == d.prg_bank
+        && c.write_cooldown == d.write_cooldown && c.ppu_a12 == d.ppu_a12
+}
+
+fn cells_cover(p: &Spot, q: &Spot) -> bool
+    ensures sem { result ≡ true → specs.spot.Wider p.now q.now 10240 }
+{
+    let mut i: usize = 0;
+    while i < CELLS {
+        if !p.byte(i).subsumes(q.byte(i)) { return false; }
+        i += 1;
+    }
+    true
+}
+
+/// Whether `p` holds every state that `q` holds.
+pub(crate) fn covers(p: &Spot, q: &Spot) -> bool
+    ensures sem { result ≡ true → specs.spot.Within q.now p.now }
+{
+    p.on == q.on && tb_subsumes(p.up, q.up) && tb_subsumes(p.due, q.due)
+        && tb_subsumes(p.held, q.held) && same_chip(&p.chip, &q.chip) && regs_cover(&p.regs, &q.regs)
+        && cells_cover(p, q)
+}
+
+/// Keeps the half of the states where bit `k` of a byte of memory is `one`.
+pub(crate) fn cut(p: &mut Spot, i: usize, k: u8, one: bool)
+    requires small { i < 10240 }
+    requires bit { k < 8 }
+    ensures sem { specs.spot.Halved p.old p.new i k one }
+{
+    let b = p.byte(i).set_bit_tb(k, if one { 1 } else { 0 });
+    p.put(i, b);
+}
+
+/// The same for a bit of the status register.
+/// https://www.nesdev.org/wiki/Status_flags
+pub(crate) fn cut_flag(p: &mut Spot, k: u8, one: bool)
+    requires bit { k < 8 }
+    ensures sem { specs.spot.HalvedFlag p.old p.new k one }
+{
+    p.regs.p = p.regs.p.set_bit_tb(k, if one { 1 } else { 0 });
+}
+
+/// Whether bit `k` of the status register is open.
+pub(crate) fn open_flag(p: &Spot, k: u8) -> bool
+    requires bit { k < 8 }
+{
+    p.regs.p.bit_known(k) == TB_ANY
+}

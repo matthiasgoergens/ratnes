@@ -1,0 +1,670 @@
+-- Register operations, branches, jumps and the stack: from the rows of the machine to the place
+-- behind the instruction (specs/Act.antt). None of their accesses changes more than the stack.
+-- https://www.nesdev.org/6502_cpu.txt
+-- https://www.nesdev.org/wiki/Stack
+from Prim.Native.Nat use ℕ, ◌%◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≤◌
+from Rattle.cpu.specs.Cycles use BusOp, Read, Write
+from Rattle.cpu.specs.Instructions use
+    Instr, MAcc, MImm, MImp, MJmpAbs, MJmpInd, MJsr, MPull, MPush, MRel, MRti, MRts, Mem, OPhp,
+    OPlp, Op, Regs, abs_addr, apply_imp, apply_read, branch_page_crossed, branch_tag, branch_target,
+    hi8, is_rmw, jmp_ind_target, lo8, mem_write, mode_tag, op_tag, pull_s, push_s, stack_addr, u16_of,
+    wrap16_add
+from Rattle.cpu.specs.Ops use FLAG_B, FLAG_U, branch_cond, norm_p, with_flag
+from Rattle.lift.crate.proofs.AbsProofs use
+    abs_set_bit_tb_sound, byte_in_abs_exact, byte_in_abs_exact_eq
+from Rattle.lift.crate.proofs.Act use after-tame, far-at, imp-pc, never, read-pc, walks-on
+from Rattle.lift.crate.proofs.Aim use above, also, below, own
+from Rattle.lift.crate.proofs.OpsProofs use op_of_tag_id
+from Rattle.lift.crate.proofs.R1Clock use cases-bit
+from Rattle.lift.crate.proofs.Spot use stored, wrote-console
+from Rattle.lift.crate.proofs.Trail use mute-tame
+from Rattle.lift.specs.Act use Goes, Tagged, fed, looked, quiet, steered
+from Rattle.lift.specs.Aim use Coded
+from Rattle.lift.specs.Bank use Mmc1Ram
+from Rattle.lift.specs.Cert use abs_set_bit_tb, byte_in_abs, pull_regs_spec, regs_in_abs
+from Rattle.lift.specs.Fast use ImpOne, PullOne, ReadOne
+from Rattle.lift.specs.Interp use op_of_tag
+from Rattle.lift.specs.Machine use
+    LState, Pads, apply_ram_writes, cpu_exec_instr_regs, cpu_trace_instr, is_io_4000, is_ram_addr
+from Rattle.lift.specs.Safety use is_brk_mode, is_rmw_4016
+from Rattle.lift.specs.Spot use Filled, In, Sees, byte_at, filled, look
+from Rattle.lift.specs.Trail use all_low, all_mute, all_tame, mute, reads
+from Rattle.lift.types use abs-AbsByte as Byte, abs-AbsRegs as File, spot-Spot as Spot
+from RattleGenerated.Prelude use Bool, List, [], cond, eqb, false, length, true, ◌∷◌, ◌≡◌, ◌≢◌
+from native.List use length-set, set
+from std.Logic use inl, inr
+from std.Path use ap, refl, subst, sym, ◌∙◌
+
+-- ============================================================================
+-- Rows that change nothing but the stack
+-- ============================================================================
+
+-- What an instruction is: its row, the registers behind it, and that it is one of the safe ones.
+abbrev pub Shape : Regs → Mem → Instr → List BusOp → Regs → Type 0
+Shape r m k xs z =
+    (cpu_trace_instr r m k ≡ xs) × (cpu_exec_instr_regs r m k ≡ z)
+    × (is_brk_mode k.mode ≡ false) × (is_rmw_4016 r m k ≡ false)
+
+tame-dark : (xs : List BusOp) → all_tame xs ≡ true → (looked xs ≡ false) × (steered xs ≡ false)
+tame-dark [] ok = (refl, refl)
+tame-dark (Read a ∷ xs) ok =
+    let rest = tame-dark xs (grind only ok) in (grind only (ok, rest), rest.1)
+tame-dark (Write a v ∷ xs) ok =
+    let rest = tame-dark xs (grind only ok) in (rest.0, grind only (ok, rest))
+
+only-low : (ats : List ℕ) → all_low (reads ats) ≡ true
+only-low [] = refl
+only-low (a ∷ ats) = only-low ats
+
+only-fed : (ats : List ℕ) → fed (reads ats) ≡ false
+only-fed [] = refl
+only-fed (a ∷ ats) = only-fed ats
+
+only-ram : (ram ats : List ℕ) → apply_ram_writes ram (reads ats) ≡ ram
+only-ram ram [] = refl
+only-ram ram (a ∷ ats) = only-ram ram ats
+
+only-length : (ats : List ℕ) → length (reads ats) ≡ length ats
+only-length [] = refl
+only-length (a ∷ ats) = omega only (only-length ats)
+
+calm-step : (img : List ℕ) (view : Byte) (p : Spot) (s : LState) (r : Mmc1Ram) (pads : Pads) (m : Mem) (k : Instr)
+    (d0 d1 n : ℕ) (xs : List BusOp) (z : Regs) (R : File) (q : Spot) →
+    Coded p → In p s r → Shape s.regs m k xs z → all_tame xs ≡ true → all_low xs ≡ true →
+    fed xs ≡ false → length xs ≡ n → regs_in_abs R z → is_io_4000 z.pc ≡ false →
+    q ≡ record p { regs = R; val = q.val; mask = q.mask; held = 0 } →
+    Filled q (apply_ram_writes s.ram xs) r.ram → Goes img view q (quiet n) s r pads m k d0 d1
+calm-step img view p s r pads m k d0 d1 n xs z R q code hit (row, done, brk, port) tame low feeds size regs far
+        same cells =
+    let long = ap length row ∙ size in
+    let dark = tame-dark xs tame in
+    (brk, port, λ _.
+        (after-tame img p s r pads m k d0 d1 xs R q hit code.3 row tame low
+            (subst (regs_in_abs R) (sym done) regs) (ap (λ y. is_io_4000 y.pc) done ∙ far) same cells,
+         (omega only long, omega only long, ap fed row ∙ feeds, ap looked row ∙ dark.0,
+          ap steered row ∙ dark.1)))
+
+read-step : (img : List ℕ) (view : Byte) (p : Spot) (s : LState) (r : Mmc1Ram) (pads : Pads) (m : Mem) (k : Instr)
+    (d0 d1 n : ℕ) (ats : List ℕ) (z : Regs) (R : File) →
+    Coded p → In p s r → Shape s.regs m k (reads ats) z → all_mute ats ≡ true → length ats ≡ n →
+    regs_in_abs R z → is_io_4000 z.pc ≡ false →
+    Goes img view (record p { regs = R; held = 0 }) (quiet n) s r pads m k d0 d1
+read-step img view p s r pads m k d0 d1 n ats z R code hit shape calm size regs far =
+    calm-step img view p s r pads m k d0 d1 n (reads ats) z R (record p { regs = R; held = 0 }) code hit shape
+        (mute-tame ats calm) (only-low ats) (only-fed ats) (only-length ats ∙ size) regs far refl
+        (subst (λ x. Filled p x r.ram) (sym (only-ram s.ram ats)) hit.1)
+
+-- The registers of a place where only the program counter moves.
+walked : (p : Spot) (r : Regs) (to : ℕ) (a : ℕ) → regs_in_abs p.regs r → a ≡ to →
+    regs_in_abs (record p.regs { pc = to }) (record r { pc = a })
+walked p r to a (ha, hx, hy, hs, hp, _) same = (ha, hx, hy, hs, hp, λ _. same)
+
+-- ============================================================================
+-- Registers alone
+-- ============================================================================
+
+imp-shape : (r : Regs) (m : Mem) (k : Instr) → mode_tag k.mode k.op ≡ 0 →
+    Shape r m k (reads (r.pc ∷ wrap16_add r.pc 1 ∷ []))
+        (apply_imp (record r { pc = wrap16_add r.pc 1 }) k.op)
+imp-shape r m k tag =
+    elim k.mode as (λ md. mode_tag md k.op ≡ 0 →
+        Shape r m (record { op = k.op; mode = md }) (reads (r.pc ∷ wrap16_add r.pc 1 ∷ []))
+            (apply_imp (record r { pc = wrap16_add r.pc 1 }) k.op)) [
+      | MImp ↦ λ _. (refl, refl, refl, never (is_rmw k.op))
+      | MAcc ↦ λ _. (refl, refl, refl, never (is_rmw k.op))
+      | _ ↦ λ no. absurd (grind_qf only no)
+    ] tag
+
+imm-shape : (r : Regs) (m : Mem) (k : Instr) → mode_tag k.mode k.op ≡ 1 →
+    Shape r m k (reads (r.pc ∷ wrap16_add r.pc 1 ∷ []))
+        (apply_read (record r { pc = wrap16_add r.pc 2 }) k.op (m (wrap16_add r.pc 1)))
+imm-shape r m k tag =
+    elim k.mode as (λ md. mode_tag md k.op ≡ 1 →
+        Shape r m (record { op = k.op; mode = md }) (reads (r.pc ∷ wrap16_add r.pc 1 ∷ []))
+            (apply_read (record r { pc = wrap16_add r.pc 2 }) k.op (m (wrap16_add r.pc 1)))) [
+      | MImm ↦ λ _. (refl, refl, refl, never (is_rmw k.op))
+      | _ ↦ λ no. absurd (grind_qf only no)
+    ] tag
+
+pub behind-implied : (img : List ℕ) (view : Byte) (p : Spot) (s : LState) (r : Mmc1Ram) (pads : Pads)
+    (m : Mem) (k : Instr) (d0 d1 op : ℕ) (R : File) → Coded p → In p s r → Tagged 0 k → op_tag k.op ≡ op →
+    ImpOne (record p.regs { pc = p.regs.pc + 1 }) op R →
+    Goes img view (record p { regs = R; held = 0 }) (quiet 2) s r pads m k d0 d1
+behind-implied img view p s r pads m k d0 d1 op R code hit (tag, _) number one =
+    let (next, _, m0, m1, _) = own p s.regs code hit.0 in
+    let start = record s.regs { pc = wrap16_add s.regs.pc 1 } in
+    let same : op_of_tag op ≡ k.op = ap op_of_tag (sym number) ∙ op_of_tag_id k.op in
+    read-step img view p s r pads m k d0 d1 2 (s.regs.pc ∷ wrap16_add s.regs.pc 1 ∷ []) (apply_imp start k.op) R
+        code hit (imp-shape s.regs m k tag) (also m0 (also m1 refl)) refl
+        (subst (λ o. regs_in_abs R (apply_imp start o)) same
+            (one start (walked p s.regs (p.regs.pc + 1) start.pc hit.0 next)))
+        (walks-on p s.regs (apply_imp start k.op) 1 code hit.0 omega (imp-pc start k.op))
+
+pub behind-immediate : (img : List ℕ) (view : Byte) (p : Spot) (s : LState) (r : Mmc1Ram) (pads : Pads) (m : Mem)
+    (k : Instr) (d0 d1 op : ℕ) (v : Byte) (R : File) → Coded p → In p s r → Sees p img m → Tagged 1 k →
+    op_tag k.op ≡ op → v ≡ look p img (p.regs.pc + 1) →
+    ReadOne (record p.regs { pc = p.regs.pc + 2 }) op v R →
+    Goes img view (record p { regs = R; held = 0 }) (quiet 2) s r pads m k d0 d1
+behind-immediate img view p s r pads m k d0 d1 op v R code hit sees (tag, _) number byte one =
+    let (next, after, m0, m1, _) = own p s.regs code hit.0 in
+    let start = record s.regs { pc = wrap16_add s.regs.pc 2 } in
+    let same : op_of_tag op ≡ k.op = ap op_of_tag (sym number) ∙ op_of_tag_id k.op in
+    let a = wrap16_add s.regs.pc 1 in
+    let x = m a in
+    let at : look p img a ≡ v = ap (look p img) next ∙ sym byte in
+    let fits : byte_in_abs v x = subst (λ b. byte_in_abs b x) at (sees a omega) in
+    read-step img view p s r pads m k d0 d1 2 (s.regs.pc ∷ a ∷ []) (apply_read start k.op x) R
+        code hit (imm-shape s.regs m k tag) (also m0 (also m1 refl)) refl
+        (subst (λ o. regs_in_abs R (apply_read start o x)) same
+            (one start x (walked p s.regs (p.regs.pc + 2) start.pc hit.0 after) fits))
+        (walks-on p s.regs (apply_read start k.op x) 2 code hit.0 omega (read-pc start k.op x))
+
+-- ============================================================================
+-- Branches
+-- ============================================================================
+
+-- The read at the address that is not right yet, where the target is on another page.
+abbrev pub hop : ℕ → ℕ → List ℕ
+hop pc2 to = cond (eqb (hi8 to) (hi8 pc2)) [] (u16_of (lo8 to) (hi8 pc2) ∷ [])
+
+rel-shape : (r : Regs) (m : Mem) (k : Instr) → mode_tag k.mode k.op ≡ 25 →
+    (let pc1 = wrap16_add r.pc 1 in
+     let pc2 = wrap16_add r.pc 2 in
+     let to = branch_target pc2 (m pc1) in
+     let taken = branch_cond (branch_tag k.op) r.p in
+     Shape r m k (cond taken (reads (r.pc ∷ pc1 ∷ pc2 ∷ hop pc2 to)) (reads (r.pc ∷ pc1 ∷ [])))
+        (record r { pc = cond taken to pc2 }))
+rel-shape r m k tag =
+    let pc1 = wrap16_add r.pc 1 in
+    let pc2 = wrap16_add r.pc 2 in
+    let to = branch_target pc2 (m pc1) in
+    let taken = branch_cond (branch_tag k.op) r.p in
+    let far = Read r.pc ∷ Read pc1 ∷ Read pc2 ∷ Read (u16_of (lo8 to) (hi8 pc2)) ∷ [] in
+    let near = Read r.pc ∷ Read pc1 ∷ Read pc2 ∷ [] in
+    let pages : cond (branch_page_crossed pc2 (m pc1)) far near ≡ reads (r.pc ∷ pc1 ∷ pc2 ∷ hop pc2 to) =
+        elim (eqb (hi8 to) (hi8 pc2)) as (λ b. cond (cond b false true) far near
+            ≡ reads (r.pc ∷ pc1 ∷ pc2 ∷ cond b [] (u16_of (lo8 to) (hi8 pc2) ∷ []))) [
+          | true ↦ refl
+          | false ↦ refl ] in
+    elim k.mode as (λ md. mode_tag md k.op ≡ 25 →
+        Shape r m (record { op = k.op; mode = md })
+            (cond taken (reads (r.pc ∷ pc1 ∷ pc2 ∷ hop pc2 to)) (reads (r.pc ∷ pc1 ∷ [])))
+            (record r { pc = cond taken to pc2 })) [
+      | MRel ↦ λ _.
+          (ap (λ xs. cond taken xs (Read r.pc ∷ Read pc1 ∷ [])) pages, refl, refl, never (is_rmw k.op))
+      | _ ↦ λ no. absurd (grind_qf only no)
+    ] tag
+
+-- One way or the other.
+turned : (r : Regs) (m : Mem) (k : Instr) (one : Bool) → mode_tag k.mode k.op ≡ 25 →
+    branch_cond (branch_tag k.op) r.p ≡ one →
+    (let pc1 = wrap16_add r.pc 1 in
+     let pc2 = wrap16_add r.pc 2 in
+     let to = branch_target pc2 (m pc1) in
+     Shape r m k (cond one (reads (r.pc ∷ pc1 ∷ pc2 ∷ hop pc2 to)) (reads (r.pc ∷ pc1 ∷ [])))
+        (record r { pc = cond one to pc2 }))
+turned r m k one tag flag =
+    let pc1 = wrap16_add r.pc 1 in
+    let pc2 = wrap16_add r.pc 2 in
+    let to = branch_target pc2 (m pc1) in
+    subst (λ b. Shape r m k (cond b (reads (r.pc ∷ pc1 ∷ pc2 ∷ hop pc2 to)) (reads (r.pc ∷ pc1 ∷ [])))
+        (record r { pc = cond b to pc2 })) flag (rel-shape r m k tag)
+
+pub behind-fall : (img : List ℕ) (view : Byte) (p : Spot) (s : LState) (r : Mmc1Ram) (pads : Pads)
+    (m : Mem) (k : Instr) (d0 d1 : ℕ) → Coded p → In p s r → Tagged 25 k →
+    branch_cond (branch_tag k.op) s.regs.p ≡ false →
+    Goes img view (record p { regs = record p.regs { pc = p.regs.pc + 2 }; held = 0 }) (quiet 2)
+        s r pads m k d0 d1
+behind-fall img view p s r pads m k d0 d1 code hit (tag, _) flag =
+    let (_, after, m0, m1, _) = own p s.regs code hit.0 in
+    let z = record s.regs { pc = wrap16_add s.regs.pc 2 } in
+    read-step img view p s r pads m k d0 d1 2 (s.regs.pc ∷ wrap16_add s.regs.pc 1 ∷ []) z
+        (record p.regs { pc = p.regs.pc + 2 }) code hit (turned s.regs m k false tag flag)
+        (also m0 (also m1 refl)) refl (walked p s.regs (p.regs.pc + 2) z.pc hit.0 after)
+        (walks-on p s.regs z 2 code hit.0 omega refl)
+
+pub behind-taken : (img : List ℕ) (view : Byte) (p : Spot) (s : LState) (r : Mmc1Ram) (pads : Pads)
+    (m : Mem) (k : Instr) (d0 d1 to : ℕ) → Coded p → In p s r → Tagged 25 k →
+    branch_cond (branch_tag k.op) s.regs.p ≡ true →
+    to ≡ branch_target (p.regs.pc + 2) (m (p.regs.pc + 1)) → 24576 ≤ to → to < 65536 →
+    Goes img view (record p { regs = record p.regs { pc = to }; held = 0 })
+        (quiet (cond (eqb (to / 256) ((p.regs.pc + 2) / 256)) 3 4)) s r pads m k d0 d1
+behind-taken img view p s r pads m k d0 d1 to code hit (tag, _) flag target high small =
+    let (next, after, m0, m1, m2) = own p s.regs code hit.0 in
+    let pc1 = wrap16_add s.regs.pc 1 in
+    let pc2 = wrap16_add s.regs.pc 2 in
+    let go = branch_target pc2 (m pc1) in
+    let same : go ≡ to = ap (λ a. branch_target pc2 (m a)) next
+        ∙ ap (λ a. branch_target a (m (p.regs.pc + 1))) after ∙ sym target in
+    let z = record s.regs { pc = go } in
+    let two : pc2 < 65536 = omega in
+    let pages : eqb (hi8 go) (hi8 pc2) ≡ eqb (to / 256) ((p.regs.pc + 2) / 256) =
+        let left : hi8 go ≡ to / 256 = ap hi8 same ∙ omega only small in
+        let right : hi8 pc2 ≡ (p.regs.pc + 2) / 256 = omega only (two, after) in
+        ap (λ n. eqb n (hi8 pc2)) left ∙ ap (eqb (to / 256)) right in
+    let wrong = u16_of (lo8 go) (hi8 pc2) in
+    let over : mute wrong ≡ true = above wrong (omega only (after, code.1, code.2)) in
+    let calm : all_mute (hop pc2 go) ≡ true = elim (cases-bit (eqb (hi8 go) (hi8 pc2))) [
+        inl on ↦ rw on refl
+      | inr off ↦ rw off (also over refl) ] in
+    let size : length (hop pc2 go) + 3 ≡ cond (eqb (to / 256) ((p.regs.pc + 2) / 256)) 3 4 =
+        elim (cases-bit (eqb (hi8 go) (hi8 pc2))) [
+          inl on ↦ rw (on, sym pages ∙ on) refl
+        | inr off ↦ rw (off, sym pages ∙ off) refl ] in
+    read-step img view p s r pads m k d0 d1 (cond (eqb (to / 256) ((p.regs.pc + 2) / 256)) 3 4)
+        (s.regs.pc ∷ pc1 ∷ pc2 ∷ hop pc2 go) z (record p.regs { pc = to }) code hit
+        (turned s.regs m k true tag flag) (also m0 (also m1 (also m2 calm))) (omega only size)
+        (walked p s.regs to go hit.0 same) (far-at go (omega only (same, high)))
+
+-- ============================================================================
+-- Jumps
+-- ============================================================================
+
+jmp-shape : (r : Regs) (m : Mem) (k : Instr) → mode_tag k.mode k.op ≡ 26 →
+    Shape r m k (reads (r.pc ∷ wrap16_add r.pc 1 ∷ wrap16_add r.pc 2 ∷ []))
+        (record r { pc = abs_addr (m (wrap16_add r.pc 1)) (m (wrap16_add r.pc 2)) })
+jmp-shape r m k tag =
+    elim k.mode as (λ md. mode_tag md k.op ≡ 26 →
+        Shape r m (record { op = k.op; mode = md })
+            (reads (r.pc ∷ wrap16_add r.pc 1 ∷ wrap16_add r.pc 2 ∷ []))
+            (record r { pc = abs_addr (m (wrap16_add r.pc 1)) (m (wrap16_add r.pc 2)) })) [
+      | MJmpAbs ↦ λ _. (refl, refl, refl, never (is_rmw k.op))
+      | _ ↦ λ no. absurd (grind_qf only no)
+    ] tag
+
+pub behind-jump : (img : List ℕ) (view : Byte) (p : Spot) (s : LState) (r : Mmc1Ram) (pads : Pads)
+    (m : Mem) (k : Instr) (d0 d1 to : ℕ) → Coded p → In p s r → Tagged 26 k →
+    to ≡ u16_of (m (p.regs.pc + 1)) (m (p.regs.pc + 2)) → 24576 ≤ to →
+    Goes img view (record p { regs = record p.regs { pc = to }; held = 0 }) (quiet 3) s r pads m k d0 d1
+behind-jump img view p s r pads m k d0 d1 to code hit (tag, _) target high =
+    let (next, after, m0, m1, m2) = own p s.regs code hit.0 in
+    let pc1 = wrap16_add s.regs.pc 1 in
+    let pc2 = wrap16_add s.regs.pc 2 in
+    let go = abs_addr (m pc1) (m pc2) in
+    let same : go ≡ to = ap (λ a. abs_addr (m a) (m pc2)) next
+        ∙ ap (λ a. abs_addr (m (p.regs.pc + 1)) (m a)) after ∙ sym target in
+    read-step img view p s r pads m k d0 d1 3 (s.regs.pc ∷ pc1 ∷ pc2 ∷ []) (record s.regs { pc = go })
+        (record p.regs { pc = to }) code hit (jmp-shape s.regs m k tag)
+        (also m0 (also m1 (also m2 refl))) refl (walked p s.regs to go hit.0 same)
+        (far-at go (omega only (same, high)))
+
+far-shape : (r : Regs) (m : Mem) (k : Instr) → mode_tag k.mode k.op ≡ 27 →
+    (let b1 = m (wrap16_add r.pc 1) in
+     let b2 = m (wrap16_add r.pc 2) in
+     Shape r m k
+        (reads (r.pc ∷ wrap16_add r.pc 1 ∷ wrap16_add r.pc 2 ∷ u16_of b1 b2 ∷ u16_of ((b1 + 1) % 256) b2 ∷ []))
+        (record r { pc = jmp_ind_target m b1 b2 }))
+far-shape r m k tag =
+    let b1 = m (wrap16_add r.pc 1) in
+    let b2 = m (wrap16_add r.pc 2) in
+    elim k.mode as (λ md. mode_tag md k.op ≡ 27 →
+        Shape r m (record { op = k.op; mode = md })
+            (reads (r.pc ∷ wrap16_add r.pc 1 ∷ wrap16_add r.pc 2 ∷ u16_of b1 b2 ∷ u16_of ((b1 + 1) % 256) b2 ∷ []))
+            (record r { pc = jmp_ind_target m b1 b2 })) [
+      | MJmpInd ↦ λ _. (refl, refl, refl, never (is_rmw k.op))
+      | _ ↦ λ no. absurd (grind_qf only no)
+    ] tag
+
+pub behind-far : (img : List ℕ) (view : Byte) (p : Spot) (s : LState) (r : Mmc1Ram) (pads : Pads)
+    (m : Mem) (k : Instr) (d0 d1 at next_at to : ℕ) → Coded p → In p s r → Tagged 27 k →
+    at ≡ u16_of (m (p.regs.pc + 1)) (m (p.regs.pc + 2)) →
+    next_at ≡ at - at % 256 + (at % 256 + 1) % 256 → mute at ≡ true → mute next_at ≡ true →
+    to ≡ u16_of (m at) (m next_at) → 24576 ≤ to →
+    Goes img view (record p { regs = record p.regs { pc = to }; held = 0 }) (quiet 5) s r pads m k d0 d1
+behind-far img view p s r pads m k d0 d1 at next_at to code hit (tag, _) where_ second dark dim target high =
+    let (next, after, m0, m1, m2) = own p s.regs code hit.0 in
+    let pc1 = wrap16_add s.regs.pc 1 in
+    let pc2 = wrap16_add s.regs.pc 2 in
+    let b1 = m pc1 in
+    let b2 = m pc2 in
+    let one : u16_of b1 b2 ≡ at = ap (λ a. u16_of (m a) (m pc2)) next
+        ∙ ap (λ a. u16_of (m (p.regs.pc + 1)) (m a)) after ∙ sym where_ in
+    let two : u16_of ((b1 + 1) % 256) b2 ≡ next_at = omega only (one, second) in
+    let go = jmp_ind_target m b1 b2 in
+    let same : go ≡ to = ap (λ a. u16_of (m a) (m (u16_of ((b1 + 1) % 256) b2))) one
+        ∙ ap (λ a. u16_of (m at) (m a)) two ∙ sym target in
+    let a : mute (u16_of b1 b2) ≡ true = ap mute one ∙ dark in
+    let b : mute (u16_of ((b1 + 1) % 256) b2) ≡ true = ap mute two ∙ dim in
+    read-step img view p s r pads m k d0 d1 5
+        (s.regs.pc ∷ pc1 ∷ pc2 ∷ u16_of b1 b2 ∷ u16_of ((b1 + 1) % 256) b2 ∷ [])
+        (record s.regs { pc = go }) (record p.regs { pc = to }) code hit (far-shape s.regs m k tag)
+        (also m0 (also m1 (also m2 (also a (also b refl))))) refl (walked p s.regs to go hit.0 same)
+        (far-at go (omega only (same, high)))
+
+-- ============================================================================
+-- The stack
+-- ============================================================================
+
+on-stack : (s : ℕ) → mute (stack_addr s) ≡ true
+on-stack s = below (stack_addr s) omega
+
+-- The pointer is known, so the place knows the cell.
+top : (p : Spot) (s : LState) (r : Mmc1Ram) → In p s r → p.regs.s.mask ≡ 255 → s.regs.s ≡ p.regs.s.val
+top p s r hit whole = byte_in_abs_exact_eq p.regs.s s.regs.s whole hit.0.3
+
+near-look : (p : Spot) (img : List ℕ) (a : ℕ) → a < 2048 → look p img a ≡ byte_at p a
+near-look p img a low = grind only low
+
+-- A store on the stack.
+pub stacked : (ram : List ℕ) (s v : ℕ) (xs : List BusOp) →
+    apply_ram_writes ram (Write (stack_addr s) v ∷ xs)
+        ≡ apply_ram_writes (set ram (stack_addr s) (v % 256)) xs
+stacked ram s v xs =
+    let a = stack_addr s in
+    let low : a < 8192 = omega in
+    let on : is_ram_addr a ≡ true = grind only low in
+    let flat : a % 2048 ≡ a = omega in
+    ap (λ b. apply_ram_writes (cond b (set ram (a % 2048) (v % 256)) ram) xs) on
+        ∙ ap (λ i. apply_ram_writes (set ram i (v % 256)) xs) flat
+
+laid : (p : Spot) (s v : ℕ) (b : Byte) (ram extra : List ℕ) → length ram ≡ 2048 →
+    byte_in_abs b (v % 256) → Filled p ram extra →
+    Filled (filled p (stack_addr s) b) (set ram (stack_addr s) (v % 256)) extra
+laid p s v b ram extra size fits cells =
+    let a = stack_addr s in
+    let low : a < 2048 = omega in
+    stored p a (v % 256) b ram extra (set ram a (v % 256)) extra (omega only low) fits cells
+        (λ j _. wrote-console ram extra a (v % 256) j size low)
+
+push-shape : (r : Regs) (m : Mem) (k : Instr) → mode_tag k.mode k.op ≡ 31 →
+    (let v : ℕ = elim k.op [ | OPhp ↦ with_flag (with_flag r.p FLAG_U true) FLAG_B true | _ ↦ r.a ] in
+     Shape r m k (Read r.pc ∷ Read (wrap16_add r.pc 1) ∷ Write (stack_addr r.s) v ∷ [])
+        (record r { s = push_s r.s; pc = wrap16_add r.pc 1 }))
+push-shape r m k tag =
+    let v : ℕ = elim k.op [ | OPhp ↦ with_flag (with_flag r.p FLAG_U true) FLAG_B true | _ ↦ r.a ] in
+    elim k.mode as (λ md. mode_tag md k.op ≡ 31 →
+        Shape r m (record { op = k.op; mode = md })
+            (Read r.pc ∷ Read (wrap16_add r.pc 1) ∷ Write (stack_addr r.s) v ∷ [])
+            (record r { s = push_s r.s; pc = wrap16_add r.pc 1 })) [
+      | MPush ↦ λ _. (refl, refl, refl, never (is_rmw k.op))
+      | _ ↦ λ no. absurd (grind_qf only no)
+    ] tag
+
+pub behind-push : (img : List ℕ) (view : Byte) (p : Spot) (s : LState) (r : Mmc1Ram) (pads : Pads)
+    (m : Mem) (k : Instr) (d0 d1 : ℕ) (b sp : Byte) → Coded p → In p s r → Tagged 31 k → p.regs.s.mask ≡ 255 →
+    byte_in_abs b (elim k.op [
+        | OPhp ↦ with_flag (with_flag s.regs.p FLAG_U true) FLAG_B true
+        | _ ↦ s.regs.a ]) →
+    sp ≡ record { val = push_s p.regs.s.val; mask = 255 } →
+    Goes img view
+        (record (filled p (stack_addr p.regs.s.val) b) {
+            regs = record p.regs { s = sp; pc = p.regs.pc + 1 }; held = 0 })
+        (quiet 3) s r pads m k d0 d1
+behind-push img view p s r pads m k d0 d1 b sp code hit (tag, _) whole fits pointer =
+    let (next, _, m0, m1, _) = own p s.regs code hit.0 in
+    let v : ℕ = elim k.op [
+        | OPhp ↦ with_flag (with_flag s.regs.p FLAG_U true) FLAG_B true
+        | _ ↦ s.regs.a ] in
+    let at : s.regs.s ≡ p.regs.s.val = top p s r hit whole in
+    let a = stack_addr s.regs.s in
+    let low : a < 512 = omega in
+    let xs = Read s.regs.pc ∷ Read (wrap16_add s.regs.pc 1) ∷ Write a v ∷ [] in
+    let z = record s.regs { s = push_s s.regs.s; pc = wrap16_add s.regs.pc 1 } in
+    let R = record p.regs { s = sp; pc = p.regs.pc + 1 } in
+    let small : v % 256 ≡ v = omega only fits.0 in
+    let ram : apply_ram_writes s.ram xs ≡ set s.ram a (v % 256) = stacked s.ram s.regs.s v [] in
+    let cells = laid p s.regs.s v b s.ram r.ram hit.3.5 (subst (byte_in_abs b) (sym small) fits) hit.1 in
+    let q = record (filled p a b) { regs = R; held = 0 } in
+    let new : byte_in_abs sp z.s =
+        subst (λ y. byte_in_abs y z.s) (sym pointer)
+            (subst (λ n. byte_in_abs (record { val = push_s n; mask = 255 }) z.s) at
+                (byte_in_abs_exact z.s omega)) in
+    subst (λ i. Goes img view (record (filled p i b) { regs = R; held = 0 }) (quiet 3) s r pads m k d0 d1)
+        (ap stack_addr at)
+        (calm-step img view p s r pads m k d0 d1 3 xs z R q code hit (push-shape s.regs m k tag)
+            (also m0 (also m1 (grind only low))) (grind only low) (grind only low) refl
+            (hit.0.0, hit.0.1, hit.0.2, new, hit.0.4, λ _. next)
+            (walks-on p s.regs z 1 code hit.0 omega refl) refl
+            (subst (λ x. Filled q x r.ram) (sym ram) cells))
+
+pull-shape : (r : Regs) (m : Mem) (k : Instr) → mode_tag k.mode k.op ≡ 32 →
+    Shape r m k
+        (reads (r.pc ∷ wrap16_add r.pc 1 ∷ stack_addr r.s ∷ stack_addr (pull_s r.s) ∷ []))
+        (pull_regs_spec (record r { s = pull_s r.s; pc = wrap16_add r.pc 1 }) k.op (m (stack_addr (pull_s r.s))))
+pull-shape r m k tag =
+    let start = record r { s = pull_s r.s; pc = wrap16_add r.pc 1 } in
+    let v = m (stack_addr (pull_s r.s)) in
+    let regs : (o : Op) → cpu_exec_instr_regs r m (record { op = o; mode = MPull }) ≡ pull_regs_spec start o v =
+        λ o. elim o as (λ o. cpu_exec_instr_regs r m (record { op = o; mode = MPull })
+            ≡ pull_regs_spec start o v) [ | OPlp ↦ refl | _ ↦ refl ] in
+    elim k.mode as (λ md. mode_tag md k.op ≡ 32 →
+        Shape r m (record { op = k.op; mode = md })
+            (reads (r.pc ∷ wrap16_add r.pc 1 ∷ stack_addr r.s ∷ stack_addr (pull_s r.s) ∷ []))
+            (pull_regs_spec start k.op v)) [
+      | MPull ↦ λ _. (refl, regs k.op, refl, never (is_rmw k.op))
+      | _ ↦ λ no. absurd (grind_qf only no)
+    ] tag
+
+pulled-pc : (r : Regs) (o : Op) (v : ℕ) → (pull_regs_spec r o v).pc ≡ r.pc
+pulled-pc r o v = elim o as (λ o. (pull_regs_spec r o v).pc ≡ r.pc) [ | OPlp ↦ refl | _ ↦ refl ]
+
+pub behind-pull : (img : List ℕ) (view : Byte) (p : Spot) (s : LState) (r : Mmc1Ram) (pads : Pads)
+    (m : Mem) (k : Instr) (d0 d1 op : ℕ) (sp v : Byte) (R : File) → Coded p → In p s r → Sees p img m → Tagged 32 k →
+    op_tag k.op ≡ op → p.regs.s.mask ≡ 255 → sp ≡ record { val = pull_s p.regs.s.val; mask = 255 } →
+    v ≡ byte_at p (stack_addr (pull_s p.regs.s.val)) →
+    PullOne (record p.regs { s = sp; pc = p.regs.pc + 1 }) op v R →
+    Goes img view (record p { regs = R; held = 0 }) (quiet 4) s r pads m k d0 d1
+behind-pull img view p s r pads m k d0 d1 op sp v R code hit sees (tag, _) number whole pointer byte one =
+    let (next, _, m0, m1, _) = own p s.regs code hit.0 in
+    let at : s.regs.s ≡ p.regs.s.val = top p s r hit whole in
+    let up = pull_s s.regs.s in
+    let a = stack_addr up in
+    let low : a < 2048 = omega in
+    let start = record s.regs { s = up; pc = wrap16_add s.regs.pc 1 } in
+    let new : byte_in_abs sp up =
+        subst (λ y. byte_in_abs y up) (sym pointer)
+            (subst (λ n. byte_in_abs (record { val = pull_s n; mask = 255 }) up) at
+                (byte_in_abs_exact up omega)) in
+    let same : look p img a ≡ v =
+        near-look p img a low ∙ ap (λ n. byte_at p (stack_addr (pull_s n))) at ∙ sym byte in
+    let fits : byte_in_abs v (m a) = subst (λ b. byte_in_abs b (m a)) same (sees a (omega only low)) in
+    read-step img view p s r pads m k d0 d1 4
+        (s.regs.pc ∷ wrap16_add s.regs.pc 1 ∷ stack_addr s.regs.s ∷ a ∷ [])
+        (pull_regs_spec start k.op (m a)) R code hit (pull-shape s.regs m k tag)
+        (also m0 (also m1 (also (on-stack s.regs.s) (also (on-stack up) refl)))) refl
+        (one start (m a) k.op (hit.0.0, hit.0.1, hit.0.2, new, hit.0.4, λ _. next) fits number)
+        (walks-on p s.regs (pull_regs_spec start k.op (m a)) 1 code hit.0 omega (pulled-pc start k.op (m a)))
+
+rts-shape : (r : Regs) (m : Mem) (k : Instr) → mode_tag k.mode k.op ≡ 29 →
+    (let s1 = pull_s r.s in
+     let s2 = pull_s s1 in
+     let back = u16_of (m (stack_addr s1)) (m (stack_addr s2)) in
+     Shape r m k
+        (reads (r.pc ∷ wrap16_add r.pc 1 ∷ stack_addr r.s ∷ stack_addr s1 ∷ stack_addr s2 ∷ back ∷ []))
+        (record r { s = s2; pc = wrap16_add back 1 }))
+rts-shape r m k tag =
+    let s1 = pull_s r.s in
+    let s2 = pull_s s1 in
+    let back = u16_of (m (stack_addr s1)) (m (stack_addr s2)) in
+    elim k.mode as (λ md. mode_tag md k.op ≡ 29 →
+        Shape r m (record { op = k.op; mode = md })
+            (reads (r.pc ∷ wrap16_add r.pc 1 ∷ stack_addr r.s ∷ stack_addr s1 ∷ stack_addr s2 ∷ back ∷ []))
+            (record r { s = s2; pc = wrap16_add back 1 })) [
+      | MRts ↦ λ _. (refl, refl, refl, never (is_rmw k.op))
+      | _ ↦ λ no. absurd (grind_qf only no)
+    ] tag
+
+pub behind-return : (img : List ℕ) (view : Byte) (p : Spot) (s : LState) (r : Mmc1Ram) (pads : Pads)
+    (m : Mem) (k : Instr) (d0 d1 at : ℕ) (sp : Byte) → Coded p → In p s r → Tagged 29 k → p.regs.s.mask ≡ 255 →
+    at ≡ u16_of (m (stack_addr (pull_s p.regs.s.val))) (m (stack_addr (pull_s (pull_s p.regs.s.val)))) →
+    24576 ≤ at → at ≢ 65535 → sp ≡ record { val = pull_s (pull_s p.regs.s.val); mask = 255 } →
+    Goes img view (record p { regs = record p.regs { s = sp; pc = at + 1 }; held = 0 }) (quiet 6)
+        s r pads m k d0 d1
+behind-return img view p s r pads m k d0 d1 at sp code hit (tag, _) whole target high end pointer =
+    let (_, _, m0, m1, _) = own p s.regs code hit.0 in
+    let same : s.regs.s ≡ p.regs.s.val = top p s r hit whole in
+    let s1 = pull_s s.regs.s in
+    let s2 = pull_s s1 in
+    let back = u16_of (m (stack_addr s1)) (m (stack_addr s2)) in
+    let there : back ≡ at =
+        ap (λ n. u16_of (m (stack_addr (pull_s n))) (m (stack_addr (pull_s (pull_s n))))) same ∙ sym target in
+    let small : back < 65536 = omega in
+    let go : wrap16_add back 1 ≡ at + 1 = omega only (there, small, end) in
+    let new : byte_in_abs sp s2 =
+        subst (λ y. byte_in_abs y s2) (sym pointer)
+            (subst (λ n. byte_in_abs (record { val = pull_s (pull_s n); mask = 255 }) s2) same
+                (byte_in_abs_exact s2 omega)) in
+    read-step img view p s r pads m k d0 d1 6
+        (s.regs.pc ∷ wrap16_add s.regs.pc 1 ∷ stack_addr s.regs.s ∷ stack_addr s1 ∷ stack_addr s2 ∷ back ∷ [])
+        (record s.regs { s = s2; pc = wrap16_add back 1 }) (record p.regs { s = sp; pc = at + 1 }) code hit
+        (rts-shape s.regs m k tag)
+        (also m0 (also m1 (also (on-stack s.regs.s) (also (on-stack s1) (also (on-stack s2)
+            (also (above back (omega only (there, high))) refl)))))) refl
+        (hit.0.0, hit.0.1, hit.0.2, new, hit.0.4, λ _. go) (far-at (wrap16_add back 1) (omega only (go, high)))
+
+rti-shape : (r : Regs) (m : Mem) (k : Instr) → mode_tag k.mode k.op ≡ 30 →
+    (let s1 = pull_s r.s in
+     let s2 = pull_s s1 in
+     let s3 = pull_s s2 in
+     Shape r m k
+        (reads (r.pc ∷ wrap16_add r.pc 1 ∷ stack_addr r.s ∷ stack_addr s1 ∷ stack_addr s2 ∷ stack_addr s3 ∷ []))
+        (record r { s = s3; p = norm_p (m (stack_addr s1)); pc = u16_of (m (stack_addr s2)) (m (stack_addr s3)) }))
+rti-shape r m k tag =
+    let s1 = pull_s r.s in
+    let s2 = pull_s s1 in
+    let s3 = pull_s s2 in
+    elim k.mode as (λ md. mode_tag md k.op ≡ 30 →
+        Shape r m (record { op = k.op; mode = md })
+            (reads (r.pc ∷ wrap16_add r.pc 1 ∷ stack_addr r.s ∷ stack_addr s1 ∷ stack_addr s2 ∷ stack_addr s3 ∷ []))
+            (record r { s = s3; p = norm_p (m (stack_addr s1));
+                        pc = u16_of (m (stack_addr s2)) (m (stack_addr s3)) })) [
+      | MRti ↦ λ _. (refl, refl, refl, never (is_rmw k.op))
+      | _ ↦ λ no. absurd (grind_qf only no)
+    ] tag
+
+-- The two bits that are no flags.
+-- https://www.nesdev.org/wiki/Status_flags
+settle : (b : Byte) (v : ℕ) → byte_in_abs b v →
+    byte_in_abs (abs_set_bit_tb (abs_set_bit_tb b 5 1) 4 0) (norm_p v)
+settle b v fits =
+    let one = abs_set_bit_tb_sound b 5 1 v true omega fits refl in
+    abs_set_bit_tb_sound (abs_set_bit_tb b 5 1) 4 0 (with_flag v FLAG_U true) false omega one refl
+
+pub behind-resume : (img : List ℕ) (view : Byte) (p : Spot) (s : LState) (r : Mmc1Ram) (pads : Pads)
+    (m : Mem) (k : Instr) (d0 d1 to : ℕ) (sp flags st : Byte) → Coded p → In p s r → Sees p img m → Tagged 30 k →
+    p.regs.s.mask ≡ 255 →
+    (let s1 = pull_s p.regs.s.val in
+     (flags ≡ byte_at p (stack_addr s1))
+     × (to ≡ u16_of (m (stack_addr (pull_s s1))) (m (stack_addr (pull_s (pull_s s1)))))
+     × (sp ≡ record { val = pull_s (pull_s s1); mask = 255 })) →
+    24576 ≤ to → st ≡ abs_set_bit_tb (abs_set_bit_tb flags 5 1) 4 0 →
+    Goes img view (record p { regs = record p.regs { s = sp; p = st; pc = to }; held = 0 }) (quiet 6)
+        s r pads m k d0 d1
+behind-resume img view p s r pads m k d0 d1 to sp flags st code hit sees (tag, _) whole (byte, target, pointer)
+        high set_ =
+    let (_, _, m0, m1, _) = own p s.regs code hit.0 in
+    let same : s.regs.s ≡ p.regs.s.val = top p s r hit whole in
+    let s1 = pull_s s.regs.s in
+    let s2 = pull_s s1 in
+    let s3 = pull_s s2 in
+    let go = u16_of (m (stack_addr s2)) (m (stack_addr s3)) in
+    let there : go ≡ to =
+        ap (λ n. u16_of (m (stack_addr (pull_s (pull_s n)))) (m (stack_addr (pull_s (pull_s (pull_s n)))))) same
+            ∙ sym target in
+    let new : byte_in_abs sp s3 =
+        subst (λ y. byte_in_abs y s3) (sym pointer)
+            (subst (λ n. byte_in_abs (record { val = pull_s (pull_s (pull_s n)); mask = 255 }) s3) same
+                (byte_in_abs_exact s3 omega)) in
+    let a = stack_addr s1 in
+    let low : a < 2048 = omega in
+    let cell_ : look p img a ≡ flags =
+        near-look p img a low ∙ ap (λ n. byte_at p (stack_addr (pull_s n))) same ∙ sym byte in
+    let raw : byte_in_abs flags (m a) = subst (λ b. byte_in_abs b (m a)) cell_ (sees a (omega only low)) in
+    let status : byte_in_abs st (norm_p (m a)) =
+        subst (λ b. byte_in_abs b (norm_p (m a))) (sym set_) (settle flags (m a) raw) in
+    read-step img view p s r pads m k d0 d1 6
+        (s.regs.pc ∷ wrap16_add s.regs.pc 1 ∷ stack_addr s.regs.s ∷ a ∷ stack_addr s2 ∷ stack_addr s3 ∷ [])
+        (record s.regs { s = s3; p = norm_p (m a); pc = go }) (record p.regs { s = sp; p = st; pc = to })
+        code hit (rti-shape s.regs m k tag)
+        (also m0 (also m1 (also (on-stack s.regs.s) (also (on-stack s1) (also (on-stack s2)
+            (also (on-stack s3) refl)))))) refl
+        (hit.0.0, hit.0.1, hit.0.2, new, status, λ _. there) (far-at go (omega only (there, high)))
+
+jsr-shape : (r : Regs) (m : Mem) (k : Instr) → mode_tag k.mode k.op ≡ 28 →
+    (let back = wrap16_add r.pc 2 in
+     let m2 = mem_write (mem_write m (stack_addr r.s) (hi8 back)) (stack_addr (push_s r.s)) (lo8 back) in
+     Shape r m k
+        (Read r.pc ∷ Read (wrap16_add r.pc 1) ∷ Read (stack_addr r.s) ∷ Write (stack_addr r.s) (hi8 back)
+            ∷ Write (stack_addr (push_s r.s)) (lo8 back) ∷ Read back ∷ [])
+        (record r { s = push_s (push_s r.s); pc = abs_addr (m (wrap16_add r.pc 1)) (m2 back) }))
+jsr-shape r m k tag =
+    let back = wrap16_add r.pc 2 in
+    let m2 = mem_write (mem_write m (stack_addr r.s) (hi8 back)) (stack_addr (push_s r.s)) (lo8 back) in
+    elim k.mode as (λ md. mode_tag md k.op ≡ 28 →
+        Shape r m (record { op = k.op; mode = md })
+            (Read r.pc ∷ Read (wrap16_add r.pc 1) ∷ Read (stack_addr r.s) ∷ Write (stack_addr r.s) (hi8 back)
+                ∷ Write (stack_addr (push_s r.s)) (lo8 back) ∷ Read back ∷ [])
+            (record r { s = push_s (push_s r.s); pc = abs_addr (m (wrap16_add r.pc 1)) (m2 back) })) [
+      | MJsr ↦ λ _. (refl, refl, refl, never (is_rmw k.op))
+      | _ ↦ λ no. absurd (grind_qf only no)
+    ] tag
+
+-- The two stores do not meet the instruction.
+unmoved : (m : Mem) (s v w a : ℕ) → 24576 ≤ a →
+    mem_write (mem_write m (stack_addr s) v) (stack_addr (push_s s)) w a ≡ m a
+unmoved m s v w a high =
+    let one : eqb a (stack_addr s) ≡ false = grind only high in
+    let two : eqb a (stack_addr (push_s s)) ≡ false = grind only high in
+    rw (two, one) refl
+
+pub behind-call : (img : List ℕ) (view : Byte) (p : Spot) (s : LState) (r : Mmc1Ram) (pads : Pads)
+    (m : Mem) (k : Instr) (d0 d1 to : ℕ) (b1 b2 sp : Byte) → Coded p → In p s r → Tagged 28 k → p.regs.s.mask ≡ 255 →
+    to ≡ u16_of (m (p.regs.pc + 1)) (m (p.regs.pc + 2)) → 24576 ≤ to →
+    b1 ≡ record { val = (p.regs.pc + 2) / 256; mask = 255 } →
+    b2 ≡ record { val = (p.regs.pc + 2) % 256; mask = 255 } →
+    sp ≡ record { val = push_s (push_s p.regs.s.val); mask = 255 } →
+    Goes img view
+        (record (filled (filled p (stack_addr p.regs.s.val) b1) (stack_addr (push_s p.regs.s.val)) b2) {
+            regs = record p.regs { s = sp; pc = to }; held = 0 })
+        (quiet 6) s r pads m k d0 d1
+behind-call img view p s r pads m k d0 d1 to b1 b2 sp code hit (tag, _) whole target high up down pointer =
+    let (next, after, m0, m1, m2) = own p s.regs code hit.0 in
+    let same : s.regs.s ≡ p.regs.s.val = top p s r hit whole in
+    let pc1 = wrap16_add s.regs.pc 1 in
+    let back = wrap16_add s.regs.pc 2 in
+    let deep = push_s s.regs.s in
+    let a = stack_addr s.regs.s in
+    let c = stack_addr deep in
+    let la : a < 512 = omega in
+    let lc : c < 512 = omega in
+    let over : 24576 ≤ back = omega only (after, code.1) in
+    let small : back < 65536 = omega in
+    let mem2 = mem_write (mem_write m a (hi8 back)) c (lo8 back) in
+    let go = abs_addr (m pc1) (mem2 back) in
+    let there : go ≡ to = ap (abs_addr (m pc1)) (unmoved m s.regs.s (hi8 back) (lo8 back) back over)
+        ∙ ap (λ x. abs_addr (m x) (m back)) next ∙ ap (λ x. abs_addr (m (p.regs.pc + 1)) (m x)) after
+        ∙ sym target in
+    let xs = Read s.regs.pc ∷ Read pc1 ∷ Read a ∷ Write a (hi8 back) ∷ Write c (lo8 back) ∷ Read back ∷ [] in
+    let z = record s.regs { s = push_s deep; pc = go } in
+    let R = record p.regs { s = sp; pc = to } in
+    let half1 : hi8 back % 256 ≡ (p.regs.pc + 2) / 256 = omega only (after, small) in
+    let half2 : lo8 back % 256 ≡ (p.regs.pc + 2) % 256 = omega only after in
+    let fit1 : byte_in_abs b1 (hi8 back % 256) =
+        subst (λ y. byte_in_abs y (hi8 back % 256)) (sym up)
+            (subst (λ n. byte_in_abs (record { val = n; mask = 255 }) (hi8 back % 256)) half1
+                (byte_in_abs_exact (hi8 back % 256) omega)) in
+    let fit2 : byte_in_abs b2 (lo8 back % 256) =
+        subst (λ y. byte_in_abs y (lo8 back % 256)) (sym down)
+            (subst (λ n. byte_in_abs (record { val = n; mask = 255 }) (lo8 back % 256)) half2
+                (byte_in_abs_exact (lo8 back % 256) omega)) in
+    let ram1 = set s.ram a (hi8 back % 256) in
+    let ram2 = set ram1 c (lo8 back % 256) in
+    let ram : apply_ram_writes s.ram xs ≡ ram2 =
+        stacked s.ram s.regs.s (hi8 back) (Write c (lo8 back) ∷ Read back ∷ [])
+            ∙ stacked ram1 deep (lo8 back) (Read back ∷ []) in
+    let size1 : length ram1 ≡ 2048 = length-set s.ram a (hi8 back % 256) ∙ hit.3.5 in
+    let one = laid p s.regs.s (hi8 back) b1 s.ram r.ram hit.3.5 fit1 hit.1 in
+    let both = laid (filled p a b1) deep (lo8 back) b2 ram1 r.ram size1 fit2 one in
+    let q = record (filled (filled p a b1) c b2) { regs = R; held = 0 } in
+    let new : byte_in_abs sp z.s =
+        subst (λ y. byte_in_abs y z.s) (sym pointer)
+            (subst (λ n. byte_in_abs (record { val = push_s (push_s n); mask = 255 }) z.s) same
+                (byte_in_abs_exact z.s omega)) in
+    subst (λ n. Goes img view
+            (record (filled (filled p (stack_addr n) b1) (stack_addr (push_s n)) b2) { regs = R; held = 0 })
+            (quiet 6) s r pads m k d0 d1) same
+        (calm-step img view p s r pads m k d0 d1 6 xs z R q code hit (jsr-shape s.regs m k tag)
+            (also m0 (also m1 (also (on-stack s.regs.s) (grind only (la, lc, m2)))))
+            (grind only (la, lc)) (grind only (la, lc)) refl
+            (hit.0.0, hit.0.1, hit.0.2, new, hit.0.4, λ _. there) (far-at go (omega only (there, high))) refl
+            (subst (λ x. Filled q x r.ram) (sym ram) both))
