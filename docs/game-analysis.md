@@ -1,9 +1,9 @@
 # Game analysis
 
-Design proposal. Mario is the first application. A useful test of the design is whether we
-could ask a question about a Zelda dungeon without teaching the console what a dungeon is.
-The directories below are proposed. This note adds no file format, command or proof.
-[Analysing any NES game](toolkit.md) describes the tools that exist, and the file that names a game's bytes and goals.
+How to think about a question on one game, and where its parts belong. Mario is the first application. A useful test of
+the design is whether we could ask a question about a Zelda dungeon without teaching the console what a dungeon is.
+[Analysing any NES game](toolkit.md) describes the tools, and [games](../games/README.md) the folder that each game has.
+What is said below about proofs is still a proposal.
 
 ## Start with the question
 
@@ -21,13 +21,13 @@ Keep observations available to replay, debugging and search even when no proof e
 
 ## Where to put things
 
-| Proposed location | Contents |
+| Location | Contents |
 |---|---|
-| `games/<game>/` | ROM revision identifiers, board configuration and named observations with evidence |
-| `games/<game>/objectives/` | Initial states, allowed events, scoring clock, finish and avoidance predicates |
-| `games/<game>/invariants/` | Candidate statements, scope, dependencies and links to counterexamples |
-| `games/<game>/potentials/` | Route graphs and candidate lower bounds on remaining cost |
-| `games/<game>/proofs/` and `tests/` | Checked statements, certificate recipes and small replay or synthetic regression cases |
+| `games/<game>/profile.json` | The ROM revision by its SHA-256, named observations, goals and what to avoid |
+| `games/<game>/README.md` | The question with its clock and allowed inputs, the evidence, and the premises of each result |
+| `games/<game>/checks.py` | Every statement that can be checked again, with the result expected: bounds, invariants, replays |
+| `games/<game>/rules.py` and others | The game's frame loop for the machine on sets, and the modules that the checks use |
+| `games/<game>/proofs/` (proposed) | Statements for the proved checkers, and certificate recipes |
 
 Use plain data for definitions. Keep ROMs and save images out of the repository. The host
 loads files and resolves names. Crates receive explicit values and perform no IO. Start with

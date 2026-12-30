@@ -65,10 +65,18 @@ class Listing:
             self.follow()
 
     def vector(self, at, name, states):
-        for s in [self.board.start] + states:
-            lo, hi = self.board.offset(s, at), self.board.offset(s, at + 1)
-            if lo is not None and hi is not None:
-                self.go(lo, at, self.prg[lo] | self.prg[hi] << 8, name)
+        b = self.board
+        for s in [b.start] + states:
+            lo, hi = b.offset(s, at), b.offset(s, at + 1)
+            if lo is None or hi is None:
+                continue
+            to = self.prg[lo] | self.prg[hi] << 8
+            there = b.offset(s, to) if name == "reset" and s == b.start else None
+            if there is not None:           # the banks are still those of the power-on
+                self.into.setdefault(there, set()).add((lo, name))
+                self.todo.append((there, to))
+            elif self.go(lo, at, to, name) is None and s == b.start:
+                self.open[lo] = "%s to $%04X, %s" % (name, to, "in a bank that isn't known here" if to >= 0x8000 else "not in ROM")
 
     # --- where an address is
 
@@ -81,10 +89,7 @@ class Listing:
         if addr // size == to // size:
             return (place + to - addr) % b.size
         at = b.offset(b.start, to)
-        if at is None or b.home(at // b.unit) + at % b.unit != to:
-            return None
-        first = getattr(getattr(b, "rule", None), "fixed", "last") == "first"
-        return at if (at < b.unit if first else at >= b.size - b.fixed * b.unit) else None
+        return at if at is not None and (at // b.unit, to - at % b.unit) in b.standing else None
 
     def go(self, place, addr, to, how):
         """Notes a way from `place` to the address `to`."""

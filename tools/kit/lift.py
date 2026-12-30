@@ -220,6 +220,13 @@ def _port(a):
     return a & 7 if a < 0x4000 else 8 + (a & 31) if a < 0x4020 else 40
 
 
+@lru_cache(None)
+def heard(mute):
+    """The same for a board with registers below $8000: a write there isn't mute."""
+    i = 48 + _port(0x4020)
+    return mute[:i >> 3] + bytes([mute[i >> 3] & ~(1 << (i & 7))]) + mute[(i >> 3) + 1:]
+
+
 def marked(there, i):
     return there[i >> 3] >> (i & 7) & 1
 
@@ -231,7 +238,7 @@ class Program:
 
     def __init__(self, image):
         self.image, self.board, self.prg = image, boards.board(image), image.prg
-        self.decoded, self._windows = {}, {}
+        self.decoded, self.switched, self._windows = {}, {}, {}
 
     def windows(self, state):
         """Where the four windows of 8 KiB from $8000 on stand in the ROM, for the engine."""
@@ -239,6 +246,12 @@ class Program:
             at = [self.board.offset(state, a) for a in range(0x8000, 0x10000, 0x2000)]
             self._windows[state] = tuple(-1 if a is None else a for a in at)
         return self._windows[state]
+
+    def expect(self, state, at, code):
+        """An error unless these bytes (in hex) stand at an address: for a rule that takes the place of a piece of the
+        program and is only right for that piece."""
+        for i, b in enumerate(bytes.fromhex(code)):
+            require(self.board.byte(state, at + i) == b, "the program at $%04X isn't what a rule for it takes for granted" % at)
 
     def word(self, state, addr):
         lo, hi = self.board.byte(state, addr), self.board.byte(state, addr + 1)
@@ -269,6 +282,7 @@ class Machine(ctypes.Structure):
             powers = program.board.powers()
             require(len(powers) == 1, "this board can start in %d ways: name one" % len(powers))
             state = powers[0]
+        require(not (cartridge and program.board.ports and any(map(program.board.hears, range(0x6000, 0x8000)))), "registers among the cartridge RAM")
         self.program = program
         self.remap(state)
         self.ram = Ram(array("H", [0]) * (0x2800 if cartridge else 0x800))
@@ -402,7 +416,7 @@ class Machine(ctypes.Structure):
         if c is not None:
             require(not STACK + self.roof < c <= min(STACK + self.roof + 3, 0x1FF), "a store over a return address at $%04X" % self.at)
             self.put(c, value)
-        elif addr >= 0x8000:
+        elif self.program.board.hears(addr):
             self.board_write(addr, value)
         else:
             self.io_write(addr, value)
@@ -416,9 +430,13 @@ class Machine(ctypes.Structure):
             self.test = 0
 
     def board_write(self, addr, value):
-        new = {self.program.board.write(self.map, addr, v) for v in bits(value)}
-        require(len(new) == 1, "a bank switch by one of %s" % show(value))
-        self.remap(new.pop())
+        key = self.map, addr, value
+        to = self.program.switched.get(key)
+        if to is None:
+            new = {self.program.board.write(self.map, addr, v) for v in bits(value)}
+            require(len(new) == 1, "a bank switch by one of %s" % show(value))
+            to = self.program.switched[key] = new.pop()
+        self.remap(to)
 
     def io_read(self, addr):
         raise Rejected("no rule for a read of $%04X at $%04X" % (addr, self.at))
@@ -712,11 +730,12 @@ class Machine(ctypes.Structure):
     def run(self, stops, limit=1 << 20):
         """Goes on, by at least one instruction, to one of the places marked in `stops`, and returns None; or
         to a branch that goes both ways, and returns the other state, which may stand at one of them too."""
+        mute = heard(self.mute) if self.program.board.ports else self.mute
         while limit > 0:
             self.settle()
             if ENGINE and self.quick:
                 why = ENGINE.kit_run(ctypes.addressof(self), self.ram.ids.buffer_info()[0], len(self.ram), self.program.prg,
-                                     len(self.program.prg), stops, self.traps, self.guard, self.mute, self.ceiling, limit)
+                                     len(self.program.prg), stops, self.traps, self.guard, mute, self.ceiling, limit)
                 if _count.value > len(SETS):
                     _learn()
                 limit -= self.count

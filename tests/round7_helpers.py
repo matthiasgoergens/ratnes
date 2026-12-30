@@ -16,6 +16,7 @@ the bytes of the price.
 """
 import os
 import re
+import subprocess
 import tempfile
 
 from tests import harness
@@ -167,5 +168,18 @@ def frame_of_goal(rom, goal, frames, *args, movie=None):
     return int(hits[0]) if hits else None
 
 
+def launch(argv, files, folders=(), **more):
+    """liftcheck with these arguments, in a folder with these files, whose names may be
+    anything. more goes to subprocess.run, in place of what is caught otherwise."""
+    with tempfile.TemporaryDirectory() as folder:
+        for name in folders:
+            os.mkdir(os.path.join(folder, name))
+        for name, data in files.items():
+            with open(os.path.join(folder, name), "wb") as f:
+                f.write(data)
+        return subprocess.run([os.path.abspath(lift.LIFTCHECK), *map(str, argv)], cwd=folder, text=True, timeout=60,
+                              **{"stdout": subprocess.PIPE, "stderr": subprocess.PIPE, **more})
+
+
 __all__ = ["CELL_X", "DONE", "EVER", "Frame", "LEVEL", "MISS", "SLOT", "TERM", "UNKNOWN", "WAIT", "WHOLE", "ZERO_ONLY",
-           "check", "exact", "frame_of_goal", "goal_cert", "main_code", "once_handler", "rom_of"]
+           "check", "exact", "frame_of_goal", "goal_cert", "launch", "main_code", "once_handler", "rom_of"]

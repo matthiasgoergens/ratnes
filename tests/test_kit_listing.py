@@ -154,6 +154,14 @@ class Listed(unittest.TestCase):
         self.assertEqual(listed(b"\x04\x00\x60", unofficial=True).open, {})
         self.assertEqual(len(listed(call, entries=[(0x4000, 0x8000)]).code), 3)
 
+    def test_vectors_into_a_switched_bank(self):
+        """At reset the banks are those of the power-on; at an NMI they can be any, and the listing says so."""
+        prg = bytearray(b"\x60" * 0x10000)
+        prg[5:7], prg[-6:] = b"\xE8\x60", word(0x9000) + word(0x8005) + word(0x0200)
+        it = listing.Listing(image.parse(ines(bytes(prg), b"", 2)))
+        self.assertEqual(sorted(it.code), [5, 6])
+        self.assertEqual(it.open, {0xFFFA: "NMI to $9000, in a bank that isn't known here"})
+
     def test_who_names_a_byte(self):
         prg = bytearray(0x8000)
         code = bytes.fromhex("A5 10 8D 10 08 F6 08 BD 00 02 9D C0 07 B1 0F 91 20 EE 06 20 6C 10 00")

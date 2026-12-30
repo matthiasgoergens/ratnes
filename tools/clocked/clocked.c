@@ -850,6 +850,7 @@ static int run(Ctx *c) {
                     if (loop == 1) stir(ram[code[-5]], &ram[code[-3]], &cf, k);
                     cyc += turn * k;
                     n += (loop == 1 ? 4u : 1u) * k;
+                    if (r->exec) for (uint32_t i = 0, p = place(rom, s, at); i < (loop == 1 ? 4u : 1u); i++) r->exec[p - 2u * i] += (uint32_t)k;
                 }
                 break;
             }
