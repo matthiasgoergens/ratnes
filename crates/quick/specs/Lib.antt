@@ -23,6 +23,7 @@ pub mod WaitsMmc5
 pub mod QuietMmc5
 pub mod QuietFalls
 pub mod QuietCounter
+pub mod RestsMmc5
 pub mod Gather
 pub mod Reads
 
@@ -48,6 +49,7 @@ pub from QuietCounter use FitsMmc3, HasMmc3
 pub from QuietFalls use Fits48, HasFile
 pub from QuietMmc5 use Fits5, Has5
 pub from Reads use Asked, Drawn, Known, brought
+pub from RestsMmc5 use OnMmc5
 pub from Turns use CountsOn, NeedsClocks
 pub from Waiting use Waits
 pub from WaitsMmc5 use InFrame, Loaded, StruckBy
@@ -55,10 +57,11 @@ pub from WaitsMmc5 use InFrame, Loaded, StruckBy
 pub from Rattle.apu.specs.Held use expand, levels_each
 pub from Rattle.apu.specs.Many use apu_clocks
 pub from Rattle.cart.specs.Boards use
-    latch_has_ram, mmc1_prg_ram_offset, mmc2_prg_bank, mmc3_is_mmc6, mmc3_prg_bank
+    latch_has_ram, mmc1_prg_ram_offset, mmc2_prg_bank, mmc3_is_mmc6, mmc3_prg_bank, mmc5_vram_flag
 pub from Rattle.cart.specs.Cart use cart_irq, cart_ppu_read_val
 pub from Rattle.cart.specs.Hush use cart_hush, hush_fits, mmc3_quiet, paged_rests
 pub from Rattle.cart.specs.LineMmc5 use Framed
+pub from Rattle.cart.specs.Many use cart_clocks
 pub from Rattle.cart.specs.ManyParts use cart_mixes
 pub from Rattle.cart.specs.Range use ByteList
 pub from Rattle.cart.specs.Places use
