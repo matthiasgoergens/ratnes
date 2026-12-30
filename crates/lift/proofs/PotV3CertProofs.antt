@@ -1081,11 +1081,13 @@ cert_v3-check_succ_v3-returns-then-partners-ge8-clause-sem known ok =
     gt = so.node.gt;
   } in
   let (room, put) = known.admit.ensures.added ok in
-  admitted _ _ known.args.m known.args.p_src known.args.cur.now known.args.so.now _ _ wide _ room put known.requires.valid.3
+  admitted (with_ram known.args.cert.now known.args.ram_bytes.now known.args.ram_off known.args.ram_count true)
+    known.args.pots.now known.args.m known.args.p_src known.args.cur.now known.args.so.now _ _ wide _ room put known.requires.valid.3
     (λ hl. grind_qf only (known.widen_tick.ensures.sem.2, known.requires.m_valid.1
         (grind_qf only (known.widen_tick.ensures.sem.1, hl))))
-    (λ w0 w1 g0 f0 started st cost hm.
-        (known.widen_tick.ensures.sem.0 started st cost hm.0, hm.1))
+    (λ w0 w1 g0 f0 started st cost (hex, hwt0, hwt1, hbt0, hbt1, hwtf, hgt, hb0, hb1, hbb0, hbb1, hbf, hbg).
+        ( known.widen_tick.ensures.sem.0 started st cost hex
+        , hwt0, hwt1, hbt0, hbt1, hwtf, hgt, hb0, hb1, hbb0, hbb1, hbf, hbg ))
     (λ hreq. elim known.not-then-require_dmc_silent.branch [
       | inl wf ↦ absurd (grind_qf only (hreq, wf.if-require_dmc_silent.is))
       | inr wt ↦ wt.if-dmc_active-ne0.is
@@ -1096,7 +1098,8 @@ pub cert_v3-check_succ_v3-returns-clause-sem :
   cert_v3-check_succ_v3-returns-clause-sem-goal
 cert_v3-check_succ_v3-returns-clause-sem known ok =
   let (room, put) = known.admit-2.ensures.added ok in
-  admitted _ _ known.args.m known.args.p_src known.args.cur.now known.args.so.now _ _ known.args.so.now.node _ room put known.requires.valid.3
+  admitted (with_ram known.args.cert.now known.args.ram_bytes.now known.args.ram_off known.args.ram_count true)
+    known.args.pots.now known.args.m known.args.p_src known.args.cur.now known.args.so.now _ _ known.args.so.now.node _ room put known.requires.valid.3
     known.requires.m_valid.1
     (λ _ _ _ _ _ _ _ hm. hm)
     (λ hreq. elim known.not-then-require_dmc_silent.branch [
