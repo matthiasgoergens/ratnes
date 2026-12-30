@@ -410,8 +410,8 @@ class Build:
         t.run()
         # what a card has to interpret costs it dearly, but its compiler takes half a minute for all: only a long search gets that back
         n = self.q.numbers
-        far = n['width'] * len(self.q.pads) * n['frames'] > 3e8
-        self.hot = t.keep(0.9999, int(os.environ.get('ROUTE_LINES', '8000' if far else '2000')))
+        far = n['width'] * len(self.q.pads) * n['frames']
+        self.hot = t.keep(0.9999, int(os.environ.get('ROUTE_LINES', 16000 if far > 2e9 and self.lifted else 8000 if far > 3e8 else 2000)))
         print('translated for the card: %.1f %% of the instructions in %d lines, %d blocks' % (100 * self.hot[0], self.hot[1], len(t.text)), file=sys.stderr)
         self.card = os.path.join(self.dir, 'card')
         os.makedirs(self.card, exist_ok=True)
