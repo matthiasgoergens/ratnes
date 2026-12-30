@@ -126,8 +126,8 @@ The brackets leave out the search for the bytes. It plays up to 7 to 29 million 
 `auto` does it twice, `learn` once if it picks. The answer is kept in the cache for the same question.
 
 A learned score in place of the question's, and a table of the layers still to go on a known way, were tried as well. They helped in one
-game and did harm in others, so they are not in the planner. The idea to learn from a narrow search's own states comes from
-[Learning Beam Search](https://www.ac.tuwien.ac.at/files/pub/huber-21.pdf), which learns a score from many small searches.
+game and did harm in others, so they are not in the planner. To learn from the states of a beam is the idea of
+[Learning Beam Search](https://www.ac.tuwien.ac.at/files/pub/huber-21.pdf). It learns a score, from small searches that begin at such states.
 
 **The score has to look ahead.** Place alone rewards a jump into a wall. Place plus some frames' worth of speed is a
 good beginning.
