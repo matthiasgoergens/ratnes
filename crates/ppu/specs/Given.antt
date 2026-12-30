@@ -86,7 +86,7 @@ late-is p c x h1 h2 =
       ap out (cond_off (ltb near 8) (shows 31 near) (shows 32 (near - 8)) e)
       ∙ (λ k. out (shows (tile k) (place k))))
 
-pair-is : (l : List ℕ) (a b : ℕ) → length l ≡ 2 → pair l a b ≡ a ∷ b ∷ []
+pub pair-is : (l : List ℕ) (a b : ℕ) → length l ≡ 2 → pair l a b ≡ a ∷ b ∷ []
 pair-is [] _ _ h = absurd (omega (h))
 pair-is (_ ∷ []) _ _ h = absurd (omega (h))
 pair-is (_ ∷ _ ∷ []) _ _ _ = refl
@@ -192,7 +192,7 @@ spent_line p h =
 
 -- The sprites' registers and the way of the pixels at dot 257: the window that was shown last, what the
 -- sprites showed beside it, and the pixels that wait.
-abbrev left-over : Ppu → Bool → Window → ℕ → ℕ → List ℕ → Ppu
+abbrev pub left-over : Ppu → Bool → Window → ℕ → ℕ → List ℕ → Ppu
 left-over p hit w front color out = record (with_shots p (shots_after 256 (shots_of p))) {
   sprite0_hit = hit;
   pixel = record p.pixel {
@@ -207,7 +207,7 @@ left-over p hit w front color out = record (with_shots p (shots_after 256 (shots
 }
 
 -- What `line::picture` comes to, unit by unit.
-abbrev pictured : Bool → Column → Column → Column → Ppu → Ppu
+abbrev pub pictured : Bool → Column → Column → Column → Ppu → Ppu
 pictured hit a b d p =
   let one = tile_of a (right_of p.v 29) in
   let two = tile_of b (right_of p.v 30) in
@@ -216,7 +216,7 @@ pictured hit a b d p =
     (left-over p (p.sprite0_hit || hit) (last_window one two) (sprites_show 8 0 255 p) (color_in p (late 252))
       (late 253 ∷ late 254 ∷ []))
 
-picture-is :
+pub picture-is :
   (hit : Bool) (a b d : Column) (p : Ppu) → settled p ≡ true → p.rendering_active ≡ true → Fresh p →
   picture_done hit a b d p ≡ pictured hit a b d p
 picture-is hit a b d p hs on fresh =
@@ -303,19 +303,19 @@ Patterns lo hi p c =
   (get_or lo i 0 ≡ cart_ppu_read_val c (bit_and a 16383) p.ciram)
   × (get_or hi i 0 ≡ cart_ppu_read_val c (bit_and (a + 8) 16383) p.ciram)
 
-abbrev one-sprite : Bool → ℕ → Ppu → Cart → Ppu
+abbrev pub one-sprite : Bool → ℕ → Ppu → Cart → Ppu
 one-sprite pre i y c =
   let v1 = reloaded_v pre y.dot y.t y.v in
   take_sprite v1 (reloaded_v pre (y.dot + 7) y.t v1) y i (sprite_read v1 y i c)
 
-first-sprite :
+pub first-sprite :
   (pre : Bool) (n i : ℕ) (y : Ppu) (c : Cart) →
   plain_sprites pre (suc n) i y c ≡ plain_sprites pre n (i + 1) (one-sprite pre i y c) c
 unfolding plain_sprites
 first-sprite _ _ _ _ _ = refl
 
 -- What the dots' way to load the sprites and the short one look at and write.
-abbrev Loading : Ppu → Ppu → Type 0
+abbrev pub Loading : Ppu → Ppu → Type 0
 Loading y z =
   (y.spr.secondary_oam ≡ z.spr.secondary_oam) × (y.scanline ≡ z.scanline) × (y.ctrl_out ≡ z.ctrl_out)
   × (y.spr.fetch_attr ≡ z.spr.fetch_attr) × (y.spr.attr ≡ z.spr.attr) × (y.spr.x ≡ z.spr.x)
@@ -362,7 +362,7 @@ one-loaded pre i y z c lo hi hi8 bytes h =
   (h.0, h.1, h.2, attrs, (λ k. set (h.4 k) i (attrs k)), (λ k. set (h.5 k) i (at3 k)),
    (λ k. set (h.6 k) i (p1 k)), (λ k. set (h.7 k) i (p2 k)))
 
-all-loaded :
+pub all-loaded :
   (pre : Bool) (n i : ℕ) (y z : Ppu) (c : Cart) (lo hi : List ℕ) → i + n ≤ 8 → Patterns lo hi y c →
   Loading y z → Loading (plain_sprites pre n i y c) (load_sprites n i lo hi z)
 unfolding plain_sprites load_sprites
@@ -372,7 +372,7 @@ all-loaded pre (suc n) i y z c lo hi hn bytes h =
     (omega (hn)) bytes (one-loaded pre i y z c lo hi (omega (hn)) bytes h)
 
 -- `z` with all that the short way writes taken from `q`.
-abbrev loaded-of : Ppu → Ppu → Ppu
+abbrev pub loaded-of : Ppu → Ppu → Ppu
 loaded-of z q = record z { spr = record z.spr {
   fetch_attr = q.spr.fetch_attr;
   attr = q.spr.attr;
@@ -381,7 +381,7 @@ loaded-of z q = record z { spr = record z.spr {
   pat_hi = q.spr.pat_hi;
 } }
 
-loaded-only :
+pub loaded-only :
   (n i : ℕ) (lo hi : List ℕ) (z : Ppu) → load_sprites n i lo hi z ≡ loaded-of z (load_sprites n i lo hi z)
 unfolding load_sprites
 loaded-only zero _ _ _ _ = refl
@@ -389,12 +389,12 @@ loaded-only (suc n) i lo hi z =
   loaded-only n (i + 1) lo hi (load_sprite i (get_or lo i 0) (get_or hi i 0) z)
 
 -- What is left after the sprites before sprite `i`, of a chip that was `y` after the first.
-abbrev Passing : Ppu → ℕ → Ppu → Type 0
+abbrev pub Passing : Ppu → ℕ → Ppu → Type 0
 Passing y i q =
   (q.oam_addr ≡ 0) × (q.sprite_overflow_pending ≡ false) × (q.sprite_overflow ≡ y.sprite_overflow)
   × (q.spr.oam2_addr ≡ bit_and (4 * i) 31) × (q.spr.is_zero ≡ y.spr.is_zero)
 
-later-sprites :
+pub later-sprites :
   (pre : Bool) (n i : ℕ) (y : Ppu) (c : Cart) → 1 ≤ i → Passing y i y →
   Passing y (i + n) (plain_sprites pre n i y c)
 unfolding plain_sprites
@@ -415,11 +415,11 @@ later-sprites pre (suc n) i y c hi h =
   (k.0, k.1, k.2 ∙ over, k.3 ∙ ap (λ a. bit_and a 31) last, k.4 ∙ flags)
 
 -- `v` after `n` sprites whose dots start at dot `d`.
-unfoldable sprites-v : Bool → ℕ → ℕ → ℕ → ℕ → ℕ
+unfoldable pub sprites-v : Bool → ℕ → ℕ → ℕ → ℕ → ℕ
 sprites-v _ zero _ _ v = v
 sprites-v pre (suc n) d t v = sprites-v pre n (d + 8) t (reloaded_v pre (d + 7) t (reloaded_v pre d t v))
 
-v-after :
+pub v-after :
   (pre : Bool) (n i : ℕ) (y : Ppu) (c : Cart) → (plain_sprites pre n i y c).v ≡ sprites-v pre n y.dot y.t y.v
 unfolding plain_sprites sprites-v
 v-after _ zero _ _ _ = refl
@@ -428,7 +428,7 @@ v-after pre (suc n) i y c = v-after pre n (i + 1) (one-sprite pre i y c) c
 -- Dot 257 takes its column from `t`, and the seven of the dots 280 to 304 that are a sprite's first or last
 -- its row.
 -- https://www.nesdev.org/wiki/PPU_scrolling#At_dot_257_of_each_scanline
-v-reloaded : (pre : Bool) (t v : ℕ) → sprites-v pre 8 257 t v ≡ next_start pre t v
+pub v-reloaded : (pre : Bool) (t v : ℕ) → sprites-v pre 8 257 t v ≡ next_start pre t v
 unfolding sprites-v
 v-reloaded false _ _ = refl
 v-reloaded true t v =
@@ -442,7 +442,7 @@ v-reloaded true t v =
   ∙ ap up twice
   ∙ twice
 
-next-small : (pre : Bool) (t v : ℕ) → v < 32768 → next_start pre t v < 32768
+pub next-small : (pre : Bool) (t v : ℕ) → v < 32768 → next_start pre t v < 32768
 next-small pre t v hv =
   let v1 = next_start false t v in
   let low : v1 < 32768 = turn_small t v hv in
@@ -464,7 +464,7 @@ GivenFetches before q c lo hi a b name =
   × (name ≡ cart_ppu_read_val c (nt_addr (right_of v 2)) q.ciram)
 
 -- The chip after all fetches, at dot `dot` of line `line`.
-abbrev done-at : ℕ → ℕ → Loaded → Ppu
+abbrev pub done-at : ℕ → ℕ → Loaded → Ppu
 done-at line dot x =
   let q = chip x.0 337 (peeked x.0) x.1 x.0 in
   chip (record q { scanline = line }) dot (restarted (peeked q)) (take_names q (x.2, x.3)) (restart_shots q)
@@ -551,7 +551,7 @@ fetched-is pre x e0 f0 s0 c lo hi a b name line dot h given =
   ∙ ap ends (sym (loaded-only 8 0 lo hi z0))
 
 -- They keep the line's number.
-fetched-line :
+pub fetched-line :
   (pre : Bool) (lo hi : List ℕ) (a b : Column) (name : ℕ) (y : Ppu) →
   (fetched_by pre lo hi a b name y).scanline ≡ y.scanline
 fetched-line pre lo hi a b name y =

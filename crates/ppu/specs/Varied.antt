@@ -1,0 +1,816 @@
+-- A line of the picture from the bytes that the cartridge really answers with, whatever the board does in
+-- between: the same address may bring another byte in the next column, as with an MMC5's byte of attributes
+-- for each tile. The bytes of the line's 32 columns are a function of the column's number (`Brought`), and
+-- the registers hold its tiles like those of a plain cartridge (`given_holds`), so the picture, the hit of
+-- sprite 0 and what is left in the chip have the same closed forms (`shown-image`, `given-turned`). What
+-- the board must answer is said stage by stage (`Answers`): `here n` is the state of the cartridge after
+-- `n` of the 32 columns, the eight sprites and the two columns of the next line. `line_varied` is the line
+-- from dot 0 to dot 340.
+-- References:
+-- - https://www.nesdev.org/wiki/PPU_rendering#Line-by-line_timing
+-- - https://www.nesdev.org/wiki/MMC5#Extended_RAM_mode_.28.245104.29
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≤◌
+from Rattle.cart.specs.Cart use cart_ppu_addr
+from Rattle.cart.types use Cart
+from Rattle.ppu.specs.Background use nt_addr, pt_addr
+from Rattle.ppu.specs.Choice use cond_off, cond_on, elim_bool, leb_yes
+from Rattle.ppu.specs.Columns use
+    Column, column_of, fetched, line_window, paint_dots_same, take_column, take_columns, tile_window
+from Rattle.ppu.specs.Commute use iter_dot, iter_dot_add
+from Rattle.ppu.specs.Counters use Fresh, front_in_line, sprites_show
+from Rattle.ppu.specs.Crowded use line_of_sprites
+from Rattle.ppu.specs.Dark use show_dots
+from Rattle.ppu.specs.Ends use asked_at, first_dot, rest_of_line, take_names
+from Rattle.ppu.specs.Evaluation use evaluated
+from Rattle.ppu.specs.Forget use crossed, sprites_of, sprites_only
+from Rattle.ppu.specs.Front use Sized
+from Rattle.ppu.specs.Given use
+    Loading, Passing, Patterns, all-loaded, done-at, fetched-line, first-sprite, front_crossed, later-sprites,
+    left-over, loaded-only, next-small, one-sprite, pair-is, picture-is, picture_crossed, seen_as_set, v-after,
+    v-reloaded
+from Rattle.ppu.specs.Line use
+    at_start, fetched_by, fetches_done, late_dot, load_sprites, next_start, picture_done, show_first,
+    start_is_fresh, start_is_ready
+from Rattle.ppu.specs.Loads use
+    SpriteBytes, color_in, last_pixels, last_pixels_closed, leaving, sprite_of, take_sprite, take_sprites
+from Rattle.ppu.specs.Many use settled
+from Rattle.ppu.specs.Palette use grey, pack_pixel, read_color
+from Rattle.ppu.specs.Pipeline use
+    chosen_at, color_at, front_after, kept_at, painted, paint_dots_closed, pair, pair_first, pair_length,
+    pair_second, pixel_of, queued_at, show_dots_same, struck_after, with_kept
+from Rattle.ppu.specs.Pixel use is_border_pixel, pixel_background
+from Rattle.ppu.specs.Plain use plain_sprites, sprite_read
+from Rattle.ppu.specs.Scroll use down_small
+from Rattle.ppu.specs.Sprites use spr_apply_counting_reset, spr_show_secondary
+from Rattle.ppu.specs.Tiles use
+    Holds, Inside, RealTile, Tile, Wide, after-column, as-tile, below-four, columns-of, columns_wide, fewer,
+    filled-small, held_left, held_right, holds_held, last_window, lower-small, mix, next_holds, not-last,
+    right_next, right_of, right_small, right_zero, show_dots_add, shows-left, shows-right, sprites_on, tile_of,
+    tile_pixel, upper-small, with_columns
+from Rattle.ppu.specs.Timing use increment_x_v, increment_y_v
+from Rattle.ppu.specs.Units use Window, chip, chip_settled, mixed, raise, reloaded_v, settled_is_chip, shots_of
+from Rattle.ppu.specs.Whole use Ready, line_done
+from Rattle.ppu.types use Ppu, Video
+from RattleGenerated.Prelude use
+    Bool, List, bit_and, cond, eqb, false, leb, ltb, refl, true, ◌&&◌, ◌||◌
+from native.Bits use bit_and-le_right
+from native.Bool use ltb-eq-false_iff, ltb-eq-true_iff
+from native.List use length, set
+from std.List use [], ◌∷◌
+from std.Logic use inl, inr
+from std.Path use ap, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- Columns ----
+
+-- What the fetches of a run of columns bring, by the column's number in the run.
+abbrev pub Brought : Type 0
+Brought = ℕ → Column
+
+-- `n` columns with these bytes, from column `k` of a line on.
+unfoldable pub given_columns : ℕ → ℕ → Ppu → Brought → Ppu
+given_columns zero _ p _ = p
+given_columns (suc n) k p ks = given_columns n (k + 1) (take_column p (ks 0) (eqb k 31)) (λ i. ks (suc i))
+
+-- The row of tiles that starts with the two in the registers and goes on with those of the columns.
+unfoldable pub given_tile : Ppu → Brought → ℕ → Tile
+given_tile p _ zero = held_left p
+given_tile p _ (suc zero) = held_right p
+given_tile p ks (suc (suc i)) = tile_of (ks i) (right_of p.v i)
+
+pub tile_given : (p : Ppu) (ks : Brought) (i : ℕ) → given_tile p ks (suc (suc i)) ≡ tile_of (ks i) (right_of p.v i)
+unfolding given_tile
+tile_given _ _ _ = refl
+
+-- That the patterns are bytes, and what the row needs of the chip: shift registers of 16 bits and `v` of
+-- 15, and no write to `$2001` that is still on its way to the pixels.
+abbrev pub Real : Brought → Type 0
+Real ks = (i : ℕ) → ((ks i).2 < 256) × ((ks i).3 < 256)
+
+abbrev pub GivenRow : Ppu → Brought → Type 0
+GivenRow p ks = Real ks × Wide p × (p.v < 32768) × (p.out_wait ≡ 0)
+
+real-tile : (p : Ppu) (ks : Brought) → GivenRow p ks → (i : ℕ) → RealTile (given_tile p ks i)
+unfolding given_tile
+real-tile p _ h zero =
+  (upper-small p.bg.shift_pat_lo h.1.0, upper-small p.bg.shift_pat_hi h.1.1, upper-small p.bg.shift_at_lo h.1.2,
+   upper-small p.bg.shift_at_hi h.1.3)
+real-tile p _ _ (suc zero) =
+  (lower-small p.bg.shift_pat_lo, lower-small p.bg.shift_pat_hi, lower-small p.bg.shift_at_lo,
+   lower-small p.bg.shift_at_hi)
+real-tile _ _ h (suc (suc i)) = ((h.0 i).0, (h.0 i).1, filled-small 1 _, filled-small 2 _)
+
+one-more :
+  (n k : ℕ) (p : Ppu) (ks : Brought) →
+  given_columns (suc n) k p ks ≡ take_column (given_columns n k p ks) (ks n) (eqb (k + n) 31)
+unfolding given_columns
+one-more zero k p ks =
+  let at : k ≡ k + zero = omega in
+  ap (λ j. take_column p (ks 0) (eqb j 31)) at
+one-more (suc n) k p ks =
+  let p1 = take_column p (ks 0) (eqb k 31) in
+  let later : Brought = λ i. ks (suc i) in
+  let at : k + 1 + n ≡ k + suc n = omega in
+  one-more n (k + 1) p1 later ∙ ap (λ j. take_column (given_columns n (k + 1) p1 later) (ks (suc n)) (eqb j 31)) at
+
+-- The registers after `n` columns hold the tiles `n` and `n + 1` of the row, and `v` is `n` steps on.
+abbrev pub Along : Ppu → ℕ → Ppu → Type 0
+Along p n q = (q.v ≡ right_of p.v n) × (q.ctrl_out ≡ p.ctrl_out) × (q.ciram ≡ p.ciram)
+
+abbrev pub AfterGiven : Ppu → Brought → ℕ → Ppu → Type 0
+AfterGiven p ks n q = Holds q (given_tile p ks n) (given_tile p ks (suc n)) × Along p n q
+
+pub given_holds :
+  (n k : ℕ) (p : Ppu) (ks : Brought) → GivenRow p ks → Inside k n → AfterGiven p ks n (given_columns n k p ks)
+unfolding given_columns given_tile
+given_holds zero _ p _ h _ = (holds_held p, (sym (right_zero p.v h.2), refl, refl))
+given_holds (suc n) k p ks h hk =
+  let q = given_columns n k p ks in
+  let now : AfterGiven p ks n q = given_holds n k p ks h (fewer k n hk) in
+  let v = right_of p.v n in
+  let bytes : Column = ks n in
+  let tile : tile_of bytes q.v ≡ tile_of bytes v = ap (tile_of bytes) now.1.0 in
+  let small : q.v < 32768 = subst (λ x. x < 32768) (sym now.1.0) (right_small p.v n h.2) in
+  let left = given_tile p ks n in
+  let right = given_tile p ks (suc n) in
+  let q1 = take_column q bytes false in
+  let step : Holds q1 right (tile_of bytes q.v) =
+    next_holds q left right bytes now.0 (real-tile p ks h (suc n)) (h.0 n).0 (h.0 n).1 small in
+  let whole : given_columns (suc n) k p ks ≡ q1 =
+    one-more n k p ks ∙ ap (take_column q bytes) (not-last k n hk) in
+  subst (AfterGiven p ks (suc n)) (sym whole)
+    (subst (Holds q1 right) tile step, (ap increment_x_v now.1.0 ∙ right_next p.v n h.2, now.1.1, now.1.2))
+
+given-only :
+  (n k : ℕ) (p : Ppu) (ks : Brought) → given_columns n k p ks ≡ columns-of p (given_columns n k p ks)
+unfolding given_columns
+given-only zero _ _ _ = refl
+given-only (suc n) k p ks = given-only n (k + 1) (take_column p (ks 0) (eqb k 31)) (λ i. ks (suc i))
+
+-- The registers of the background after `n + 1` columns.
+run-given :
+  (n k : ℕ) (p : Ppu) (ks : Brought) → GivenRow p ks → Inside k n →
+  let v = right_of p.v n in
+  let v1 = cond (eqb (k + n) 31) (increment_y_v (increment_x_v v)) (increment_x_v v) in
+  given_columns (suc n) k p ks ≡ with_columns p v v1 (given_tile p ks (suc n)) (ks n)
+run-given n k p ks h hk =
+  let q = given_columns n k p ks in
+  let now : AfterGiven p ks n q = given_holds n k p ks h hk in
+  let last = eqb (k + n) 31 in
+  let next : ℕ → ℕ = λ v. cond last (increment_y_v (increment_x_v v)) (increment_x_v v) in
+  let right = given_tile p ks (suc n) in
+  one-more n k p ks
+  ∙ after-column p q (given_tile p ks n) right (ks n) last now.0 (real-tile p ks h (suc n)) (h.0 n).0 (h.0 n).1
+      (given-only n k p ks)
+  ∙ (λ i. with_columns p (now.1.0 i) (next (now.1.0 i)) right (ks n))
+
+-- ---- The pixels of a line ----
+
+-- What the pixels see of the background in the dot that shows column `x` of a line's 256.
+abbrev pub given_window : Ppu → Brought → ℕ → Window
+given_window p ks x = tile_window (given_columns (x / 8) 0 p ks) (x % 8)
+
+-- Column `x` of the line that `p` starts at dot 1 with the row of tiles `ts`: whether sprite 0 hits the
+-- background there, and what shows, as an address in the palette.
+abbrev pub dot_by : Ppu → (ℕ → Tile) → ℕ → (Bool × ℕ)
+dot_by p ts x =
+  let at = x + bit_and p.pixel.fine_x 7 in
+  mix (tile_pixel p (ts (at / 8)) (at % 8) x) (sprites_on p (sprites_show 8 0 x p) x) x
+
+-- Pixel `x + fine_x` of the row of tiles.
+given-back :
+  (x front : ℕ) (p : Ppu) (ks : Brought) → GivenRow p ks → x < 256 →
+  let at = x + bit_and p.pixel.fine_x 7 in
+  pixel_background (with_kept p (given_window p ks x, front)) x
+    ≡ tile_pixel p (given_tile p ks (at / 8)) (at % 8) x
+given-back x front p ks h hx =
+  let n = x / 8 in
+  let j = x % 8 in
+  let f = bit_and p.pixel.fine_x 7 in
+  let at = x + f in
+  let q = given_columns n 0 p ks in
+  let inside : Inside 0 n = inl (omega (hx)) in
+  let held = (given_holds n 0 p ks h inside).0 in
+  let left = given_tile p ks n in
+  let right = given_tile p ks (suc n) in
+  let hj : j < 8 = omega in
+  let hf : f < 8 = omega (bit_and-le_right p.pixel.fine_x 7) in
+  elim_bool (ltb (j + f) 8)
+    (λ e.
+      let less : j + f < 8 = (ltb-eq-true_iff (j + f) 8).0 e in
+      let tile : n ≡ at / 8 = omega (less) in
+      let place : j + f ≡ at % 8 = omega (less) in
+      as-tile p (tile_window q j) left front (j + f) x h.3
+        (shows-left p q left right j held (real-tile p ks h (suc n)) less)
+      ∙ (λ i. tile_pixel p (given_tile p ks (tile i)) (place i) x))
+    (λ e.
+      let more : 8 ≤ j + f = (ltb-eq-false_iff (j + f) 8).0 e in
+      let tile : suc n ≡ at / 8 = omega (more, hf) in
+      let place : j + f - 8 ≡ at % 8 = omega (more, hf) in
+      as-tile p (tile_window q j) right front (j + f - 8) x h.3
+        (shows-right p q left right j held hj more)
+      ∙ (λ i. tile_pixel p (given_tile p ks (tile i)) (place i) x))
+
+-- That windows show the pixels `dot`.
+abbrev Shown : (ℕ → Window) → Ppu → (ℕ → (Bool × ℕ)) → Type 0
+Shown windows p dot = (x : ℕ) → x < 256 → chosen_at windows 1 p (suc x) ≡ dot x
+
+given-shown :
+  (p : Ppu) (ks : Brought) → GivenRow p ks → Fresh p → Shown (given_window p ks) p (dot_by p (given_tile p ks))
+unfolding kept_at
+given-shown p ks h fresh x hx =
+  let front = front_after x p in
+  let dot = 1 + suc x in
+  let shown = mixed (with_kept p (given_window p ks x, front)) in
+  let here : dot - 2 ≡ x = omega in
+  let first : leb 2 dot ≡ true = leb_yes 2 dot omega in
+  let last : leb dot 257 ≡ true = leb_yes dot 257 (omega (hx)) in
+  let back = given-back x front p ks h hx in
+  let at = x + bit_and p.pixel.fine_x 7 in
+  let sprites = front_in_line x p fresh in
+  (λ i.
+    let in_line = first i && last i in
+    let m = shown (here i) in
+    (in_line && m.0, cond in_line m.1 0))
+  ∙ (λ i. mix (back i) (sprites_on p front x) x)
+  ∙ (λ i. mix (tile_pixel p (given_tile p ks (at / 8)) (at % 8) x) (sprites_on p (sprites i) x) x)
+
+-- Whether sprite 0 has hit the background in one of the first `n` columns, or before the line.
+unfoldable pub strikes_by : Ppu → (ℕ → (Bool × ℕ)) → ℕ → Bool
+strikes_by p _ zero = p.sprite0_hit
+strikes_by p dot (suc x) = cond (dot x).0 true (strikes_by p dot x)
+
+-- What the line puts into column `x` of the screen.
+-- https://www.nesdev.org/wiki/PPU_registers#PPUMASK
+abbrev pub value_by : Ppu → (ℕ → (Bool × ℕ)) → ℕ → ℕ
+value_by p dot x = cond (is_border_pixel p.region p.scanline x) 15 (pack_pixel (color_in p (dot x).1) p.mask_out)
+
+shown-strikes :
+  (windows : ℕ → Window) (p : Ppu) (dot : ℕ → (Bool × ℕ)) → Shown windows p dot → (n : ℕ) → n ≤ 256 →
+  struck_after windows 1 p (suc n) ≡ strikes_by p dot n
+unfolding struck_after strikes_by
+shown-strikes _ _ _ _ zero _ = refl
+shown-strikes windows p dot h (suc x) hn =
+  let one = h x (omega (hn)) in
+  let before = shown-strikes windows p dot h x (omega (hn)) in
+  λ i. cond (one i).0 true (before i)
+
+shown-color :
+  (windows : ℕ → Window) (p : Ppu) (dot : ℕ → (Bool × ℕ)) → Shown windows p dot → (x : ℕ) → x < 256 →
+  color_at windows 1 p (suc (suc (suc (suc x)))) ≡ color_in p (dot x).1
+unfolding color_at queued_at
+shown-color windows p dot h x hx = ap (λ (r : Bool × ℕ). color_in p r.1) (h x hx)
+
+-- The last four columns leave the chip after dot 256.
+shown-late :
+  (windows : ℕ → Window) (p e f : Ppu) (dot : ℕ → (Bool × ℕ)) (vid : Video) →
+  settled p ≡ true → p.rendering_active ≡ true → length p.pixel.out ≡ 2 → Shown windows p dot →
+  let q = chip p 257 e f (painted windows 256 1 p vid).0 in
+  (x : ℕ) → 252 ≤ x → x < 256 → leaving q (x - 252) ≡ color_in p (dot x).1
+unfolding color_at queued_at kept_at
+shown-late windows p e f dot vid hs on two h x h1 h2 =
+  let q = chip p 257 e f (painted windows 256 1 p vid).0 in
+  let same = settled_is_chip p hs on in
+  let first = queued_at windows 1 p 256 in
+  let second = queued_at windows 1 p 257 in
+  let color : (at : ℕ) → color_in q at ≡ color_in p at = λ at. ap (λ z. color_in z at) (sym same) in
+  let chosen : (y : ℕ) → y < 256 → color_in p (chosen_at windows 1 p (suc y)).1 ≡ color_in p (dot y).1 =
+    λ y hy. ap (λ (r : Bool × ℕ). color_in p r.1) (h y hy) in
+  let at252 : leaving q 0 ≡ color_in p (dot 252).1 = shown-color windows p dot h 252 omega in
+  let at253 : leaving q 1 ≡ color_in p (dot 253).1 =
+    ap (color_in q) (pair_first p.pixel.out first second two) ∙ color first ∙ chosen 253 omega in
+  let at254 : leaving q 2 ≡ color_in p (dot 254).1 =
+    ap (color_in q) (pair_second p.pixel.out first second two) ∙ color second ∙ chosen 254 omega in
+  let at255 : leaving q 3 ≡ color_in p (dot 255).1 =
+    color (mixed q 255).1
+    ∙ ap (λ z. color_in p (mixed (with_kept z (kept_at windows p 256)) 255).1) (sym same)
+    ∙ chosen 255 omega in
+  let good : ℕ → Type 0 = λ y. leaving q (y - 252) ≡ color_in p (dot y).1 in
+  let at : 252 + (x - 252) ≡ x = omega (h1) in
+  subst good at (below-four (λ j. good (252 + j)) at252 at253 at254 at255 (x - 252) (omega (h1, h2)))
+
+-- All that a line puts on the screen, from windows that show the pixels `dot`.
+shown-image :
+  (windows : ℕ → Window) (p f : Ppu) (dot : ℕ → (Bool × ℕ)) (vid : Video) →
+  settled p ≡ true → p.rendering_active ≡ true → length p.pixel.out ≡ 2 → Shown windows p dot →
+  let w = painted windows 256 1 p vid in
+  (last_pixels (chip p 257 (evaluated p) f w.0) w.1).1 ≡ show_dots 260 1 p.scanline (value_by p dot) vid
+shown-image windows p f dot vid hs on two h =
+  let w = painted windows 256 1 p vid in
+  let q = chip p 257 (evaluated p) f w.0 in
+  let value = value_by p dot in
+  let shade : ℕ → ℕ → ℕ = λ x color.
+    cond (is_border_pixel p.region p.scanline x) 15 (pack_pixel color p.mask_out) in
+  let left : length q.pixel.out ≡ 2 = pair_length p.pixel.out _ _ ∙ two in
+  let late : ℕ → ℕ = λ x. shade x (leaving q (x - 252)) in
+  let picture = show_dots 256 1 p.scanline value vid in
+  let first : w.1 ≡ picture =
+    show_dots_same 256 1 p.scanline (pixel_of windows 1 p) value vid
+      (λ x h1 h2.
+        let at : x + 5 - 1 ≡ suc (suc (suc (suc x))) = omega in
+        ap (shade x) (ap (color_at windows 1 p) at ∙ shown-color windows p dot h x (omega (h2)))) in
+  let rest : show_dots 4 257 p.scanline late picture ≡ show_dots 4 257 p.scanline value picture =
+    show_dots_same 4 257 p.scanline late value picture
+      (λ x h1 h2.
+        ap (shade x)
+          (shown-late windows p (evaluated p) f dot vid hs on two h x (omega (h1)) (omega (h2)))) in
+  ap (λ (r : Ppu × Video). r.1) (last_pixels_closed q w.1 left)
+  ∙ ap (show_dots 4 257 p.scanline late) first
+  ∙ rest
+  ∙ sym (show_dots_add 256 4 1 p.scanline value vid)
+
+-- ---- Dot 257 ----
+
+-- The two tiles of a line's end are 31 and 32 of its row.
+late-by :
+  (p : Ppu) (ts : ℕ → Tile) (x : ℕ) → 252 ≤ x → x < 256 → late_dot p (ts 31) (ts 32) x ≡ (dot_by p ts x).1
+late-by p ts x h1 h2 =
+  let f = bit_and p.pixel.fine_x 7 in
+  let at = x + f in
+  let near = x - 248 + f in
+  let hf : f < 8 = omega (bit_and-le_right p.pixel.fine_x 7) in
+  let front = sprites_on p (sprites_show 8 0 x p) x in
+  let shows : ℕ → ℕ → ℕ = λ tile i. tile_pixel p (ts tile) i x in
+  let out : ℕ → ℕ = λ back. (mix back front x).1 in
+  elim_bool (ltb near 8)
+    (λ e.
+      let less : near < 8 = (ltb-eq-true_iff near 8).0 e in
+      let tile : 31 ≡ at / 8 = omega (less, h1) in
+      let place : near ≡ at % 8 = omega (less, h1) in
+      ap out (cond_on (ltb near 8) (shows 31 near) (shows 32 (near - 8)) e)
+      ∙ (λ k. out (shows (tile k) (place k))))
+    (λ e.
+      let more : 8 ≤ near = (ltb-eq-false_iff near 8).0 e in
+      let tile : 32 ≡ at / 8 = omega (more, h2, hf) in
+      let place : near - 8 ≡ at % 8 = omega (more, h2, hf) in
+      ap out (cond_off (ltb near 8) (shows 31 near) (shows 32 (near - 8)) e)
+      ∙ (λ k. out (shows (tile k) (place k))))
+
+-- What the line leaves in the registers of the pixels.
+given-leaves :
+  (p : Ppu) (ks : Brought) (vid : Video) → GivenRow p ks → Fresh p →
+  let ts = given_tile p ks in
+  let dot = dot_by p ts in
+  (painted (given_window p ks) 256 1 p vid).0
+    ≡ left-over p (strikes_by p dot 255) (last_window (ts 31) (ts 32)) (sprites_show 8 0 255 p)
+        (color_in p (dot 252).1) (pair p.pixel.out (dot 253).1 (dot 254).1)
+unfolding kept_at queued_at
+given-leaves p ks vid h fresh =
+  let windows = given_window p ks in
+  let ts = given_tile p ks in
+  let dot = dot_by p ts in
+  let shown = given-shown p ks h fresh in
+  let inside : Inside 0 31 = inl omega in
+  let held = (given_holds 31 0 p ks h inside).0 in
+  let half : ℕ → ℕ = λ s. (s / 2) % 256 in
+  let second : (Bool × ℕ) → ℕ = λ r. r.1 in
+  let hit = shown-strikes windows p dot shown 255 omega in
+  let front = front_in_line 255 p fresh in
+  let color = shown-color windows p dot shown 252 omega in
+  let b1 = ap second (shown 253 omega) in
+  let b2 = ap second (shown 254 omega) in
+  λ i. left-over p (hit i) (half (held.0 i), half (held.1 i), half (held.2 i), half (held.3 i)) (front i) (color i)
+    (pair p.pixel.out (b1 i) (b2 i))
+
+-- The chip at dot 257 is what `line::picture` makes of it.
+given-turned :
+  (p : Ppu) (ks : Brought) (vid : Video) (hit : Bool) →
+  settled p ≡ true → p.rendering_active ≡ true → length p.pixel.out ≡ 2 → GivenRow p ks → Fresh p →
+  (p.sprite0_hit || hit) ≡ strikes_by p (dot_by p (given_tile p ks)) 255 →
+  chip p 257 (evaluated p) (given_columns 32 0 p ks) (painted (given_window p ks) 256 1 p vid).0
+    ≡ picture_done hit (ks 29) (ks 30) (ks 31) p
+given-turned p ks vid hit hs on two h fresh struck =
+  let ts = given_tile p ks in
+  let dot = dot_by p ts in
+  let a = ks 29 in
+  let b = ks 30 in
+  let d = ks 31 in
+  let v = right_of p.v 31 in
+  let v1 = increment_y_v (right_of p.v 32) in
+  let front = sprites_show 8 0 255 p in
+  let t1 : ts 31 ≡ tile_of a (right_of p.v 29) = tile_given p ks 29 in
+  let t2 : ts 32 ≡ tile_of b (right_of p.v 30) = tile_given p ks 30 in
+  let late : (x : ℕ) → 252 ≤ x → x < 256 →
+      (dot x).1 ≡ late_dot p (tile_of a (right_of p.v 29)) (tile_of b (right_of p.v 30)) x =
+    λ x h1 h2. sym (late-by p ts x h1 h2) ∙ (λ i. late_dot p (t1 i) (t2 i) x) in
+  let c0 = late 252 omega omega in
+  let c1 = late 253 omega omega in
+  let c2 = late 254 omega omega in
+  let outs = pair-is p.pixel.out (dot 253).1 (dot 254).1 two in
+  let made : Bool → Tile → Tile → ℕ → List ℕ → Ppu = λ on left right at out.
+    chip p 257 (evaluated p) (with_columns p v v1 right d)
+      (left-over p on (last_window left right) front (color_in p at) out) in
+  let inside : Inside 0 31 = inl omega in
+  let columns : given_columns 32 0 p ks ≡ with_columns p v v1 (ts 32) d =
+    run-given 31 0 p ks h inside
+    ∙ ap (λ u. with_columns p v (increment_y_v u) (ts 32) d) (right_next p.v 31 h.2) in
+  let leaves = given-leaves p ks vid h fresh in
+  (λ i. chip p 257 (evaluated p) (columns i) (leaves i))
+  ∙ (λ i. made (sym struck i) (t1 i) (t2 i) (c0 i) ((outs ∙ (λ j. c1 j ∷ c2 j ∷ [])) i))
+  ∙ sym (picture-is hit a b d p hs on fresh)
+
+-- ---- Dots 257 to 340 ----
+
+-- What the chip has after the eight sprites with the patterns that `g` answers with, and after two columns
+-- and two names that are given.
+abbrev after-loads : Bool → ℕ → ℕ → Ppu → Cart → Brought → ℕ → Ppu
+after-loads pre line dot y g ms name =
+  let s = plain_sprites pre 8 0 y g in
+  done-at line dot (s, given_columns 2 40 s ms, name, name)
+
+-- The state that the two columns start from.
+abbrev Starting : Bool → Ppu → Ppu → Type 0
+Starting pre y s =
+  Wide s × (s.v ≡ next_start pre y.t y.v) × (s.out_wait ≡ 0) × (s.ctrl_out ≡ y.ctrl_out) × (s.ciram ≡ y.ciram)
+
+starting :
+  (pre : Bool) (x e0 f0 s0 : Ppu) (g : Cart) →
+  let y = chip x 257 e0 f0 s0 in
+  Wide y → Starting pre y (plain_sprites pre 8 0 y g)
+starting pre x e0 f0 s0 g wide =
+  let y = chip x 257 e0 f0 s0 in
+  let s = plain_sprites pre 8 0 y g in
+  let only : s ≡ sprites_of y s = sprites_only pre 8 0 y g in
+  let ev : s.v ≡ next_start pre y.t y.v = v-after pre 8 0 y g ∙ v-reloaded pre y.t y.v in
+  let rest : Wide s × (s.out_wait ≡ 0) × (s.ctrl_out ≡ y.ctrl_out) × (s.ciram ≡ y.ciram) =
+    subst (λ (q : Ppu). Wide q × (q.out_wait ≡ 0) × (q.ctrl_out ≡ y.ctrl_out) × (q.ciram ≡ y.ciram)) (sym only)
+      (wide, refl, refl, refl) in
+  (rest.0, ev, rest.1, rest.2, rest.3)
+
+starting-row :
+  (pre : Bool) (y s : Ppu) (ms : Brought) → y.v < 32768 → Starting pre y s → Real ms → GivenRow s ms
+starting-row pre y s ms hv h real =
+  (real, h.0, subst (λ u. u < 32768) (sym h.1) (next-small pre y.t y.v hv), h.2)
+
+loads-given :
+  (pre : Bool) (x e0 f0 s0 : Ppu) (g : Cart) (lo hi : List ℕ) (ms : Brought) (name line dot : ℕ) →
+  let y = chip x 257 (record e0 { spr = record e0.spr { eval_copy_step = 0 } }) f0 s0 in
+  Wide y → y.v < 32768 → Real ms → Patterns lo hi y g →
+  after-loads pre line dot y g ms name
+    ≡ record (fetched_by pre lo hi (ms 0) (ms 1) name y) { scanline = line; dot = dot }
+loads-given pre x e0 f0 s0 g lo hi ms name line dot wide hy real bytes =
+  let e = record e0 { spr = record e0.spr { eval_copy_step = 0 } } in
+  let y = chip x 257 e f0 s0 in
+  let a = ms 0 in
+  let b = ms 1 in
+  let v = next_start pre y.t y.v in
+  let s = plain_sprites pre 8 0 y g in
+  let only : s ≡ sprites_of y s = sprites_only pre 8 0 y g in
+  -- The sprites.
+  let y1 = one-sprite pre 0 y g in
+  let one : s ≡ plain_sprites pre 7 1 y1 g = first-sprite pre 7 0 y g in
+  let after : 1 ≤ 1 = omega in
+  let k : Passing y1 (1 + 7) (plain_sprites pre 7 1 y1 g) =
+    later-sprites pre 7 1 y1 g after (refl, refl, refl, refl, refl) in
+  let k0 : s.oam_addr ≡ 0 = ap (λ (q : Ppu). q.oam_addr) one ∙ k.0 in
+  let k1 : s.sprite_overflow_pending ≡ false = ap (λ (q : Ppu). q.sprite_overflow_pending) one ∙ k.1 in
+  let k2 : s.sprite_overflow ≡ y1.sprite_overflow = ap (λ (q : Ppu). q.sprite_overflow) one ∙ k.2 in
+  let k3 : s.spr.oam2_addr ≡ 0 = ap (λ (q : Ppu). q.spr.oam2_addr) one ∙ k.3 in
+  let k4 : s.spr.is_zero ≡ y1.spr.is_zero = ap (λ (q : Ppu). q.spr.is_zero) one ∙ k.4 in
+  let z0 = record (raise y) {
+    oam_addr = 0;
+    spr = record y.spr { is_zero = set y.spr.is_zero 0 y.spr.sprite0_in_next };
+  } in
+  let all : 0 + 8 ≤ 8 = omega in
+  let eight : Loading s (load_sprites 8 0 lo hi z0) =
+    all-loaded pre 8 0 y z0 g lo hi all bytes (refl, refl, refl, refl, refl, refl, refl, refl) in
+  -- The two columns.
+  let from : Starting pre y s = starting pre x e f0 s0 g wide in
+  let ev : s.v ≡ v = from.1 in
+  let hv : v < 32768 = next-small pre y.t y.v hy in
+  let hs : s.v < 32768 = subst (λ u. u < 32768) (sym ev) hv in
+  let inside : Inside 40 1 = inr omega in
+  let columns = run-given 1 40 s ms (starting-row pre y s ms hy from real) inside in
+  let first : given_tile s ms 2 ≡ tile_of a v =
+    tile_given s ms 0 ∙ (λ i. tile_of a (right_of (ev i) 0)) ∙ ap (tile_of a) (right_zero v hv) in
+  let on : increment_x_v (right_of s.v 1) ≡ right_of v 2 = right_next s.v 1 hs ∙ ap (λ u. right_of u 2) ev in
+  let made : Ppu → ℕ → ℕ → Tile → Ppu = λ q v1 v2 left.
+    done-at line dot (q, with_columns q v1 v2 left b, name, name) in
+  -- The end, from the state after the short way.
+  let ends : Ppu → Ppu = λ q.
+    let u = next_start pre q.t q.v in
+    let r = with_columns q (right_of u 1) (right_of u 2) (tile_of a u) b in
+    record (spr_apply_counting_reset (show_first (take_names r (name, name)))) { scanline = line; dot = dot } in
+  ap (λ (q : Ppu). done-at line dot (s, q, name, name)) columns
+  ∙ (λ i. made s (right_of (ev i) 1) (on i) (first i))
+  ∙ ap (λ q. made q (right_of v 1) (right_of v 2) (tile_of a v)) only
+  ∙ (λ i. made
+      (sprites_of y (record s {
+        oam_addr = k0 i;
+        sprite_overflow_pending = k1 i;
+        sprite_overflow = k2 i;
+        v = ev i;
+        spr = record s.spr {
+          oam2_addr = k3 i;
+          is_zero = k4 i;
+          fetch_attr = eight.3 i;
+          attr = eight.4 i;
+          x = eight.5 i;
+          pat_lo = eight.6 i;
+          pat_hi = eight.7 i;
+        };
+      }))
+      (right_of v 1) (right_of v 2) (tile_of a v))
+  ∙ ap ends (sym (loaded-only 8 0 lo hi z0))
+
+-- ---- What the cartridge does ----
+
+-- The dots of a run of columns bring the bytes `ks`, if the cartridge answers with them in each of the
+-- states that the ones before have left it in.
+taken :
+  (n k : ℕ) (p : Ppu) (ks : Brought) (here : ℕ → Cart → Type 0) (c : Cart) → here 0 c →
+  ((i : ℕ) (d : Cart) → i < n → here i d →
+    let r = column_of (given_columns i k p ks) d in (r.0 ≡ ks i) × here (suc i) r.1) →
+  let r = take_columns n k p c in
+  (r.0 ≡ given_columns n k p ks) × here n r.1
+unfolding take_columns given_columns
+taken zero _ _ _ _ _ hc _ = (refl, hc)
+taken (suc n) k p ks here c hc h =
+  let first : 0 < suc n = omega in
+  let one = h 0 c first hc in
+  let r = column_of p c in
+  let later : Brought = λ i. ks (suc i) in
+  let next : Column → Ppu = λ x. take_column p x (eqb k 31) in
+  let rest = taken n (k + 1) (next (ks 0)) later (λ i. here (suc i)) r.1 one.1
+    (λ i d hi hd. h (suc i) d (omega (hi)) hd) in
+  subst
+    (λ x.
+      let s = take_columns n (k + 1) (next x) r.1 in
+      (s.0 ≡ given_columns n (k + 1) (next (ks 0)) later) × here (suc n) s.1)
+    (sym one.0) rest
+
+-- The same for the sprites, whose patterns are those that `g` answers with.
+loaded :
+  (pre : Bool) (n i : ℕ) (p : Ppu) (g c : Cart) (here : ℕ → Cart → Type 0) → here i c →
+  ((j v : ℕ) (q : Ppu) (d : Cart) → j < i + n → here j d →
+    let r = sprite_of v q j d in (r.0 ≡ sprite_read v q j g) × here (j + 1) r.1) →
+  let r = take_sprites pre n i p c in
+  (r.0 ≡ plain_sprites pre n i p g) × here (i + n) r.1
+unfolding take_sprites plain_sprites
+loaded _ zero i _ _ c here hc _ =
+  let same : i ≡ i + zero = omega in
+  (refl, subst (λ j. here j c) same hc)
+loaded pre (suc n) i p g c here hc h =
+  let v1 = reloaded_v pre p.dot p.t p.v in
+  let r = sprite_of v1 p i c in
+  let less : i < i + suc n = omega in
+  let one = h i v1 p c less hc in
+  let next : SpriteBytes → Ppu = λ b. take_sprite v1 (reloaded_v pre (p.dot + 7) p.t v1) p i b in
+  let q = next (sprite_read v1 p i g) in
+  let rest = loaded pre n (i + 1) q g r.1 here one.1 (λ j v q1 d hj hd. h j v q1 d (omega (hj)) hd) in
+  let at : i + 1 + n ≡ i + suc n = omega in
+  subst
+    (λ b.
+      let s = take_sprites pre n (i + 1) (next b) r.1 in
+      (s.0 ≡ plain_sprites pre n (i + 1) q g) × here (i + suc n) s.1)
+    (sym one.0) (rest.0, subst (λ j. here j (take_sprites pre n (i + 1) q r.1).1) at rest.1)
+
+-- What the cartridge answers with from dot 257 on, where `here n` is its state after `n` of 32 columns,
+-- eight sprites and two columns, and `over` the state at the line's end. `v` is the address that the two
+-- columns start from.
+-- https://www.nesdev.org/wiki/PPU_rendering#Cycles_257-320
+abbrev pub AnswersLoads :
+  (ℕ → Cart → Type 0) → (Cart → Type 0) → (v ctrl : ℕ) → List ℕ → Cart → Brought → ℕ → Type 0
+AnswersLoads here over v ctrl ciram g ms name =
+  ((j u : ℕ) (q : Ppu) (d : Cart) → j < 8 → here (32 + j) d →
+    let r = sprite_of u q j d in (r.0 ≡ sprite_read u q j g) × here (32 + (j + 1)) r.1)
+  × ((i : ℕ) (q : Ppu) (d : Cart) → i < 2 → q.v ≡ right_of v i → q.ctrl_out ≡ ctrl → q.ciram ≡ ciram →
+    here (40 + i) d → let r = column_of q d in (r.0 ≡ ms i) × here (40 + suc i) r.1)
+  × ((d : Cart) → here 42 d →
+    let a = nt_addr (right_of v 2) in
+    let r1 = fetched a ciram d in
+    let r2 = fetched a ciram r1.1 in
+    (r1.0 ≡ name) × (r2.0 ≡ name) × over r2.1)
+
+-- And over the whole line that `p` starts at dot 1.
+abbrev pub Answers :
+  (ℕ → Cart → Type 0) → (Cart → Type 0) → Ppu → Brought → Cart → Brought → ℕ → Type 0
+Answers here over p ks g ms name =
+  ((i : ℕ) (q : Ppu) (d : Cart) → i < 32 → Along p i q → here i d →
+    let r = column_of q d in (r.0 ≡ ks i) × here (suc i) r.1)
+  × AnswersLoads here over (next_start false p.t (increment_y_v (right_of p.v 32))) p.ctrl_out p.ciram g ms name
+
+-- The end of a line from the chip `u` on.
+abbrev Ending : (Cart → Type 0) → ℕ → Ppu → Ppu → Cart → Type 0
+Ending over line made u c =
+  let s = take_sprites false 8 0 u c in
+  let a = take_columns 2 40 s.0 s.1 in
+  let r1 = fetched (nt_addr a.0.v) s.0.ciram a.1 in
+  let r2 = fetched (nt_addr a.0.v) s.0.ciram r1.1 in
+  (line_done line (s.0, a.0, r1.0, r2.0) ≡ made) × over r2.1
+
+ending-is :
+  (here : ℕ → Cart → Type 0) (over : Cart → Type 0) (x e0 f0 s0 : Ppu) (g c : Cart) (lo hi : List ℕ) (ms : Brought)
+  (name line : ℕ) →
+  let y = chip x 257 (record e0 { spr = record e0.spr { eval_copy_step = 0 } }) f0 s0 in
+  Wide y → y.v < 32768 → Real ms → Patterns lo hi y g → here 32 c →
+  AnswersLoads here over (next_start false y.t y.v) y.ctrl_out y.ciram g ms name →
+  Ending over line (record (fetched_by false lo hi (ms 0) (ms 1) name y) { scanline = line + 1; dot = 0 }) y c
+ending-is here over x e0 f0 s0 g c lo hi ms name line wide hy real bytes hc answers =
+  let e = record e0 { spr = record e0.spr { eval_copy_step = 0 } } in
+  let y = chip x 257 e f0 s0 in
+  let v = next_start false y.t y.v in
+  let s = take_sprites false 8 0 y c in
+  let sprites = loaded false 8 0 y g c (λ j. here (32 + j)) hc (λ j u q d hj hd. answers.0 j u q d (omega (hj)) hd) in
+  let from : Starting false y s.0 = subst (Starting false y) (sym sprites.0) (starting false x e f0 s0 g wide) in
+  let row : GivenRow s.0 ms = starting-row false y s.0 ms hy from real in
+  let along : (i : ℕ) → let q = given_columns i 40 s.0 ms in
+      (q.v ≡ right_of v i) × (q.ctrl_out ≡ y.ctrl_out) × (q.ciram ≡ y.ciram) =
+    λ i.
+      let inside : Inside 40 i = inr omega in
+      let k = (given_holds i 40 s.0 ms row inside).1 in
+      (k.0 ∙ ap (λ u. right_of u i) from.1, k.1 ∙ from.3, k.2 ∙ from.4) in
+  let columns = taken 2 40 s.0 ms (λ i. here (40 + i)) s.1 sprites.1
+    (λ i d hi hd.
+      let k = along i in
+      answers.1 i (given_columns i 40 s.0 ms) d hi k.0 k.1 k.2 hd) in
+  let a = take_columns 2 40 s.0 s.1 in
+  let there : a.0.v ≡ right_of v 2 = ap (λ (q : Ppu). q.v) columns.0 ∙ (along 2).0 in
+  let Names : ℕ → List ℕ → Type 0 = λ at ciram.
+    let r1 = fetched at ciram a.1 in
+    let r2 = fetched at ciram r1.1 in
+    (r1.0 ≡ name) × (r2.0 ≡ name) × over r2.1 in
+  let names : Names (nt_addr a.0.v) s.0.ciram =
+    subst (λ (l : List ℕ). Names (nt_addr a.0.v) l) (sym from.4)
+      (subst (λ u. Names (nt_addr u) y.ciram) (sym there) (answers.2 a.1 columns.1)) in
+  ( (λ i. line_done line (s.0, columns.0 i, names.0 i, names.1 i))
+    ∙ (λ i. let q = sprites.0 i in line_done line (q, given_columns 2 40 q ms, name, name))
+    ∙ loads-given false x e0 f0 s0 g lo hi ms name (line + 1) 0 wide hy real bytes
+  , names.2)
+
+-- ---- A line ----
+
+-- What follows dot 256.
+rest-varied :
+  (here : ℕ → Cart → Type 0) (over : Cart → Type 0) (x e0 f0 s0 : Ppu) (g c : Cart) (vid : Video) (lo hi : List ℕ)
+  (ms : Brought) (name : ℕ) →
+  let y = chip x 257 (record e0 { spr = record e0.spr { eval_copy_step = 0 } }) f0 s0 in
+  Wide y → y.v < 32768 → length y.pixel.out ≡ 2 → Real ms → Patterns lo hi y g → here 32 c →
+  AnswersLoads here over (next_start false y.t y.v) y.ctrl_out y.ciram g ms name →
+  let r = rest_of_line y c vid in
+  (r.0 ≡ fetches_done false lo hi (ms 0) (ms 1) name y) × over r.1 × (r.2 ≡ (last_pixels y vid).1)
+unfolding rest_of_line
+rest-varied here over x e0 f0 s0 g c vid lo hi ms name wide hy two real bytes hc answers =
+  let y = chip x 257 (record e0 { spr = record e0.spr { eval_copy_step = 0 } }) f0 s0 in
+  let line = y.scanline in
+  let blank : List ℕ → Ppu = λ out. record y { pixel = record y.pixel { color = color_in y 0; out = out } } in
+  let s1 = record s0 { pixel = record s0.pixel { color = color_in y 0; out = 0 ∷ 0 ∷ [] } } in
+  let ends : (last_pixels y vid).0 ≡ blank (0 ∷ 0 ∷ []) =
+    ap (λ (r : Ppu × Video). r.0) (last_pixels_closed y vid two) ∙ ap blank (pair-is y.pixel.out 0 0 two) in
+  let z = fetched_by false lo hi (ms 0) (ms 1) name (blank (0 ∷ 0 ∷ [])) in
+  let same : line ≡ z.scanline = sym (fetched-line false lo hi (ms 0) (ms 1) name (blank (0 ∷ 0 ∷ []))) in
+  let done : Ending over line (record z { scanline = line + 1; dot = 0 }) (blank (0 ∷ 0 ∷ [])) c =
+    ending-is here over x e0 f0 s1 g c lo hi ms name line wide hy real bytes hc answers in
+  let all : Ending over line (record z { scanline = line + 1; dot = 0 }) (last_pixels y vid).0 c =
+    subst (λ (u : Ppu). Ending over line (record z { scanline = line + 1; dot = 0 }) u c) (sym ends) done in
+  (all.0 ∙ (λ i. record z { scanline = same i + 1; dot = 0 }), all.1, refl)
+
+-- What the short way asks of the chip and of the bytes.
+abbrev pub TakesGiven : Ppu → Brought → Type 0
+TakesGiven p ks =
+  (settled p ≡ true) × (p.rendering_active ≡ true) × (at_start p ≡ true) × GivenRow p ks
+  × (length p.spr.secondary_oam ≡ 32) × (length p.pixel.out ≡ 2) × Sized (shots_of p)
+
+by-dots :
+  (here : ℕ → Cart → Type 0) (over : Cart → Type 0) (p : Ppu) (ks : Brought) (g : Cart) (ms : Brought) (name : ℕ)
+  (c : Cart) (vid : Video) →
+  here 0 c → Answers here over p ks g ms name → Real ms →
+  Ready p → GivenRow p ks → Fresh p → p.scanline < 240 → p.dot ≡ 1 →
+  (hit : Bool) → (p.sprite0_hit || hit) ≡ strikes_by p (dot_by p (given_tile p ks)) 255 →
+  (lo hi : List ℕ) →
+  let q = picture_done hit (ks 29) (ks 30) (ks 31) p in
+  Patterns lo hi q g →
+  let r = iter_dot 340 p c vid in
+  (r.0 ≡ fetches_done false lo hi (ms 0) (ms 1) name q) × over r.1
+    × (r.2 ≡ show_dots 260 1 p.scanline (value_by p (dot_by p (given_tile p ks))) vid)
+by-dots here over p ks g ms name c vid hc answers real ready row fresh hl hd hit struck lo hi bytes =
+  let step : (i : ℕ) (d : Cart) → i < 32 → here i d →
+      let r = column_of (given_columns i 0 p ks) d in (r.0 ≡ ks i) × here (suc i) r.1 =
+    λ i d hi h.
+      let inside : Inside 0 i = inl (omega (hi)) in
+      answers.0 i (given_columns i 0 p ks) d hi (given_holds i 0 p ks row inside).1 h in
+  let columns = taken 32 0 p ks here c hc step in
+  let windows = given_window p ks in
+  let shows : (x : ℕ) → x < 256 → line_window p c x ≡ windows x = λ x hx.
+    let some = taken (x / 8) 0 p ks here c hc (λ i d hi h. step i d (omega (hi, hx)) h) in
+    ap (λ (q : Ppu). tile_window q (x % 8)) some.0 in
+  let r = take_columns 32 0 p c in
+  let w = painted windows 256 1 p vid in
+  let paints =
+    paint_dots_same 256 1 (line_window p c) windows p vid shows ∙ paint_dots_closed 256 1 windows p vid ready.7 in
+  let f = given_columns 32 0 p ks in
+  let y = chip p 257 (evaluated p) f w.0 in
+  let q = picture_done hit (ks 29) (ks 30) (ks 31) p in
+  let turned : y ≡ q = given-turned p ks vid hit ready.0 ready.1 ready.7 row fresh struck in
+  let first = line_of_sprites p c vid ready.0 ready.1 hl hd ready.2 ready.3 ready.4 ready.5 ready.6 in
+  let whole : iter_dot 340 p c vid ≡ rest_of_line y r.1 w.1 =
+    first ∙ (λ i. let x = paints i in rest_of_line (chip p 257 (evaluated p) (columns.0 i) x.0) r.1 x.1) in
+  -- The background's registers at dot 257.
+  let inside : Inside 0 31 = inl omega in
+  let v1 = increment_y_v (right_of p.v 32) in
+  let left = given_tile p ks 32 in
+  let closed : f ≡ with_columns p (right_of p.v 31) v1 left (ks 31) =
+    run-given 31 0 p ks row inside
+    ∙ ap (λ u. with_columns p (right_of p.v 31) (increment_y_v u) left (ks 31)) (right_next p.v 31 row.2) in
+  let there : f.v ≡ v1 = ap (λ (x : Ppu). x.v) closed in
+  let small : f.v < 32768 =
+    subst (λ u. u < 32768) (sym there) (down_small (right_of p.v 32) (right_small p.v 32 row.2)) in
+  let wide : Wide f =
+    subst Wide (sym closed)
+      (columns_wide p (right_of p.v 31) v1 left (ks 31) (real-tile p ks row 32) (row.0 31).0 (row.0 31).1) in
+  let two : length y.pixel.out ≡ 2 = pair_length p.pixel.out _ _ ∙ ready.7 in
+  let loads : AnswersLoads here over (next_start false p.t f.v) p.ctrl_out p.ciram g ms name =
+    subst (λ u. AnswersLoads here over (next_start false p.t u) p.ctrl_out p.ciram g ms name) (sym there) answers.1 in
+  let patterns : Patterns lo hi y g = subst (λ (x : Ppu). Patterns lo hi x g) (sym turned) bytes in
+  let rest = rest-varied here over p (evaluated p) f w.0 g r.1 w.1 lo hi ms name wide small two real patterns
+    columns.1 loads in
+  let image = shown-image windows p f (dot_by p (given_tile p ks)) vid ready.0 ready.1 ready.7
+    (given-shown p ks row fresh) in
+  ( (λ i. (whole i).0) ∙ rest.0 ∙ ap (fetches_done false lo hi (ms 0) (ms 1) name) turned
+  , subst over (λ i. (sym whole i).1) rest.1
+  , (λ i. (whole i).2) ∙ rest.2 ∙ image)
+
+-- ---- The same from dot 0 ----
+
+-- Dot 0 leaves the tiles, the sprites and the palette as they are.
+tile-crossed : (p : Ppu) (ks : Brought) (i : ℕ) → given_tile (crossed p) ks i ≡ given_tile p ks i
+unfolding given_tile
+tile-crossed _ _ zero = refl
+tile-crossed _ _ (suc zero) = refl
+tile-crossed _ _ (suc (suc _)) = refl
+
+-- The pixels see `fine_x` and the greyscale bit as they were set last.
+abbrev Shows : Ppu → Type 0
+Shows p = (p.fine_x ≡ p.pixel.fine_x) × (p.mask ≡ p.pixel.mask)
+
+dot-crossed :
+  (p : Ppu) (ks : Brought) (x : ℕ) → Shows p →
+  dot_by (crossed p) (given_tile (crossed p) ks) x ≡ dot_by p (given_tile p ks) x
+dot-crossed p ks x h =
+  let at = x + bit_and p.pixel.fine_x 7 in
+  let shows : Tile → ℕ → ℕ → (Bool × ℕ) = λ t i front. mix (tile_pixel p t i x) (sprites_on p front x) x in
+  let front = sprites_show 8 0 x (crossed p) in
+  (λ i. let y = x + bit_and (h.0 i) 7 in shows (given_tile (crossed p) ks (y / 8)) (y % 8) front)
+  ∙ (λ i. shows (tile-crossed p ks (at / 8) i) (at % 8) (front_crossed 8 0 x p i))
+
+strikes-crossed :
+  (p : Ppu) (ks : Brought) (n : ℕ) → Shows p →
+  strikes_by (crossed p) (dot_by (crossed p) (given_tile (crossed p) ks)) n
+    ≡ strikes_by p (dot_by p (given_tile p ks)) n
+unfolding strikes_by
+strikes-crossed _ _ zero _ = refl
+strikes-crossed p ks (suc x) h =
+  let one = dot-crossed p ks x h in
+  let before = strikes-crossed p ks x h in
+  λ i. cond (one i).0 true (before i)
+
+value-crossed :
+  (p : Ppu) (ks : Brought) (x : ℕ) → Shows p →
+  value_by (crossed p) (dot_by (crossed p) (given_tile (crossed p) ks)) x ≡ value_by p (dot_by p (given_tile p ks)) x
+value-crossed p ks x h =
+  let one = dot-crossed p ks x h in
+  let shade : ℕ → ℕ → ℕ = λ at mask.
+    cond (is_border_pixel p.region p.scanline x) 15 (pack_pixel (grey (read_color p.palette at 0) mask) p.mask_out) in
+  λ i. shade (one i).1 (h.1 i)
+
+-- Dots 0 to 340 of a line of the picture, but for the decay of the I/O latch. Dot 0 shows the cartridge
+-- one more address.
+-- https://www.nesdev.org/wiki/PPU_rendering#Cycle_0
+pub line_varied :
+  (here : ℕ → Cart → Type 0) (over : Cart → Type 0) (p : Ppu) (ks : Brought) (g : Cart) (ms : Brought) (name : ℕ)
+  (c : Cart) (vid : Video) →
+  here 0 (cart_ppu_addr c (bit_and (pt_addr p) 16383)) → Answers here over p ks g ms name → Real ms →
+  TakesGiven p ks → p.scanline < 240 → p.dot ≡ 0 →
+  (hit : Bool) → (p.sprite0_hit || hit) ≡ strikes_by p (dot_by p (given_tile p ks)) 255 →
+  (lo hi : List ℕ) →
+  let q = picture_done hit (ks 29) (ks 30) (ks 31) p in
+  Patterns lo hi q g →
+  let r = iter_dot 341 p c vid in
+  (r.0 ≡ fetches_done false lo hi (ms 0) (ms 1) name q) × over r.1
+    × (r.2 ≡ show_dots 260 1 p.scanline (value_by p (dot_by p (given_tile p ks))) vid)
+line_varied here over p ks g ms name c vid hc answers real h hl dot hit struck lo hi bytes =
+  let ready = start_is_ready p h.2 h.0 h.1 h.4 h.5 in
+  let fresh = start_is_fresh p h.2 h.6 in
+  let shows : Shows p = seen_as_set p h.0 in
+  let a = bit_and (pt_addr p) 16383 in
+  let c1 = cart_ppu_addr c a in
+  let p1 = crossed p in
+  let still : settled p1 ≡ true = chip_settled p 1 (spr_show_secondary (raise p)) (asked_at a p) p in
+  let ready1 : Ready p1 = (still, refl, ready.2, ready.3, ready.4, ready.5, ready.6, ready.7) in
+  let row1 : GivenRow p1 ks = (h.3.0, h.3.1, h.3.2, refl) in
+  let q = picture_done hit (ks 29) (ks 30) (ks 31) p in
+  let q1 = picture_done hit (ks 29) (ks 30) (ks 31) p1 in
+  let same : q1 ≡ q = picture_crossed hit (ks 29) (ks 30) (ks 31) p h.0 h.1 fresh in
+  let first : iter_dot 1 p c vid ≡ (p1, c1, vid) = first_dot p c vid h.0 h.1 hl dot ready.2 in
+  let all : iter_dot 341 p c vid ≡ iter_dot 340 p1 c1 vid =
+    iter_dot_add 1 340 p c vid ∙ (λ i. let x = first i in iter_dot 340 x.0 x.1 x.2) in
+  let k =
+    by-dots here over p1 ks g ms name c1 vid hc answers real ready1 row1 fresh hl refl hit
+      (struck ∙ sym (strikes-crossed p ks 255 shows)) lo hi
+      (subst (λ (x : Ppu). Patterns lo hi x g) (sym same) bytes) in
+  let image =
+    show_dots_same 260 1 p.scanline (value_by p1 (dot_by p1 (given_tile p1 ks)))
+      (value_by p (dot_by p (given_tile p ks))) vid (λ x _ _. value-crossed p ks x shows) in
+  ( (λ i. (all i).0) ∙ k.0 ∙ ap (fetches_done false lo hi (ms 0) (ms 1) name) same
+  , subst over (λ i. (sym all i).1) k.1
+  , (λ i. (all i).2) ∙ k.2 ∙ image)
