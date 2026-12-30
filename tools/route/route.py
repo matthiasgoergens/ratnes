@@ -270,19 +270,21 @@ class Build:
 
     def translate(self):
         """Which places the game runs, from the start of the question and from the movies to learn from."""
-        self.translated, plain, self.lifted = False, self.lifted, False
+        self.translated = False
         cover = self.compile('cover', 'replay.c', ['-DCOVER'])
-        self.translated, self.lifted = True, plain
+        self.translated = True
         seen, size = {}, len(self.game.prg)
-        movies = [self.q.start + w for w in self.walks(16, 240)] + [read_movie(m) for m in self.q.learn]
+        begin = [] if self.lifted else self.q.start
+        movies = [begin + w for w in self.walks(16, 240)] + [read_movie(m)[len(self.q.start) - len(begin):] for m in self.q.learn]
         known = os.path.join(self.dir, 'seen')
-        key = hashlib.sha256(repr(movies).encode() + digest(cover).encode()).hexdigest()
+        key = hashlib.sha256(repr(movies).encode() + digest(cover, self.image).encode()).hexdigest()
         if not os.path.exists(known) or open(known, 'rb').read(64) != key.encode():
             for m in movies:
                 pads, out = os.path.join(self.dir, 'learn.pads'), os.path.join(self.dir, 'learn.cover')
                 write_pads(pads, m)
-                then = ['--from', str(len(self.q.start) - 1)] + (['--then', self.image, '--at', str(len(self.q.start))] if self.whole else [])
-                subprocess.run([cover, self.whole or self.image, pads, '--cover', out] + then, capture_output=True)
+                if self.lifted: how = [self.image, pads, '--hand', self.hand]
+                else: how = [self.whole or self.image, pads, '--from', str(len(self.q.start) - 1)] + (['--then', self.image, '--at', str(len(self.q.start))] if self.whole else [])
+                if subprocess.run([cover] + how + ['--cover', out], capture_output=True).returncode not in (0, 3): raise Mistake('cannot see what the program runs')
                 for at, n in translate.seen_in(out, size).items(): seen[at] = seen.get(at, 0) + n
             import json
             with open(known, 'wb') as f: f.write(key.encode() + json.dumps([[p, a, n] for (p, a), n in sorted(seen.items())]).encode())
@@ -365,12 +367,11 @@ class Build:
         write_pads(pads, self.q.start)
         ways = os.path.join(where, 'ways.pads')
         seen = {}
-        plain, self.lifted = self.lifted, False
         cover = self.compile('cover', 'replay.c', ['-DCOVER'])
-        self.lifted = plain
+        begin, how = ([], ['--hand', self.hand]) if self.lifted else (self.q.start, ['--from', str(len(self.q.start) - 1)])
         for w in self.walks(16, 240):
-            write_pads(ways, self.q.start + w)
-            subprocess.run([cover, self.image, ways, '--cover', cover_file, '--from', str(len(self.q.start) - 1)], capture_output=True)
+            write_pads(ways, begin + w)
+            if subprocess.run([cover, self.image, ways, '--cover', cover_file] + how, capture_output=True).returncode not in (0, 3): raise Mistake('cannot see what the program runs')
             for at, n in translate.seen_in(cover_file, size).items(): seen[at] = seen.get(at, 0) + n
         calls = {}
         for (p, pc), n in seen.items():
@@ -386,7 +387,7 @@ class Build:
         prg = bytearray(self.game.prg)
         for line in r.stdout.split(): prg[int(line):int(line) + 3] = b'\xEA' * 3
         self.game.prg = bytes(prg)
-        self.dir, image = os.path.join(where, 'reduced'), open(self.image, 'rb').read()
+        self.dir, image = os.path.join(where, 'reduced-%s%s' % (self.q.reduce, '-plain' if self.lifted else '')), open(self.image, 'rb').read()
         os.makedirs(self.dir, exist_ok=True)
         self.write('spec.h', self.game.spec())
         self.image = os.path.join(self.dir, 'rom.bin')

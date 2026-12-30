@@ -58,6 +58,13 @@ static u32 forks_agree(const RtState *from, unsigned n, u32 *seed) {
     return 1;
 }
 
+static int save_cover(const char *path, int status) {
+    if (!path) return status;
+    FILE *f = fopen(path, "wb");
+    if (!f || fwrite(cover, 4, 4u * RT_PRG, f) != 4u * RT_PRG || fclose(f)) { fprintf(stderr, "cannot write %s\n", path); return 2; }
+    return status;
+}
+
 static double now(void) { struct timespec t; clock_gettime(CLOCK_PROCESS_CPUTIME_ID, &t); return (double)t.tv_sec + 1e-9 * (double)t.tv_nsec; }
 
 int main(int argc, char **argv) {
@@ -122,7 +129,7 @@ int main(int argc, char **argv) {
         else
 #endif
         { rt_context(&c, &rom, &s, pads[i][0], pads[i][1]); e = rt_frame(&c); }
-        if (e) { printf("frame %zu: error %u at %08X\n", i, e, c.err_at); if (out) fclose(out); return 3; }
+        if (e) { printf("frame %zu: error %u at %08X\n", i, e, c.err_at); if (out) fclose(out); return save_cover(cov, 3); }
         frames++;
         u8 have[2048], want[2048];
         if (out || ref) sample(&c, have);
@@ -141,10 +148,5 @@ int main(int argc, char **argv) {
     if (compare) printf(", %zu frames equal", same);
     if (forks) printf(", forked in %zu, no pad read in %zu, read too early in %zu", split, unread, whole);
     printf("\n");
-    if (cov) {
-        f = fopen(cov, "wb");
-        if (!f || fwrite(cover, 4, 4u * RT_PRG, f) != 4u * RT_PRG) { fprintf(stderr, "cannot write %s\n", cov); return 2; }
-        fclose(f);
-    }
-    return 0;
+    return save_cover(cov, 0);
 }
