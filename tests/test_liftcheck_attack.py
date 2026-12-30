@@ -754,11 +754,13 @@ class LiftCheckAttackTests(unittest.TestCase):
         nes2_8k[9] = 0x0F
         self.assertRejected(run_liftcheck(bytes(nes2_8k), cert16), "NES 2.0 8 KiB PRG")
 
-        # NES 2.0 reserved PRG-RAM shift count 15 (0x0F).
-        nes2_badram = bytearray(rom16)
-        nes2_badram[7] = 0x08
-        nes2_badram[10] = 0x0F
-        self.assertRejected(run_liftcheck(bytes(nes2_badram), cert16), "NES 2.0 RAM shift=15")
+        # Every NES 2.0 shift count for PRG RAM is a size, 15 (2 MiB) as well as 14, and the theorem
+        # holds for a cartridge with RAM of any size: https://www.nesdev.org/wiki/NES_2.0#PRG-(NV)RAM/EEPROM
+        for shift in (0, 7, 14, 15):
+            nes2_ram = bytearray(rom16)
+            nes2_ram[7] = 0x08
+            nes2_ram[10] = shift
+            self.assertAccepted(run_liftcheck(bytes(nes2_ram), cert16), 2)
 
         # Non-standard console types in byte 7: PlayChoice-10 (2) and Extended (3).
         for ct in (2, 3):

@@ -1121,8 +1121,6 @@ class SearchAttackTests(unittest.TestCase):
         base = self.grid.read_bytes()
         zero_prg = bytearray(base[:16])
         zero_prg[4] = 0
-        nes2_bad_ram = bytearray(nes2(base[16:], mapper=0))
-        nes2_bad_ram[10] = 0x0F  # reserved PRG RAM shift 15
         bad_mapper = bytearray(base)
         bad_mapper[6] = (bad_mapper[6] & 0x0F) | (98 & 0x0F) << 4
         bad_mapper[7] = (bad_mapper[7] & 0x0F) | (98 & 0xF0)
@@ -1138,7 +1136,6 @@ class SearchAttackTests(unittest.TestCase):
             ("truncated_chr", trunc_chr_bytes),
             ("truncated_nes2_exp", trunc_exp),
             ("zero_prg", bytes(zero_prg)),
-            ("nes2_bad_ram_shift", bytes(nes2_bad_ram)),
             ("unsupported_mapper", bytes(bad_mapper)),
         ):
             with self.subTest(label=label):
