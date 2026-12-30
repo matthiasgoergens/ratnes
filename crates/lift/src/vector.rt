@@ -49,6 +49,7 @@ pub(crate) fn begin(img: &[u8]) -> Node
     spot.regs.pc = u16_of(spot.peek(img, 0xFFFC).val, spot.peek(img, 0xFFFD).val);
     let hour = Hour {
         ticks: 0, lo: 2386, hi: 2396, bounded: true, late: false, loan: false, soon: 0, seen: false,
+        rung: 0, glow: 1,
     };
     Node { spot, hour }
 }

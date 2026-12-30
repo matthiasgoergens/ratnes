@@ -1,8 +1,14 @@
-//! A table of nodes in a short form. A few whole places serve as templates, and an entry names one
-//! of them and the bytes that differ. Most entries of a long table differ from a template in a few
+//! A table of nodes in a short form. A few whole places serve as templates, and a row names one of
+//! them and the bytes that differ. Most places of a long table differ from a template in a few
 //! dozen bytes out of 10,240.
 //!
+//! A routine that an NMI can interrupt again and again is at the same place each time, only three
+//! bytes further down the stack, and later. So a row stands for a place at several depths, 128 at
+//! most. Entry number `128 r + d` is row `r` at depth `d`: with the template that is `d` further
+//! on, the bytes of the stack `3 d` lower, and a time of its own.
+//!
 //! `Entry` of specs/Table.antt says which node an entry stands for, and `load` makes it.
+//! https://www.nesdev.org/wiki/Stack
 #![dialect(Rust)]
 
 use crate::abs::{AbsByte, AbsRegs};
@@ -21,12 +27,25 @@ pub struct Cell {
     pub mask: u8,
 }
 
-/// One entry: the number of its template, the cells that differ, and all that is no memory.
+/// What the entries of one row do not have in common, besides the depth.
+#[derive(Copy, Clone)]
+pub struct Moment {
+    pub ticks: u32,
+    pub lo: u32,
+}
+
+/// A place at the depths from `low` up to `high`: the numbers of its template and of its moment at
+/// depth 0, the cells that differ, and all that is no memory. `ticks` and `lo` of its time are not
+/// used. `other` is a row that may serve at the depths where this one does not stand.
 #[derive(Copy, Clone)]
 pub struct Row {
     pub base: u32,
     pub from: u32,
     pub upto: u32,
+    pub first: u32,
+    pub low: u8,
+    pub high: u8,
+    pub other: u32,
     pub regs: AbsRegs,
     pub chip: Mmc1,
     pub on: bool,
@@ -41,13 +60,28 @@ pub struct Table {
     pub bases: Vec<Spot>,
     pub rows: Vec<Row>,
     pub cells: Vec<Cell>,
+    pub times: Vec<Moment>,
 }
 
-/// The template with the cells from number `from` up to `upto` laid over it.
-fn lay(b: &Spot, cells: &[Cell], from: usize, upto: usize) -> Option<Spot>
+/// The entries of a row have numbers that follow each other, and a row has so many.
+pub(crate) const DEPTHS: usize = 128;
+
+/// An address `low` bytes further down the stack, round the end of its page. Outside the stack it
+/// stays.
+/// https://www.nesdev.org/wiki/Stack
+fn sunk(at: u16, low: u8) -> u16
+    ensures sem { result ≡ specs.table.sunk low at }
+{
+    if at / 256 != 1 { return at; }
+    256 + (at % 256 + (256 - low as u16)) % 256
+}
+
+/// The template with the cells from number `from` up to `upto` laid over it, those of the stack
+/// `low` bytes further down.
+fn lay(b: &Spot, cells: &[Cell], from: usize, upto: usize, low: u8) -> Option<Spot>
     ensures sem {
         (p : types.spot-Spot) → result ≡ some p →
-        p ≡ specs.table.laid cells.now from (upto - from) b.now
+        p ≡ specs.table.laid low cells.now from (upto - from) b.now
     }
 {
     if upto > cells.len() { return None; }
@@ -55,8 +89,9 @@ fn lay(b: &Spot, cells: &[Cell], from: usize, upto: usize) -> Option<Spot>
     let mut j = from;
     while j < upto {
         let c = cells[j];
-        if c.at as usize >= CELLS { return None; }
-        p.put(c.at as usize, AbsByte { val: c.val, mask: c.mask });
+        let at = sunk(c.at, low) as usize;
+        if at >= CELLS { return None; }
+        p.put(at, AbsByte { val: c.val, mask: c.mask });
         j += 1;
     }
     Some(p)
@@ -66,17 +101,28 @@ fn lay(b: &Spot, cells: &[Cell], from: usize, upto: usize) -> Option<Spot>
 pub(crate) fn load(t: &Table, i: usize) -> Option<Node>
     ensures sem { (x : types.walk-Node) → result ≡ some x → specs.table.Entry t.now i x }
 {
-    if i >= t.rows.len() { return None; }
-    let w = t.rows[i];
-    if w.base as usize >= t.bases.len() { return None; }
-    let b = &t.bases[w.base as usize];
-    let Some(mut p) = lay(b, &t.cells, w.from as usize, w.upto as usize) else { return None };
+    let r = i / DEPTHS;
+    let d = i % DEPTHS;
+    if r >= t.rows.len() { return None; }
+    let w = t.rows[r];
+    let base = w.base as usize + d;
+    let time = w.first as usize + d;
+    if d < w.low as usize || d >= w.high as usize { return None; }
+    if base >= t.bases.len() || time >= t.times.len() { return None; }
+    let low = (3 * d % 256) as u8;
+    let Some(mut p) = lay(&t.bases[base], &t.cells, w.from as usize, w.upto as usize, low) else {
+        return None;
+    };
     p.regs = w.regs;
+    p.regs.s.val = w.regs.s.val.wrapping_sub(low);
     p.chip = w.chip;
     p.on = w.on;
     p.up = w.up;
     p.due = w.due;
     p.held = w.held;
     p.loud = w.loud;
-    Some(Node { spot: p, hour: w.hour })
+    let mut hour = w.hour;
+    hour.ticks = t.times[time].ticks;
+    hour.lo = t.times[time].lo;
+    Some(Node { spot: p, hour })
 }

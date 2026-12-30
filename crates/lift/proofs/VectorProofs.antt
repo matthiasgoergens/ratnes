@@ -86,7 +86,7 @@ vector-begin-returns-clause-sem k =
     } in
     let h : Hour = record {
         ticks = 0; lo = 2386; hi = 2396; bounded = true; late = false; loan = false; soon = 0;
-        seen = false
+        seen = false; rung = 0; glow = 2
     } in
     let x : Node = record { spot = p; hour = h } in
     let target : to ≡ u16_of (look p img 65532).val (look p img 65533).val =

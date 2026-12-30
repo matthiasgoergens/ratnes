@@ -22,7 +22,8 @@ from tests.harness import ines
 from tests.test_liftcheck import LIFTCHECK
 
 NONE = 0xFFFFFFFF
-RUN, STEP, CUT, FLAG, LATE, COUNT, BOOK = range(7)
+RUN, STEP, CUT, FLAG, LATE, COUNT, BOOK, LOOK, RUNGS = range(9)
+DEPTHS = 128
 FULL = 29781
 NOT_HELD = "rejected: the table does not hold\n"
 
@@ -45,17 +46,19 @@ class Node:
         self.on, self.up, self.due, self.held = 0, 2, 0, 0
         self.bounded, self.late, self.loan, self.soon, self.seen, self.loud = 1, 0, 0, 0, 0, 0
         self.ticks, self.lo, self.hi = 0, 2386, 2396
+        self.glow, self.rung = 1, 0
         self.known = {}
         for name, value in words.items():
             assert hasattr(self, name), name
             setattr(self, name, value)
 
-    def pack(self, base, at):
-        """With the number of its template, and of the first of its cells."""
+    def pack(self, base, at, first):
+        """A row at one depth, with the number of its template, of the first of its cells and of its
+        moment."""
         return (bytes([*self.a, *self.x, *self.y, *self.s, *self.p]) + struct.pack("<H", self.pc)
                 + bytes(self.chip) + bytes([self.on, self.up, self.due, self.held, self.bounded, self.late,
-                                            self.loan, self.soon, self.seen, self.loud])
-                + struct.pack("<IIIIII", self.ticks, self.lo, self.hi, base, at, at + len(self.known)))
+                                            self.loan, self.soon, self.seen, self.loud, self.glow, 0, 1, 0])
+                + struct.pack("<IIIIIII", self.hi, self.rung, base, at, at + len(self.known), first, NONE))
 
 
 def run(n):
@@ -72,6 +75,21 @@ def flag(bit, one, to):
     return (FLAG, bit, one, 0, to, 0)
 
 
+def number(row):
+    """The entry at the top of a row."""
+    return row if row == NONE else DEPTHS * row
+
+
+def named(line):
+    """A line as it stands in the file, where it names entries and not rows."""
+    kind, bit, one, a, b, c = line
+    if kind == STEP:
+        a, c = number(a), number(c)
+    if kind in (STEP, CUT, FLAG, COUNT, LOOK, RUNGS):
+        b = number(b)
+    return struct.pack("<BBBBIII", kind, bit, one, 0, a, b, c)
+
+
 class Table:
     """The claim, and entries of a node, its lines and the entry that they lead to.
 
@@ -84,19 +102,20 @@ class Table:
     def pack(self):
         lines = [l for _, ls, _ in self.entries for l in ls]
         cells = [(cell, *byte) for node, _, _ in self.entries for cell, byte in node.known.items()]
-        out = b"WALK0002" + struct.pack("<HBBIIIII", self.cell, self.value, 0, self.ticks, 2,
-                                        len(self.entries), len(cells), len(lines))
+        out = b"WALK0003" + struct.pack("<HBBIIIIIII", self.cell, self.value, 0, self.ticks, 2,
+                                        len(self.entries), len(cells), len(self.entries), len(lines), 0)
         out += bytes(10240) + b"\xFF" * 10240 + bytes(2 * 10240)
         at = 0
-        for node, _, _ in self.entries:
-            out += node.pack(self.base, at)
+        for k, (node, _, _) in enumerate(self.entries):
+            out += node.pack(self.base, at, k)
             at += len(node.known)
         out += b"".join(struct.pack("<HBB", *cell) for cell in cells)
+        out += b"".join(struct.pack("<II", node.ticks, node.lo) for node, _, _ in self.entries)
         at = 0
         for _, ls, to in self.entries:
-            out += struct.pack("<III", at, at + len(ls), to)
+            out += 2 * struct.pack("<III", at, at + len(ls), number(to))
             at += len(ls)
-        return out + b"".join(struct.pack("<BBBBIII", kind, bit, one, 0, *exits) for kind, bit, one, *exits in lines)
+        return out + b"".join(named(l) for l in lines)
 
 
 class PlacesCase(unittest.TestCase):

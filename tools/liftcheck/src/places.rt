@@ -6,15 +6,21 @@
 //! The file is only read here. What it says is judged by `lift::walk::holds`, and the theorem
 //! about that function is in crates/lift/proofs. All numbers have the low byte first:
 //!
-//!   8 bytes "WALK0002"; the claim: cell u16, value u8, 0, ticks u32; how many templates, nodes,
-//!     cells and lines there are, each as u32
+//!   8 bytes "WALK0003"; the claim: cell u16, value u8, 0, ticks u32; how many templates, rows,
+//!     cells, moments and lines there are, each as u32; 0 u32
 //!   each template: 10240 values, 10240 masks
-//!   each node: A X Y S P as value and mask; PC u16; the chip's shift register, its count, control,
+//!   each row: A X Y S P as value and mask; PC u16; the chip's shift register, its count, control,
 //!     CHR bank 0, CHR bank 1, PRG bank; on, up, due, held; bounded, late, loan, soon, seen, loud;
-//!     ticks u32, lo u32, hi u32; its template u32; its cells: from u32, upto u32
+//!     glow; the depths where it stands: from low, up to high; 0; hi u32, rung u32; its template at
+//!     depth 0 u32; its cells: from u32, upto u32; its moment at depth 0 u32; the row that serves at
+//!     other depths u32
 //!   each cell: number u16, value, mask
-//!   each script: from u32, upto u32, to u32
+//!   each moment: ticks u32, lo u32
+//!   for each row two scripts, for depth 0 and for the others: from u32, upto u32, to u32
 //!   each line: kind, bit, one, 0, a u32, b u32, c u32
+//!
+//! Row `r` at depth `d` is entry number `128 r + d`. A line names the entry that it means at depth
+//! 0, also where there is none.
 //!
 //! https://www.nesdev.org/wiki/MMC1
 #![dialect(Rust)]
@@ -24,17 +30,18 @@ use std::process::ExitCode;
 
 use cart::Region;
 use cart::board::mmc1::Mmc1;
-use lift::table::{Cell, Row, Table};
-use lift::walk::{Claim, Exits, Half, Line, Script, holds};
+use lift::table::{Cell, Moment, Row, Table};
+use lift::walk::{Claim, Climb, Exits, Half, Line, Script, holds};
 use lift::{AbsByte, AbsRegs, Hour, Spot};
 use movie::sha256::{sha256, to_hex};
 
 const CELLS: usize = 10240;
-/// The bytes of the head, and of a template, a node, a cell, a script and a line.
-const HEAD: usize = 32;
+/// The bytes of the head, and of a template, a row, a cell, a moment, a script and a line.
+const HEAD: usize = 40;
 const BASE: usize = 2 * CELLS;
-const NODE: usize = 52;
+const ROW: usize = 60;
 const CELL: usize = 4;
+const MOMENT: usize = 8;
 const SCRIPT: usize = 12;
 const LINE: usize = 16;
 
@@ -49,8 +56,9 @@ struct Parts {
 /// How many of each kind there are.
 struct Counts {
     bases: usize,
-    nodes: usize,
+    rows: usize,
     cells: usize,
+    times: usize,
     lines: usize,
 }
 
@@ -94,7 +102,7 @@ fn registers(d: &[u8], at: usize) -> AbsRegs {
     }
 }
 
-/// Only the memory of a template counts. All else comes from the node.
+/// Only the memory of a template counts. All else comes from the row.
 fn base(d: &[u8], at: usize) -> Spot {
     let mut val = [0u8; 10240];
     let mut mask = [0u8; 10240];
@@ -113,14 +121,16 @@ fn base(d: &[u8], at: usize) -> Spot {
     Spot { regs, val, mask, chip, on: false, up: 0, due: 0, held: 0, loud: false }
 }
 
-fn node(d: &[u8], at: usize) -> Result<Row, String> {
+/// The ticks and the lower side of the cycles stand in the moments.
+fn row(d: &[u8], at: usize) -> Result<Row, String> {
     let hour = Hour {
-        ticks: long(d, at + 28), lo: long(d, at + 32), hi: long(d, at + 36),
-        bounded: flag(d, at + 22)?, late: flag(d, at + 23)?, loan: flag(d, at + 24)?,
-        soon: d[at + 25], seen: flag(d, at + 26)?,
+        ticks: 0, lo: 0, hi: long(d, at + 32), bounded: flag(d, at + 22)?,
+        late: flag(d, at + 23)?, loan: flag(d, at + 24)?, soon: d[at + 25],
+        seen: flag(d, at + 26)?, rung: long(d, at + 36), glow: d[at + 28],
     };
     Ok(Row {
         base: long(d, at + 40), from: long(d, at + 44), upto: long(d, at + 48),
+        first: long(d, at + 52), low: d[at + 29], high: d[at + 30], other: long(d, at + 56),
         regs: registers(d, at), chip: chip(d, at + 12)?, on: flag(d, at + 18)?, up: d[at + 19],
         due: d[at + 20], held: d[at + 21], loud: flag(d, at + 27)?, hour,
     })
@@ -143,48 +153,55 @@ fn line(d: &[u8], at: usize) -> Result<Line, String> {
         4 => Line::Late,
         5 => Line::Count(long(d, at + 8)),
         6 => Line::Book,
+        7 => Line::Look(long(d, at + 8)),
+        8 => Line::Rungs(Climb { count: long(d, at + 4), to: long(d, at + 8) }),
         n => return Err(format!("no such kind of line at byte {}: {}", at, n)),
     })
 }
 
 fn table(d: &[u8], n: &Counts) -> Result<Table, String> {
     let mut bases: Vec<Spot> = Vec::with_capacity(n.bases);
-    let mut rows: Vec<Row> = Vec::with_capacity(n.nodes);
+    let mut rows: Vec<Row> = Vec::with_capacity(n.rows);
     let mut cells: Vec<Cell> = Vec::with_capacity(n.cells);
+    let mut times: Vec<Moment> = Vec::with_capacity(n.times);
     let mut at = HEAD;
     while bases.len() < n.bases {
         bases.push(base(d, at));
         at += BASE;
     }
-    while rows.len() < n.nodes {
-        rows.push(node(d, at)?);
-        at += NODE;
+    while rows.len() < n.rows {
+        rows.push(row(d, at)?);
+        at += ROW;
     }
     while cells.len() < n.cells {
         cells.push(Cell { at: short(d, at), val: d[at + 2], mask: d[at + 3] });
         at += CELL;
     }
-    Ok(Table { bases, rows, cells })
+    while times.len() < n.times {
+        times.push(Moment { ticks: long(d, at), lo: long(d, at + 4) });
+        at += MOMENT;
+    }
+    Ok(Table { bases, rows, cells, times })
 }
 
 fn parts(d: &[u8]) -> Result<Parts, String> {
-    if d.len() < HEAD || &d[..8] != b"WALK0002" {
+    if d.len() < HEAD || &d[..8] != b"WALK0003" {
         return Err("not a table of places".to_string());
     }
     let claim = Claim { cell: short(d, 8), value: d[10], ticks: long(d, 12) };
     let n = Counts {
-        bases: long(d, 16) as usize, nodes: long(d, 20) as usize, cells: long(d, 24) as usize,
-        lines: long(d, 28) as usize,
+        bases: long(d, 16) as usize, rows: long(d, 20) as usize, cells: long(d, 24) as usize,
+        times: long(d, 28) as usize, lines: long(d, 32) as usize,
     };
-    let first = HEAD + n.bases * BASE + n.nodes * NODE + n.cells * CELL;
-    let second = first + n.nodes * SCRIPT;
+    let first = HEAD + n.bases * BASE + n.rows * ROW + n.cells * CELL + n.times * MOMENT;
+    let second = first + 2 * n.rows * SCRIPT;
     let size = second + n.lines * LINE;
     if d.len() != size {
         return Err(format!("the table has {} bytes, not {}", d.len(), size));
     }
     let table = table(d, &n)?;
-    let mut scripts: Vec<Script> = Vec::with_capacity(n.nodes);
-    while scripts.len() < n.nodes {
+    let mut scripts: Vec<Script> = Vec::with_capacity(2 * n.rows);
+    while scripts.len() < 2 * n.rows {
         let at = first + scripts.len() * SCRIPT;
         scripts.push(Script { from: long(d, at), upto: long(d, at + 4), to: long(d, at + 8) });
     }
@@ -217,6 +234,10 @@ fn suits(rom: &cart::Rom) -> Result<(), String> {
     if rom.prg.is_empty() || rom.prg.len() % 32768 != 0 {
         return Err(format!("a program of {} bytes", rom.prg.len()));
     }
+    let ram = rom.header.prg_ram.saturating_add(rom.header.prg_nvram);
+    if ram != 8192 {
+        return Err(format!("{} bytes of RAM on the cartridge instead of 8192", ram));
+    }
     Ok(())
 }
 
@@ -234,10 +255,10 @@ fn check(args: &[String]) -> Result<String, String> {
         return Err("the table does not hold".to_string());
     }
     Ok(format!(
-        "places ram[{}]={} not-before={} nodes={} templates={} lines={} clock=from-power-on region=NTSC \
-         mapper=1 ram_fill=0 cartridge_ram=8192 prg_len={} prg_sha256={}",
-        t.claim.cell, t.claim.value, t.claim.ticks, t.table.rows.len(), t.table.bases.len(),
-        t.lines.len(), rom.prg.len(), to_hex(&sha256(&rom.prg))
+        "places ram[{}]={} not-before={} rows={} entries={} templates={} lines={} clock=from-power-on \
+         region=NTSC mapper=1 ram_fill=0 cartridge_ram=8192 prg_len={} prg_sha256={}",
+        t.claim.cell, t.claim.value, t.claim.ticks, t.table.rows.len(), t.table.times.len(),
+        t.table.bases.len(), t.lines.len(), rom.prg.len(), to_hex(&sha256(&rom.prg))
     ))
 }
 

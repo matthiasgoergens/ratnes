@@ -1,11 +1,17 @@
--- Which node an entry of a table stands for (src/table.rt): its template, with the bytes laid over
--- it that differ, and what the entry itself says of the registers, the chip and the time.
-from Prim.Native.Nat use suc, zero, ℕ, ◌-◌
+-- Which node an entry of a table stands for (src/table.rt). A row is a place at several depths of
+-- the stack: its template, with the bytes laid over it that differ, and what the row itself says of
+-- the registers, the chip and the time. Entry number `128 r + d` is row `r` at depth `d`, if the
+-- row stands there. The stack pointer and the row's bytes in the page of the stack are `3 d` lower
+-- then, since the entry to an NMI leaves three bytes there, and the template and the moment are `d`
+-- further on in their lists.
+-- https://www.nesdev.org/wiki/Stack
+-- https://www.nesdev.org/wiki/CPU_interrupts
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≤◌
 from Rattle.lift.specs.Spot use filled
 from Rattle.lift.types use
-    abs-AbsByte as Byte, spot-Spot as Spot, table-Cell as Cell, table-Row as Row,
-    table-Table as Table, walk-Node as Node
-from RattleGenerated.Prelude use List, ◌≡◌
+    abs-AbsByte as Byte, spot-Spot as Spot, table-Cell as Cell, table-Moment as Moment,
+    table-Row as Row, table-Table as Table, walk-Node as Node
+from RattleGenerated.Prelude use List, cond, eqb, ◌≡◌
 from native.List use get_elem?, get_or
 from std.Option use some
 
@@ -13,23 +19,33 @@ from std.Option use some
 abbrev pub nought : Cell
 nought = record { at = 0; val = 0; mask = 0 }
 
-abbrev pub patched : Spot → Cell → Spot
-patched p c = filled p c.at (record { val = c.val; mask = c.mask })
+-- An address `low` bytes further down the stack. Outside the stack's page it stays.
+abbrev pub sunk : ℕ → ℕ → ℕ
+sunk low a = cond (eqb (a / 256) 1) (256 + (a % 256 + (256 - low)) % 256) a
+
+abbrev pub patched : ℕ → Spot → Cell → Spot
+patched low p c = filled p (sunk low c.at) (record { val = c.val; mask = c.mask })
 
 -- With the cells from number `j` on laid over it, `n` of them.
-abbrev pub laid : List Cell → ℕ → ℕ → Spot → Spot
-laid cells j zero p = p
-laid cells j (suc n) p = laid cells (suc j) n (patched p (get_or cells j nought))
+abbrev pub laid : ℕ → List Cell → ℕ → ℕ → Spot → Spot
+laid low cells j zero p = p
+laid low cells j (suc n) p = laid low cells (suc j) n (patched low p (get_or cells j nought))
 
-abbrev pub node_of : Row → Spot → Node
-node_of w p = record {
+abbrev pub node_of : ℕ → Row → Moment → Spot → Node
+node_of low w m p = record {
     spot = record p {
-        regs = w.regs; chip = w.chip; on = w.on; up = w.up; due = w.due; held = w.held;
-        loud = w.loud };
-    hour = w.hour
+        regs = record w.regs { s = record w.regs.s { val = (w.regs.s.val + (256 - low)) % 256 } };
+        chip = w.chip; on = w.on; up = w.up; due = w.due; held = w.held; loud = w.loud };
+    hour = record w.hour { ticks = m.ticks; lo = m.lo }
 }
 
+-- How far down the stack an entry lies.
+abbrev pub depth : ℕ → ℕ
+depth i = 3 * (i % 128) % 256
+
 abbrev pub Entry : Table → ℕ → Node → Type 0
-Entry t i x = (w : Row) × (b : Spot) × (get_elem? t.rows i ≡ some w)
-    × (get_elem? t.bases w.base ≡ some b)
-    × (x ≡ node_of w (laid t.cells w.from (w.upto - w.from) b))
+Entry t i x = (w : Row) × (b : Spot) × (m : Moment) × (get_elem? t.rows (i / 128) ≡ some w)
+    × (w.low ≤ i % 128) × (i % 128 < w.high)
+    × (get_elem? t.bases (w.base + i % 128) ≡ some b)
+    × (get_elem? t.times (w.first + i % 128) ≡ some m)
+    × (x ≡ node_of (depth i) w m (laid (depth i) t.cells w.from (w.upto - w.from) b))

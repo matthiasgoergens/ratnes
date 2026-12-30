@@ -45,7 +45,8 @@ hour-drift_calm-returns-clause-sem k =
           | inr n ↦ absurd (grind only (bound, n.bounded-is)) ] in
     let g : Hour = record {
         ticks = h.ticks; lo = k.saturating_add-lo.result; hi = far.result;
-        bounded = k.after-if-bounded.bounded; late = true; loan = w.feeds; soon = 2; seen = false
+        bounded = k.after-if-bounded.bounded; late = true; loan = w.feeds; soon = 2; seen = false;
+        rung = 0; glow = 2
     } in
     drifted h w g refl refl
         (omega only (k.least.ensures.sem, k.saturating_add-lo.ensures.bounds)) room refl omega refl
@@ -66,7 +67,8 @@ hour-drift_brisk-returns-clause-sem k =
           | inr n ↦ absurd (grind only (bound, n.bounded-is)) ] in
     let g : Hour = record {
         ticks = h.ticks; lo = k.saturating_add-lo.result; hi = far.result;
-        bounded = k.after-if-bounded.bounded; late = true; loan = true; soon = 2; seen = false
+        bounded = k.after-if-bounded.bounded; late = true; loan = true; soon = 2; seen = false;
+        rung = 0; glow = 2
     } in
     drifted-brisk h w g refl refl (omega only k.saturating_add-lo.ensures.bounds) room refl omega
         refl
@@ -84,7 +86,7 @@ hour-rouse-returns-clause-sem k =
     let g : Hour = record {
         ticks = h.ticks; lo = k.taken-lo.result; hi = far.result;
         bounded = k.after-if-bounded.bounded; late = h.late; loan = true; soon = h.soon;
-        seen = h.seen
+        seen = h.seen; rung = 0; glow = 2
     } in
     roused-by h g refl refl k.taken-lo.ensures.sem room refl refl refl
 
@@ -174,7 +176,7 @@ hour-lag-returns-clause-sem k =
     let h = k.args.h.now in
     let g : Hour = record {
         ticks = h.ticks; lo = h.lo; hi = h.hi; bounded = h.bounded; late = true; loan = h.loan;
-        soon = 2; seen = false
+        soon = 2; seen = false; rung = 0; glow = 2
     } in
     lagging h g refl refl refl refl refl refl refl refl
 
@@ -189,12 +191,12 @@ hour-part-returns-clause-sem k =
         k.saturating_sub-hi.ensures.value ∙ ap (λ v. h.hi - v) k.period.ensures.sem in
     let near : Hour = record {
         ticks = h.ticks; lo = h.lo; hi = k.lesser-near.result; bounded = true; late = false;
-        loan = h.loan; soon = h.soon; seen = h.seen
+        loan = h.loan; soon = h.soon; seen = h.seen; rung = 0; glow = 2
     } in
     let far : Hour = record {
         ticks = k.saturating_add-ticks.result; lo = k.saturating_sub-lo.result;
         hi = k.saturating_sub-hi.result; bounded = h.bounded; late = true; loan = h.loan;
-        soon = h.soon; seen = h.seen
+        soon = h.soon; seen = h.seen; rung = 0; glow = 2
     } in
     parted loud h near far refl refl roof refl refl refl
         (omega only k.saturating_add-ticks.ensures.bounds) k.saturating_sub-lo.ensures.value
@@ -209,7 +211,7 @@ hour-part-returns-clause-whole k =
             ∙ ap (λ v. lesser (top h) v) k.widest.ensures.sem in
     let near : Hour = record {
         ticks = h.ticks; lo = h.lo; hi = k.lesser-near.result; bounded = true; late = false;
-        loan = h.loan; soon = h.soon; seen = h.seen
+        loan = h.loan; soon = h.soon; seen = h.seen; rung = 0; glow = 2
     } in
     all-near loud h near refl refl roof refl refl refl
 
