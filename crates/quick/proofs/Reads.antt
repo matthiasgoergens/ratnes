@@ -24,7 +24,8 @@ from Rattle.quick.crate.needs use
     reads-fetch-returns-clause-sem-goal, reads-front-line-requires-clause-small-goal,
     reads-front-returns-clause-sem-goal, reads-front-returns-clause-sprites-goal,
     reads-read-returns-clause-sem-goal, reads-shape-returns-clause-sem-goal,
-    reads-shape-returns-then-k-lt2-clause-sem-goal, reads-strikes-returns-clause-sem-goal,
+    reads-shape-returns-then-k-lt2-clause-sem-goal, reads-sprite-returns-clause-sem-goal,
+    reads-strikes-returns-clause-sem-goal,
     reads-strikes-returns-then-bits-eq0-clause-sem-goal
 from Rattle.quick.crate.proofs.Draw use blank_row
 from Rattle.quick.crate.proofs.Lines use or_false
@@ -34,7 +35,7 @@ from Rattle.quick.specs.Columns use bytes_of
 from Rattle.quick.specs.Draw use Laid, code_small, fine, painted_same, shown, shown_by
 from Rattle.quick.specs.Gather use
     FirstColumns, FirstSprites, both, both_real, column_got, columns_more, columns_none, listed_new,
-    listed_old, listed_real, listed_with, loads_made, read_got, sprites_more, sprites_none
+    listed_old, listed_real, listed_with, loads_made, read_got, sprite_got, sprites_more, sprites_none
 from Rattle.quick.specs.Line use Starts
 from Rattle.quick.specs.Reads use Sizes, brought, laid_first, laid_more, reads_line
 from Rattle.quick.types use clocks-Beat as Beat, reads-Bytes as Bytes
@@ -226,6 +227,16 @@ reads-front-returns-clause-sprites known =
 
 -- ---- Dots 257 to 340 ----
 
+pub reads-sprite-returns-clause-sem {𝓁} : reads-sprite-returns-clause-sem-goal {𝓁}
+reads-sprite-returns-clause-sem known =
+  let q : Ppu = known.args.ppu.now in
+  sprite_got known.args.v known.args.i q known.args.cart.old known.borrow-ppu_addr.new known.borrow-ppu_read.new _ _
+    known.args.cart.new known.nt_addr-shown.result known.nt_addr-name.result known.first.result
+    known.sprite_address-at.result known.read.result known.read-lo.result known.read-hi.result
+    (known.nt_addr-shown.ensures.sem ∙ ap nt_addr known.held_v.ensures.sem)
+    known.nt_addr-name.ensures.sem known.ppu_addr.ensures.sem known.first.is known.ppu_read.ensures.sem_state
+    known.read.ensures.sem known.sprite_address-at.ensures.sem known.read-lo.ensures.sem known.read-hi.ensures.sem
+
 pub reads-after-loop-i-init {𝓁} : reads-after-loop-i-init-goal {𝓁}
 reads-after-loop-i-init known =
   let q : Ppu = known.args.ppu.old in
@@ -246,7 +257,7 @@ reads-after-loop-i-preserved known =
   let more =
     sprites_more n lo hi known.sprite-row.result.lo known.sprite-row.result.hi v q c known.loop-i.cart _
       (omega (few, known.ranges-loop-i.lo-length)) (omega (few, known.ranges-loop-i.hi-length)) inv.1 inv.2
-      (got.lo, got.hi, got.heard) in
+      got.sem in
   let next : suc n ≡ known.i.result = omega (known.i.is) in
   ( omega (known.i.is, few)
   , subst (λ (m : ℕ).

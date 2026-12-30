@@ -231,9 +231,11 @@ fn after(ppu: &mut Ppu, cart: &mut Cart, video: &mut Video)
 /// https://www.nesdev.org/wiki/PPU_scrolling#At_dot_257_of_each_scanline
 fn sprite(ppu: &Ppu, cart: &mut Cart, v: u16, i: usize) -> Pattern
     requires slot { i < 8 }
-    ensures lo { result.lo ≡ (specs.sprite_fetch v ppu.now.v (specs.sight ppu.now) i cart.old).0.1 }
-    ensures hi { result.hi ≡ (specs.sprite_fetch v ppu.now.v (specs.sight ppu.now) i cart.old).0.2 }
-    ensures heard { cart.new ≡ (specs.sprite_fetch v ppu.now.v (specs.sight ppu.now) i cart.old).1 }
+    ensures sem {
+        (result.lo ≡ (specs.sprite_fetch v ppu.now.v (specs.sight ppu.now) i cart.old).0.1)
+        × (result.hi ≡ (specs.sprite_fetch v ppu.now.v (specs.sight ppu.now) i cart.old).0.2)
+        × (cart.new ≡ (specs.sprite_fetch v ppu.now.v (specs.sight ppu.now) i cart.old).1)
+    }
 {
     let shown = nt_addr(held_v(ppu.v, v, i));
     let name = nt_addr(v);
