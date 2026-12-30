@@ -1,16 +1,22 @@
-//! Reads a ROM image as `cart::parse` does, but for two kinds of iNES 1.0 file.
+//! Reads a ROM image as `cart::parse` does, but for three kinds of iNES 1.0 file.
 //!
 //! The first are the games of `known.rt`, whose board such a header can't name. They are read as if
 //! they had the NES 2.0 header that their checksum stands for.
 //!
-//! The second is one that `cart::parse` refuses. An iNES 1.0 header counts PRG ROM in units of
+//! The second have bit 3 of byte 6 set on mapper 70 or 78, where it never meant four screens. It
+//! named the other of two boards, which now have a mapper or a submapper of their own:
+//! - https://www.nesdev.org/wiki/INES#Nametable_Arrangement
+//! - https://www.nesdev.org/wiki/INES_Mapper_070
+//! - https://www.nesdev.org/wiki/INES_Mapper_078
+//!
+//! The third is one that `cart::parse` refuses. An iNES 1.0 header counts PRG ROM in units of
 //! 16 KiB, so it can't say 8 KiB, and a file with that much has 0 there. NES 2.0 can say it, by an
 //! exponent and a multiplier. Such a file is read as if its header had been written that way:
 //! - https://www.nesdev.org/wiki/INES
 //! - https://www.nesdev.org/wiki/NES_2.0#PRG-ROM_Area
 //! - https://www.nesdev.org/wiki/NROM (*Galaxian* has 8 KiB)
 //!
-//! Both know more than the header says, so they are here and not in `crates/cart`, whose parser
+//! All three know more than the format says, so they are here and not in `crates/cart`, whose parser
 //! follows the format and nothing else.
 #![dialect(Rust)]
 
@@ -39,9 +45,49 @@ pub fn parse(image: &[u8]) -> Result<Rom, RomError> {
     Ok(rom)
 }
 
+/// The same image with a header that names its board, if it has one that can't.
+pub fn named(image: &[u8]) -> Option<Vec<u8>> {
+    match by_checksum(image) {
+        Some(out) => Some(out),
+        None => by_flag(image),
+    }
+}
+
+/// The same image with the header that bit 3 stood for on mappers 70 and 78.
+fn by_flag(image: &[u8]) -> Option<Vec<u8>> {
+    if image.len() < HEADER || image[7] & 0x0C != 0 || image[6] & 0x08 == 0 {
+        return None;
+    }
+    for i in 12..HEADER {
+        if image[i] != 0 {
+            return None;
+        }
+    }
+    let mapper = (image[6] >> 4) | (image[7] & 0xF0);
+    if mapper != 70 && mapper != 78 {
+        return None;
+    }
+    let mut out = image.to_vec();
+    out[6] &= 0xF7;
+    if mapper == 70 {
+        // Mapper 152, whose register switches between the two screens.
+        out[6] = (out[6] & 0x0F) | 0x80;
+        out[7] = (out[7] & 0x0F) | 0x90;
+    } else {
+        // Submapper 3, *Holy Diver*'s: a NES 2.0 header with the RAM that the old one stands for.
+        out[7] |= 0x08;
+        out[8] = 0x30;
+        out[9] = 0;
+        out[10] = if image[6] & 0x02 != 0 { 0x70 } else { 0x07 };
+        out[11] = if image[5] == 0 { 0x07 } else { 0 };
+        out[12] = image[9] & 0x01;
+    }
+    Some(out)
+}
+
 /// The same image with its game's NES 2.0 header, if it has an older one and `known.rt` has
 /// the game.
-pub fn named(image: &[u8]) -> Option<Vec<u8>> {
+pub fn by_checksum(image: &[u8]) -> Option<Vec<u8>> {
     if image.len() < HEADER || image[0] != 0x4E || image[1] != 0x45 || image[2] != 0x53 || image[3] != 0x1A {
         return None;
     }

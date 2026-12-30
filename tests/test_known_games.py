@@ -20,6 +20,10 @@ HOLY_DIVER = 0xBA51AC6F
 COSMO_CARRIER = 0x3D1C3137
 
 
+# Games that read where their cartridge has no RAM. An old header promises 8 KiB.
+READ_OPEN_BUS = {0x2B4D80AE}  # Battle Formula
+
+
 def table():
     """{crc: (header bytes 6, 7, 8, 10, 11 and 12, mapper, submapper, title)}"""
     with open(os.path.join(ROOT, "src", "known.rt"), encoding="utf-8") as source:
@@ -89,6 +93,24 @@ class KnownGames(unittest.TestCase):
         found = self.info(whole[:7] + b"DiskDude!" + whole[16:])
         self.assertEqual((found["mapper"], found["submapper"]), ("78", "3"))
 
+    def test_bit_3_names_a_board_on_70_and_78(self):
+        """There it never meant four screens. https://www.nesdev.org/wiki/INES#Nametable_Arrangement"""
+        body = bytes(8 * 16384 + 16 * 8192)
+        for mapper, board in ((70, ("152", "0")), (78, ("78", "3"))):
+            head = b"NES\x1a" + bytes([8, 16, mapper << 4 & 0xF0 | 8, mapper & 0xF0]) + bytes(8)
+            found = self.info(head + body)
+            self.assertEqual((found["mapper"], found["submapper"]), board)
+            self.assertEqual((found["named_by"], found["mirroring"], found["prg_ram"]), ("flag", "horizontal", "8192"))
+            plain = self.info(head[:6] + bytes([mapper << 4 & 0xF0]) + head[7:] + body)
+            self.assertEqual((plain["mapper"], plain["submapper"]), (str(mapper), "0"))
+            self.assertNotIn("named_by", plain)
+
+    def test_bit_3_is_four_screens_elsewhere(self):
+        for mapper in (0, 1, 4, 206):
+            head = b"NES\x1a" + bytes([2, 1, mapper << 4 & 0xF0 | 8, mapper & 0xF0]) + bytes(8)
+            found = self.info(head + bytes(2 * 16384 + 8192))
+            self.assertEqual((found["mirroring"], "named_by" in found), ("four-screen", False))
+
     def test_every_row(self):
         rows = table()
         self.assertGreater(len(rows), 200)
@@ -98,7 +120,7 @@ class KnownGames(unittest.TestCase):
                 self.assertEqual((head[1] & 0x0F, head[2] >> 4, head[0] & 4), (8, submapper, 0))
                 # Each is there because a plain header leaves something out.
                 ram = sum(64 << n for n in (head[3] & 15, head[3] >> 4) if n)
-                self.assertTrue(mapper > 255 or ram > 8192
+                self.assertTrue(mapper > 255 or ram > 8192 or crc in READ_OPEN_BUS and not ram
                                 or submapper and (mapper, submapper) not in headers.SAME)
 
     def test_a_board_from_each_mapper(self):

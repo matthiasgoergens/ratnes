@@ -636,8 +636,8 @@ The scratch block was then removed so `crates/nes/proofs/Theorems.antt` is byte-
   `ParseInesSizes` / `ParseRomInesSizes` / `CartNewInesPrgRamGe8192`.
 - **Item 2 (submappers 3 `MC-ACC` and 5 `T9552`):** Done. `MC-ACC` is an `Mmc3Revision`; `T9552` is a
   kind of `mmc3clone`, which `build_mmc3` chooses.
-- **Item 4 (NES 2.0 RAM shift 15):** Conflicts with `test_refusals` in `tests/test_cart.py`,
-  which explicitly asserts shift count 15 is rejected with `"shift count 15"`.
+- **Item 4 (NES 2.0 RAM shift 15):** Done. The wiki reserves no count, so 15 is 2 MiB
+  (`test_every_ram_shift_count_is_a_size` in `tests/test_cart.py`). Two tests had asserted a refusal.
 - **Item 5 (NES 2.0 region value 2, multiple-region):** Requires extending `Region` (or
   adding a `Header` field), which affects `crates/exact/src/compare.rt`, `crates/nes`,
   `crates/ppu`, `crates/movie`, `crates/lift`, and `src/`.
