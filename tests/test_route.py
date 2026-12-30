@@ -782,14 +782,37 @@ class RouteTests(unittest.TestCase):
         self.assertIn("which does not arrive yet", text)
         self.assertEqual(n, self.best)
 
-    def test_a_run_from_another_start(self):
+    def says(self, *args):
+        """The status of route.py with these arguments, and what it says."""
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out), unittest.mock.patch.dict(os.environ, ROUTE_CACHE=self.path("cache")), \
+                unittest.mock.patch.object(sys, "argv", ["route.py", *args]):
+            return route.main(), out.getvalue()
+
+    def test_a_run_that_cannot_be_taken(self):
         self.write("")
         kit.write(self.path("slow.fm2"), kit.Movie([(1, 0)] * START + self.slow_run()))
-        err = io.StringIO()
-        with contextlib.redirect_stderr(err), unittest.mock.patch.dict(os.environ, ROUTE_CACHE=self.path("cache")), \
-                unittest.mock.patch.object(sys, "argv", ["route.py", "improve", self.path("q.txt"), self.path("slow.fm2")]):
-            self.assertEqual(route.main(), 2)
-        self.assertIn("does not begin with the inputs of the start", err.getvalue())
+        status, text = self.says("improve", self.path("q.txt"), self.path("slow.fm2"))
+        self.assertEqual(status, 2)
+        self.assertIn("does not begin with the inputs of the start", text)
+        status, text = self.says("improve", self.path("q.txt"), self.path("slow.fm2"), "-o", self.path("slow.fm2"))
+        self.assertEqual(status, 2)
+        self.assertIn("needs another name", text)
+        self.assertFalse(os.path.exists(self.path("q.fm2")))
+
+    def test_a_lift_that_is_wrong_from_some_place_on(self):
+        """It makes the player faster behind the middle. A run is only of use up to there, and what seems shorter is given up."""
+        image = walker()
+        call = image.index(h("20"), 16 + 0x1000 + 40)
+        own = OWN % tuple(image[at + 1] | image[at + 2] << 8 for at in (call, call + 3))
+        with open(self.path("own.h"), "w") as f:
+            f.write(own.replace("lift_step(", "right_step(") + "FN u32 lift_step(Ctx *c) { const u32 e = right_step(c); if (c->s->ram[0x11] >= 6u) c->s->ram[0x10] |= 0x3Fu; return e; }\n")
+        self.write("budget = 1\nlift = own.h\nignore = 0x04 0x1A 0x70-0x7F 0x100-0x1FF\n")
+        kit.write(self.path("slow.fm2"), kit.Movie([(0, 0)] * START + self.slow_run()))
+        status, text = self.says("improve", self.path("q.txt"), self.path("slow.fm2"))
+        self.assertEqual(status, 0, text)
+        self.assertIn("this run is another one in the whole game", text)
+        self.assertIn("nothing shorter was found", text)
         self.assertFalse(os.path.exists(self.path("q.fm2")))
 
     def test_a_search_with_a_budget(self):
@@ -802,12 +825,10 @@ class RouteTests(unittest.TestCase):
     def test_a_search_that_begins_with_no_run(self):
         """If the first search finds nothing, the searches within a run find a way from nothing."""
         self.write("width = 20\nbudget = 1\nlift = plain\nignore = auto\n")
-        out = io.StringIO()
-        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()), unittest.mock.patch.dict(os.environ, ROUTE_CACHE=self.path("cache")), \
-                unittest.mock.patch.object(route, "scout", lambda *a: None), \
-                unittest.mock.patch.object(sys, "argv", ["route.py", "search", self.path("q.txt")]):
-            self.assertEqual(route.main(), 0)
-        self.assertIn("within a run of 0 inputs, which does not arrive yet", out.getvalue())
+        with unittest.mock.patch.object(route, "scout", lambda *a: None):
+            status, text = self.says("search", self.path("q.txt"))
+        self.assertEqual(status, 0, text)
+        self.assertIn("within a run of 0 inputs, which does not arrive yet", text)
         self.assertEqual(len(route.read_pads(self.path("q.fm2"))) - START, self.best)
 
     def test_a_budget_with_inputs_that_are_held(self):

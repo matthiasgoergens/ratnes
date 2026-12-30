@@ -2,6 +2,7 @@
 """Finds the inputs that reach a goal in a game in the fewest frames: docs/route.md.
 
   route.py search QUESTION [-o OUT.fm2] [--gpu] [--width N] [--frames N] ...
+  route.py improve QUESTION MOVIE [-o OUT.fm2]    makes a run shorter that is there already
 
 A question is a text file of "name = value" lines:
 
@@ -20,7 +21,7 @@ A question is a text file of "name = value" lines:
                                  or, with the name of a C file, with a step of your own
   reduce = safe                  leave out calls that change nothing (safe), or nothing that
                                  score, goal, dead and niche show (bold)
-  width = 20000, time, quota, hold, frames, more, learn: numbers; see docs/route.md
+  width = 20000, time, budget, seed, quota, hold, frames, more, learn: numbers; see docs/route.md
 
 Whatever the search finds is played again from power-on before it is written. The files it makes from the
 game are kept in a private folder ($ROUTE_CACHE, else ~/.cache/ratnes-route), because they contain the game."""
@@ -495,6 +496,7 @@ class Build:
                            input=''.join('%x\n' % i for i, v in enumerate(m) if v), capture_output=True, text=True)
         if r.returncode: raise Mistake('cannot find a niche: %s' % r.stderr.strip()[:300])
         rows = [(int(a, 16), int(n), v == '1') for a, n, v in (line.split() for line in r.stdout.splitlines())]
+        print('%.1f million frames to find the bytes on which the score hangs' % (int(r.stderr.split()[-1]) / 1e6), file=sys.stderr)
         return sorted((a for a, n, v in rows if v and n >= DECIDES), key=lambda a: -dict((x, n) for x, n, _ in rows)[a])[:32]
 
     def find_niche(self, ways):
@@ -705,64 +707,89 @@ def ready(a):
 class Windows:
     """The searches that begin within the best run (improve.py), for a search with `time` or a `budget` and for `improve`."""
     def __init__(self, a, q, judge, first):
-        self.a, self.q, self.judge, self.first, self.mender = a, q, judge, first, None
-        self.run = [] # the inputs after the start, one for each layer
-        self.last = 0 # so many frames had been played when it got better
+        self.a, self.q, self.judge, self.first = a, q, judge, first
+        self.best = None # so many layers has the shortest run that reaches the goal in the whole game
+        self.last = 0 # so many frames had been played when a run got better
+        self.counted = 0 # the mender's frames that are in a.played
+        self.mender = improve.Mender(self.order(first, q), os.path.join(first.dir, 'windows'), [], [], a.threads or os.cpu_count() or 4, self.agrees, q.numbers['seed'])
 
-    def agrees(self, run):
-        """Does the whole machine reach the goal with this run?"""
-        return reaches(self.judge, self.first, self.first.write('windows.pads', ''.join('%02X %02X\n' % p for p in self.movie(run))))
+    def order(self, b, q): return order(b, q, 'OUT', {'frames': 1 << 20}) + ['--patient'] * bool(b.whole)
 
     def movie(self, run): return self.q.start + [p for p in run for _ in range(self.q.numbers['hold'])]
 
-    def take(self, movie):
-        """A run that another search has found, or that somebody brought."""
-        run = movie[len(self.q.start)::self.q.numbers['hold']]
-        if self.movie(run) != movie: raise Mistake('the run does not hold each of its inputs for %d frames' % self.q.numbers['hold'])
-        if not self.mender or self.mender.worth(run)[0] < self.mender.value: self.run = run
+    def write(self, run): return self.first.write('windows.pads', ''.join('%02X %02X\n' % p for p in self.movie(run)))
+
+    def whole(self, run):
+        """The highest score after each input on the whole machine, up to where the run ends there, and whether it arrives."""
+        start, path = os.path.join(self.first.dir, 'judge.pads'), os.path.join(self.first.dir, 'windows.run')
+        write_pads(start, self.q.start)
+        write_pads(path, run)
+        r = subprocess.run([self.judge, self.first.plain, start, os.devnull, '--pads', '0', '--run', path, '--window', '0', '--width', '1', '--seen', '0'], capture_output=True, text=True)
+        if r.returncode: raise Mistake('the whole machine cannot play the run: %s' % r.stderr.strip()[:300])
+        self.mender.frames += int(re.search(r'layers, (\d+) frames', r.stdout).group(1))
+        return [int(x) for x in re.search(r'top:(.*)', r.stdout).group(1).split()], "doesn't arrive" not in r.stdout
+
+    def agrees(self, run, top, arrives):
+        """Does the whole machine reach the goal with this run, or else the same score?"""
+        return reaches(self.judge, self.first, self.write(run)) if arrives else self.whole(run)[0] == top
+
+    def take(self, movie, reached):
+        """A run that another search has found, or that somebody brought. Does it reach the goal in the whole game?"""
+        m, hold = self.mender, self.q.numbers['hold']
+        run = movie[len(self.q.start)::hold]
+        if self.movie(run) != movie: raise Mistake('the run does not hold each of its inputs for %d frames' % hold)
+        if reached and (self.best is None or len(run) < self.best): self.best = len(run)
+        value, played, top = m.worth(run)
+        theirs, arrives = self.whole(played)
+        if top != theirs or arrives == bool(value[0]): # a frame that is too long for the console, for example, which a lift doesn't always see
+            n = next((i for i, (x, y) in enumerate(zip(top, theirs)) if x != y), min(len(top), len(theirs)))
+            n = max(n - improve.SPAN, 0)
+            print('after about %d of its %d inputs this run is another one in the whole game: only what comes before is of use' % (n, len(run)))
+            value, played, top = m.worth(run[:n])
+        elif reached and value[0]: print('with this lift the run stops after %d of its %d inputs, so another way is looked for from there' % (len(played), len(run)))
+        if value < m.value: m.take(played)
 
     def go(self, b, q, enough):
-        """Searches until enough() says so. Writes what is better, if it reaches the goal. Returns the frames of the best such run."""
-        best, m, call = None, self.mender, order(b, q, 'OUT', {'frames': 1 << 20}) + ['--patient'] * bool(b.whole)
-        if not m:
-            known = self.first.q
-            if known.bytes is None: known.bytes = self.first.deciding(([self.movie(self.run)[len(q.start):]] if self.run else b.walks(16, 240)) + b.learned())
-            m = self.mender = improve.Mender(call, os.path.join(self.first.dir, 'windows'), self.run, known.bytes, self.a.threads or os.cpu_count() or 4, self.agrees, q.numbers['seed'])
-            print('searches within a run of %d inputs, %s; the score hangs on %d bytes' % (len(m.run), 'which arrives' if m.arrives else 'which does not arrive yet', len(known.bytes)), flush=True)
-        else:
-            m.order, m.memory = call, self.first.q.bytes
-            if self.run != m.run: m.take(self.run)
-        began = m.frames
+        """Searches until enough() says so. Writes what is shorter and reaches the goal. Returns whether there was such a run."""
+        m, known, found = self.mender, self.first.q, False
+        if known.bytes is None: known.bytes = self.first.deciding(([self.movie(m.run)[len(q.start):]] if m.run else b.walks(16, 240)) + b.learned())
+        m.order, m.memory = self.order(b, q), known.bytes
+        print('searches within a run of %d inputs, %s; the score hangs on %d bytes' % (len(m.run), 'which arrives' if m.arrives else 'which does not arrive yet', len(known.bytes)), flush=True)
+        began, refused = self.counted, m.refused
         while not enough() and not m.idle():
-            was = m.frames
             better = m.round(MEND)
-            self.a.played += m.frames - was
+            self.a.played += m.frames - self.counted
+            self.counted = m.frames
             if not better: continue
             self.last = self.a.played
-            if m.arrives:
+            if m.arrives and (self.best is None or len(m.run) < self.best):
+                self.best, found = len(m.run), True
                 print('goal after %d inputs, %.2f million frames in all' % (len(m.run), self.a.played / 1e6))
-                best = keep(self.a, q, self.movie(m.run))
-        self.run = m.run
+                keep(self.a, q, self.movie(m.run))
+        if m.refused > refused: print('%d better runs were given up, because they are others in the whole game' % (m.refused - refused))
         if m.idle(): print('this run is nowhere slower than at its best, so there is no place to begin at')
-        print('0 layers, %d frames in searches within the run' % (m.frames - began), flush=True)
-        return best
+        print('0 layers, %d frames in searches within the run' % (self.counted - began), flush=True)
+        return found
 
 
 def better(a):
     """Makes a run shorter that somebody has already."""
+    if os.path.realpath(a.out or os.path.splitext(a.question)[0] + '.fm2') == os.path.realpath(a.movie): raise Mistake('the new run needs another name than %s: give it with -o' % a.movie)
     q, first = ready(a)
     if not q.numbers['time'] and not q.numbers['budget']: q.numbers['time'] = 600
     movie = read_pads(a.movie)
     if movie[:len(q.start)] != q.start: raise Mistake('%s does not begin with the inputs of the start' % a.movie)
-    w, b, rest = Windows(a, q, first.judge(first.goal()), first), first, movie[len(q.start):]
-    w.take(movie)
+    b, judge, rest = first, first.judge(first.goal()), movie[len(q.start):]
+    w = Windows(a, q, judge, first)
+    w.take(movie, reaches(judge, first, first.write('scout.found', ''.join('%02X %02X\n' % p for p in movie))))
+    if w.best is None: print('this movie does not end at the goal in the whole game')
     if q.sense: b.find_niche([rest] + b.learned())
     if q.reduce != 'no':
         q.ways.append((0, rest))
         q.tests.append(rest)
         b = first.reduced(q)
-    w.go(b, q, lambda: left(a, q) <= 0)
-    return 0 if w.mender.arrives else 1
+    if not w.go(b, q, lambda: left(a, q) <= 0): print('nothing shorter was found')
+    return 0 if w.best is not None else 1
 
 
 def search(a):
@@ -776,16 +803,17 @@ def search(a):
         # a run of no inputs if there is none, until they have gone on for as long as they took for the best, and found nothing
         q = copy.copy(q)
         movie = scout(b, q, a, '--hold', str(KEEP))
-        if movie and reaches(judge, first, b.write('scout.found', ''.join('%02X %02X\n' % p for p in movie))):
-            best = keep(a, q, movie)
-            windows.take(movie)
-        elif movie: print('these inputs do not reach the goal in the whole game')
+        if movie:
+            reached = reaches(judge, first, b.write('scout.found', ''.join('%02X %02X\n' % p for p in movie)))
+            if reached: best = keep(a, q, movie)
+            windows.take(movie, reached)
         best = windows.go(b, q, lambda: left(a, q) <= 0 or a.played > 2 * max(windows.last, 500000)) or best
-        along = windows.movie(windows.run)[len(q.start):]
-        q.ways.append((0, along))
-        q.tests.append(along)
+        along = windows.movie(windows.mender.run)[len(q.start):]
         if left(a, q) <= 0: return 0 if best else 1
-        if q.sense: b.find_niche([along] + b.learned())
+        if along:
+            q.ways.append((0, along))
+            q.tests.append(along)
+            if q.sense: b.find_niche([along] + b.learned())
         n = q.numbers
         if n['budget']: # the first wide search may take half of what is left
             most = int((1e6 * n['budget'] - a.played) / 2 / (len(q.pads) * n['frames'] * n['hold']))
@@ -816,6 +844,9 @@ def search(a):
             print('no %s way%s' % ('shorter' if best else 'such', ': nothing was left out' if r == 5 else ' at width %d' % q.numbers['width']))
             if r == 5: return 0 if best else 1
         elif r not in (0, 4) or not os.path.exists(out): return 1 if r == 5 else r or 1
+        elif turns and not b.whole and not reaches(judge, first, out):
+            print('the found inputs do not reach the goal in the whole game')
+            windows.take(read_pads(out), False)
         else:
             # what was found counts only if the whole game, instruction by instruction, agrees
             if not reaches(judge, first, out):
@@ -827,7 +858,7 @@ def search(a):
                 continue
             movie = read_pads(out)
             best = keep(a, q, movie)
-            if turns: windows.take(movie)
+            if turns: windows.take(movie, True)
             if r == 4 or q.numbers['frames'] < 1: return 0
         if left(a, q) <= 0: return 0 if best else 1
         # as long as this search took: in seconds if they are what counts, since a card is much faster than the processor

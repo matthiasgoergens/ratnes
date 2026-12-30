@@ -22,15 +22,15 @@ class Lead:
 
 
 class Mender:
-    def __init__(self, order, folder, run, memory, threads, agrees=lambda run: True, seed=1, say=print):
+    def __init__(self, order, folder, run, memory, threads, agrees=lambda run, top, arrives: True, seed=1, say=print):
         """order: a call of beam.c, whose fourth word is the file for what it finds. run: the inputs after the start, one for each
-        layer. memory: addresses of bytes on which the score hangs. agrees(run): does the whole machine arrive as well? Another
-        seed gives other searches."""
+        layer. memory: addresses of bytes on which the score hangs. agrees(run, top, arrives): does the whole machine arrive as well, or
+        else have the same highest scores? Another seed gives other searches."""
         self.order, self.memory, self.threads, self.agrees, self.say = order, memory, threads, agrees, say
         self.folder = folder
         os.makedirs(folder, exist_ok=True)
         self.random = random.Random(seed)
-        self.frames, self.leads, self.jobs, self.tries = 0, [], 0, {}
+        self.frames, self.leads, self.jobs, self.refused, self.tries = 0, [], 0, 0, {}
         self.take(run)
 
     def call(self, name, way, *more, run=None):
@@ -128,13 +128,18 @@ class Mender:
             self.tries[c] = self.tries.get(c, 0) + 1
             jobs.append(self.plan(*cells[c], width))
         with concurrent.futures.ThreadPoolExecutor(self.threads) as pool: found = list(pool.map(self.window, jobs))
-        better = sorted((b for b, _ in found if b and b[0] < self.value), key=lambda b: b[0])
-        best = next((b for b in better if b[0][0] or self.agrees(b[1])), None)
+        best, wrong = None, []
+        for value, run in sorted((b for b, _ in found if b and b[0] < self.value), key=lambda b: b[0]):
+            value, run, top = self.worth(run)
+            if value < self.value and self.agrees(run, top, not value[0]): best = run; break
+            wrong.append(run)
+        self.refused += len(wrong)
         best_of = {} # of those in one cell only the best is ever used
-        for l in self.leads + [l for _, leads in found for l in leads]:
+        for l in self.leads + [l for _, leads in found for l in leads if l.way not in wrong]:
             k = best_of.setdefault(len(l.way) // SPAN, l)
             if l.by > k.by: best_of[len(l.way) // SPAN] = l
         self.leads = list(best_of.values())
-        if best: self.take(best[1])
-        if best: self.say('  %d inputs%s, score %d, after %.1f million frames in %d searches' % (len(self.run), '' if self.arrives else ', no goal yet', self.top[-1], self.frames / 1e6, self.jobs), flush=True)
+        if best is not None:
+            self.take(best)
+            self.say('  %d inputs%s, score %d, after %.1f million frames in %d searches' % (len(self.run), '' if self.arrives else ', no goal yet', self.top[-1], self.frames / 1e6, self.jobs), flush=True)
         return best is not None

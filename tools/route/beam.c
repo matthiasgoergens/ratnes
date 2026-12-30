@@ -692,7 +692,7 @@ int main(int argc, char **argv) {
     if (run) {
         u16 *other_way = 0;
         if (g || !l.states) die("--run is for the processor");
-        other.ways = 64; /* nobody learns from these */
+        other.ways = 64; /* nobody learns from these: the whole program doesn't know the --lens, and finds other niches */
         road.n = read_way(run, &road.pad);
         if (!road.hold) die("bad --hold");
         if (way && read_way(way, &other_way) < road.from) die("--from is behind the end of --way");

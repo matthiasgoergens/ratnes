@@ -6,7 +6,8 @@
  * It stops every few frames on the ways in the file WAYS and plays some random inputs from there. Then it does the same
  * with one byte of memory 1 larger, and 1 smaller, for each address (hexadecimal, on stdin), and looks whether the score at
  * the end is another, or whether only one of the two gets that far. For each address it prints in how many of a thousand such
- * pairs it was, and whether the byte was the same at all stops: then it can't tell two states apart, and isn't tried.
+ * pairs it was, and whether the byte was the same at all stops: then it can't tell two states apart, and isn't tried. The number
+ * of frames goes to stderr.
  *
  * START is the --hand file of beam.c with RT_PLAIN, else the inputs from power-on.
  */
@@ -122,6 +123,9 @@ int main(int argc, char **argv) {
     pthread_t t[256];
     for (u32 i = 0; i < threads; i++) if (pthread_create(&t[i], 0, work, 0)) return 2;
     for (u32 i = 0; i < threads; i++) pthread_join(t[i], 0);
+    u64 tried = 0;
+    for (u32 k = 0; k < bytes; k++) tried += varies[k];
+    fprintf(stderr, "%llu\n", (unsigned long long)(tried * pairs * AHEAD)); /* the frames, or a few less if some runs ended before */
     for (u32 k = 0; k < bytes; k++) printf("%X %u %u\n", at[k], pairs ? (u32)(1000ull * changed[k] / pairs) : 0u, varies[k]);
     return 0;
 }
