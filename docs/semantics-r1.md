@@ -1196,8 +1196,28 @@ every load finds the bit clear. The gauge says so for loads that are over
 in time: those of instructions that begin at most 2,262 cycles behind the
 tick, and those that begin between 2,280 and 2,372. This holds while the
 sample channel is silent. The proof that the console keeps to it is in the
-`BankGlow` files. `BankWholly.wholly` is the bound with this gauge, and the
-one to use for a game.
+`BankGlow` files. `BankWholly.wholly` is the bound with this gauge.
+
+[`BankKeen.keen`](../crates/lift/proofs/BankKeen.antt) is `whole` with
+sharper marks. All of this holds while the sample channel is silent:
+
+* If a load has found bit 6 set, and its instruction began 2,280 cycles
+  behind the tick or later, the bit stays set until the pre-render line of
+  the next frame, over the tick in between.
+* An instruction that loads from the status register makes that read in its
+  last cycle. If the clock says that the tick came before that cycle, the
+  read has taken the vertical blank flag down again, or the flag never came
+  up. `flag` forgets it at every tick.
+* A store to the control register is a cause for an NMI only while the
+  vertical blank flag may be up.
+* A run begins with the window of RESET. At power-on the beam stands at dot
+  6 at least, and the vertical blank flag is down.
+
+So a handler that switches the NMI off, reads the status register just
+behind the tick and switches the NMI on again is not entered a second time
+for that tick. `BankKeenly.keenly` is the bound with this gauge, and the one
+to use for a game. `BankKeen.Dawned` is what it asks of the console at
+power-on besides.
 
 To add a chip, give a `Chip` and prove `Laws` for it. If its registers do
 more than hold a bank number, `Holds true` describes them right after a
@@ -1220,9 +1240,9 @@ machine: what is known of each bit of the registers, of the 2 KB and the
 8 KB of RAM, of the chip, and of the NMI; and a time, that is how many
 ticks have passed at least, between which two numbers the cycles since the
 last tick lie, and what the last load from the status register found in
-bit 6. The first place holds the console at power-on. Each
-place has a *script*, which the checker follows instruction by
-instruction. Wherever a run can leave the script, at a branch with an
+bit 6. The first place holds the console right behind RESET, with which
+every run begins. Each place has a *script*, which the checker follows
+instruction by instruction. Wherever a run can leave the script, at a branch with an
 unknown flag, at a tick, at the entry to an NMI, the script names another
 place of the table, and the checker tests that this place holds every state
 that gets there, with its time. At the end of the script the last place
@@ -1274,7 +1294,7 @@ nothing that a place speaks of, then the last one says what comes behind
 it. A lookup whose index is not known gives any value. The rules for the
 time are in [`Hour.antt`](../crates/lift/specs/Hour.antt), and
 [`Beat`](../crates/lift/proofs/Beat.antt) shows that they say what the
-gauge `whole` says.
+gauge `keen` says.
 
 The checker refuses the addressing modes `($nn,X)` and `$nn,Y`, `BRK`,
 opcodes that are not official, and a program counter outside the ROM and
@@ -1287,8 +1307,11 @@ ladders, are refused.
 
 **Limits of the theorem.** NTSC. Mapper 1 without submappers 5 and 7, no
 trainer. All RAM is zero at power-on, that of the cartridge too, so a
-cartridge with a saved game is not covered. The reset button is never
-pressed. The byte lies in the console's RAM and off the stack page, and it
+cartridge with a saved game is not covered. The vertical blank flag is down
+at power-on, as it is in this emulator. On a console it is random then, and
+[often set](https://www.nesdev.org/wiki/PPU_power_up_state), so that
+everything may come a frame earlier. The reset button is never pressed. The
+byte lies in the console's RAM and off the stack page, and it
 counts only when a frame ends with the value in it. No table for a game is
 in this repository.
 

@@ -282,13 +282,21 @@ class Still(PlacesCase):
                 self.refuse(self.table(), change)
 
     def test_a_wrong_start(self):
-        for words in ({"pc": 0xC001}, {"known": {0x7FF: (1, 255)}}, {"lo": 2387}, {"hi": 2395}, {"ticks": 1},
+        for words in ({"pc": 0xC001}, {"known": {0x7FF: (1, 255)}}, {"lo": 2396}, {"hi": 2395}, {"ticks": 1},
                       {"p": (0x20, 255)}, {"loud": 1}):
             with self.subTest(words):
                 def change(t):
                     for name, value in words.items():
                         setattr(t.entries[0][0], name, value)
                 self.refuse(self.table(), change)
+
+    def test_the_start_is_exact(self):
+        """The first entry begins behind the seven cycles of RESET, with the flag of the vertical blank
+        down. `test_a_wrong_start` has one cycle more at the lower end and one less at the upper."""
+        table = self.table()
+        start = table.entries[0][0]
+        start.lo, start.hi, start.seen = 2395, 2396, 1
+        self.accept(table)
 
     def test_templates(self):
         def missing(t):
@@ -336,8 +344,8 @@ class Still(PlacesCase):
 class Waits(PlacesCase):
     """Two loops that wait for the flag of the vertical blank, then the store.
 
-    The flag may be up at power-on, so the first loop can end at once. Reading it takes it down, so
-    the second one ends only when a frame has."""
+    The table leaves open whether the flag is up at power-on, so the first loop can end at once.
+    Reading it takes it down, so the second one ends only when a frame has."""
 
     CODE = bytes([0x78, 0x2C, 0x02, 0x20, 0x10, 0xFB, 0x2C, 0x02, 0x20, 0x10, 0xFB,
                   0xA9, 0x13, 0x85, 0x12, 0x4C, 0x0F, 0xC0])
@@ -376,7 +384,8 @@ class Waits(PlacesCase):
 class Counts(PlacesCase):
     """The NMI goes on, and each one adds one to the byte.
 
-    With the flag up at power-on the first comes at once. Each later one needs the end of a frame."""
+    The table leaves open whether the flag is up at power-on, so the first can come at once. Each
+    later one needs the end of a frame."""
 
     CODE = bytes([0x78, 0xA9, 0x80, 0x8D, 0x00, 0x20, 0x4C, 0x06, 0xC0]) + b"\xEA" * 23 + bytes([0xE6, 0x12, 0x40])
 
@@ -550,9 +559,10 @@ class Deep(PlacesCase):
 
     Before that it has switched the NMI off and read the status register. The player says whether it
     then returns or waits for ever. If it waits, the next NMI finds it there, and the handler of that
-    one can return into it. The flag may be up at power-on, so the first NMI can come at once, but each
-    one more needs the end of a frame. The byte changes as soon as a handler finds `limit` others open
-    below it. The stack begins so low that they take it round the end of its page.
+    one can return into it. The table leaves open whether the flag is up at power-on, so the first NMI
+    can come at once, but each one more needs the end of a frame. The byte changes as soon as a handler
+    finds `limit` others open below it. The stack begins so low that they take it round the end of its
+    page.
 
     A row of the table is one place in all these handlers, and its depth says how many are below."""
 
