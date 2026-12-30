@@ -493,16 +493,28 @@ FN i32 ninth_sprite(const RtState *s, i32 line) {
 
 /* The first dot after `at` in which the flag shows, if the picture stays on. */
 SLOW i32 overflow_after(const RtState *s, i32 at) {
-    u8 n[33];
-    for (u32 i = 0; i < 33u; i++) n[i] = 0;
-    for (u32 i = 0; i < 64u; i++) n[s->sprites[4u * i] >> 3]++;
-    /* a line can only be crowded if three eighths of a sprite's place, or two, hold eight */
-    for (i32 line = at < 0 ? 0 : at / (i32)LINE; line < 240; line++) {
-        const i32 k = line >> 3;
-        const u32 near = (u32)n[k] + (k > 0 ? n[k - 1] : 0u) + (k > 1 && (s->ctrl & 0x20u) ? n[k - 2] : 0u);
-        if (near < 8u) { line |= 7; continue; }
-        const i32 dot = ninth_sprite(s, line), then = line * (i32)LINE + dot + 1;
-        if (dot && then > at) return then;
+    const u32 high = s->ctrl & 0x20u ? 16u : 8u, back = high >> 3;
+    u8 n[34];
+    for (u32 i = 0; i < 34u; i++) n[i] = 0;
+    for (u32 i = 0; i < 64u; i++) n[2u + (s->sprites[4u * i] >> 3)]++;
+    /* only where eight sprites begin near each other can a line have eight */
+    for (i32 k = at < 0 ? 0 : at / (i32)LINE >> 3; k < 30; k++) {
+        if ((u32)n[k + 2] + n[k + 1] + (back == 2u ? n[k] : 0u) < 8u) continue;
+        i32 more[8];
+        i32 on = 0;
+        for (u32 i = 0; i < 8u; i++) more[i] = 0;
+        for (u32 i = 0; i < 64u; i++) {
+            const i32 top = (i32)s->sprites[4u * i] - 8 * k, end = top + (i32)high;
+            if (top >= 8 || end <= 0) continue;
+            if (top > 0) more[top]++; else on++;
+            if (end < 8) more[end]--;
+        }
+        for (i32 i = 0; i < 8; i++) {
+            on += more[i];
+            if (on < 8) continue;
+            const i32 dot = ninth_sprite(s, 8 * k + i), then = (8 * k + i) * (i32)LINE + dot + 1;
+            if (dot && then > at) return then;
+        }
     }
     return (i32)FRAME_DOTS;
 }
@@ -1710,7 +1722,12 @@ FN u32 rt_go(Ctx *c) {
     for (u32 i = 0; i < 64u; i++) {
         const u32 taken = rt_run(c);
         if (c->err) return c->err;
-        if (c->fork == 3u) { c->fork = 0; return RT_FORKED; }
+        if (c->fork == 3u) {
+            c->fork = 0;
+            /* looked up once for all inputs: most games have moved their sprites by now */
+            if (s->frame && (s->mask & 0x18u) && c->over_at < 0) c->over_at = overflow_after(s, s->looked);
+            return RT_FORKED;
+        }
         if (c->see <= s->cyc - 1u) {
             if (c->fork == 2u) return RT_NO_FORK; /* latched by the frame's last instruction */
             s->nmi = (u8)taken;
