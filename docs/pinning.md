@@ -285,6 +285,16 @@ are its values.
     ([Visual 2A03](https://www.nesdev.org/wiki/Visual_2A03)) at both parities. In the same run its own steps start 7,457, 14,913,
     22,371, 29,829 and 37,281 cycles after a reset, as in ratnes. Synthetic: `test_4017_clock_that_meets_a_step_counts_once`.
     UNPINNED for the 2A07.
+- **The cycles between a `$4017` write and its reset** (`crates/apu/src/frame.rt`): the old sequence runs on until the
+  counter restarts, but already in the new mode.
+  - The rule, for a write in cycle W of the old sequence. The step that raises the interrupt flag (29,828) asks for the new
+    mode from W itself, and a restart in the same cycle comes first. The last step of four (29,829) asks for it from W + 1. The
+    last step of five (37,281) clocks the units in both modes. With the inhibit bit set, the flag still shows for two cycles; a
+    write that lifts the inhibit in just those two makes the flag stay if the new mode has four steps, and go if it has five.
+  - Read off the 2A03's transistor netlist, in 540 programs with the second write at every distance around the steps and at both
+    parities. **Not checked on a console**, and no document that we know has it. UNPINNED for the 2A07, which gets the same rule.
+  - ratnes before 2026-12-30 kept the old mode until the restart, and failed 16 of the 136 tests "FRAME COUNTER" of `tools/hwtests`.
+    Synthetic: `test_4017_mode_changes_before_the_reset`, and the ROM itself in `tests/test_hwtests.py`.
 - **The noise's first shift, `NOISE_RESET_TIMER` `4095`** (`crates/apu/src/noise.rt`):
   - No test ROM can see it. In the same simulation the noise's shift register first moves with the 4,096th cycle after
     `/RST` rises, and always in the half of the APU cycle in which the pulses' sequencers move. Synthetic:

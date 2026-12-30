@@ -201,11 +201,12 @@ Examples from the codebase:
 
 **When a bound is *not* inductive — do not add it:**
 
-- `FrameCounter::cycle <= 41566` (`crates/apu/src/state.rt:371`): `load_frame` accepts any
-  `cycle <= 41566` regardless of `pal` and `five_step`, whereas `FrameCounter::clock` resets
-  `cycle` at `29830` / `37282` / `33254` / `41566` (`crates/apu/src/frame.rt:158,170,209,221`).
-  Starting at `cycle = 41566` with `pal = false, five_step = false` steps to `41567`, so the
-  bound is not preserved by `clock()` without tightening `load_frame`.
+- `FrameCounter::cycle <= 41566`, as `load_frame` once had it (today it asks for the region's own bound, and
+  `cycle_bound` states that): it accepted any
+  `cycle <= 41566` regardless of `pal` and `five_step`, whereas `FrameCounter::clock` reset
+  `cycle` at `29830` / `37282` / `33254` / `41566`.
+  Starting at `cycle = 41566` with `pal = false, five_step = false` stepped to `41567`, so the
+  bound was not preserved by `clock()` without tightening `load_frame`.
 - `Rom` non-empty PRG (`0 < length prg`): `crates/nes/src/state.rt:517` constructs a `stub_rom`
   with empty `prg` and `chr`. `crates/cart` kept `is_empty()` checks instead so public `Cart`
   methods need no precondition.
