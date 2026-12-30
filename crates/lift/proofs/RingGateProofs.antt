@@ -5,28 +5,31 @@ mod RingGateProofs {𝓁} ⦃this_target : ThisTarget⦄ where
 from Prim.Native.Nat use ℕ, ◌+◌, ◌<◌, ◌≤◌
 from Rattle.core.specs.Lemmas.Unsafe.Elements use at_bound
 from Rattle.lift.crate.needs {𝓁} use
+    ring_gate-ahead-loop-i-preserved-goal,
     ring_gate-complete-loop-q-preserved-goal,
     ring_gate-complete-returns-clause-sem-goal,
+    ring_gate-finish-all_hold-requires-clause-marked-goal,
     ring_gate-finish-check_prefix_v3-requires-clause-sound-goal,
     ring_gate-finish-returns-clause-checked-goal,
     ring_gate-serve_all-loop-i-preserved-goal,
     ring_gate-through-check_bound-2-allowed-goal,
     ring_gate-through-check_bound-3-allowed-goal,
     ring_gate-through-returns-clause-sem-goal
+from Rattle.lift.crate.proofs.Marks use mark_next
 from Rattle.lift.crate.proofs.Ring use one_further
 from Rattle.lift.crate.proofs.RingGate use all_served, marked_next
 from Rattle.lift.crate.proofs.TypedGate use kept
 from Rattle.lift.specs.Batch use Piece
 from Rattle.lift.specs.PotV3 use MemberOkV3
 from Rattle.lift.specs.Ring use whole
-from Rattle.lift.specs.RingGate use Complete, Has, Marked
-from Rattle.lift.specs.Routine use Passage
+from Rattle.lift.specs.RingGate use Complete, Has, Held, Marked
+from Rattle.lift.specs.Routine use Booked, Passage
 from Rattle.lift.specs.TypedBond use Sound
 from Rattle.lift.specs.TypedGate use AllServed, Kept, RowAt, Served
 from Rattle.lift.types use
-    pot-PotRecV3 as Pot, typed-Row as Row, typed_gate-Gate as Gate
-from RattleGenerated.Prelude use List, length, ◌≡◌, ◌⊎◌
-from native.List use get_elem?
+    pot-PotRecV3 as Pot, routine-Ticket as Ticket, typed-Row as Row, typed_gate-Gate as Gate
+from RattleGenerated.Prelude use List, length, true, ◌≡◌, ◌⊎◌
+from native.List use get_elem?, set
 from std.Logic use inl, inr
 from std.Option use some
 from std.Path use subst, sym
@@ -105,6 +108,39 @@ ring_gate-through-returns-clause-sem k _ served =
         (kept prg c o.table.pots gs served p.gate p.row g r (gate, row)) in
     subst (λ (ps : List Pot). Passage prg c ps k.args.i) (sym pots)
         (k.enters.ensures.sem k.if-not-enters.is promise)
+
+-- A worker marks a member once it has found it right.
+pub ring_gate-ahead-loop-i-preserved : ring_gate-ahead-loop-i-preserved-goal
+ring_gate-ahead-loop-i-preserved k =
+    let prg = k.args.prg.now in
+    let d = k.args.d.now in
+    let o = k.args.o.now in
+    let old = k.loop-i.marks in
+    let new = k.if-entrance-len.marks in
+    let i = k.loop-i.i in
+    let (booked, before) = k.loop-i.invariant in
+    elim k.if-entrance-len.branch [
+      | inl way ↦
+          let put : new ≡ set old i true = grind_qf only
+              (way.marks-is, way.end-value, way.deref_mut.ensures.before, way.deref_mut.ensures.after) in
+          let pots : way.deref.result.now ≡ o.table.pots = grind_qf only way.deref.ensures.value in
+          let found = way.checked_row-row.ensures.sem (grind_qf only (way.is_err.ensures.value, way.if-is_err.is)) in
+          let right : MemberOkV3 prg (whole d o) o.table.pots i =
+              subst (λ (ps : List Pot). MemberOkV3 prg (whole d o) ps i) pots found.0 in
+          (subst (λ (us : List Ticket). Booked prg o.table.cert.goals us) (sym way.cache-is) found.1,
+           mark_next {P = λ j. MemberOkV3 prg (whole d o) o.table.pots j} old new i put before right)
+      | inr way ↦
+          (subst (λ (us : List Ticket). Booked prg o.table.cert.goals us) (sym way.cache-is) booked,
+           subst (Held prg d o) (sym way.marks-is) before)
+    ]
+
+pub ring_gate-finish-all_hold-requires-clause-marked : ring_gate-finish-all_hold-requires-clause-marked-goal
+ring_gate-finish-all_hold-requires-clause-marked k =
+    let e = k.element-ds.value in
+    let q = k.element-os.value in
+    let bytes : e ≡ k.deref-4.result.now = grind_qf only k.deref-4.ensures.value in
+    subst (λ (x : List ℕ). Held k.args.prg.now x q k.args.marks.now) bytes
+        (k.requires.marked e q (k.element-ds.is, k.element-os.is))
 
 pub ring_gate-finish-check_prefix_v3-requires-clause-sound :
     ring_gate-finish-check_prefix_v3-requires-clause-sound-goal
