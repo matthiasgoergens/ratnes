@@ -77,8 +77,8 @@ class MemberTests(gate.ThreeBooks):
 
     FIRST, COUNT = 3, 100
 
-    def many(self, wrong=()):
-        rows = [gate.lift.all_states_member(), member(1, 3), goal_member()]
+    def many(self, wrong=(), first=member(1, 3)):
+        rows = [gate.lift.all_states_member(), first, goal_member()]
         for i in range(self.FIRST, self.FIRST + self.COUNT):
             rows.append(member(3, 2 if i in wrong else 1))     # one frame before the end
         return gate.pack_cert_v3(0, [(gate.DONE, 1, 0xFF)], rows, [gate.pot_v3()] * len(rows), all_states_idx=0,
@@ -100,6 +100,17 @@ class MemberTests(gate.ThreeBooks):
             self.assertIn(f" table=0 row={min(wrong)} ", plain.stderr)
             for n in THREADS:
                 with self.subTest(threads=n, wrong=wrong):
+                    self.assertEqual(answer(self.go(rows=rows, extra=threads(n))), answer(plain))
+
+    def test_a_wrong_member_before_a_gate(self):
+        """No worker marks a member that goes on through a gate, so only the last look can refuse it."""
+        too_much, too_wide = member(1, 4), member(1, 3, clear=False)
+        for first, message in ((too_much, gate.PRICE), (too_wide, gate.MEMBER)):
+            rows = self.many(first=first)
+            plain = self.go(rows=rows)
+            self.rejects(plain, f"gate=0 row=0: {message} [g]")
+            for n in THREADS:
+                with self.subTest(threads=n, message=message):
                     self.assertEqual(answer(self.go(rows=rows, extra=threads(n))), answer(plain))
 
     def test_gates_are_still_looked_at(self):
