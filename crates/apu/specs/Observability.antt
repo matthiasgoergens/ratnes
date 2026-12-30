@@ -37,6 +37,7 @@ DmcObsEq a b =
   × (a.bytes_remaining ≡ b.bytes_remaining)
   × (is_some a.sample_buffer ≡ is_some b.sample_buffer)
   × (a.bits_remaining ≡ b.bits_remaining)
+  × (a.last_byte ≡ b.last_byte)
 
 -- Observable slice of the entire APU state.
 -- Observable: `pal`, `odd_cycle`, all four `LengthCounter` structs, the

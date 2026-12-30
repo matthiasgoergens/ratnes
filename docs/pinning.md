@@ -539,6 +539,15 @@ wiki doesn't say in which cycle the CPU first sees the flag, and ratnes used F u
   console and ratnes lose `4 4 4 4 4 4 3 4 1 1 0 0 0 0 0 0`. The same code on the simulated chip, with the
   change above, loses `4 4 4 4 4 4 3 4 4 4 0 0 0 0 0 0`: at two of the distances it still makes the
   whole fetch. One random program of `tests/test_apu_edges.py`'s kinds runs into this, so the file leaves it out.
+- **A stop one or two cycles later is no tie, and the byte is kept.** If `$4015` stops the channel in the cycle in
+  which the output unit takes the buffer, or in the next one, the CPU loses the same cycles on the chip and in ratnes: the
+  whole fetch runs. Until 2026-12-29 ratnes then threw the byte away, as Mesen 2.1.1 does. On the chip it goes into the
+  buffer (`pcm_loadbuf` asks only the clock and the fetch), and if it was the sample's last, the interrupt flag rises
+  (`set_pcm_irq` asks the loop flag and the byte counter), although the channel is off. So the byte is played,
+  `$4015` reads `$80` where it read `$00`, and a new start makes no fetch, because the buffer is full. The wiki
+  doesn't describe this case. For the extra fetch of an implicit stop it says that the byte "goes into the sample
+  buffer and is played" ([DMA](https://www.nesdev.org/wiki/DMA)), which follows from the same rule. Group `kept` of
+  `tests/test_apu_edges.py`: 156 programs, of which 72 failed before. **Not checked on a console.**
 - **What a program can see**: the CPU polls its interrupt line in the cycle before an instruction's
   last. If the fetch holds up an instruction's last cycle, F is that poll, and one more instruction
   runs before the interrupt. `tests/test_pin_dma.py` (`DmcInterruptFlagPinTests`) has both parities.

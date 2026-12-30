@@ -5,7 +5,7 @@ from Prim.Native.Nat use bit_and, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/�
 from Rattle.apu.types use dmc-Dmc
 from native.Bool use eqb, leb, ltb
 from native.List use get_or
-from std.Bool use Bool, cond, false, not, true, ◌||◌
+from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
 from std.List use List, ◌∷◌, []
 from std.Option use Option, none as None, some as Some
 
@@ -43,6 +43,7 @@ dmc_power_on pal = record {
   shift_register = 0;
   bits_remaining = 8;
   silence = true;
+  last_byte = false;
 }
 
 -- Reset keeps the registers and the lowest bit of `$4011`, and restarts the
@@ -88,6 +89,8 @@ dmc_write d reg val =
 -- Called on every write to $4015. Always clears DMC IRQ flag; clears
 -- bytes_remaining when disabled, or restarts the sample when enabled and idle.
 -- https://www.nesdev.org/wiki/APU#Status
+-- The chip's own counter keeps its value when the channel stops. Of that,
+-- `last_byte` has what a fetch still under way needs: whether it is the last.
 abbrev pub dmc_set_enabled : dmc-Dmc → Bool → dmc-Dmc
 dmc_set_enabled d enabled =
   cond enabled
@@ -98,7 +101,11 @@ dmc_set_enabled d enabled =
         bytes_remaining = d.sample_length;
       })
       (record d { irq_flag = false }))
-    (record d { irq_flag = false; bytes_remaining = 0 })
+    (record d {
+      irq_flag = false;
+      bytes_remaining = 0;
+      last_byte = cond (ltb 0 d.bytes_remaining) (eqb d.bytes_remaining 1) d.last_byte;
+    })
 
 abbrev pub dmc_is_active : dmc-Dmc → Bool
 dmc_is_active d = ltb 0 d.bytes_remaining
@@ -114,13 +121,20 @@ dmc_request d =
 
 -- Supplies the fetched sample byte to the memory reader.
 -- https://www.nesdev.org/wiki/APU_DMC
+-- A fetch that is under way when the channel stops still fills the buffer, and
+-- still ends the sample if it has the last byte: in the 2A03's netlist neither
+-- `pcm_loadbuf` nor `set_pcm_irq` asks whether the channel is on. The wiki says
+-- so for the extra fetch of an implicit stop, https://www.nesdev.org/wiki/DMA
 abbrev pub dmc_supply : dmc-Dmc → ℕ → dmc-Dmc
 dmc_supply d val =
   elim d.sample_buffer [
     Some _ ↦ d
   | None ↦
       cond (eqb d.bytes_remaining 0)
-        d
+        (record d {
+          sample_buffer = Some val;
+          irq_flag = cond (d.last_byte && d.irq_enable && not d.loop_flag) true d.irq_flag;
+        })
         (let next_addr =
            cond (eqb d.current_address 65535)
              32768
@@ -137,6 +151,7 @@ dmc_supply d val =
                sample_buffer = Some val;
                current_address = next_addr;
                bytes_remaining = 0;
+               last_byte = eqb d.sample_length 1;
                irq_flag = cond d.irq_enable true d.irq_flag;
              }))
            (record d {

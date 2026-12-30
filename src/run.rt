@@ -116,6 +116,7 @@ pub struct Options {
     pub power_on_palette: Option<String>,
     /// Override whether the CPU's first cycle is a GET cycle (`0` or `1`; default `0`).
     pub power_on_get_first: Option<String>,
+    pub power_on_dmc_reload: Option<String>,
     /// Override the whole PPU dots by which the PPU leads the CPU at power-on
     /// (a decimal byte; default `0`).
     pub power_on_dot_offset: Option<String>,
@@ -189,6 +190,7 @@ impl Options {
             board_revision: None,
             power_on_palette: None,
             power_on_get_first: None,
+            power_on_dmc_reload: None,
             power_on_dot_offset: None,
             ppu_warmup: None,
             ppu: None,
@@ -389,6 +391,19 @@ fn resolve_overrides(options: &Options, loaded_movie: Option<&Movie>) -> Result<
     Ok(HardwareOverrides { revision, palette, ppu_warmup, chip, oam_addr_copies, slow_rise, reset })
 }
 
+/// The movie's power-on state, or the default, with what the options put in its place.
+fn resolve_power_on(options: &Options, movie: &Option<Movie>) -> Result<PowerOn, ()> {
+    let phase = parse_phase_overrides(
+        options.power_on_get_first.as_deref(),
+        options.power_on_dot_offset.as_deref(),
+    )?;
+    let power_on = match movie {
+        Some(m) => to_nes_power_on(m.header.power_on),
+        None => PowerOn::default(),
+    };
+    apply_dmc_reload(apply_phase_overrides(power_on, phase), options.power_on_dmc_reload.as_deref())
+}
+
 pub fn run(options: &Options) -> ExitCode {
     if !validate_options(options) {
         return ExitCode::FAILURE;
@@ -422,20 +437,10 @@ pub fn run(options: &Options) -> ExitCode {
         return ExitCode::FAILURE;
     }
 
-    let phase = match parse_phase_overrides(
-        options.power_on_get_first.as_deref(),
-        options.power_on_dot_offset.as_deref(),
-    ) {
+    let power_on = match resolve_power_on(options, &loaded_movie) {
         Ok(p) => p,
         Err(()) => return ExitCode::FAILURE,
     };
-    let power_on = apply_phase_overrides(
-        match &loaded_movie {
-            Some(m) => to_nes_power_on(m.header.power_on),
-            None => PowerOn::default(),
-        },
-        phase,
-    );
     let region_override = match parse_region_arg(options.region.as_deref()) {
         Ok(r) => r,
         Err(()) => return ExitCode::FAILURE,
@@ -668,6 +673,26 @@ pub(crate) fn apply_phase_overrides(po: PowerOn, phase: PhaseOverrides) -> Power
         po.dot_offset = d;
     }
     po
+}
+
+/// `--power-on-unexpected-dmc-reload` in place of the movie header's `power-on.unexpected-dmc-reload`:
+/// `1` is an RP2A03H or a late RP2A03G, `0` an earlier chip.
+/// https://www.nesdev.org/wiki/DMA
+pub(crate) fn apply_dmc_reload(po: PowerOn, text: Option<&str>) -> Result<PowerOn, ()> {
+    let mut po = po;
+    match text {
+        None => {}
+        Some("0") => { po.unexpected_dmc_reload = false; }
+        Some("1") => { po.unexpected_dmc_reload = true; }
+        Some(other) => {
+            crate::say(&format!(
+                "ratnes: unknown --power-on-unexpected-dmc-reload '{}' (expected 0 or 1)\n",
+                other
+            ));
+            return Err(());
+        }
+    }
+    Ok(po)
 }
 
 pub(crate) fn apply_power_on_palette(nes: &mut Nes, palette_override: Option<u8>) {

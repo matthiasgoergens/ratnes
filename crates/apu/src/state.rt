@@ -30,6 +30,18 @@ fn put_bool(out: &mut Vec<u8>, v: bool)
     out.push(if v { 1 } else { 0 });
 }
 
+fn put_option_u8(out: &mut Vec<u8>, v: Option<u8>)
+    ensures codec { out.new ≡ out.old ++ specs.encode_option_u8 v }
+{
+    match v {
+        None => out.push(0),
+        Some(byte) => {
+            out.push(1);
+            out.push(byte);
+        }
+    }
+}
+
 fn put_u16(out: &mut Vec<u8>, v: u16)
     ensures codec { out.new ≡ out.old ++ specs.encode_u16 v }
 {
@@ -300,16 +312,11 @@ fn save_dmc(d: &Dmc, out: &mut Vec<u8>)
     put_u16(out, d.sample_length);
     put_u16(out, d.current_address);
     put_u16(out, d.bytes_remaining);
-    match d.sample_buffer {
-        None => out.push(0),
-        Some(byte) => {
-            out.push(1);
-            out.push(byte);
-        }
-    }
+    put_option_u8(out, d.sample_buffer);
     out.push(d.shift_register);
     out.push(d.bits_remaining);
     put_bool(out, d.silence);
+    put_bool(out, d.last_byte);
 }
 
 fn load_dmc(data: &[u8], pos: &mut usize, expect_pal: bool) -> Result<Dmc, ApuStateError>
@@ -337,6 +344,7 @@ fn load_dmc(data: &[u8], pos: &mut usize, expect_pal: bool) -> Result<Dmc, ApuSt
     let shift_register = get_u8(data, pos)?;
     let bits_remaining = get_u8(data, pos)?;
     let silence = get_bool(data, pos)?;
+    let last_byte = get_bool(data, pos)?;
     if pal != expect_pal {
         return Err(ApuStateError::RegionMismatch);
     }
@@ -359,6 +367,7 @@ fn load_dmc(data: &[u8], pos: &mut usize, expect_pal: bool) -> Result<Dmc, ApuSt
         shift_register,
         bits_remaining,
         silence,
+        last_byte,
     })
 }
 
