@@ -1295,7 +1295,7 @@ FN u32 rt_run(Ctx *c) {
         (void)start;
         const u32 cost = info & 7u, mode = info >> 3 & 15u, what = info >> 7 & 63u, tail = info >> 16 & 3u;
         if (UNLIKELY(!info)) { rt_fail(c, RT_BAD_OPCODE, at); break; }
-        u32 early = 0, io = 0, ad = 0, m = b1, nw = 0;
+        u32 early = 0, late = 0, io = 0, ad = 0, m = b1, nw = 0;
         const u32 id = r.id;
 #ifdef RT_LATE
         u32 w_cyc[4]; u16 w_at[4]; u8 w_old[4];
@@ -1500,13 +1500,16 @@ FN u32 rt_run(Ctx *c) {
 #ifdef RT_LATE
             for (u32 i = 0; i < nw; i++) if (more && w_cyc[i] >= from) w_cyc[i] += more;
 #endif
+            /* A branch that is taken looks for interrupts in its second cycle, and a halt after that comes too late. */
+            if (what == O_BRANCH && more && from == start + 2u) late = more;
             r.cyc += more;
             ask = dmc_next(s);
             w.at = RT_NEVER; /* this turn was longer than the next */
         }
 #endif
         if (io) { ask = dmc_next(s); stop = quiet_until(c); }
-        (void)nw; (void)old; (void)id;
+        if (early) early += late;
+        (void)nw; (void)old; (void)id; (void)late;
 #if RT_IRQ
         /* Is the line low in the cycle before the last? CLI, SEI and PLP change the flag too late for that. A branch to
          * another page looks twice. https://www.nesdev.org/wiki/CPU_interrupts */
@@ -1515,7 +1518,7 @@ FN u32 rt_run(Ctx *c) {
 #endif
         low = irq_from(c);
         const u32 deaf = (what == O_CLI || what == O_SEI || what == O_PLP ? id : r.id) & FI;
-        const u32 called = !deaf && what != O_BRK && (irq_seen(s, low, r.cyc - 2u - early) || (what == O_BRANCH && r.cyc - start == 4u && irq_seen(s, low, r.cyc - 4u)));
+        const u32 called = !deaf && what != O_BRK && (irq_seen(s, low, r.cyc - 2u - early) || (what == O_BRANCH && r.cyc - start >= 4u && irq_seen(s, low, r.cyc - 4u - late)));
         if (r.cyc <= stop && !called) continue;
 #else
         if (r.cyc <= stop) continue;

@@ -274,7 +274,8 @@ class RouteTests(unittest.TestCase):
             self.machine(split_game(seed), seed, (seed % 3, seed // 2 % 2))
 
     def test_the_sound_chip_s_counters_are_those_of_ratnes(self):
-        for seed in range(10):
+        # in 33 and 48 a sample comes in the last cycle of a branch just as the vertical blank begins
+        for seed in (0, 1, 2, 3, 4, 5, 6, 7, 33, 48):
             self.machine(heard_game(seed), seed, (seed % 3, seed // 2 % 2))
 
     def test_the_board_s_interrupts_are_those_of_ratnes(self):
