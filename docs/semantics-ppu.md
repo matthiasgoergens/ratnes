@@ -1437,9 +1437,10 @@ the first half of a dot (positions 2 and 3) and *late* in the second (positions 
    cycle to the next. The rule was read from the netlist in all four positions
    (`tests/test_oam_store.py`). For the first write of opcodes like `INC $2004` there is a console's record as well:
    `cpu_dummy_writes_oam.nes` failed all 42 of its opcodes on one while its reads of OAM passed
-   ([test-roms.md](test-roms.md#a-test-that-a-console-fails)), and ratnes gives the same result. For DMA from
-   the registers' pages and for a read right after a write no record is known (UNPINNED on consoles), nor for
-   the 2C07 and the UA6538, whose netlists nobody has published.
+   ([test-roms.md](test-roms.md#two-tests-that-consoles-fail)), and ratnes gives the same result. For DMA from
+   the page `$20` there is one too: number 67 of `test_ppu_read_buffer.nes` wants each byte in its own place, and
+   failed on two consoles in every run. For a read right after a write no record is known (UNPINNED on
+   consoles), nor for the 2C07 and the UA6538, whose netlists nobody has published.
 
    Whether the *second* write of `INC $2004` stores as well is open. The pulse that ends the first
    store also clears the latch, and if it outlasts the second write, that write is lost. In the netlist

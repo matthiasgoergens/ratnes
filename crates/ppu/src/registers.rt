@@ -440,7 +440,9 @@ fn write_oam_data(ppu: &mut Ppu, data: u8)
 /// it returns.
 ///
 /// Read from the 2C02's netlist in all four positions of the clocks: node 157
-/// (`delayed_write_2004_value`) opens the cell for one dot. No console's record of it is known.
+/// (`delayed_write_2004_value`) opens the cell for one dot. Two tests that expect a store at once fail
+/// on consoles for it, one with `INC $2004` and one with that DMA (docs/test-roms.md, "Two tests
+/// that consoles fail").
 /// UNPINNED for the 2C07 and the UA6538, whose netlists nobody has published.
 /// https://www.nesdev.org/wiki/PPU_registers#OAMDATA
 pub fn replaced(ppu: &Ppu) -> Option<u8>

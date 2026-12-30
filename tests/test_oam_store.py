@@ -8,20 +8,22 @@ for each byte what the read after it returns.
 The expected values are readings of a switch-level simulation of the 2A03's and 2C02's netlists
 (https://www.nesdev.org/wiki/Visual_2C02). For the first write of INC $2004 a console's record agrees: Joel Yliluoma's
 cpu_dummy_writes_oam.nes expects the old value there, and all 42 of its opcodes failed on a console whose OAM reads were fine
-(https://forums.nesdev.org/viewtopic.php?t=8738&start=30, infiniteneslives, 2 April 2012). For the rest none is known.
-The bytes below are the same in all four positions of the CPU's clock within a dot. Whether the second
-write of INC $2004 stores as well is another matter. In one of the four positions the simulation loses
+(https://forums.nesdev.org/viewtopic.php?t=8738&start=30, infiniteneslives, 2 April 2012). For the DMA it is number 67 of his
+test_ppu_read_buffer.nes, which failed whenever it ran on two consoles (https://forums.nesdev.org/viewtopic.php?t=8847).
+For a read right after a write none is known. The bytes below are the same in all four positions of the CPU's clock
+within a dot. Whether the second write of INC $2004 stores as well is another matter. In one of the four positions the simulation loses
 it, by half a master clock, which is less than a gate's delay on a chip, and no simulation without
 delays can settle it. ratnes stores it in every position, and `test_both_writes_store` says so.
 https://www.nesdev.org/wiki/PPU_registers#OAMDATA
 """
 import hashlib
 import os
+import re
 import subprocess
 import tempfile
 import unittest
 
-from harness import RATNES, ines
+from harness import RATNES, ines, need
 
 ORG = 0xC000
 PLACES = [(alignment, dots) for alignment in range(4) for dots in range(3)]
@@ -94,6 +96,39 @@ class OamStore(unittest.TestCase):
         fill = [0xA2, 0x00, 0x8A, 0x9D, 0x00, 0x02, 0xE8, 0xD0, 0xF9]     # $0200+i = i
         oam = self.oam(fill + [0xA9, 0x02, 0x8D, 0x14, 0x40])
         self.assertEqual(oam, bytes(i & (0xE3 if i & 3 == 2 else 0xFF) for i in range(256)))
+
+
+class OnConsoles(unittest.TestCase):
+    """Two ROMs whose author expects a store at once, against what infiniteneslives' console printed after about 20 resets:
+    "Failed tests: 67" and "Failed tests: 67 63", and no other list; for the other ROM either reads of OAM that fail (error 2) or
+    "OK", 42 failed opcodes and error 5. Which it is depends on where the clocks are, since on this chip a write to $2003 can
+    copy a row of OAM. (https://forums.nesdev.org/viewtopic.php?t=8847 and ?t=8738, April 2012)"""
+
+    def printed(self, name, place):
+        rom = need(self, "nes-test-roms", *name.split("/"))
+        with tempfile.TemporaryDirectory() as folder:
+            movie = os.path.join(folder, "t.rnm")
+            with open(movie, "w") as f:
+                f.write(f"rnm 1\nregion ntsc\npower-on.ram fill:00\npower-on.alignment {place[0]}\n"
+                        f"power-on.dot-offset {place[1]}\npower-on.get-first {place[2]}\n"
+                        "port0 gamepad\nport1 gamepad\nport2 none\nf . ........ ........\n")
+            done = subprocess.run([RATNES, "run", rom, "--blargg", "--frames", "2500", "--movie", movie,
+                                   "--oam-addr-copies", "on"], capture_output=True, timeout=120)
+        text = re.sub(r"[.\x1b]\[[0-9;]*m", "", done.stdout.decode("latin-1"))       # ratnes shows the ROM's escapes as dots
+        return " ".join(text.split())
+
+    # One for each of the four ways that the clocks can lie, with the other two settings mixed.
+    FOUR = [(0, 0, 0), (1, 1, 1), (2, 2, 1), (3, 0, 0)]
+
+    def test_the_read_buffer_rom(self):
+        lists = [re.search(r"Failed tests: ([\d ]*\d)", self.printed("ppu_read_buffer/test_ppu_read_buffer.nes", p)) for p in self.FOUR]
+        self.assertEqual([m and m.group(1) for m in lists], ["67", "67", "67 63", "67"])
+
+    def test_the_dummy_writes_rom(self):
+        texts = [self.printed("cpu_dummy_writes/cpu_dummy_writes_oam.nes", p) for p in self.FOUR]
+        self.assertEqual([re.findall(r"Failed #(\d+)", t)[-1:] for t in texts], [["2"], ["2"], ["2"], ["5"]])
+        self.assertIn("42 OPCODES FAILED", texts[3])
+        self.assertEqual(["FAILED READS" in t for t in texts], [True, True, True, False])
 
 
 if __name__ == "__main__":

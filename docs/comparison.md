@@ -50,7 +50,7 @@ Notes:
   `ppu=45, misc=5`. In `ratnes`, **155 pass** (computed row by row from `tools/status.py`:
   `nmi_sync/demo_ntsc` is in PPU, and `full_palette/flowing_palette`,
   `full_palette/full_palette_smooth`, and `full_nes_palette` are in Demos), **1 fail**
-  (`cpu_dummy_writes_oam`, which [a console fails too](test-roms.md#a-test-that-a-console-fails)),
+  (`cpu_dummy_writes_oam`, which [a console fails too](test-roms.md#two-tests-that-consoles-fail)),
   **0 is unsupported**, and **0 are not matched/unjudged**. Three rows need more than the console:
   `PaddleTest3/PaddleTest` runs with an Arkanoid controller (`--vaus`), `tvpassfail/tv` shows its
   "PASS!" only in a picture decoded from the composite signal (`--ntsc`), and `full_nes_palette`
@@ -236,7 +236,7 @@ identical to that page's figures (full breakdown and core memory-API notes in
 | **FCEUmm** (`fb919fb`) | FCEUX `r2085` (75–84/156) | **60/114** (53 fail, 1 unr) | **32/72** (40 fail) | unfinished (`$0037=0`) |
 | **QuickNES** (`26bb785`) | unknown (108/156, 69.23%) | **5/114** (3 fail, 1 to, 105 unr) | 0/72 (72 unr) | unfinished (`$0037=0`) |
 | **Mesen** (`0.9.9 db07fcf`) | unknown (156/156, 100%) | **102/114** (0 fail, 12 unr) | 0/72 (72 unr) | **109/147** (38 fail) |
-| **ratnes** (`tests/expected/`) | — | **113/114** (0 fail) | **72/72** (0 fail) | **147/147** |
+| **ratnes** (`tests/expected/`) | — | **112/114** (0 fail) | **72/72** (0 fail) | **147/147** |
 
 Where our measurement differs from (or cannot check) the TASVideos claims:
 - **Nestopia (`2.0.0 d071ee0` vs `1.53.1`):** passes **every** readable NTSC
