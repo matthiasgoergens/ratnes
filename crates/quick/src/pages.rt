@@ -39,6 +39,7 @@ pub fn covers(cart: &Cart) -> bool
 /// Whether an MMC5 sends each byte that the program reads to its converter.
 /// https://www.nesdev.org/wiki/MMC5_audio
 fn hears(cart: &Cart) -> bool
+    ensures sem { result ≡ false → specs.converting cart.now ≡ 0 }
 {
     match &cart.board {
         Board::Mmc5(_) => mmc5::vram_byte(&cart.vram, 1050) & 0x01 != 0,
@@ -138,6 +139,7 @@ pub fn find(cart: &Cart, irq: bool) -> Map
 /// An MMC5 notices when the processor takes the address of the NMI's program.
 /// https://www.nesdev.org/wiki/MMC5#Scanline_Detection_and_Scanline_IRQ
 fn top(board: &Board) -> u32
+    ensures sem { result ≡ specs.rom_top board.now }
 {
     match board {
         Board::Mmc5(_) => 0xFFFA,
@@ -218,6 +220,9 @@ fn rom_page(cart: &Cart, addr: u16) -> u32
 /// Where an MMC5 has RAM the program can't be found in ROM.
 /// https://www.nesdev.org/wiki/MMC5#PRG_Bankswitching_.28.245113-.245117.29
 fn mmc5_rom(b: &Mmc5, len: usize, addr: u16) -> usize
+    requires some { (0 < len) × (len < 4294967295) × (32768 ≤ addr) }
+    ensures inside { result < 4294967296 }
+    ensures sem { result ≡ specs.mmc5_place b.now len addr }
 {
     let (ram, bank) = b.prg_slot_mapping(addr);
     if ram { NONE as usize } else { bank_offset(len, 0x2000, bank, addr) }

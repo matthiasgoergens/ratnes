@@ -8,7 +8,8 @@ from Rattle.cart.specs.Iterate use either
 from Rattle.cart.specs.Tables use pattern_memory
 from Rattle.cart.types use Cart
 from Rattle.quick.crate.needs use
-    look-find-returns-clause-sees-goal, look-impl-Look-name-returns-clause-sem-goal,
+    look-find-returns-clause-sees-goal, look-impl-Look-away-returns-clause-sem-goal,
+    look-impl-Look-name-returns-clause-sem-goal,
     look-impl-Look-name_place-returns-clause-sem-goal, look-impl-Look-pattern-returns-clause-sem-goal,
     look-impl-Look-pattern_place-returns-clause-sem-goal
 from Rattle.quick.specs.Look use look_sees
@@ -25,6 +26,11 @@ pub element : (xs : List ℕ) (i v : ℕ) → get_elem? xs i ≡ Some v → get_
 element [] i v h = absurd (cc only (h))
 element (x ∷ xs) zero v h = cc only (h)
 element (x ∷ xs) (suc i) v h = element xs i v h
+
+flag_element : (xs : List Bool) (i : ℕ) (v : Bool) → get_elem? xs i ≡ Some v → get_or xs i false ≡ v
+flag_element [] i v h = absurd (cc only (h))
+flag_element (x ∷ xs) zero v h = cc only (h)
+flag_element (x ∷ xs) (suc i) v h = flag_element xs i v h
 
 -- What is read of a list of bytes is a byte, past its end too.
 pub bytes_in :
@@ -48,8 +54,9 @@ look-find-returns-clause-sees known =
       ∷ known.chr_page-5.result ∷ known.chr_page-6.result ∷ known.chr_page-7.result
       ∷ known.chr_page-8.result ∷ [];
     names =
-      known.name_page.result % 2 ^ 16 ∷ known.name_page-2.result % 2 ^ 16
-      ∷ known.name_page-3.result % 2 ^ 16 ∷ known.name_page-4.result % 2 ^ 16 ∷ [];
+      known.name_page.result ∷ known.name_page-2.result ∷ known.name_page-3.result ∷ known.name_page-4.result ∷ [];
+    outside =
+      known.outside.result ∷ known.outside-2.result ∷ known.outside-3.result ∷ known.outside-4.result ∷ [];
     ram = known.is_empty.result;
   } in
   look_sees known.args.cart.now l known.requires.paged grind_qf
@@ -73,6 +80,14 @@ look-impl-Look-name_place-returns-clause-sem known =
   let page = element l.names (bit_and (a / 2 ^ 10) 3) known.element-self-names.value known.element-self-names.is in
   (λ k. sym page k + j k) ∙ (λ k. get_or l.names (i k) 0 + a % 1024)
 
+pub look-impl-Look-away-returns-clause-sem {𝓁} : look-impl-Look-away-returns-clause-sem-goal {𝓁}
+look-impl-Look-away-returns-clause-sem known =
+  let l : Look = known.args.self.now in
+  let a : ℕ = known.args.addr in
+  let i : bit_and (a / 2 ^ 10) 3 ≡ a / 1024 % 4 = bit_and-two-pow-sub-one 2 (a / 1024) in
+  sym (flag_element l.outside (bit_and (a / 2 ^ 10) 3) known.element-self-outside.value known.element-self-outside.is)
+  ∙ ap (λ (n : ℕ). get_or l.outside n false) i
+
 pub look-impl-Look-pattern-returns-clause-sem {𝓁} : look-impl-Look-pattern-returns-clause-sem-goal {𝓁}
 look-impl-Look-pattern-returns-clause-sem known ciram =
   let i : ℕ = known.pattern_place.result in
@@ -84,6 +99,6 @@ pub look-impl-Look-name-returns-clause-sem {𝓁} : look-impl-Look-name-returns-
 look-impl-Look-name-returns-clause-sem known =
   let ciram : List ℕ = known.args.ciram.now in
   let i : ℕ = known.name_place.result in
-  sym (element ciram i known.element-ciram.value known.element-ciram.is)
-  ∙ ap (λ (j : ℕ). get_or ciram j 0) known.name_place.ensures.sem
+  sym (element known.tables.result.now i known.element-value.value known.element-value.is)
+  ∙ (λ k. get_or (known.tables.ensures.sem k) (known.name_place.ensures.sem k) 0)
   ∙ sym (known.requires.sees.4 known.args.addr ciram known.requires.above.0 known.requires.above.1)

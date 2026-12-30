@@ -139,25 +139,32 @@ pub fn find(cart: &Cart) -> Look
     }
 }
 
-/// Where the console's 2 KiB have the page of the nametables at `addr`.
+/// Where the console's 2 KiB have the page of the nametables at `addr`, or pattern memory (`outside`).
 /// https://www.nesdev.org/wiki/Mirroring
 fn name_page(cart: &Cart, way: Arrangement, addr: u16) -> u32
+    requires paged { specs.Paged cart.now }
+    ensures sem { result ≡ specs.board_name_place cart.now.board (length (specs.pattern_memory cart.now)) way addr }
 {
-    match &cart.board {
-        Board::Ntbank(b) => {
-            let slot = window(addr);
-            if b.in_ciram(slot) {
-                ciram_at(b.page(slot), addr) as u32
-            } else {
-                bank_offset(pattern_length(cart), 0x400, b.page(slot), addr) as u32
-            }
-        }
-        _ => ciram_index(way, addr) as u32,
-    }
+    let at = match &cart.board {
+        Board::Ntbank(b) => chosen_page(b, pattern_length(cart), addr),
+        _ => ciram_index(way, addr),
+    };
+    at as u32
+}
+
+/// These boards choose it. `len` is the length of pattern memory.
+fn chosen_page(b: &Ntbank, len: usize, addr: u16) -> usize
+    requires some { (0 < len) × (len < 4294967296) }
+    ensures inside { result < 4294967296 }
+    ensures sem { result ≡ specs.chosen_place b.now len addr }
+{
+    let slot = window(addr);
+    if b.in_ciram(slot) { ciram_at(b.page(slot), addr) } else { bank_offset(len, 0x400, b.page(slot), addr) }
 }
 
 /// Whether the page of the nametables at `addr` is one of pattern memory.
 fn outside(board: &Board, addr: u16) -> bool
+    ensures sem { result ≡ specs.names_outside board.now addr }
 {
     match board {
         Board::Ntbank(b) => !b.in_ciram(window(addr)),
@@ -262,7 +269,7 @@ impl Look {
         self.chr[(addr >> 10) as usize & 7] as usize + (addr & 0x3FF) as usize
     }
 
-    /// Where in the console's 2 KiB the byte of the nametables at `addr` is, which is from 0x2000 on.
+    /// Where the byte of the nametables at `addr` is, which is from 0x2000 on.
     #[inline(always)]
     pub fn name_place(&self, addr: u16) -> usize
         ensures sem { result ≡ specs.name_place self.now addr }
@@ -270,11 +277,21 @@ impl Look {
         self.names[(addr >> 10) as usize & 3] as usize + (addr & 0x3FF) as usize
     }
 
+    /// Whether that is in pattern memory.
+    #[inline(always)]
+    fn away(&self, addr: u16) -> bool
+        ensures sem { result ≡ specs.away self.now addr }
+    {
+        self.outside[(addr >> 10) as usize & 3]
+    }
+
     /// The memory that the nametable of `addr` lies in.
     #[inline(always)]
     pub fn tables<'a>(&self, cart: &'a Cart, ciram: &'a [u8; 2048], addr: u16) -> &'a [u8]
+        requires sees { specs.Sees self.now cart.now }
+        ensures sem { result.now ≡ specs.tables_in self.now cart.now ciram.now addr }
     {
-        if self.outside[(addr >> 10) as usize & 3] { self.memory(cart) } else { ciram }
+        if self.away(addr) { self.memory(cart) } else { ciram }
     }
 
     /// The byte of the pattern tables at `addr`.

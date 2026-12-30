@@ -11,7 +11,6 @@ use crate::clocks::{self, Beat};
 use crate::dots::{low, stretch, ticks};
 use crate::line;
 use crate::look::{self, Look};
-use crate::tiles;
 
 /// Runs the picture chip through `cycles` cycles in which nobody accesses it.
 pub fn picture(nes: &mut Nes, cycles: u32, out: &mut Output)
@@ -157,9 +156,6 @@ fn counted(nes: &mut Nes, left: u32, out: &mut Output) -> u32
         specs.picture (left - result) (nes.new, out.new) ≡ specs.picture left (nes.old, out.old)
     }
 {
-    if tiles::is_mmc5(&nes.cart) {
-        return tiles::counted(nes, left, out);
-    }
     if !line::starts(&nes.ppu) || !clocks::follows(&nes.cart) || !look::covers(&nes.cart) {
         return 0;
     }

@@ -481,7 +481,7 @@ lands n byte own other w input hs hl ht =
        dma = record n.dma { prev_read = None };
        ports = ports_finish_bus n.ports 0 input.pads;
      }, byte) in
-  let leaves = snoop_leaves n.cart 8196 byte ht in
+  let leaves = snoop_leaves n.cart 8196 byte ht refl in
   ap done (stores n.ppu byte n.cart hs hl)
   ∙ (λ i. (record n {
        bus = byte;

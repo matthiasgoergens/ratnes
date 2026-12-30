@@ -25,9 +25,9 @@ from Rattle.quick.crate.needs use
 from Rattle.quick.crate.proofs.Look use element
 from Rattle.quick.specs.Columns use
     attr_sum, attrs_beside, colors_beside, column_codes, column_from, column_is, filled_next, half,
-    name_sum, names_beside, patterns_beside, tile_start_is
+    name_sum, names_beside, patterns_beside, screen_beside, tile_start_is
 from Rattle.quick.specs.Draw use Filled, at, code, code_small, column_code, fine
-from Rattle.quick.specs.Look use name_place, pattern_place
+from Rattle.quick.specs.Look use name_place, pattern_place, tables_in
 from Rattle.quick.types use look-Look as Look
 from RattleGenerated.Prelude use List, bit_and, bit_or, length, refl, ◌≡◌
 from native.Bits use bit_and-le_right, bit_and-two-pow-sub-one, bit_or-lt-two-pow
@@ -105,8 +105,16 @@ line-columns-check_bound-allowed known out =
   let i : ℕ = known.loop-i.i in
   let start : known.name_place-names.result ≡ name_place l (nt_addr v) =
     known.name_place-names.ensures.sem ∙ ap (name_place l) known.nt_addr.ensures.sem in
-  let here = names_beside l v i (omega (known.requires.side, known.loop-i-test.is)) in
-  absurd (omega (out, start, here, known.requires.sees.3 (nt_addr (v + i))))
+  let h : v % 32 + i < 32 = omega (known.requires.side, known.loop-i-test.is) in
+  let here = names_beside l v i h in
+  let ciram : List ℕ = known.args.ppu.now.ciram in
+  let c : Cart = known.args.cart.now in
+  let size : length known.tables-screen.result.now ≡ length (tables_in l c ciram (nt_addr (v + i))) =
+    ap (λ (xs : List ℕ). length xs)
+      (known.tables-screen.ensures.sem
+        ∙ ap (tables_in l c ciram) known.nt_addr-2.ensures.sem
+        ∙ (screen_beside l c ciram v i h).0) in
+  absurd (omega (out, start, here, size, known.requires.sees.3 (nt_addr (v + i)) ciram known.ranges.ppu-ciram-length))
 
 -- Where the attributes' byte of column `i` lies.
 attr_place :
@@ -123,10 +131,17 @@ line-columns-check_bound-2-allowed known out =
   let i : ℕ = known.loop-i.i in
   let small : v < 32768 =
     omega (known.requires.from, right_small known.args.ppu.now.v known.args.first known.requires.small) in
+  let h : v % 32 + i < 32 = omega (known.requires.side, known.loop-i-test.is) in
   let place = attr_place l v i known.name_place-attrs.result known.x.result known.at_addr.result small
-    (omega (known.requires.side, known.loop-i-test.is)) known.at_addr.ensures.sem
-    known.name_place-attrs.ensures.sem known.x.is in
-  absurd (omega (out, place, known.requires.sees.3 (at_addr (v + i))))
+    h known.at_addr.ensures.sem known.name_place-attrs.ensures.sem known.x.is in
+  let ciram : List ℕ = known.args.ppu.now.ciram in
+  let c : Cart = known.args.cart.now in
+  let size : length known.tables-screen.result.now ≡ length (tables_in l c ciram (at_addr (v + i))) =
+    ap (λ (xs : List ℕ). length xs)
+      (known.tables-screen.ensures.sem
+        ∙ ap (tables_in l c ciram) known.nt_addr-2.ensures.sem
+        ∙ (screen_beside l c ciram v i h).1) in
+  absurd (omega (out, place, size, known.requires.sees.3 (at_addr (v + i)) ciram known.ranges.ppu-ciram-length))
 
 -- The address of the tile's pattern, as `columns` puts it together: all the columns of a run have the
 -- same row of it.
@@ -148,7 +163,7 @@ line-columns-check_bound-4-allowed known out =
   let p : Ppu = known.args.ppu.now in
   let v : ℕ = known.args.v in
   let i : ℕ = known.loop-i.i in
-  let name : ℕ = known.element-ppu-ciram.value in
+  let name : ℕ = known.element-screen.value in
   let q : Ppu = record p { v = v + i } in
   let a : ℕ = bit_or known.table-2.result ((name * 2 ^ 4) % 2 ^ 16) in
   let place : a ≡ tile_addr q name =
@@ -177,8 +192,9 @@ line-columns-loop-i-preserved known =
   let first : ℕ = known.args.first in
   let i : ℕ = known.loop-i.i in
   let chr : List ℕ = known.memory-chr.result.now in
-  let name : ℕ = known.element-ppu-ciram.value in
-  let attr : ℕ = known.element-ppu-ciram-2.value in
+  let name : ℕ = known.element-screen.value in
+  let attr : ℕ = known.element-screen-2.value in
+  let screen : List ℕ = known.tables-screen.result.now in
   let lo : ℕ = known.element-chr.value in
   let hi : ℕ = known.element-chr-2.value in
   let w : ℕ = right_of p.v (first + i) in
@@ -194,6 +210,12 @@ line-columns-loop-i-preserved known =
   let attrs : known.name_place-attrs.result + (known.x.result + i) / 2 ^ 2 ≡ name_place l (at_addr (v + i)) =
     attr_place l v i known.name_place-attrs.result known.x.result known.at_addr.result small h
       known.at_addr.ensures.sem known.name_place-attrs.ensures.sem known.x.is in
+  let within : screen ≡ tables_in l c p.ciram (nt_addr v) =
+    known.tables-screen.ensures.sem ∙ ap (tables_in l c p.ciram) known.nt_addr-2.ensures.sem in
+  let names_in : screen ≡ tables_in l c p.ciram (nt_addr (v + i)) =
+    within ∙ (screen_beside l c p.ciram v i h).0 in
+  let attrs_in : screen ≡ tables_in l c p.ciram (at_addr (v + i)) =
+    within ∙ (screen_beside l c p.ciram v i h).1 in
   let a : ℕ = bit_or known.table-2.result ((name * 2 ^ 4) % 2 ^ 16) in
   let tile : known.pattern_place-at.result ≡ pattern_place l (tile_addr q name) =
     known.pattern_place-at.ensures.sem
@@ -201,10 +223,11 @@ line-columns-loop-i-preserved known =
         (start_is p v i name known.table.result known.table-2.result a h known.table.ensures.sem known.table-2.is refl) in
   let same : (name, attr, lo, hi) ≡ column_read q c =
     column_is p c l (v + i) name attr lo hi known.requires.sees known.ranges-name.name
-      (sym (element p.ciram (known.name_place-names.result + i) name known.element-ppu-ciram.is)
-        ∙ ap (at p.ciram) names)
-      (sym (element p.ciram (known.name_place-attrs.result + (known.x.result + i) / 2 ^ 2) attr known.element-ppu-ciram-2.is)
-        ∙ ap (at p.ciram) attrs)
+      (sym (element screen (known.name_place-names.result + i) name known.element-screen.is)
+        ∙ (λ j. at (names_in j) (names j)))
+      (sym (element screen (known.name_place-attrs.result + (known.x.result + i) / 2 ^ 2) attr
+          known.element-screen-2.is)
+        ∙ (λ j. at (attrs_in j) (attrs j)))
       (sym (element chr known.pattern_place-at.result lo known.element-chr.is)
         ∙ (λ j. at (known.memory-chr.ensures.sem j) (tile j)))
       (sym (element chr (known.pattern_place-at.result + 8) hi known.element-chr-2.is)

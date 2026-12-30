@@ -3,8 +3,8 @@
 -- On the boards of `tabled` a byte of the pattern tables is one of pattern memory, and its place goes by
 -- the address and the board's bank registers alone (`chr_place`, `pattern_read`). If pattern memory is
 -- made of whole pages of 1 KiB, a page of the pattern tables is a page of it (`chr_place_page`), so eight
--- places say it all. The nametables are the console's own 2 KiB (`names_read`), page by page
--- (`names_page`), unless the board has a memory of its own for four of them.
+-- places say it all. A nametable is a page of the console's own 2 KiB or of pattern memory
+-- (`names_outside`, `names_read`, `names_page`), unless the board has a memory of its own for four of them.
 --
 -- Sources:
 -- - https://www.nesdev.org/wiki/PPU_memory_map
@@ -102,9 +102,8 @@ paged_tables_sided kind h =
         | _ ↦ λ _. refl
     ] h
 
--- Of the boards that map the nametables page by page those that can only choose from the console's 2 KiB,
--- and those that chose from it. (The others may have pattern memory there.)
--- The Namco 163 can have the console's 2 KiB in the pattern tables too.
+-- The Namco 163 can have the console's 2 KiB in the pattern tables too, and this is about it while it
+-- hasn't.
 abbrev pub n163_tables : Ntbank → Bool
 n163_tables b =
     not (ntbank_in_ciram b 0) && not (ntbank_in_ciram b 1)
@@ -112,20 +111,17 @@ n163_tables b =
     && not (ntbank_in_ciram b 4) && not (ntbank_in_ciram b 5)
     && not (ntbank_in_ciram b 6) && not (ntbank_in_ciram b 7)
 
-abbrev pub n163_names : Ntbank → Bool
-n163_names b =
-    ntbank_in_ciram b 8 && ntbank_in_ciram b 9 && ntbank_in_ciram b 10 && ntbank_in_ciram b 11
-
+-- Of the boards that map the nametables page by page these.
 abbrev pub ntbank_tabled : Ntbank → Bool
 ntbank_tabled b =
     elim b.kind [
-        NtbankKind.N163 ↦ n163_tables b && n163_names b
-        | NtbankKind.Vrc6a ↦ eqb (bit_and b.mode 16) 0
-        | NtbankKind.Vrc6b ↦ eqb (bit_and b.mode 16) 0
+        NtbankKind.N163 ↦ n163_tables b
+        | NtbankKind.Vrc6a ↦ true
+        | NtbankKind.Vrc6b ↦ true
         | NtbankKind.Vrc7 ↦ true
         | NtbankKind.Vrc7a ↦ true
         | NtbankKind.Vrc7b ↦ true
-        | NtbankKind.Sunsoft4 ↦ eqb (bit_and b.mode 16) 0
+        | NtbankKind.Sunsoft4 ↦ true
         | _ ↦ false
     ]
 
@@ -331,16 +327,6 @@ all_eight p h s few = elim s as (λ (n : ℕ). n < 8 → p n ≡ true) [
     | suc (suc (suc (suc (suc (suc (suc (suc n))))))) ↦ λ bad. absurd (omega (bad))
 ] few
 
-all_four :
-    (p : ℕ → Bool) → (p 8 && p 9 && p 10 && p 11) ≡ true → (j : ℕ) → j < 4 → p (8 + j) ≡ true
-all_four p h j few = elim j as (λ (n : ℕ). n < 4 → p (8 + n) ≡ true) [
-    | zero ↦ λ _. grind only (h)
-    | suc zero ↦ λ _. grind only (h)
-    | suc (suc zero) ↦ λ _. grind only (h)
-    | suc (suc (suc zero)) ↦ λ _. grind only (h)
-    | suc (suc (suc (suc n))) ↦ λ bad. absurd (omega (bad))
-] few
-
 ntbank_patterns :
     (b : Ntbank) (chr ram ciram : List ℕ) (a : ℕ) → ntbank_tabled b ≡ true → a < 8192
     → ntbank_ppu_read b chr ram ciram a ≡ read_chr chr ram 1024 (ntbank_page b (bit_and (a / 1024) 7)) a
@@ -355,12 +341,11 @@ ntbank_patterns b chr ram ciram a h small =
     elim b.kind as (λ (k : NtbankKind). let u = record b { kind = k } in
         ntbank_tabled u ≡ true
         → ntbank_ppu_read u chr ram ciram a ≡ read_chr chr ram 1024 (ntbank_page u (bit_and (a / 1024) 7)) a) [
-        NtbankKind.N163 ↦ λ both.
+        NtbankKind.N163 ↦ λ all.
             let u : Ntbank = record b { kind = NtbankKind.N163 } in
             let few : s < 8 = omega (at.0, bit_and-two-pow-sub-one 3 (a / 1024)) in
             let away : not (ntbank_in_ciram u s) ≡ true =
-                all_eight (λ (n : ℕ). not (ntbank_in_ciram u n)) (both_first (n163_tables u) (n163_names u) both)
-                    s few in
+                all_eight (λ (n : ℕ). not (ntbank_in_ciram u n)) all s few in
             subst (from u) (sym (off_is (ntbank_in_ciram u s) away)) (off u)
         | NtbankKind.Vrc6a ↦ λ _.
             let u : Ntbank = record b { kind = NtbankKind.Vrc6a } in
@@ -694,16 +679,27 @@ paged_cart_names c b a h four =
         | Mirroring.FourScreen ↦ λ bad. absurd (cc only (bad))
     ] four
 
--- Where the console's 2 KiB have the byte at `addr` of the nametables. A board that maps these page by page
--- has no need of a name for the way they lie.
-abbrev pub board_name_place : Board → Arrangement → (addr : ℕ) → ℕ
-board_name_place b way addr = elim b [
-    Board.Ntbank u ↦ ntbank_ciram_at (ntbank_page u (ntbank_window addr)) addr
+-- Whether the nametable of an address is a page of pattern memory. On most boards none is.
+abbrev pub names_outside : Board → (addr : ℕ) → Bool
+names_outside b addr = elim b [ Board.Ntbank u ↦ not (ntbank_in_ciram u (ntbank_window addr)) | _ ↦ false ]
+
+-- Where the console's 2 KiB have the byte at `addr` of the nametables, or the `len` bytes of pattern memory.
+-- A board that maps these page by page has no need of a name for the way they lie.
+abbrev pub chosen_place : Ntbank → (len addr : ℕ) → ℕ
+chosen_place b len addr =
+    let slot = ntbank_window addr in
+    cond (ntbank_in_ciram b slot)
+        (ntbank_ciram_at (ntbank_page b slot) addr)
+        (bank_offset len 1024 (ntbank_page b slot) addr)
+
+abbrev pub board_name_place : Board → (len : ℕ) → Arrangement → (addr : ℕ) → ℕ
+board_name_place b len way addr = elim b [
+    Board.Ntbank u ↦ chosen_place u len addr
     | _ ↦ ciram_index way addr
 ]
 
 abbrev pub cart_name_place : Cart → (addr : ℕ) → ℕ
-cart_name_place c addr = board_name_place c.board (cart_arrangement c) addr
+cart_name_place c addr = board_name_place c.board (length (pattern_memory c)) (cart_arrangement c) addr
 
 -- The nametables are the last four windows, and are there twice.
 high_window : (a : ℕ) → 8192 ≤ a → a < 16384 → ntbank_window a ≡ 8 + a / 1024 % 4
@@ -719,47 +715,62 @@ high_window a low high =
             (λ i. cond (near i) (w - 4) w) ∙ omega (whole, at, low, high)
     ]
 
-ntbank_names :
-    (b : Ntbank) (chr ram ciram : List ℕ) (a : ℕ) → ntbank_tabled b ≡ true → 8192 ≤ a → a < 16384
-    → ntbank_ppu_read b chr ram ciram a ≡ get_or ciram (ntbank_ciram_at (ntbank_page b (ntbank_window a)) a) 0
-ntbank_names b chr ram ciram a h low high =
+-- On the boards of `tabled` a read there is one of either memory, where the bank says.
+ntbank_windows :
+    (b : Ntbank) (chr ram ciram : List ℕ) (a : ℕ) → ntbank_tabled b ≡ true
+    → ntbank_ppu_read b chr ram ciram a
+        ≡ cond (ntbank_in_ciram b (ntbank_window a))
+            (get_or ciram (ntbank_ciram_at (ntbank_page b (ntbank_window a)) a) 0)
+            (read_chr chr ram 1024 (ntbank_page b (ntbank_window a)) a)
+ntbank_windows b chr ram ciram a h =
     let s : ℕ = ntbank_window a in
-    let at : 8 ≤ s = omega (high_window a low high) in
-    let far : leb 8 s ≡ true = grind (at) in
-    let on : (u : Ntbank) → ntbank_in_ciram u s ≡ true
-        → cond (ntbank_in_ciram u s)
-            (get_or ciram (ntbank_ciram_at (ntbank_page u s) a) 0)
-            (read_chr chr ram 1024 (ntbank_page u s) a)
-          ≡ get_or ciram (ntbank_ciram_at (ntbank_page u s) a) 0 = λ u t.
-        ap (λ (here : Bool). cond here
-            (get_or ciram (ntbank_ciram_at (ntbank_page u s) a) 0)
-            (read_chr chr ram 1024 (ntbank_page u s) a)) t in
     elim b.kind as (λ (k : NtbankKind). let u = record b { kind = k } in
         ntbank_tabled u ≡ true
         → ntbank_ppu_read u chr ram ciram a
-            ≡ get_or ciram (ntbank_ciram_at (ntbank_page u s) a) 0) [
-        NtbankKind.N163 ↦ λ both.
-            let u : Ntbank = record b { kind = NtbankKind.N163 } in
-            let few : a / 1024 % 4 < 4 = omega in
-            on u (ap (ntbank_in_ciram u) (high_window a low high)
-                ∙ all_four (ntbank_in_ciram u) (both_second (n163_tables u) (n163_names u) both) (a / 1024 % 4) few)
-        | NtbankKind.Vrc6a ↦ λ own. on (record b { kind = NtbankKind.Vrc6a }) (λ i. far i && own i)
-        | NtbankKind.Vrc6b ↦ λ own. on (record b { kind = NtbankKind.Vrc6b }) (λ i. far i && own i)
-        | NtbankKind.Vrc7 ↦ λ _. on (record b { kind = NtbankKind.Vrc7 }) far
-        | NtbankKind.Vrc7a ↦ λ _. on (record b { kind = NtbankKind.Vrc7a }) far
-        | NtbankKind.Vrc7b ↦ λ _. on (record b { kind = NtbankKind.Vrc7b }) far
-        | NtbankKind.Sunsoft4 ↦ λ own. on (record b { kind = NtbankKind.Sunsoft4 }) (λ i. far i && own i)
+            ≡ cond (ntbank_in_ciram u s)
+                (get_or ciram (ntbank_ciram_at (ntbank_page u s) a) 0)
+                (read_chr chr ram 1024 (ntbank_page u s) a)) [
+        NtbankKind.N163 ↦ λ _. refl
+        | NtbankKind.Vrc6a ↦ λ _. refl
+        | NtbankKind.Vrc6b ↦ λ _. refl
+        | NtbankKind.Vrc7 ↦ λ _. refl
+        | NtbankKind.Vrc7a ↦ λ _. refl
+        | NtbankKind.Vrc7b ↦ λ _. refl
+        | NtbankKind.Sunsoft4 ↦ λ _. refl
         | _ ↦ λ bad. absurd (cc only (bad))
     ] h
+
+either_memory :
+    (inside : Bool) (ciram m : List ℕ) (i j : ℕ)
+    → cond inside (get_or ciram i 0) (get_or m j 0) ≡ get_or (cond (not inside) m ciram) (cond inside i j) 0
+either_memory true _ _ _ _ = refl
+either_memory false _ _ _ _ = refl
+
+ntbank_names :
+    (b : Ntbank) (chr ram ciram : List ℕ) (a : ℕ) → ntbank_tabled b ≡ true
+    → let m = cond (eqb (length chr) 0) ram chr in
+      0 < length m
+    → ntbank_ppu_read b chr ram ciram a
+        ≡ get_or (cond (names_outside (Board.Ntbank b) a) m ciram) (chosen_place b (length m) a) 0
+ntbank_names b chr ram ciram a h some =
+    let m : List ℕ = cond (eqb (length chr) 0) ram chr in
+    let s : ℕ = ntbank_window a in
+    let t : Bool = ntbank_in_ciram b s in
+    let own : ℕ = ntbank_ciram_at (ntbank_page b s) a in
+    ntbank_windows b chr ram ciram a h
+    ∙ ap (λ (x : ℕ). cond t (get_or ciram own 0) x) (read-place chr ram 1024 (ntbank_page b s) a some)
+    ∙ either_memory t ciram m own (bank_offset (length m) 1024 (ntbank_page b s) a)
 
 pub names_read :
     (c : Cart) (a : ℕ) (ciram : List ℕ)
     → tabled c.board ≡ true
     → four_screens c ≡ false
+    → 0 < length (pattern_memory c)
     → 8192 ≤ a
     → a < 16384
-    → cart_ppu_read_val c a ciram ≡ get_or ciram (cart_name_place c a) 0
-names_read c a ciram hb four ha hl =
+    → cart_ppu_read_val c a ciram
+        ≡ get_or (cond (names_outside c.board a) (pattern_memory c) ciram) (cart_name_place c a) 0
+names_read c a ciram hb four some ha hl =
     let here : bit_and a 16383 ≡ a = bit_and-two-pow-sub-one 14 a ∙ omega (hl) in
     let high : ltb a 8192 ≡ false = grind (ha) in
     let own : (n : Bool) (m : Mirroring)
@@ -773,7 +784,8 @@ names_read c a ciram hb four ha hl =
     let none = own (leb 4096 (length c.vram)) c.rom.header.mirroring four in
     let P : Board → Type 0 = λ k.
         cart_ppu_read_val (record c { board = k }) a ciram
-            ≡ get_or ciram (cart_name_place (record c { board = k }) a) 0 in
+            ≡ get_or (cond (names_outside k a) (pattern_memory c) ciram)
+                (cart_name_place (record c { board = k }) a) 0 in
     elim c.board as (λ k. tabled k ≡ true → P k) [
         Board.Nrom ↦ λ _. rw (here, high, none) refl
         | Board.Mmc1 _ ↦ λ _. rw (here, high, none) refl
@@ -795,7 +807,7 @@ names_read c a ciram hb four ha hl =
         | Board.Vrc24 _ ↦ λ _. rw (here, high, none) refl
         | Board.Fcg _ ↦ λ _. rw (here, high, none) refl
         | Board.Fme7 _ ↦ λ _. rw (here, high, none) refl
-        | Board.Ntbank b ↦ λ h. rw (here, high) (ntbank_names b c.rom.chr c.chr_ram ciram a h ha hl)
+        | Board.Ntbank b ↦ λ h. rw (here, high) (ntbank_names b c.rom.chr c.chr_ram ciram a h some)
         | _ ↦ λ bad. absurd (cc only (bad))
     ] hb
 
@@ -845,30 +857,94 @@ ciram_page page a =
     let m1 : bit_and first 1023 ≡ first % 1024 = bit_and-two-pow-sub-one 10 first in
     omega (m0, m1)
 
-pub names_page :
-    (b : Board) (way : Arrangement) (a : ℕ) → 8192 ≤ a → a < 16384
-    → board_name_place b way a ≡ board_name_place b way (8192 + a / 1024 % 4 * 1024) + a % 1024
-names_page b way a low high =
+-- In pattern memory that is made of whole pages a bank of 1 KiB begins where its number says, whatever
+-- address begins the page.
+banked : (len : ℕ) → 0 < len → len % 1024 ≡ 0 → eqb (len / 1024) 0 ≡ false
+banked len some whole =
+    let more : 0 < len / 1024 = omega (some, whole) in
+    grind (more)
+
+bank_begins :
+    (len bank p q : ℕ) → 0 < len → len % 1024 ≡ 0 → p % 1024 ≡ 0 → q % 1024 ≡ 0
+    → bank_offset len 1024 bank p ≡ bank_offset len 1024 bank q
+bank_begins len bank p q some whole hp hq =
+    let few : eqb (len / 1024) 0 ≡ false = banked len some whole in
+    let same : bit_and p 1023 ≡ bit_and q 1023 =
+        bit_and-two-pow-sub-one 10 p ∙ hp ∙ sym hq ∙ sym (bit_and-two-pow-sub-one 10 q) in
+    let from : ℕ → Bool → ℕ = λ x none.
+        cond none (x % len) ((bank % (len / 1024) * 1024 + bit_and x 1023) % len) in
+    ap (from p) few
+    ∙ ap (λ (y : ℕ). (bank % (len / 1024) * 1024 + y) % len) same
+    ∙ sym (ap (from q) few)
+
+bank_inside :
+    (len bank p : ℕ) → 0 < len → len % 1024 ≡ 0 → p % 1024 ≡ 0 → bank_offset len 1024 bank p + 1023 < len
+bank_inside len bank p some whole hp =
+    let x : ℕ = bank % (len / 1024) * 1024 + bit_and p 1023 in
+    let start : x % 1024 ≡ 0 = omega (bit_and-two-pow-sub-one 10 p, hp) in
+    let under : x % len < len = mod-lt x some in
+    let page : x % len % 1024 ≡ 0 = mod-mod_of_dvd 1024 x (dvd_of_mod-eq-zero 1024 whole) ∙ start in
+    let there : bank_offset len 1024 bank p ≡ x % len =
+        ap (λ (none : Bool). cond none (p % len) (x % len)) (banked len some whole) in
+    omega (there, under, page, whole)
+
+sum_if : (t : Bool) (x y p q j : ℕ) → x ≡ p + j → y ≡ q + j → cond t x y ≡ cond t p q + j
+sum_if true _ _ _ _ _ h _ = h
+sum_if false _ _ _ _ _ _ h = h
+
+room_if :
+    (t : Bool) (x y len : ℕ) → x + 1023 < 2048 → y + 1023 < len → cond t x y + 1023 < cond (not t) len 2048
+room_if true _ _ _ h _ = h
+room_if false _ _ _ _ h = h
+
+one_window : (a : ℕ) → 8192 ≤ a → a < 16384 → ntbank_window a ≡ ntbank_window (8192 + a / 1024 % 4 * 1024)
+one_window a low high =
     let first : ℕ = 8192 + a / 1024 % 4 * 1024 in
-    let window : ntbank_window a ≡ ntbank_window first =
-        let back : a / 1024 % 4 ≡ first / 1024 % 4 = omega in
-        omega (high_window a low high, high_window first omega omega, back) in
-    elim b as (λ (k : Board). board_name_place k way a ≡ board_name_place k way first + a % 1024) [
+    let back : a / 1024 % 4 ≡ first / 1024 % 4 = omega in
+    omega (high_window a low high, high_window first omega omega, back)
+
+pub outside_page :
+    (b : Board) (a : ℕ) → 8192 ≤ a → a < 16384
+    → names_outside b a ≡ names_outside b (8192 + a / 1024 % 4 * 1024)
+outside_page b a low high =
+    elim b as (λ (k : Board). names_outside k a ≡ names_outside k (8192 + a / 1024 % 4 * 1024)) [
+        Board.Ntbank u ↦ ap (λ (s : ℕ). not (ntbank_in_ciram u s)) (one_window a low high)
+        | _ ↦ refl
+    ]
+
+pub names_page :
+    (b : Board) (len : ℕ) (way : Arrangement) (a : ℕ) → 0 < len → len % 1024 ≡ 0 → 8192 ≤ a → a < 16384
+    → board_name_place b len way a ≡ board_name_place b len way (8192 + a / 1024 % 4 * 1024) + a % 1024
+names_page b len way a some whole low high =
+    let first : ℕ = 8192 + a / 1024 % 4 * 1024 in
+    elim b as (λ (k : Board). board_name_place k len way a ≡ board_name_place k len way first + a % 1024) [
         Board.Ntbank u ↦
-            ap (λ (s : ℕ). ntbank_ciram_at (ntbank_page u s) a) window
-            ∙ ciram_page (ntbank_page u (ntbank_window first)) a
+            let s : ℕ = ntbank_window first in
+            let page : ℕ = ntbank_page u s in
+            let far : bank_offset len 1024 page a ≡ bank_offset len 1024 page first + a % 1024 =
+                place-by 1024 omega refl (bit_and-two-pow-sub-one 10) len page a some whole
+                ∙ ap (λ (x : ℕ). x + a % 1024) (bank_begins len page (table_page a) first some whole omega omega) in
+            ap (λ (s : ℕ). cond (ntbank_in_ciram u s)
+                (ntbank_ciram_at (ntbank_page u s) a)
+                (bank_offset len 1024 (ntbank_page u s) a)) (one_window a low high)
+            ∙ sum_if (ntbank_in_ciram u s) (ntbank_ciram_at page a) (bank_offset len 1024 page a)
+                (ntbank_ciram_at page first) (bank_offset len 1024 page first) (a % 1024) (ciram_page page a) far
         | _ ↦ arrangement_page way a
     ]
 
 pub names_page_inside :
-    (b : Board) (way : Arrangement) (n : ℕ) → board_name_place b way (8192 + n * 1024) + 1023 < 2048
-names_page_inside b way n =
+    (b : Board) (len : ℕ) (way : Arrangement) (n : ℕ) → 0 < len → len % 1024 ≡ 0
+    → board_name_place b len way (8192 + n * 1024) + 1023 < cond (names_outside b (8192 + n * 1024)) len 2048
+names_page_inside b len way n some whole =
     let first : ℕ = 8192 + n * 1024 in
     let start : bit_and first 1023 ≡ first % 1024 = bit_and-two-pow-sub-one 10 first in
     let inside : (page : ℕ) → ntbank_ciram_at page first + 1023 < 2048 = λ page.
         let half : bit_and page 1 ≡ page % 2 = bit_and-two-pow-sub-one 1 page in
         omega (start, half) in
-    elim b as (λ (k : Board). board_name_place k way first + 1023 < 2048) [
-        Board.Ntbank u ↦ inside (ntbank_page u (ntbank_window first))
+    elim b as (λ (k : Board). board_name_place k len way first + 1023 < cond (names_outside k first) len 2048) [
+        Board.Ntbank u ↦
+            let page : ℕ = ntbank_page u (ntbank_window first) in
+            room_if (ntbank_in_ciram u (ntbank_window first)) (ntbank_ciram_at page first)
+                (bank_offset len 1024 page first) len (inside page) (bank_inside len page first some whole omega)
         | _ ↦ arrangement_page_inside way n
     ]

@@ -88,7 +88,7 @@ cart_concerns c addr writes =
 -- ============================================================================
 
 -- The MMC5's sound has 1028 to 1047 and 1052 to 1054. Between them are $5015, $5010 and the converter.
-abbrev elsewhere : (i : ℕ) → Bool
+abbrev pub elsewhere : (i : ℕ) → Bool
 elsewhere i = ltb i 1028 || (leb 1048 i && ltb i 1052)
 
 places : (i : ℕ) → elsewhere i ≡ true → (i < 1028) ⊎ ((1048 ≤ i) × (i < 1052))
@@ -108,7 +108,7 @@ off_sound i other j there =
 long_mmc5 : (n : ℕ) (v : List ℕ) → length (mmc5_sound_clocks n v) ≡ length v
 long_mmc5 n v = respects_length (mmc5_sound_clocks n) Mmc5Sound Mmc5Sound (mmc5_sound_clocks_respects n) v
 
-byte_mmc5 : (n : ℕ) (v : List ℕ) (i : ℕ) → elsewhere i ≡ true → get_or (mmc5_sound_clocks n v) i 0 ≡ get_or v i 0
+pub byte_mmc5 : (n : ℕ) (v : List ℕ) (i : ℕ) → elsewhere i ≡ true → get_or (mmc5_sound_clocks n v) i 0 ≡ get_or v i 0
 byte_mmc5 n v i other =
     respects_byte (mmc5_sound_clocks n) Mmc5Sound Mmc5Sound (mmc5_sound_clocks_respects n) i (off_sound i other) v
 
@@ -188,13 +188,38 @@ split_place b fetch fits =
             ap elsewhere (if_false name colour odd) ∙ ap (λ (t : Bool). t || (leb 1048 colour && ltb colour 1052)) second
     ]
 
-exram_mmc5 : (n : ℕ) (b : Mmc5) (v : List ℕ) (addr : ℕ) (split : Bool) → b.split_line < 256
-    → mmc5_exram_byte b (mmc5_sound_clocks n v) addr split ≡ mmc5_exram_byte b v addr split
-exram_mmc5 n b v addr split fits =
+-- Either the split screen is off, or its row is a byte.
+abbrev pub mmc5_splits : Mmc5 → Type 0
+mmc5_splits b = (eqb (bit_and b.split_mode 128) 0 ≡ true) ⊎ ((b.split_line < 256) × (b.split_scroll < 256))
+
+unsplit : (b : Mmc5) (v : List ℕ) → eqb (bit_and b.split_mode 128) 0 ≡ true → mmc5_split_now b v ≡ false
+unsplit b v off =
+    let right : Bool = not (eqb (bit_and b.split_mode 64) 0) in
+    let inside : Bool = cond right b.split_reached (not b.split_reached) in
+    let none : (inside && not (eqb (bit_and b.split_mode 128) 0) && ltb b.exram_mode 2
+            && not (eqb (bit_and b.shown 1) 0) && mmc5_rendering b v) ≡ false =
+        grind only (off) in
+    none
+
+exram_mmc5 : (n : ℕ) (b : Mmc5) (v : List ℕ) (addr : ℕ) → mmc5_splits b
+    → mmc5_exram_byte b (mmc5_sound_clocks n v) addr (mmc5_split_now b v)
+        ≡ mmc5_exram_byte b v addr (mmc5_split_now b v)
+exram_mmc5 n b v addr fits =
+    let split : Bool = mmc5_split_now b v in
     let at : ℕ = mmc5_split_address b (mmc5_fetch_now b) in
-    ap₂ (λ (x y : ℕ). cond (leb 2 b.exram_mode) 0 (cond split x y))
-        (byte_mmc5 n v at (split_place b (mmc5_fetch_now b) fits))
-        (byte_mmc5 n v (bit_and addr 1023) (masked addr))
+    let own : mmc5_vram_byte (mmc5_sound_clocks n v) (bit_and addr 1023) ≡ mmc5_vram_byte v (bit_and addr 1023) =
+        byte_mmc5 n v (bit_and addr 1023) (masked addr) in
+    elim fits [
+        inl off ↦
+            let none : split ≡ false = unsplit b v off in
+            ap (mmc5_exram_byte b (mmc5_sound_clocks n v) addr) none
+            ∙ ap (cond (leb 2 b.exram_mode) 0) own
+            ∙ sym (ap (mmc5_exram_byte b v addr) none)
+        | inr small ↦
+            ap₂ (λ (x y : ℕ). cond (leb 2 b.exram_mode) 0 (cond split x y))
+                (byte_mmc5 n v at (split_place b (mmc5_fetch_now b) small.0))
+                own
+    ]
 
 -- `mmc5_ppu_read_step_board`, `mmc5_ppu_read_nt` and `mmc5_chr_bank` by what they read of the bytes.
 abbrev step_of : Mmc5 → (addr ext : ℕ) → (frame after rendering split : Bool) → Mmc5
@@ -241,13 +266,13 @@ after_mmc5 n b v =
     ap (λ (u : List ℕ). mmc5_vram_flag u 1027) (started_mmc5 n b v)
     ∙ ap (λ (x : ℕ). not (eqb x 0)) (byte_mmc5 n (mmc5_started_vram b v) 1027 refl)
 
-read_step_mmc5 : (n : ℕ) (b : Mmc5) (addr : ℕ) (v : List ℕ) → b.split_line < 256
+read_step_mmc5 : (n : ℕ) (b : Mmc5) (addr : ℕ) (v : List ℕ) → mmc5_splits b
     → mmc5_ppu_read_step_board b addr (mmc5_sound_clocks n v) ≡ mmc5_ppu_read_step_board b addr v
 read_step_mmc5 n b addr v fits =
     let u : List ℕ = mmc5_sound_clocks n v in
     let split : mmc5_split_now b u ≡ mmc5_split_now b v = split_mmc5 n b v in
     let ext : mmc5_exram_byte b u addr (mmc5_split_now b u) ≡ mmc5_exram_byte b v addr (mmc5_split_now b v) =
-        ap (mmc5_exram_byte b u addr) split ∙ exram_mmc5 n b v addr (mmc5_split_now b v) fits in
+        ap (mmc5_exram_byte b u addr) split ∙ exram_mmc5 n b v addr fits in
     let frame : mmc5_vram_flag u 1027 ≡ mmc5_vram_flag v 1027 = ap (λ (x : ℕ). not (eqb x 0)) (byte_mmc5 n v 1027 refl) in
     let after : mmc5_vram_flag (mmc5_started_vram b u) 1027 ≡ mmc5_vram_flag (mmc5_started_vram b v) 1027 =
         after_mmc5 n b v in
@@ -257,7 +282,7 @@ read_step_mmc5 n b addr v fits =
 abbrev dropped : (after : Bool) → Mmc5 → List ℕ → List ℕ
 dropped after b started = cond (not after && mmc5_starting b) (mmc5_set_vram_flag started 1024 0) started
 
-read_step_vram_mmc5 : (n : ℕ) (b : Mmc5) (addr : ℕ) (v : List ℕ) → b.split_line < 256
+read_step_vram_mmc5 : (n : ℕ) (b : Mmc5) (addr : ℕ) (v : List ℕ) → mmc5_splits b
     → mmc5_ppu_read_step_vram b addr (mmc5_sound_clocks n v) ≡ mmc5_sound_clocks n (mmc5_ppu_read_step_vram b addr v)
 read_step_vram_mmc5 n b addr v fits =
     let after : Bool = mmc5_vram_flag (mmc5_started_vram b v) 1027 in
@@ -271,13 +296,13 @@ read_step_vram_mmc5 n b addr v fits =
             ≡ mmc5_sound_clocks n (cond test (mmc5_set_vram_flag u 1024 0) u)
     last test u = simp (long_mmc5, set_mmc5, if_mmc5)
 
-read_nt_mmc5 : (n : ℕ) (b : Mmc5) (addr : ℕ) (ciram v : List ℕ) → b.split_line < 256
+read_nt_mmc5 : (n : ℕ) (b : Mmc5) (addr : ℕ) (ciram v : List ℕ) → mmc5_splits b
     → mmc5_ppu_read_nt b addr ciram (mmc5_sound_clocks n v) ≡ mmc5_ppu_read_nt b addr ciram v
 read_nt_mmc5 n b addr ciram v fits =
     let u : List ℕ = mmc5_sound_clocks n v in
     let split : mmc5_split_now b u ≡ mmc5_split_now b v = split_mmc5 n b v in
     let byte : mmc5_exram_byte b u addr (mmc5_split_now b u) ≡ mmc5_exram_byte b v addr (mmc5_split_now b v) =
-        ap (mmc5_exram_byte b u addr) split ∙ exram_mmc5 n b v addr (mmc5_split_now b v) fits in
+        ap (mmc5_exram_byte b u addr) split ∙ exram_mmc5 n b v addr fits in
     let extended : (eqb b.exram_mode 1 && mmc5_rendering b u) ≡ (eqb b.exram_mode 1 && mmc5_rendering b v) =
         ap (λ (r : Bool). eqb b.exram_mode 1 && r) (rendering_mmc5 n b v) in
     λ i. table_of b addr ciram (byte i) (split i) (extended i)
@@ -294,7 +319,7 @@ write_nt_mmc5 : (n : ℕ) (b : Mmc5) (addr byte : ℕ) (v : List ℕ)
 write_nt_mmc5 n b addr byte v = simp (long_mmc5, set_mmc5, if_mmc5, masked)
 
 -- Writes from $6000 on are none of the bytes', and neither is what the program reads there.
-unwritten_mmc5 : (b : Mmc5) (v : List ℕ) (addr byte : ℕ) → 24576 ≤ addr
+pub unwritten_mmc5 : (b : Mmc5) (v : List ℕ) (addr byte : ℕ) → 24576 ≤ addr
     → mmc5_sound_write (mmc5_cpu_write_vram b v addr byte) addr byte ≡ v
 unwritten_mmc5 b v addr byte high =
     let above : leb 24576 addr ≡ true = grind only (high) in
@@ -601,7 +626,7 @@ cart_sounded_byte n c i other = (cart_keeps_others n c).1 i other
 
 -- The row of the MMC5's split screen is a byte, as `Mmc5::split_line` and `Mmc5::split_scroll` are.
 abbrev pub cart_split_fits : Cart → Type 0
-cart_split_fits c = elim c.board [ Board.Mmc5 b ↦ (b.split_line < 256) × (b.split_scroll < 256) | _ ↦ ⊤ ]
+cart_split_fits c = elim c.board [ Board.Mmc5 b ↦ mmc5_splits b | _ ↦ ⊤ ]
 
 if_sounded : (n : ℕ) (t : Bool) (p q a b : Cart) → p ≡ cart_sounded n a → q ≡ cart_sounded n b
     → cond t p q ≡ cart_sounded n (cond t a b)
@@ -626,8 +651,8 @@ cart_sounded_ppu_read_state n c addr fits =
         → cart_ppu_read_state (cart_sounded n (record c { board = b })) addr
             ≡ cart_sounded n (cart_ppu_read_state (record c { board = b }) addr)) [
         Board.Mmc5 b ↦ λ h. λ i. record c {
-            board = Board.Mmc5 (read_step_mmc5 n b addr c.vram h.0 i);
-            vram = read_step_vram_mmc5 n b addr c.vram h.0 i;
+            board = Board.Mmc5 (read_step_mmc5 n b addr c.vram h i);
+            vram = read_step_vram_mmc5 n b addr c.vram h i;
         }
         | _ ↦ λ _. refl
     ] fits
@@ -644,7 +669,7 @@ cart_sounded_ppu_read_val n c addr ciram fits =
         Board.Mmc5 b ↦ λ h. λ i.
             cond (ltb at 8192)
                 (read_chr c.rom.chr c.chr_ram 1024 (chr_bank_mmc5 n b c.vram at i) at)
-                (read_nt_mmc5 n b at ciram c.vram h.0 i)
+                (read_nt_mmc5 n b at ciram c.vram h i)
         | Board.Fme7 b ↦ λ _. λ i.
             cond (ltb at 8192)
                 (fme7_ppu_read_chr b c.rom.chr c.chr_ram at)

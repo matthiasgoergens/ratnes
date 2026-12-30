@@ -23,7 +23,7 @@ from Rattle.ppu.specs.Tiles use
     Tile, fetched_palette, right_edge, right_of, right_run, row_tile, tile_at, tile_of
 from Rattle.ppu.types use Ppu, line-Column as Column
 from Rattle.quick.specs.Draw use Each, Filled, at, code, column_code, over, row_code, two_bits, visible
-from Rattle.quick.specs.Look use Sees, name_place, pattern_place
+from Rattle.quick.specs.Look use Sees, name_place, pattern_place, tables_in
 from Rattle.quick.types use look-Look as Look
 from RattleGenerated.Prelude use
     Bool, List, [], bit_and, bit_or, cond, eqb, false, leb, ltb, not, refl, true, ◌&&◌, ◌≡◌
@@ -161,6 +161,19 @@ patterns_beside p l name h =
   , (λ j. get_or l.chr (page j) 0 + place j) ∙ omega
   )
 
+-- They all lie in one memory.
+pub screen_beside :
+  (l : Look) (c : Cart) (ciram : List ℕ) (v i : ℕ) → v % 32 + i < 32
+  → (tables_in l c ciram (nt_addr v) ≡ tables_in l c ciram (nt_addr (v + i)))
+    × (tables_in l c ciram (nt_addr v) ≡ tables_in l c ciram (at_addr (v + i)))
+screen_beside l c ciram v i h =
+  let page : nt_addr v / 1024 % 4 ≡ nt_addr (v + i) / 1024 % 4 =
+    omega (name_sum v, name_sum (v + i), h) in
+  let colors : nt_addr v / 1024 % 4 ≡ at_addr (v + i) / 1024 % 4 =
+    omega (name_sum v, attr_sum (v + i), h) in
+  let from : ℕ → List ℕ = λ n. cond (get_or l.outside n false) (pattern_memory c) ciram in
+  (ap from page, ap from colors)
+
 -- A column's palette goes by the same bits of `v`.
 -- https://www.nesdev.org/wiki/PPU_attribute_tables
 pub colors_beside :
@@ -195,7 +208,7 @@ pub column_from :
 column_from q c name attr lo hi small e1 e2 e3 e4 =
   let a : ℕ = tile_addr q name in
   let read : ℕ → ℕ = λ y. cart_ppu_read_val c y q.ciram in
-  let l : Look = record { chr = []; names = []; ram = false; } in
+  let l : Look = record { chr = []; names = []; outside = []; ram = false; } in
   let beside = patterns_beside q l name small in
   let on : bit_and a 16383 ≡ a = bit_and-two-pow-sub-one 14 a ∙ mod-eq_of_lt (omega (beside.0)) in
   let low : lo ≡ read (bit_and a 16383) = e3 ∙ ap read (sym on) in
@@ -208,8 +221,8 @@ column_from q c name attr lo hi small e1 e2 e3 e4 =
 pub column_is :
   (p : Ppu) (c : Cart) (l : Look) (w name attr lo hi : ℕ) → Sees l c
   → name < 256
-  → name ≡ at p.ciram (name_place l (nt_addr w))
-  → attr ≡ at p.ciram (name_place l (at_addr w))
+  → name ≡ at (tables_in l c p.ciram (nt_addr w)) (name_place l (nt_addr w))
+  → attr ≡ at (tables_in l c p.ciram (at_addr w)) (name_place l (at_addr w))
   → lo ≡ at (pattern_memory c) (pattern_place l (tile_addr (record p { v = w }) name))
   → hi ≡ at (pattern_memory c) (pattern_place l (tile_addr (record p { v = w }) name) + 8)
   → (name, attr, lo, hi) ≡ column_read (record p { v = w }) c
