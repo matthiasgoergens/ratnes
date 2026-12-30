@@ -20,6 +20,7 @@ from Rattle.lift.crate.proofs.FlatBound use BoundFrom, CallsFrom
 from Rattle.lift.crate.proofs.Mmc1Banks use laws as mmc1-laws
 from Rattle.lift.crate.proofs.Mmc1Bytes use device as covered, ok as covers, ranged
 from Rattle.lift.crate.proofs.Mmc1Launch use Banked, constructed
+from Rattle.lift.crate.proofs.Mmc1Ram use around, backed, laws as mmc1-ram-laws
 from Rattle.lift.crate.proofs.R1Buffers use all, bytes, check
 from Rattle.lift.crate.proofs.R1BusRange use power as plain-power
 from Rattle.lift.crate.proofs.R1Cartridge use Content, Reset, build, launch
@@ -28,8 +29,8 @@ from Rattle.lift.crate.proofs.R1Loader use sizes
 from Rattle.lift.crate.proofs.R1Startup use OkState, Settings
 from Rattle.lift.crate.proofs.Unrom use laws as unrom-laws
 from Rattle.lift.specs.Bank use
-    Chip, IsAxromPowerOn, IsBankPowerOn, IsMmc1BanksPowerOn, IsUnromPowerOn, Mmc1Regs, axrom,
-    flattened, mmc1, unrom, view
+    Chip, IsAxromPowerOn, IsBankPowerOn, IsMmc1BanksPowerOn, IsMmc1RamPowerOn, IsUnromPowerOn,
+    Mmc1Ram, Mmc1Regs, axrom, flattened, mmc1, mmc1_ram, unrom, view
 from Rattle.lift.specs.Cert use goal_holds_spec
 from Rattle.lift.specs.Machine use BytesValid
 from Rattle.lift.specs.R1 use unit
@@ -183,3 +184,47 @@ pub mmc1-from-file : (r : Rom) (p : PowerOn) (n : Nes) → Settings r p → Cont
 mmc1-from-file r p n cfg files kind boot cart ok c d visible clause =
     lower-completed mmc1 mmc1-laws covered r.prg (fresh r) c d visible clause n
         (mmc1-boots r.prg (fresh r) n (mmc1-launched r p n cfg files kind boot cart ok))
+
+-- ============================================================================
+-- MMC1 with its cartridge RAM
+-- ============================================================================
+
+pub mmc1-ram-boots : (img : List ℕ) (b : mmc1_ram.Reg) (n : Nes) → IsMmc1RamPowerOn img b n →
+    Boots mmc1_ram mmc1-ram-laws covered img b n
+unfolding mmc1-ram-laws covered
+mmc1-ram-boots img b n on =
+    let still : record b { regs = record b.regs { chip = record b.regs.chip { write_cooldown = 0 } } } ≡ b =
+        ap (λ w. record b { regs = record b.regs { chip = record b.regs.chip { write_cooldown = w } } })
+            (sym on.2) in
+    (on.3,
+        ((b.regs.chip, on.0, mmc1_same_refl b.regs.chip, (omega only on.2, omega only on.2), on.1,
+            on.3.2, on.3.0), on.4),
+        still, bytes-ready mmc1_ram img b n on.3 (rw on.0 refl))
+
+pub mmc1-ram-lower : (img : List ℕ) (b : mmc1_ram.Reg) (c : Cert) (d : ℕ) → Visible c.goals →
+    BankClause mmc1_ram img b c d → (n : Nes) → IsMmc1RamPowerOn img b n →
+    BoundFrom n (goal_holds_spec c.goals) d c.wait_for_start
+mmc1-ram-lower img b c d visible clause n on =
+    lower mmc1_ram mmc1-ram-laws covered img b c d visible clause n (mmc1-ram-boots img b n on)
+
+-- What the loader puts in the RAM: zeros, and a trainer where the file has one. With another size
+-- than 8 KB the model knows nothing of it.
+abbrev pub stocked : Rom → Mmc1Ram
+stocked r = around (build r (sizes r)) (fresh r)
+
+pub mmc1-ram-launched : (r : Rom) (p : PowerOn) (n : Nes) → Settings r p → Content r → Serial r →
+    Reset p n → cart_new r ≡ Ok n.cart → OkState r p n → IsMmc1RamPowerOn r.prg (stocked r) n
+mmc1-ram-launched r p n cfg files kind boot cart ok =
+    let same : n.cart ≡ record (build r (sizes r)) { board = Board.Mmc1 mmc1_new } =
+        grind only (cart, mmc1-made r kind) in
+    (ap (λ c. c.board) same, ap (λ c. eqb c.rom.header.mapper 155) same, refl,
+        launched mmc1_ram mmc1-ram-laws r p n (Board.Mmc1 mmc1_new) (stocked r) cfg files boot same ok,
+        λ on. (ap (λ c. c.prg_ram) same, (backed (build r (sizes r)) (fresh r) on).1))
+
+pub mmc1-ram-from-file : (r : Rom) (p : PowerOn) (n : Nes) → Settings r p → Content r → Serial r →
+    Reset p n → cart_new r ≡ Ok n.cart → OkState r p n →
+    (c : Cert) (d : ℕ) → Visible c.goals → BankClause mmc1_ram r.prg (stocked r) c d →
+    CallsFrom n (goal_holds_spec c.goals) (d + unit (not c.wait_for_start)) c.wait_for_start
+mmc1-ram-from-file r p n cfg files kind boot cart ok c d visible clause =
+    lower-completed mmc1_ram mmc1-ram-laws covered r.prg (stocked r) c d visible clause n
+        (mmc1-ram-boots r.prg (stocked r) n (mmc1-ram-launched r p n cfg files kind boot cart ok))
