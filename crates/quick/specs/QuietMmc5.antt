@@ -205,7 +205,7 @@ lags-slow m h =
       omega (h.0 (d + 2), h.0 (d + 3), ap m first, ap m second, h.1 d))
 
 -- How many cycles an MMC5 has counted since the last read.
-pub idle-of : Board → ℕ
+abbrev pub idle-of : Board → ℕ
 idle-of board = elim board [ Board.Mmc5 b ↦ b.m2_idle | _ ↦ 0 ]
 
 -- What holds at dot 0 of a line of the picture, with `left` lines from there on in which nothing happens.
