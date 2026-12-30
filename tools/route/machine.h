@@ -1225,7 +1225,12 @@ SLOW u32 first_read(Ctx *c, u32 a, u32 v, u32 cyc) {
     c->lines = (u8)v;
     if (a - 0x2000u < 0x2000u) {
         const u32 reg = a & 7u;
-        return reg == 2u || reg == 7u ? rt_read(c, a, cyc) : c->s->bus;
+        if (reg == 2u || reg == 7u) return rt_read(c, a, cyc);
+#if RT_PLAIN
+        return v;
+#else
+        return c->s->bus;
+#endif
     }
     if (a == 0x4015u) { (void)rt_read(c, a, cyc); return v; } /* the inner bus only */
     return rt_read(c, a, cyc);
