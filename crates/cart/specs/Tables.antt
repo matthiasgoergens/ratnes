@@ -11,24 +11,88 @@
 -- - https://www.nesdev.org/wiki/Mirroring
 -- - https://www.nesdev.org/wiki/MMC1#CHR_banks
 -- - https://www.nesdev.org/wiki/MMC3#CHR_Banks
+-- - https://www.nesdev.org/wiki/VRC2_and_VRC4#CHR_Select_0%E2%80%A67
+-- - https://www.nesdev.org/wiki/Bandai_FCG_board
+-- - https://www.nesdev.org/wiki/CNROM#Security_CNROM
 -- - https://www.nesdev.org/wiki/Category:Discrete_logic_mappers
 
-from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≤◌
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≤◌
 from Rattle.cart.specs.Addressing use bank_offset, ciram_index, read_chr
-from Rattle.cart.specs.Boards use mmc3_chr_bank
-from Rattle.cart.specs.Cart use cart_arrangement, cart_ppu_read_val
+from Rattle.cart.specs.Boards use
+    latch_chr_184, latch_chr_bank, latch_chr_disabled, latch_open_chr, latch_ppu_read_chr, mmc3_chr_bank,
+    paged_arrangement, paged_chr_page, paged_ciram_index, paged_mirror_code, paged_ppu_read_chr, paged_wire,
+    vrc24_chr_bank
+from Rattle.cart.specs.Cart use cart_arrangement, cart_ciram_index, cart_ppu_read_val
+from Rattle.cart.specs.Fcg use fcg_plain_chr, fcg_reg
 from Rattle.cart.specs.Iterate use either
+from Rattle.cart.specs.Sides use latch_sided, paged_sided
 from Rattle.cart.types use
-    Board, Cart, Mirroring, board-Arrangement as Arrangement, board-mmc1-Mmc1 as Mmc1
+    Board, Cart, Mirroring, board-Arrangement as Arrangement, board-fcg-Fcg as Fcg,
+    board-latch-Latch as Latch, board-latch-LatchKind as LatchKind, board-mmc1-Mmc1 as Mmc1,
+    board-paged-Paged as Paged, board-paged-PagedKind as PagedKind,
+    board-vrc24-Vrc24Variant as Vrc24Variant
 from RattleGenerated.Prelude use
-    Bool, List, bit_and, cond, eqb, false, leb, length, ltb, refl, true, ◌≡◌, ◌⊎◌
-from native.Bits use bit_and-two-pow-sub-one
+    Bool, List, bit_and, bit_or, cond, eqb, false, leb, length, ltb, not, refl, true, ◌&&◌, ◌≡◌, ◌⊎◌
+from native.Bits use bit_and-eq-zero, bit_and-two-pow-sub-one, bit_or-eq-add
 from native.List use get_or
 from native.Nat use
     dvd-mul_left_of_dvd, dvd_of_mod-eq-zero, mod-add-mod, mod-eq-zero_of_dvd, mod-eq_of_lt, mod-lt,
     mod-mod_of_dvd
 from std.Logic use inl, inr
 from std.Path use ap, subst, sym, ◌∙◌
+
+-- Of the boards with a latch one has a bank that the picture chip's addresses choose, and one keeps the
+-- nametables' other half in pattern RAM. Some switch the pattern tables off by their latch.
+-- https://www.nesdev.org/wiki/INES_Mapper_096
+-- https://www.nesdev.org/wiki/INES_Mapper_077
+abbrev pub latch_tables : LatchKind → Bool
+latch_tables kind = elim kind [ LatchKind.M96 ↦ false | LatchKind.M77 ↦ false | _ ↦ true ]
+
+abbrev pub latch_tabled : Latch → Bool
+latch_tabled b = latch_tables b.kind && not (latch_chr_disabled b)
+
+pub latch_tables_sided : (b : Latch) → latch_tabled b ≡ true → latch_sided b.kind ≡ true
+latch_tables_sided b h =
+    elim b.kind as (λ (k : LatchKind). (latch_tables k && not (latch_chr_disabled (record b { kind = k }))) ≡ true
+        → latch_sided k ≡ true) [
+        LatchKind.M96 ↦ λ bad. absurd (cc only (bad))
+        | _ ↦ λ _. refl
+    ] h
+
+-- Of those with a register file some listen to the picture chip, and some wire the nametables in a way
+-- that has no name.
+-- https://www.nesdev.org/wiki/INES_Mapper_095
+-- https://www.nesdev.org/wiki/INES_Mapper_150
+-- https://www.nesdev.org/wiki/Sachen_8259
+abbrev pub paged_tabled : PagedKind → Bool
+paged_tabled kind =
+    elim kind [
+        PagedKind.M48 ↦ false
+        | PagedKind.M64 ↦ false
+        | PagedKind.M158 ↦ false
+        | PagedKind.Vs126 ↦ false
+        | PagedKind.Vs127 ↦ false
+        | PagedKind.M95 ↦ false
+        | PagedKind.M207 ↦ false
+        | PagedKind.M150 ↦ false
+        | PagedKind.M243 ↦ false
+        | PagedKind.M137 ↦ false
+        | PagedKind.M138 ↦ false
+        | PagedKind.M139 ↦ false
+        | PagedKind.M141 ↦ false
+        | _ ↦ true
+    ]
+
+pub paged_tables_sided : (kind : PagedKind) → paged_tabled kind ≡ true → paged_sided kind ≡ true
+paged_tables_sided kind h =
+    elim kind as (λ (k : PagedKind). paged_tabled k ≡ true → paged_sided k ≡ true) [
+        PagedKind.M48 ↦ λ bad. absurd (cc only (bad))
+        | PagedKind.M64 ↦ λ bad. absurd (cc only (bad))
+        | PagedKind.M158 ↦ λ bad. absurd (cc only (bad))
+        | PagedKind.Vs126 ↦ λ bad. absurd (cc only (bad))
+        | PagedKind.Vs127 ↦ λ bad. absurd (cc only (bad))
+        | _ ↦ λ _. refl
+    ] h
 
 -- The boards that this is about.
 abbrev pub tabled : Board → Bool
@@ -45,6 +109,12 @@ tabled b = elim b [
     | Board.ColorDreams _ ↦ true
     | Board.Cprom _ ↦ true
     | Board.Camerica _ ↦ true
+    | Board.Irem78 _ ↦ true
+    | Board.Unrom180 _ ↦ true
+    | Board.Latch u ↦ latch_tabled u
+    | Board.Paged u ↦ paged_tabled u.kind
+    | Board.Vrc24 _ ↦ true
+    | Board.Fcg _ ↦ true
     | _ ↦ false
 ]
 
@@ -60,6 +130,13 @@ pattern_memory c = cond (eqb (length c.rom.chr) 0) c.chr_ram c.rom.chr
 -- Places
 -- ============================================================================
 
+-- One board with a latch has banks of 4 KiB. https://www.nesdev.org/wiki/INES_Mapper_184
+abbrev pub latch_unit : LatchKind → ℕ
+latch_unit kind = elim kind [ LatchKind.M184 ↦ 4096 | _ ↦ 8192 ]
+
+abbrev pub latch_table_bank : Latch → (addr : ℕ) → ℕ
+latch_table_bank b addr = elim b.kind [ LatchKind.M184 ↦ latch_chr_184 b addr | _ ↦ latch_chr_bank b ]
+
 -- The size of the board's banks of pattern memory, and the bank at an address.
 abbrev pub chr_unit : Board → ℕ
 chr_unit b = elim b [
@@ -67,6 +144,10 @@ chr_unit b = elim b [
     | Board.Nina001 _ ↦ 4096
     | Board.Cprom _ ↦ 4096
     | Board.Mmc3 _ ↦ 1024
+    | Board.Latch u ↦ latch_unit u.kind
+    | Board.Paged _ ↦ 1024
+    | Board.Vrc24 _ ↦ 1024
+    | Board.Fcg u ↦ cond (fcg_plain_chr u) 8192 1024
     | _ ↦ 8192
 ]
 
@@ -85,6 +166,11 @@ chr_bank b addr = elim b [
     | Board.ColorDreams u ↦ u.chr_bank
     | Board.Cprom u ↦ cond (ltb addr 4096) 0 u.chr_bank
     | Board.Mmc3 u ↦ mmc3_chr_bank u addr
+    | Board.Irem78 u ↦ u.chr_bank
+    | Board.Latch u ↦ latch_table_bank u addr
+    | Board.Paged u ↦ paged_chr_page u (bit_and (addr / 1024) 7)
+    | Board.Vrc24 u ↦ vrc24_chr_bank u addr
+    | Board.Fcg u ↦ cond (fcg_plain_chr u) 0 (fcg_reg u (bit_and (addr / 1024) 7))
     | _ ↦ 0
 ]
 
@@ -122,6 +208,59 @@ two-ways :
 two-ways _ _ true _ _ _ = refl
 two-ways _ _ false _ _ _ = refl
 
+two-sizes :
+    (chr chr_ram : List ℕ) (e : Bool) (x y a : ℕ)
+    → cond e (read_chr chr chr_ram 8192 x a) (read_chr chr chr_ram 1024 y a)
+        ≡ read_chr chr chr_ram (cond e 8192 1024) (cond e x y) a
+two-sizes _ _ true _ _ _ = refl
+two-sizes _ _ false _ _ _ = refl
+
+off_is : (t : Bool) → not t ≡ true → t ≡ false
+off_is true h = absurd (cc only (h))
+off_is false _ = refl
+
+both_first : (p q : Bool) → (p && q) ≡ true → p ≡ true
+both_first true _ _ = refl
+both_first false _ h = h
+
+both_second : (p q : Bool) → (p && q) ≡ true → q ≡ true
+both_second true _ h = h
+both_second false _ h = absurd (cc only (h))
+
+latch_answers : (b : Latch) (chr ram : List ℕ) (a : ℕ) → latch_tabled b ≡ true
+    → latch_ppu_read_chr b chr ram a ≡ read_chr chr ram (latch_unit b.kind) (latch_table_bank b a) a
+latch_answers b chr ram a h =
+    let known : latch_tables b.kind ≡ true =
+        both_first (latch_tables b.kind) (not (latch_chr_disabled b)) h in
+    let on : latch_chr_disabled b ≡ false =
+        off_is (latch_chr_disabled b) (both_second (latch_tables b.kind) (not (latch_chr_disabled b)) h) in
+    elim b.kind as (λ (k : LatchKind). let u = record b { kind = k } in
+        latch_tables k ≡ true → latch_chr_disabled u ≡ false
+        → latch_ppu_read_chr u chr ram a ≡ read_chr chr ram (latch_unit k) (latch_table_bank u a) a) [
+        LatchKind.M96 ↦ λ bad _. absurd (cc only (bad))
+        | LatchKind.M77 ↦ λ bad _. absurd (cc only (bad))
+        | LatchKind.M184 ↦ λ _ off.
+            let u : Latch = record b { kind = LatchKind.M184 } in
+            ap (λ (t : Bool). cond t
+                (latch_open_chr u (bit_and a 255))
+                (read_chr chr ram 4096 (latch_chr_184 u a) a)) off
+        | other ↦ λ _ off.
+            let u : Latch = record b { kind = other } in
+            ap (λ (t : Bool). cond t
+                (latch_open_chr u (bit_and a 255))
+                (read_chr chr ram 8192 (latch_chr_bank u) a)) off
+    ] known on
+
+paged_answers : (b : Paged) (chr ram : List ℕ) (a : ℕ) → paged_tabled b.kind ≡ true
+    → paged_ppu_read_chr b chr ram a ≡ read_chr chr ram 1024 (paged_chr_page b (bit_and (a / 1024) 7)) a
+paged_answers b chr ram a h =
+    elim b.kind as (λ (k : PagedKind). let u = record b { kind = k } in
+        paged_tabled k ≡ true
+        → paged_ppu_read_chr u chr ram a ≡ read_chr chr ram 1024 (paged_chr_page u (bit_and (a / 1024) 7)) a) [
+        PagedKind.M141 ↦ λ bad. absurd (cc only (bad))
+        | _ ↦ λ _. refl
+    ] h
+
 pub pattern_read :
     (c : Cart) (a : ℕ) (ciram : List ℕ)
     → tabled c.board ≡ true
@@ -154,6 +293,21 @@ pattern_read c a ciram hb ha some =
         | Board.ColorDreams b ↦ λ _. rw (here, low) (read-place chr ram 8192 b.chr_bank a some)
         | Board.Cprom b ↦ λ _. rw (here, low) (read-place chr ram 4096 (cond (ltb a 4096) 0 b.chr_bank) a some)
         | Board.Camerica _ ↦ λ _. rw (here, low) (read-place chr ram 8192 0 a some)
+        | Board.Irem78 b ↦ λ _. rw (here, low) (read-place chr ram 8192 b.chr_bank a some)
+        | Board.Unrom180 _ ↦ λ _. rw (here, low) (read-place chr ram 8192 0 a some)
+        | Board.Latch b ↦ λ h.
+            rw (here, low)
+                (latch_answers b chr ram a h
+                ∙ read-place chr ram (latch_unit b.kind) (latch_table_bank b a) a some)
+        | Board.Paged b ↦ λ h.
+            rw (here, low)
+                (paged_answers b chr ram a h
+                ∙ read-place chr ram 1024 (paged_chr_page b (bit_and (a / 1024) 7)) a some)
+        | Board.Vrc24 b ↦ λ _. rw (here, low) (read-place chr ram 1024 (vrc24_chr_bank b a) a some)
+        | Board.Fcg b ↦ λ _.
+            let e : Bool = fcg_plain_chr b in
+            let y : ℕ = fcg_reg b (bit_and (a / 1024) 7) in
+            rw (here, low) (two-sizes chr ram e 0 y a ∙ read-place chr ram (cond e 8192 1024) (cond e 0 y) a some)
         | _ ↦ λ bad. absurd (cc only (bad))
     ] hb
 
@@ -236,6 +390,16 @@ units b = elim b as (λ k. Unit (chr_unit k)) [
     | Board.Nina001 _ ↦ inr (inl refl)
     | Board.Cprom _ ↦ inr (inl refl)
     | Board.Mmc3 _ ↦ inl refl
+    | Board.Latch u ↦ elim u.kind as (λ (k : LatchKind). Unit (latch_unit k)) [
+        LatchKind.M184 ↦ inr (inl refl)
+        | _ ↦ inr (inr refl)
+    ]
+    | Board.Paged _ ↦ inl refl
+    | Board.Vrc24 _ ↦ inl refl
+    | Board.Fcg u ↦ elim (fcg_plain_chr u) as (λ (e : Bool). Unit (cond e 8192 1024)) [
+        true ↦ inr (inr refl)
+        | false ↦ inl refl
+    ]
     | _ ↦ inr (inr refl)
 ]
 
@@ -268,6 +432,19 @@ one-bank b a =
         | Board.Nina001 u ↦ ap (λ (low : Bool). cond low u.chr_bank0 u.chr_bank1) half
         | Board.Cprom u ↦ ap (λ (low : Bool). cond low 0 u.chr_bank) half
         | Board.Mmc3 u ↦ cc only (slot)
+        | Board.Latch u ↦ elim u.kind as (λ (k : LatchKind). let v = record u { kind = k } in
+            latch_table_bank v a ≡ latch_table_bank v (table_page a)) [
+            LatchKind.M184 ↦ ap (λ (low : Bool).
+                cond low (bit_and u.reg 7) (bit_or (bit_and (u.reg / 16) 3) 4)) half
+            | _ ↦ refl
+        ]
+        | Board.Paged u ↦ ap (λ (s : ℕ). paged_chr_page u (bit_and s 7)) slot
+        | Board.Vrc24 u ↦ elim u.variant as (λ (k : Vrc24Variant). let v = record u { variant = k } in
+            vrc24_chr_bank v a ≡ vrc24_chr_bank v (table_page a)) [
+            Vrc24Variant.Vrc2a ↦ cc only (slot)
+            | _ ↦ cc only (slot)
+        ]
+        | Board.Fcg u ↦ ap (λ (s : ℕ). cond (fcg_plain_chr u) 0 (fcg_reg u (bit_and s 7))) slot
         | _ ↦ refl
     ]
 
@@ -290,6 +467,103 @@ chr_place_inside b len a hl =
 -- ============================================================================
 -- Nametables
 -- ============================================================================
+
+-- The layout of the nametables by the line that a register file makes high for the second of them and for
+-- the third.
+abbrev named : (right below : Bool) → Arrangement
+named right below =
+    cond right
+        (cond below Arrangement.SingleUpper Arrangement.Vertical)
+        (cond below Arrangement.Horizontal Arrangement.SingleLower)
+
+-- `ciram_index` by the number of the nametable and the place in it.
+abbrev placed : Arrangement → (n rest : ℕ) → ℕ
+placed way n rest =
+    elim way [
+        Arrangement.Horizontal ↦ cond (ltb n 2) rest (1024 + rest)
+        | Arrangement.Vertical ↦ cond (eqb (n % 2) 0) rest (1024 + rest)
+        | Arrangement.SingleLower ↦ rest
+        | Arrangement.SingleUpper ↦ 1024 + rest
+        | Arrangement.FourScreen ↦ cond (eqb (n % 2) 0) rest (1024 + rest)
+    ]
+
+-- `paged_wire` by whether the code is 0, 1 or 2.
+abbrev wire : (p q r : Bool) → (n : ℕ) → Bool
+wire p q r n =
+    cond p (not (eqb (bit_and n 1) 0)) (cond q (not (eqb (bit_and n 2) 0)) (cond r false true))
+
+by_columns : (n rest : ℕ) → n < 4
+    → cond (wire true false false n) 1024 0 + rest ≡ placed Arrangement.Vertical n rest
+by_columns zero rest _ = omega
+by_columns (suc zero) rest _ = omega
+by_columns (suc (suc zero)) rest _ = omega
+by_columns (suc (suc (suc zero))) rest _ = omega
+by_columns (suc (suc (suc (suc n)))) rest bad = absurd (omega (bad))
+
+by_rows : (n rest : ℕ) → n < 4
+    → cond (wire false true false n) 1024 0 + rest ≡ placed Arrangement.Horizontal n rest
+by_rows zero rest _ = omega
+by_rows (suc zero) rest _ = omega
+by_rows (suc (suc zero)) rest _ = omega
+by_rows (suc (suc (suc zero))) rest _ = omega
+by_rows (suc (suc (suc (suc n)))) rest bad = absurd (omega (bad))
+
+wired_slot : (p q r : Bool) (n rest : ℕ) → n < 4
+    → cond (wire p q r n) 1024 0 + rest ≡ placed (named (wire p q r 1) (wire p q r 2)) n rest
+wired_slot true _ _ n rest few = by_columns n rest few
+wired_slot false true _ n rest few = by_rows n rest few
+wired_slot false false true n rest _ = omega
+wired_slot false false false n rest _ = refl
+
+joined : (high : Bool) (rest : ℕ) → rest < 1024 → bit_or (cond high 1024 0) rest ≡ cond high 1024 0 + rest
+joined true rest small = bit_or-eq-add 1024 rest (bit_and-eq-zero 10 1024 rest omega (omega (small)))
+joined false rest small = bit_or-eq-add 0 rest (bit_and-eq-zero 10 0 rest omega (omega (small)))
+
+wired_page : (code a : ℕ)
+    → bit_or (cond (paged_wire code (bit_and (a / 1024) 3)) 1024 0) (bit_and a 1023)
+        ≡ ciram_index (named (paged_wire code 1) (paged_wire code 2)) a
+wired_page code a =
+    let n : ℕ = a / 1024 % 4 in
+    let rest : ℕ = a % 1024 in
+    let slot : bit_and (a / 1024) 3 ≡ n = bit_and-two-pow-sub-one 2 (a / 1024) in
+    let within : bit_and a 1023 ≡ rest = bit_and-two-pow-sub-one 10 a in
+    let small : rest < 1024 = omega in
+    let few : n < 4 = omega in
+    (λ i. bit_or (cond (paged_wire code (slot i)) 1024 0) (within i))
+    ∙ joined (paged_wire code n) rest small
+    ∙ wired_slot (eqb code 0) (eqb code 1) (eqb code 2) n rest few
+
+paged_names : (b : Paged) (header : Mirroring) (a : ℕ) → paged_tabled b.kind ≡ true
+    → paged_ciram_index b header a ≡ ciram_index (paged_arrangement b header) a
+paged_names b header a h =
+    elim b.kind as (λ (k : PagedKind). let u = record b { kind = k } in
+        paged_tabled k ≡ true → paged_ciram_index u header a ≡ ciram_index (paged_arrangement u header) a) [
+        PagedKind.M158 ↦ λ bad. absurd (cc only (bad))
+        | PagedKind.M95 ↦ λ bad. absurd (cc only (bad))
+        | PagedKind.M207 ↦ λ bad. absurd (cc only (bad))
+        | PagedKind.M150 ↦ λ bad. absurd (cc only (bad))
+        | PagedKind.M243 ↦ λ bad. absurd (cc only (bad))
+        | PagedKind.M137 ↦ λ bad. absurd (cc only (bad))
+        | PagedKind.M138 ↦ λ bad. absurd (cc only (bad))
+        | PagedKind.M139 ↦ λ bad. absurd (cc only (bad))
+        | PagedKind.M141 ↦ λ bad. absurd (cc only (bad))
+        | other ↦ λ _. wired_page (paged_mirror_code (record b { kind = other }) header) a
+    ] h
+
+-- The cartridge with another word in its header about the nametables.
+abbrev headed : Cart → Mirroring → Cart
+headed c m = record c { rom = record c.rom { header = record c.rom.header { mirroring = m } } }
+
+paged_cart_names : (c : Cart) (b : Paged) (a : ℕ) → paged_tabled b.kind ≡ true → four_screens c ≡ false
+    → cart_ciram_index (record c { board = Board.Paged b }) a
+        ≡ ciram_index (cart_arrangement (record c { board = Board.Paged b })) a
+paged_cart_names c b a h four =
+    elim c.rom.header.mirroring as (λ (m : Mirroring). let k = headed (record c { board = Board.Paged b }) m in
+        four_screens k ≡ false → cart_ciram_index k a ≡ ciram_index (cart_arrangement k) a) [
+        Mirroring.Horizontal ↦ λ _. paged_names b Mirroring.Horizontal a h
+        | Mirroring.Vertical ↦ λ _. paged_names b Mirroring.Vertical a h
+        | Mirroring.FourScreen ↦ λ bad. absurd (cc only (bad))
+    ] four
 
 pub names_read :
     (c : Cart) (a : ℕ) (ciram : List ℕ)
@@ -326,6 +600,13 @@ names_read c a ciram hb four ha hl =
         | Board.ColorDreams _ ↦ λ _. rw (here, high, none) refl
         | Board.Cprom _ ↦ λ _. rw (here, high, none) refl
         | Board.Camerica _ ↦ λ _. rw (here, high, none) refl
+        | Board.Irem78 _ ↦ λ _. rw (here, high, none) refl
+        | Board.Unrom180 _ ↦ λ _. rw (here, high, none) refl
+        | Board.Latch _ ↦ λ _. rw (here, high, none) refl
+        | Board.Paged b ↦ λ h.
+            rw (here, high, none) (ap (λ (i : ℕ). get_or ciram i 0) (paged_cart_names c b a h four))
+        | Board.Vrc24 _ ↦ λ _. rw (here, high, none) refl
+        | Board.Fcg _ ↦ λ _. rw (here, high, none) refl
         | _ ↦ λ bad. absurd (cc only (bad))
     ] hb
 

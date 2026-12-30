@@ -16,7 +16,8 @@ from Rattle.cart.specs.Iterate use iterate_same
 from Rattle.cart.specs.ManyCounters use mmc3_clocks, mmc3_clocks_is
 from Rattle.cart.specs.ManyParts use cart_apart, cart_beside
 from Rattle.cart.specs.Sides use
-    Kept, kept_beside, kept_none, kept_two_sided, two_sided, worked, worked_irq, worked_own
+    Kept, kept_beside, kept_none, kept_two_sided, kept_uncounted, uncounted, uncounted_irq, uncounted_sided,
+    worked, worked_irq, worked_own
 from Rattle.cart.types use Board, Cart, Dendy, Ntsc, Pal, Region, board-mmc3-Mmc3 as Mmc3
 from Rattle.nes.specs.Blocks use chip_alone, worked-aside
 from Rattle.nes.specs.Clock use ppu_div, timing_spec
@@ -45,8 +46,9 @@ cond_split : (b : Bool) → (b ≡ true) ⊎ (b ≡ false)
 cond_split true = inl refl
 cond_split false = inr refl
 
+-- The chip and the program keep out of each other's way, and nothing on the board counts cycles.
 abbrev Sided : Cart → Type 0
-Sided c = two_sided c.board ≡ true
+Sided c = uncounted c.board ≡ true
 
 -- ============================================================================
 -- A line that is up
@@ -67,7 +69,7 @@ beside-leaves :
   (j : ℕ) (c : Cart) → Sided c
   → Sided (cart_beside j c) × (cart_irq (cart_beside j c) ≡ cart_irq c)
 beside-leaves j c two =
-  elim c.board as (λ (k : Board). two_sided k ≡ true
+  elim c.board as (λ (k : Board). uncounted k ≡ true
       → Sided (cart_beside j (record c { board = k }))
         × (cart_irq (cart_beside j (record c { board = k })) ≡ cart_irq (record c { board = k }))) [
     Board.Mmc3 b ↦ λ _. (refl, pending-beside j b)
@@ -79,17 +81,17 @@ tick-sided : (p : Ppu) (c : Cart) (vid : Video) → Sided c → Sided (ppu_tick 
 tick-sided p c vid two =
   let s : Cart → Cart = worked 0 c.prg_ram in
   let kept : Kept c (ppu_tick p c vid).1 =
-    (dots-apart (Kept c) s ((worked-aside c 0 c.prg_ram s two (λ k _. refl)).0 0) 1 1 0 (p, c, vid, 0)
-      (kept_none c)).1 in
-  kept_two_sided c (ppu_tick p c vid).1 kept two
+    (dots-apart (Kept c) s ((worked-aside c 0 c.prg_ram s (uncounted_sided c.board two) (λ k _. refl)).0 0)
+      1 1 0 (p, c, vid, 0) (kept_none c)).1 in
+  kept_uncounted c (ppu_tick p c vid).1 kept two
 
 tick-up :
   (p : Ppu) (c : Cart) (vid : Video) → Sided c → cart_irq c ≡ true → cart_irq (ppu_tick p c vid).1 ≡ true
 tick-up p c vid two up =
   let q : Quiet 1 1 true (ppu_tick p c vid).1 =
     (dots-apart (Quiet 1 1 true) (λ c. c) (quiet-apart 1 0 true) 1 1 0 (p, c, vid, 0)
-      (two, hush_raised 1 c two up)).1 in
-  hush_line 1 1 true (ppu_tick p c vid).1 q.0 omega q.1
+      (uncounted_sided c.board two, hush_raised 1 c two up)).1 in
+  hush_line 1 1 true (ppu_tick p c vid).1 q.0 q.1
 
 -- What is done to the cartridge between the dots leaves its line alone.
 abbrev Leaves : (ℕ → Cart → Cart) → Type 0
@@ -158,7 +160,8 @@ stays-up beside k until nes out few early two up =
   let c1 : Cart = (dots step d 5 x).1 in
   let on : dots step d 5 v ≡ dots step d 5 x =
     dots-on 5 5 step until d x early (fuel-enough r a.0.clock.ppu_wait d omega) in
-  let first : Quiet 1 (suc rest) true v.1 = (two, hush_raised (suc rest) v.1 two up) in
+  let first : Quiet 1 (suc rest) true v.1 =
+    (uncounted_sided v.1.board two, hush_raised (suc rest) v.1 two up) in
   let whole : Quiet 1 (suc rest) true c1 =
     subst (λ (z : Dots). Quiet 1 (suc rest) true z.1) on
       (dots-apart (Quiet 1 (suc rest) true) (λ c. c) (quiet-apart 1 rest true) 5 step d v first).1 in
@@ -173,11 +176,11 @@ stays-up beside k until nes out few early two up =
   let all : picture beside (nes, out) ≡ picture rest (y.0, y.1) =
     ap (λ (i : ℕ). picture i (nes, out)) split ∙ picture_add rest (suc k) (nes, out) in
   ap (λ (z : Nes × Output). cart_irq z.0.cart) all
-  ∙ hush_line 1 0 true (picture rest (y.0, y.1)).0.cart end.0 omega end.1
+  ∙ hush_line 1 0 true (picture rest (y.0, y.1)).0.cart end.0 end.1
 
 pub hushed_low :
   (own beside : ℕ) (nes : Nes)
-  → two_sided nes.cart.board ≡ true
+  → uncounted nes.cart.board ≡ true
   → cart_irq nes.cart ≡ false
   → ((out : Output) → cart_irq (picture beside (nes, out)).0.cart ≡ false)
   → Hushed own beside false nes
@@ -185,27 +188,29 @@ hushed_low own beside nes two now end =
   ( now
   , λ y out m k x work _ few region ppu clock cart until hu.
       let c : Cart = nes.cart in
+      let sides = uncounted_sided c.board two in
       let a = picture k (nes, out) in
       let b = picture k (y, out) in
       let (r, p, w, s, o, kept) =
-        chip_alone k x work nes y out two region ppu clock (cart ∙ worked_own m x work c two) in
+        chip_alone k x work nes y out sides region ppu clock (cart ∙ worked_own m x work c two) in
       let work_on : Cart → Cart = worked x work in
       let step = ppu_div a.0.region in
       let v : Dots = dots step until 5 (parts a.0 a.1) in
       let one =
-        dots-apart (Kept c) work_on ((worked-aside c x work work_on two (λ j _. refl)).0 0) 5 step until
+        dots-apart (Kept c) work_on ((worked-aside c x work work_on sides (λ j _. refl)).0 0) 5 step until
           (parts a.0 a.1) kept in
       let same : dots (ppu_div b.0.region) until 5 (parts b.0 b.1) ≡ with-cart work_on v =
         (λ i. dots (ppu_div (r i)) until 5 (p i, s i, (o i).video, (w i).ppu_wait)) ∙ one.0 in
       let early : until ≤ (timing_spec a.0.region).cpu_div =
         subst (λ (g : Region). until ≤ (timing_spec g).cpu_div) r hu in
-      let sided : Sided v.1 = kept_two_sided c v.1 one.1 two in
+      let sided : Sided v.1 = kept_uncounted c v.1 one.1 two in
       let low : cart_irq v.1 ≡ false = elim (cond_split (cart_irq v.1)) [
           inl up ↦
             absurd (true≢false (sym (stays-up beside k until nes out few early sided up) ∙ end out))
           | inr down ↦ down
         ] in
       ap (λ (z : Dots). cart_irq z.1) same ∙ worked_irq x work v.1 ∙ low
+  , λ m _. uncounted_irq m nes.cart two ∙ now
   )
 
 -- ============================================================================
@@ -310,7 +315,7 @@ lines_hushed w cycles m sprites nes board counts needs up halved going low chip 
   let r = nes.region in
   let wait = nes.clock.ppu_wait in
   let t : ℕ = 341 * w + 256 in
-  let two : Sided c = ap two_sided board in
+  let two : Sided c = ap uncounted board in
   let now : cart_irq c ≡ false = ap (λ (k : Board). cart_irq (record c { board = k })) board ∙ needs.0 in
   let here : Mmc3Counts c m c = mmc3_counts c m board counts in
   let one : suc w ≡ w + 1 = omega in

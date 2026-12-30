@@ -407,9 +407,9 @@ block-here q nes out input n w (r0, r1, hv, hfar, hleft) h0 hn hs =
   let rest : ℕ = (q.owed + n) + (q.left - n) in
   let begins1 : Begins e (q.left - n) rest line (settled (q.behind + n) nes1) input =
     ( sides1
-    , after_few n (stirs w) w.wram nes.cart hb.0 hb.1
+    , after_few n (stirs w) w.wram nes.cart hb.1
     , hushed_less (q.left - n) (q.left - n) total rest line nes1 omega (omega (all))
-        (hushed_after n q.left total line (stirs w) w.wram nes hb.0 hb.2)
+        (hushed_after n q.left total line (stirs w) w.wram nes hn hb.2)
     , fits-as e nes.cart c1 like hb.3
     , hb.4
     , hb.5

@@ -1,9 +1,12 @@
 //! Where the processor finds the cartridge's memory, page by page.
 #![dialect(Rust)]
 
+use cart::board::fcg::{Fcg, FcgKind};
+use cart::board::latch::{latch_has_ram, Latch, LatchKind};
 use cart::board::mmc1::Mmc1;
 use cart::board::mmc24::Mmc24;
 use cart::board::mmc3::{Mmc3, Mmc3Revision};
+use cart::board::paged::{Paged, PagedKind};
 use cart::board::{bank_offset, last_bank, second_last_bank};
 use cart::{Board, Cart};
 use cpu::block::{Map, NONE};
@@ -37,8 +40,37 @@ fn rom_paged(board: &Board) -> bool
     match board {
         Board::Nrom | Board::Mmc1(_) | Board::Uxrom(_) | Board::Cnrom(_) | Board::Mmc3(_)
         | Board::Axrom(_) | Board::Bnrom(_) | Board::Nina001(_) | Board::Gxrom(_)
-        | Board::ColorDreams(_) | Board::Cprom(_) | Board::Camerica(_) | Board::Mmc24(_) => true,
+        | Board::ColorDreams(_) | Board::Cprom(_) | Board::Camerica(_) | Board::Mmc24(_)
+        | Board::Irem78(_) | Board::Unrom180(_) | Board::Vrc24(_) | Board::Fcg(_) => true,
+        Board::Latch(b) => latch_sided(b),
+        Board::Paged(b) => paged_whole(b),
         _ => false,
+    }
+}
+
+/// One board with a latch listens to the picture chip's bus.
+/// https://www.nesdev.org/wiki/INES_Mapper_096
+fn latch_sided(b: &Latch) -> bool
+    ensures sem { result ≡ specs.latch_sided b.now.kind }
+{
+    match b.kind {
+        LatchKind::M96 => false,
+        _ => true,
+    }
+}
+
+/// So do some with a register file; two have a chip that a read moves on, and one has another bank
+/// around the vectors than in the rest of its page.
+/// https://www.nesdev.org/wiki/INES_Mapper_048
+/// https://www.nesdev.org/wiki/RAMBO-1
+/// https://www.nesdev.org/wiki/INES_Mapper_246
+fn paged_whole(b: &Paged) -> bool
+    ensures sem { result ≡ specs.paged_whole b.now.kind }
+{
+    match b.kind {
+        PagedKind::M48 | PagedKind::M64 | PagedKind::M158 | PagedKind::Vs126 | PagedKind::Vs127
+        | PagedKind::M246 => false,
+        _ => true,
     }
 }
 
@@ -65,12 +97,35 @@ pub fn find(cart: &Cart, irq: bool) -> Map
         ],
         wram: [ram_page(cart, 0x6000), ram_page(cart, 0x7000)],
         wram_writes: ram_writes(&cart.board),
-        // These boards answer nothing below 0x6000.
-        hollow: true,
+        hollow: hollow(&cart.board),
         top: 0x1_0000,
         irq,
         status: 0,
         status_until: 0,
+    }
+}
+
+/// Whether nothing of the cartridge answers below 0x6000.
+fn hollow(board: &Board) -> bool
+    ensures sem { result ≡ specs.hollow board.now }
+{
+    match board {
+        Board::Paged(b) => paged_mute(b),
+        _ => true,
+    }
+}
+
+/// Whether none of the board's registers answers a read.
+/// https://www.nesdev.org/wiki/INES_Mapper_132
+/// https://www.nesdev.org/wiki/INES_Mapper_150
+fn paged_mute(b: &Paged) -> bool
+    ensures sem { result ≡ specs.paged_mute b.now.kind }
+{
+    match b.kind {
+        PagedKind::M150 | PagedKind::M243 | PagedKind::M36 | PagedKind::M132 | PagedKind::M173
+        | PagedKind::M136 | PagedKind::M147 | PagedKind::M172 | PagedKind::M82 | PagedKind::M552
+        | PagedKind::Vs126 | PagedKind::Vs127 | PagedKind::VsXevious => false,
+        _ => true,
     }
 }
 
@@ -93,6 +148,12 @@ fn rom_page(cart: &Cart, addr: u16) -> u32
         Board::Gxrom(b) => bank_offset(len, 0x8000, b.prg_bank as usize, addr),
         Board::ColorDreams(b) => bank_offset(len, 0x8000, b.prg_bank as usize, addr),
         Board::Mmc24(b) => mmc24_rom(b, len, addr),
+        Board::Irem78(b) => upper_fixed(len, b.prg_bank, addr),
+        Board::Unrom180(b) => lower_fixed(len, b.prg_bank, addr),
+        Board::Latch(b) => bank_offset(len, 0x4000, b.prg_bank(len, addr), addr),
+        Board::Paged(b) => bank_offset(len, 0x2000, b.prg_page(len, ((addr as usize) >> 13) & 0x03), addr),
+        Board::Vrc24(b) => bank_offset(len, 0x2000, b.prg_bank(len, addr), addr),
+        Board::Fcg(b) => bank_offset(len, 0x4000, b.prg_page(len, ((addr as usize) >> 14) & 0x01), addr),
         _ => (addr - 0x8000) as usize % len,
     };
     at as u32
@@ -106,6 +167,17 @@ fn upper_fixed(len: usize, bank: u8, addr: u16) -> usize
     ensures sem { result ≡ specs.upper_fixed len bank addr }
 {
     let bank = if addr < 0xC000 { bank as usize } else { last_bank(len, 0x4000) };
+    bank_offset(len, 0x4000, bank, addr)
+}
+
+/// The first bank at 0x8000 and one to choose at 0xC000.
+/// https://www.nesdev.org/wiki/INES_Mapper_180
+fn lower_fixed(len: usize, bank: u8, addr: u16) -> usize
+    requires some { 0 < len }
+    ensures inside { result < len }
+    ensures sem { result ≡ specs.lower_fixed len bank addr }
+{
+    let bank = if addr < 0xC000 { 0 } else { bank as usize };
     bank_offset(len, 0x4000, bank, addr)
 }
 
@@ -238,7 +310,33 @@ fn ram_open(cart: &Cart) -> bool
     match &cart.board {
         Board::Mmc1(b) => mmc1_ram_open(b, snrom(cart), cart.rom.header.mapper == 155),
         Board::Mmc3(b) => !is_mmc6(b) && b.prg_ram_enable,
+        Board::Latch(b) => latch_has_ram(b.kind),
+        Board::Paged(b) => paged_roomy(b) && b.ram_readable(),
+        Board::Vrc24(b) => b.is_vrc2() || b.prg_ram_enable,
+        Board::Fcg(b) => fcg_ram_open(b),
         _ => true,
+    }
+}
+
+/// Of the boards with a register file, those whose RAM fills the whole range, with no register there.
+fn paged_roomy(b: &Paged) -> bool
+    ensures sem { result ≡ specs.paged_roomy b.now.kind }
+{
+    match b.kind {
+        PagedKind::M80 | PagedKind::M207 | PagedKind::M246 | PagedKind::M137 | PagedKind::M138
+        | PagedKind::M139 | PagedKind::M141 | PagedKind::M193 => false,
+        _ => paged_mute(b),
+    }
+}
+
+/// Of Bandai's boards one has RAM, and a register that lets the program at it.
+/// https://www.nesdev.org/wiki/INES_Mapper_153
+fn fcg_ram_open(b: &Fcg) -> bool
+    ensures sem { result ≡ specs.fcg_ram_open b.now }
+{
+    match b.kind {
+        FcgKind::Jump2 => (b.regs[13] & 0x20) != 0,
+        _ => false,
     }
 }
 
@@ -267,7 +365,20 @@ fn ram_writes(board: &Board) -> bool
     match board {
         Board::Mmc3(b) => !b.prg_ram_write_protect,
         Board::Nina001(_) => false,
+        Board::Latch(b) => !latch_spread(b),
+        Board::Paged(b) => b.ram_writable(),
         _ => true,
+    }
+}
+
+/// Whether the latch is found by three of the address lines: near RAM, by its board.
+/// https://www.nesdev.org/wiki/INES_Mapper_079
+fn latch_spread(b: &Latch) -> bool
+    ensures sem { result ≡ specs.latch_spread b.now.kind }
+{
+    match b.kind {
+        LatchKind::M79 | LatchKind::M113 | LatchKind::M133 | LatchKind::M145 => true,
+        _ => false,
     }
 }
 

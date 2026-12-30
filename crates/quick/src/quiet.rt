@@ -2,7 +2,7 @@
 #![dialect(Rust)]
 
 use cart::board::mmc3::Mmc3;
-use cart::{Board, Cart};
+use cart::{many, Board, Cart};
 use nes::clock;
 use nes::dma::{Dma, DmcPhase};
 use nes::Nes;
@@ -79,14 +79,15 @@ pub fn line_cycles(nes: &Nes) -> u32
 }
 
 /// For how many cycles the cartridge's interrupt line certainly stays as it is, whatever the picture
-/// chip does. This is about the boards that `pages::covers` knows.
+/// chip does. This is about the boards that `pages::covers` knows. The counters of those but the MMC3 go by
+/// the processor's cycles. https://www.nesdev.org/wiki/VRC_IRQ
 pub fn board_cycles(cart: &Cart) -> u32
     ensures sem { result ≡ specs.cart_hush cart.now }
     ensures bytes { specs.hush_fits cart.now }
 {
     match &cart.board {
         Board::Mmc3(b) => mmc3_cycles(b),
-        _ => FOREVER,
+        _ => many::quiet(cart),
     }
 }
 

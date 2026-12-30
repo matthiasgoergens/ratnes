@@ -40,7 +40,7 @@ from Rattle.cart.specs.ManyParts use cart_beside, cart_beside_append
 from Rattle.cart.specs.Sides use
     Kept, addr_unheard, cart_beside_none, chr_seen, in_patterns, kept_addr, kept_beside, kept_none,
     kept_on, kept_read_state, kept_two_sided, kept_write_cart, mmc3_unheard, own_tables, pattern_seen,
-    read_leaves, seen_through, taken_then, two_sided, unheard, with_pattern, with_table, write_is
+    read_leaves, seen_through, taken_then, two_sided, uncounted, unheard, with_pattern, with_table, write_is
 from Rattle.cart.types use
     Board, Cart, Mirroring, Rom, board-Arrangement as Arrangement, board-action53-Action53 as Action53,
     board-axrom-Axrom as Axrom, board-camerica-Camerica as Camerica, board-cnrom-Cnrom as Cnrom,
@@ -186,6 +186,15 @@ pub apart_two_sided : (c : Cart) (addr byte : ℕ) → cart_write_apart c addr b
     → two_sided c.board ≡ true
 apart_two_sided c addr byte t =
     elim c.board as (λ (k : Board). board_write_apart c.rom k addr byte ≡ true → two_sided k ≡ true) [
+        Board.Nrom ↦ λ s. cc only (s)
+        | _ ↦ λ s. cc only (s)
+    ] t
+
+-- None of them has a counter of the processor's cycles.
+pub apart_uncounted : (c : Cart) (addr byte : ℕ) → cart_write_apart c addr byte ≡ true
+    → uncounted c.board ≡ true
+apart_uncounted c addr byte t =
+    elim c.board as (λ (k : Board). board_write_apart c.rom k addr byte ≡ true → uncounted k ≡ true) [
         Board.Nrom ↦ λ s. cc only (s)
         | _ ↦ λ s. cc only (s)
     ] t
@@ -529,10 +538,10 @@ found a ciram c =
             (get_or c.vram (bit_and masked 4095) 0)
             (get_or ciram (ciram_index (cart_arrangement c) masked) 0))
 
-found_is : (c : Cart) (a : ℕ) (ciram : List ℕ) → two_sided c.board ≡ true
+found_is : (c : Cart) (a : ℕ) (ciram : List ℕ) → uncounted c.board ≡ true
     → cart_ppu_read_val c a ciram ≡ found a ciram c
 found_is c a ciram t =
-    elim c.board as (λ (k : Board). two_sided k ≡ true
+    elim c.board as (λ (k : Board). uncounted k ≡ true
         → cart_ppu_read_val (record c { board = k }) a ciram ≡ found a ciram (record c { board = k })) [
         Board.Nrom ↦ λ s. cc only (s)
         | _ ↦ λ s. cc only (s)
@@ -547,10 +556,10 @@ stored a v ciram c =
             ciram
             (set ciram (ciram_index (cart_arrangement c) masked) v))
 
-stored_is : (c : Cart) (a v : ℕ) (ciram : List ℕ) → two_sided c.board ≡ true
+stored_is : (c : Cart) (a v : ℕ) (ciram : List ℕ) → uncounted c.board ≡ true
     → cart_ppu_write_ciram c a v ciram ≡ stored a v ciram c
 stored_is c a v ciram t =
-    elim c.board as (λ (k : Board). two_sided k ≡ true
+    elim c.board as (λ (k : Board). uncounted k ≡ true
         → cart_ppu_write_ciram (record c { board = k }) a v ciram ≡ stored a v ciram (record c { board = k })) [
         Board.Nrom ↦ λ s. cc only (s)
         | _ ↦ λ s. cc only (s)
@@ -565,33 +574,42 @@ write_two_sided c addr byte t =
         | _ ↦ λ s. cc only (s)
     ] t
 
+pub write_uncounted : (c : Cart) (addr byte : ℕ) → cart_write_apart c addr byte ≡ true
+    → uncounted (cart_cpu_write c addr byte).board ≡ true
+write_uncounted c addr byte t =
+    elim c.board as (λ (k : Board). board_write_apart c.rom k addr byte ≡ true
+        → uncounted (cart_cpu_write (record c { board = k }) addr byte).board ≡ true) [
+        Board.Nrom ↦ λ s. cc only (s)
+        | _ ↦ λ s. cc only (s)
+    ] t
+
 pub write_shows : (c : Cart) (addr byte a : ℕ) (ciram : List ℕ) → cart_write_apart c addr byte ≡ true
     → cart_ppu_read_val (cart_cpu_write c addr byte) a ciram ≡ cart_ppu_read_val c a ciram
 write_shows c addr byte a ciram t =
     let look = write_looks c addr byte t in
     let masked : ℕ = bit_and a 16383 in
-    found_is (cart_cpu_write c addr byte) a ciram (write_two_sided c addr byte t)
+    found_is (cart_cpu_write c addr byte) a ciram (write_uncounted c addr byte t)
     ∙ ap (found a ciram) (write_leaves c addr byte t)
     ∙ (λ i. cond (in_patterns a)
         (look.0 c.rom.chr c.chr_ram c.vram masked i)
         (cond (own_tables c)
             (get_or c.vram (bit_and masked 4095) 0)
             (get_or ciram (ciram_index (look.2 c i) masked) 0)))
-    ∙ sym (found_is c a ciram (apart_two_sided c addr byte t))
+    ∙ sym (found_is c a ciram (apart_uncounted c addr byte t))
 
 pub write_stores : (c : Cart) (addr byte a v : ℕ) (ciram : List ℕ) → cart_write_apart c addr byte ≡ true
     → cart_ppu_write_ciram (cart_cpu_write c addr byte) a v ciram ≡ cart_ppu_write_ciram c a v ciram
 write_stores c addr byte a v ciram t =
     let look = write_looks c addr byte t in
     let masked : ℕ = bit_and a 16383 in
-    stored_is (cart_cpu_write c addr byte) a v ciram (write_two_sided c addr byte t)
+    stored_is (cart_cpu_write c addr byte) a v ciram (write_uncounted c addr byte t)
     ∙ ap (stored a v ciram) (write_leaves c addr byte t)
     ∙ (λ i. cond (in_patterns a)
         ciram
         (cond (own_tables c)
             ciram
             (set ciram (ciram_index (look.2 c i) masked) v)))
-    ∙ sym (stored_is c a v ciram (apart_two_sided c addr byte t))
+    ∙ sym (stored_is c a v ciram (apart_uncounted c addr byte t))
 
 -- ============================================================================
 -- The write and what the picture chip does change places

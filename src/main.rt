@@ -44,6 +44,7 @@ const USAGE: &str = "usage: ratnes --version
                   [--console nes-001|nes-101|famicom|av-famicom]
                   [--reset-wiring front-loader|ignored] [--reset-dot-offset N]
                   [--reset-hold N] [--power-on-get-first 0|1] [--power-on-dot-offset N]
+                  [--power-on-unexpected-dmc-reload 0|1]
                   [--png FILE] [--png-every K] [--hash] [--hash-every K]
                   [--screen] [--wav FILE] [--movie FILE] [--force]
                   [--record FILE.rnm] [--time] [--lag-frames] [--peek HEX[,HEX...]]
@@ -64,6 +65,7 @@ const USAGE: &str = "usage: ratnes --version
        ratnes pipe ROM [--region ntsc|pal|dendy] [--power-on-palette zero|blargg-nes] [--ppu-warmup on|off]
                   [--ppu 2c02g|2c02e|2c03] [--oam-addr-copies on|off] [--slow-rise on|off]
                   [--reset-wiring front-loader|ignored] [--reset-dot-offset N] [--power-on-get-first 0|1] [--power-on-dot-offset N]
+                  [--power-on-unexpected-dmc-reload 0|1]
                   [--movie FILE] [--force] [--record FILE.rnm] [--save-ram FILE] [--fds-bios FILE]
        ratnes serve ROM [--region ntsc|pal|dendy] [--movie-out FILE.rnm] [--fds-bios FILE]
        ratnes disk DISK --fds-bios FILE --out ROM
@@ -241,6 +243,8 @@ fn apply_string_flag(options: &mut run::Options, arg: &str, val: &str) {
         options.power_on_palette = Some(val.to_string());
     } else if arg == "--power-on-get-first" {
         options.power_on_get_first = Some(val.to_string());
+    } else if arg == "--power-on-unexpected-dmc-reload" {
+        options.power_on_dmc_reload = Some(val.to_string());
     } else if arg == "--power-on-dot-offset" {
         options.power_on_dot_offset = Some(val.to_string());
     } else if arg == "--ppu-warmup" {
@@ -280,6 +284,7 @@ fn is_string_flag(arg: &str) -> bool {
         || arg == "--board-revision"
         || arg == "--power-on-palette"
         || arg == "--power-on-get-first"
+        || arg == "--power-on-unexpected-dmc-reload"
         || arg == "--power-on-dot-offset"
         || arg == "--ppu-warmup"
         || arg == "--ppu"

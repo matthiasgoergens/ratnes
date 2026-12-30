@@ -115,7 +115,7 @@ many-run_timers-invariant_of-apu known =
   let p2 = ap (λ (q : pulse-Pulse). q.sweep.ones_complement) (pulse-clocks half a.pulse2 omega) in
   let x = ap (λ (q : noise-Noise). q.pal) (noise-clocks n a.noise) in
   let d1 = ap (λ (q : dmc-Dmc). q.pal) (dmc-clocks n a.dmc) in
-  let d2 = units-keep (λ q. q.pal) (λ _ _ _ _ _ _. refl) in
+  let d2 = units-keep (λ q. q.pal) (λ _ _ _ _ _ _ _. refl) in
   grind (p1, p2, x, d1, d2)
 
 pub many-run_timers-returns-clause-sem {𝓁} : many-run_timers-returns-clause-sem-goal {𝓁}

@@ -161,7 +161,7 @@ impl Vrc24 {
         }
     }
 
-    fn is_vrc2(&self) -> bool
+    pub fn is_vrc2(&self) -> bool
         ensures sem { result ≡ specs.vrc24_is_vrc2 self.now.variant }
     {
         match self.variant {
@@ -242,7 +242,7 @@ impl Vrc24 {
         }
     }
 
-    fn prg_bank(&self, prg_len: usize, addr: u16) -> usize
+    pub fn prg_bank(&self, prg_len: usize, addr: u16) -> usize
         requires in_range { 32768 ≤ addr }
         ensures sem { result ≡ specs.vrc24_prg_bank self.now prg_len addr }
     {

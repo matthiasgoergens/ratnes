@@ -28,7 +28,7 @@ from Rattle.apu.specs.Many use apu_clocks, apu_clocks-add, clocks-odd
 from Rattle.cart.specs.Cart use cart_irq
 from Rattle.cart.specs.Many use cart_clocks, cart_clocks_append, cart_clocks_none, cart_clocks_step
 from Rattle.cart.specs.Sides use
-    clock_parts, cooldown, kept_beside, kept_two_sided, own_clock, own_is, two_sided, worked_two_sided
+    apart_sided, clock_parts, kept_beside, kept_two_sided, own_clock, own_counts, two_sided
 from Rattle.cart.specs.ManyParts use cart_beside
 from Rattle.cart.types use Cart, Dendy, Ntsc, Pal, Region
 from Rattle.cpu.specs.ClockFn use cpu_clock_fn, cpu_pins_fn
@@ -229,8 +229,7 @@ still_two_sided (suc k) c h =
   let hz = still_two_sided k c h in
   let own : Cart = own_clock z in
   let ho : two_sided own.board ≡ true =
-    subst (λ (y : Cart). two_sided y.board ≡ true) (sym (own_is z hz))
-      (worked_two_sided (cooldown z.board - 1) z.prg_ram z hz) in
+    ap (λ (y : Cart). two_sided y.board) (own_counts z hz) ∙ apart_sided 1 z hz in
   let hb : two_sided (cart_beside 1 own).board ≡ true =
     kept_two_sided own (cart_beside 1 own) (kept_beside own ho) ho in
   subst (λ (y : Cart). two_sided y.board ≡ true) (sym (cart_clocks_step k c ∙ clock_parts z hz)) hb

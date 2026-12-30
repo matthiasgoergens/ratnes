@@ -20,8 +20,8 @@ from Rattle.apu.specs.Dmc use dmc_is_active
 from Rattle.apu.types use Apu, Levels
 from Rattle.cart.specs.Apart use
     OnAddr, OnClocks, OnRead, OnWrite, cart_read_apart, cart_write_apart, kept_read, kept_write_apart,
-    apart_two_sided, out_leaves, write_shows, write_stores, write_swaps, write_two_sided, written_irq,
-    written_kept
+    apart_two_sided, out_leaves, write_shows, write_stores, write_swaps, write_two_sided, write_uncounted,
+    written_irq, written_kept
 from Rattle.cart.specs.ApartChips use mmc3_shuts
 from Rattle.cart.specs.ApartPages use written_few, written_length
 from Rattle.cart.specs.Cart use
@@ -29,12 +29,12 @@ from Rattle.cart.specs.Cart use
     cart_ppu_read_val, cart_ppu_write_cart, cart_ppu_write_ciram, cart_snoop_vram
 from Rattle.cart.specs.ManyParts use cart_apart, cart_beside
 from Rattle.cart.specs.Sides use
-    Kept, clock_parts, cooldown, kept_addr, kept_beside, kept_cooldown, kept_none, kept_on, kept_read_state,
-    kept_two_sided, kept_write_cart, own_clock, own_is, read_leaves, snoop_leaves, two_sided, worked, worked_irq,
-    worked_own
+    Kept, clock_parts, cooldown, kept_addr, kept_beside, kept_none, kept_on, kept_read_state, kept_two_sided,
+    kept_write_cart, own_clock, own_counts, read_leaves, snoop_leaves, two_sided, uncounted,
+    uncounted_irq, worked, worked_irq, worked_own
 from Rattle.cart.types use Board, Cart
 from Rattle.cpu.types use Cpu, Lines, Pins
-from Rattle.nes.specs.Blocks use Meets, chip_alone, work-is, worked-aside
+from Rattle.nes.specs.Blocks use Meets, chip_alone, clock-aside, work-is, worked-aside
 from Rattle.nes.specs.Clock use cpu_div, ppu_div, timing_spec
 from Rattle.nes.specs.CpuView use access_at, is_data_read, is_ppu_status_read_for_spec, lines_moment
 from Rattle.nes.specs.Dma use
@@ -781,11 +781,6 @@ waits_off c pins t =
 runs-on : (c : Cart) → two_sided c.board ≡ true → Runs (Meets c)
 runs-on c two = λ i k h. kept_on c k (cart_beside 1 k) h (kept_beside k (kept_two_sided c k h two))
 
-clock-aside : (c : Cart) → two_sided c.board ≡ true → Aside (Meets c) own_clock
-clock-aside c two =
-  worked-aside c (cooldown c.board - 1) c.prg_ram own_clock two (λ k h.
-    own_is k (kept_two_sided c k h two) ∙ (λ i. worked (kept_cooldown c k h i - 1) (h.2 i) k))
-
 lets-none : (c : Cart) → two_sided c.board ≡ true → Lets (Meets c) (Meets c) (λ (k : Cart). k)
 lets-none c two =
   ( worked-aside c (cooldown c.board) c.prg_ram (λ (k : Cart). k) two (work-is c)
@@ -963,10 +958,11 @@ write-hushed own beside line nes addr byte two t h =
   let W : Cart → Cart = λ k. cart_cpu_write k addr byte in
   let d : Cart = W c in
   let two2 : two_sided d.board ≡ true = write_two_sided c addr byte t in
+  let none : uncounted d.board ≡ true = write_uncounted c addr byte t in
   let n2 : Nes = record nes { cart = d } in
   ( refl
   , λ y out m k x work hm hk hr hp hw hc until hu.
-      let own-work : y.cart ≡ worked x work d = hc ∙ worked_own m x work d two2 in
+      let own-work : y.cart ≡ worked x work d = hc ∙ worked_own m x work d none in
       -- the chip with neither the write nor the work
       let p = picture k (nes, out) in
       let a = picture k (n2, out) in
@@ -1004,6 +1000,7 @@ write-hushed own beside line nes addr byte two t h =
       ∙ written_irq v.1 addr byte still
       ∙ ap (cond (mmc3_shuts addr) false) (lined until within ∙ sym h.0)
       ∙ sym (written_irq c addr byte t)
+  , λ m _. uncounted_irq m d none
   )
 
 -- What holds after the access of the cartridge in `nes`, whatever the picture chip still has to do with
@@ -1090,12 +1087,7 @@ served_holds own beside line nes pins two t hush =
 
 -- On these boards nothing of the clock is left to the sound chip's part.
 pub own_apart : (c : Cart) → two_sided c.board ≡ true → own_clock c ≡ cart_apart 1 c
-own_apart c two =
-  elim c.board as (λ (k : Board). two_sided k ≡ true
-      → own_clock (record c { board = k }) ≡ cart_apart 1 (record c { board = k })) [
-    Board.Mmc1 _ ↦ λ _. refl
-    | _ ↦ λ s. cc only (s)
-  ] two
+own_apart c two = own_counts c two
 
 -- What is left to do for the cycle when `r` is the console after its access, but for the picture chip's
 -- dots. `next` is the processor after it.

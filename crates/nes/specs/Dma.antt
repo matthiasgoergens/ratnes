@@ -121,6 +121,10 @@ dma_note_dmc_output_empty d odd_cycle dmc_active =
         })
         d))
 
+-- Whether the byte that arrives now is a load's on a chip from before the middle of 1990.
+abbrev pub dma_loads_early : Dma → Bool
+dma_loads_early d = d.dmc_wait_get && not d.unexpected_dmc_reload
+
 abbrev pub dma_finish_dmc_read : Dma → Dma
 dma_finish_dmc_read d =
   cond d.dmc_wait_get
