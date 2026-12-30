@@ -18,6 +18,7 @@ against them. A result that has to be certain is replayed on `ratnes` or goes th
 | Which addresses can each store reach, whatever is pressed? | `tools/writers/writers.py` | those of the kit |
 | What does the RAM hold in each frame of a run, to the cycle? | `tools/clocked` (C, about 19,000 frames a second) | NROM, UxROM, CNROM, AxROM |
 | What can be reached by trying very many inputs? | `tools/banked` (C, translated programs) | NROM, MMC1 |
+| Which inputs get from here to there in the fewest frames? | `tools/route` ([route.md](route.md); C and OpenCL, millions of frames a second) | mappers 0 to 4, 7, 11, 34, 66 |
 | Is there a shorter way from here to there? | `ratnes search` ([search.md](search.md)) | every board of `ratnes` |
 | When does a run reach a goal? | `python3 -m tools.kit when` | any trace |
 | How many frames does it take at least? | `tools/kit/console.py` with `explore.py` | those of the kit |
@@ -184,5 +185,6 @@ submapper that is known to be wired differently, is an error. `tools/writers` re
 | `console.py` | `ratnes`, on made-up games with random buttons |
 | `local.py` | every single start of a small routine |
 | `tools/clocked`, `tools/banked` | `ratnes`, on made-up games, every frame |
+| `tools/route` | `ratnes`, on made-up games, every frame; the sound chip's counters also with its netlist |
 
 `UNPINNED` in `console.py` marks the times that no test pins; they are rounded so that a bound can only get lower.

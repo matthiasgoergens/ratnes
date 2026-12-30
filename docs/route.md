@@ -139,9 +139,24 @@ takes the longest, about half a minute for a long search. All of that is kept fo
 
 ## Which games
 
-Boards: NROM, MMC1, UxROM, CNROM, AxROM, BNROM and NINA-001, Color Dreams and GxROM, NTSC. Not yet: the MMC3 and
-all others with interrupts of their own, reads of `$4015`, reads of `$2007` while the picture is drawn, and a program that switches
-interrupts on without a source that is known. The planner stops with a message instead of guessing.
+NTSC games on these boards: NROM (mapper 0), MMC1 (1), UxROM (2), CNROM (3), MMC3 (4), AxROM (7), Color Dreams (11),
+BNROM and NINA-001 (34) and GxROM (66).
+
+The machine was compared with `ratnes` on 51 commercial games, over the first 1,200 frames of each, with Start pressed on
+the way. In 48 every byte of the RAM is the same in every frame.
+
+The planner stops with a message where it doesn't know what the console does:
+
+- a write to `$2007` while the picture is drawn, a read of it outside the background's part of a line, or two in a row;
+- a read of `$2004`, or of a register of the picture chip that can only be written;
+- `INC`, `DEC` or a shift on a register;
+- the MMC6 and the MMC3 made by Acclaim;
+- on an MMC3, 16-row sprites from both tables while rendering is switched on in the middle of a line.
+
+One thing it does not notice: if the picture is switched on in the middle of a line, that line can't set the flag for too
+many sprites.
+
+`lift = plain` knows the MMC3's interrupts as well. It lets them come one after another while the program waits.
 
 ## How it works
 
@@ -168,7 +183,9 @@ The ideas come from the literature on beam search and on emulators for graphics 
 ## Tests
 
 `python3 -m unittest tests.test_route` makes its own games. It compares the machine with `ratnes` in every frame,
-interpreted, translated and forked. It searches a small game whose shortest run a model in Python knows, on
+interpreted, translated and forked: the clock, sprite 0 and too many sprites, the interrupts of the sound chip and of the MMC3,
+and addresses where nothing answers. The sound chip's counters are also held against 308 programs whose results a simulation
+of the chip's netlist has recorded. It searches a small game whose shortest run a model in Python knows, on
 one and on several threads, with every kind of lift, with a reduction that is wrong at first and with a lift that is wrong.
 Every run found there is played on `ratnes`. The kernels for the card have no test there, because the hosted
 machines have none.
