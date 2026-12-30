@@ -1,4 +1,4 @@
--- The gauge `whole` (BankWhole) with sharper marks. It has the same parts. Four things are told
+-- The gauge `whole` (BankWhole) with sharper marks. It has the same parts. Five things are told
 -- better.
 --
 -- * The flag of the vertical blank behind a window with a tick. An instruction that loads from the
@@ -12,6 +12,7 @@
 --   that takes it down, it stays up until that dot of the next frame, over the tick in between.
 --   The mark is 128 up to the tick, and 64 behind it.
 -- * Power-on. The beam stands at dot 6 at least, and the flag of the vertical blank is down.
+-- * RESET. The first window of a run is that of RESET, unless the CPU is held.
 --
 -- So a handler that turns NMIs off, reads the status register just behind the tick and turns them
 -- on again is not entered a second time. All of it is said only while the sample channel is silent.

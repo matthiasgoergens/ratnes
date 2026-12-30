@@ -546,7 +546,7 @@ fn plain(cell: u16) -> bool
 }
 
 /// Whether the claim holds for the console with this program and an empty cartridge RAM. The first
-/// entry has to hold the console at power-on.
+/// entry has to hold the console right behind RESET.
 pub fn holds(img: &[u8], q: &Claim, nodes: &Table, scripts: &[Script], lines: &[Line]) -> bool
     ensures sem { result ≡ true → specs.walk.Accepted img.now q.now nodes.now }
     ensures cell { result ≡ true → (q.now.cell < 2048) × specs.r1.Outside q.now.cell }
