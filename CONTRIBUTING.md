@@ -118,11 +118,13 @@ savestates, or `Nes::key` ([docs/game-analysis.md](docs/game-analysis.md)).
      (quantifying over arbitrary initial PPU flags/CIRAM/OAM/palette, whole-dot lead `0..2`,
      APU GET/PUT parity, and all 65,536 initial shift-register pairs via `R1Choices.span` and
      `R1Seeded`), Reset released, two standard US NES controllers with arbitrary per-cycle
-     inputs. For cartridges that switch program banks (UNROM, AxROM, MMC1) the theorem is
-     proved, but [no program checks its certificates
-     yet](docs/semantics-r1.md#a-cartridge-that-switches-program-banks), and code in cartridge RAM,
-     which *The Legend of Zelda* needs, is outside it. That, and non-zero initial RAM, are open and
-     welcome research directions.
+     inputs. For [cartridges that switch program
+     banks](docs/semantics-r1.md#a-cartridge-that-switches-program-banks) (UNROM, AxROM, MMC1)
+     there is a theorem of its own. For an MMC1 with 8 KB of cartridge RAM, `liftcheck places`
+     checks [tables of places](docs/semantics-r1.md#tables-of-places), and the program may run
+     code from that RAM, as *The Legend of Zelda* does. Open and welcome research directions: a
+     program that checks certificates for UNROM and AxROM, code in the console's own RAM, and RAM
+     that isn't zero at power-on.
 
 5. **Separate proved, replay-verified, and measured results**
    - Always label claims clearly using the categories in [docs/properties.md](docs/properties.md)
