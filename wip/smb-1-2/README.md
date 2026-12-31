@@ -2,8 +2,8 @@
 
 Work in progress, 30 December 2026. This folder is about the lower bound for the part after
 [1-1](../smb-1-1/). Two sections are checked so far, for every size of Mario: small, big and with
-fire. They are not part of the bound for the whole game yet; that one ends at the moment at which
-these begin.
+fire. Both are part of the [checked bound for the whole game](../../docs/optimality.md#the-1965-frame-check).
+Of their 32 frames, 17 count there so far; the reason is at the end of this page.
 
 ## In short
 
@@ -65,12 +65,13 @@ New in the second section are a brick with several coins, a third goomba, and th
   limits set one too tight. All 100 were refused.
 - The sections fit together. The section before has four ways out with Mario in control; each is
   covered by the start of the first section. The first section has 168 ways out that leave Mario
-  alive; each is covered by a starting situation of the second. A separate program compared them by the
-  checker's rules. The checker itself hasn't gone through all of it in one run yet.
+  alive; each is covered by a starting situation of the second. The checker has compared all of them
+  in the run for the whole game.
 
 ## What is not proved yet
 
-- What follows after a death. Both sections also end where Mario is dying. Before they can count
-  for the whole game, each of these ends needs a short proof that the game isn't finished within the
-  next 33 frames.
+- What follows after a death, further than 16 frames. Both sections also end where Mario is dying.
+  Two more books follow him from there for 16 frames. The books don't rule out that he dies at once,
+  so only 17 of the 32 frames count for the whole game. With 33 frames in those two books, all 32
+  would count.
 - Anything after column 32.

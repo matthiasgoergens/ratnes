@@ -301,6 +301,10 @@ With rendering on a line of the picture is one step. Where its bytes come from d
   for bytes that are read beforehand (`line_given`). [`look.rt`](../crates/quick/src/look.rt) has the
   boards: those where a page of 1 KiB stays where it is for the whole line and has a name in the table.
   Boards that wire the nametables themselves are among them: mappers 95, 137 to 139, 150, 207 and 243.
+  If the chip owes five such lines or more from dot 0 on, they are one step
+  ([`jump.rt`](../crates/quick/src/jump.rt), [`ManyLines.antt`](../crates/ppu/specs/ManyLines.antt)). Only
+  the first is drawn from the chip's registers. The others are drawn from the place where each starts to
+  fetch and from the sprites that one search finds for all of them.
 - From the board itself, which gets the line's 170 reads in the chip's order
   ([`reads.rt`](../crates/quick/src/reads.rt), [`Varied.antt`](../crates/ppu/specs/Varied.antt)). So the
   board may hear them and answer by them. This is for every board that no table knows and whose clock has

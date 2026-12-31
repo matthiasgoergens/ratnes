@@ -130,7 +130,8 @@ fn columns(ppu: &Ppu, cart: &mut Cart, row: &mut Row) -> Bytes
     while i < 32 {
         let v = line::right(ppu.v, i as u16);
         let c = fetch(cart, &ppu.ciram, ppu.ctrl_out, v);
-        row.put(i, c.lo, c.hi, colors(c.attr, v));
+        // Before them are the two tiles that the shift registers hold.
+        row.put(i + 2, c.lo, c.hi, colors(c.attr, v));
         bytes.name[i] = c.name;
         bytes.attr[i] = c.attr;
         bytes.lo[i] = c.lo;
