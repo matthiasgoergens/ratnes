@@ -1,0 +1,776 @@
+-- Pending `$2007` reads and writes on lines without a picture (`240 <= scanline < pre_render_line`),
+-- where the PPU is not rendering regardless of `rendering_active` (`crates/quick/src/dots.rt`).
+--
+-- After a CPU read or write of `$2007`, `ppudata_read_pending` counts down for 3..5 non-finishing wait
+-- dots (`wait_dots`), during which the cartridge sees nothing and ALE rises two dots before the access
+-- lands (`w = 3` or `w = 9`), followed by one finishing dot (`w = 1` or `w = 7`) that carries out
+-- `reg_finish_access`. Taking the wait dots in one step (`blank_wait_to`, inside `dots::stretch`) and
+-- the finishing dot in one step (`blank_finish_dot`, inside `dots::others`) matches single-dot `iter_tick`
+-- across every chip state and region.
+--
+-- References:
+-- - https://www.nesdev.org/wiki/PPU_scrolling#$2007_(PPUDATA)_reads_and_writes
+-- - https://www.nesdev.org/wiki/PPU_rendering#PPU_address_bus_contents
+-- - https://www.nesdev.org/wiki/PPU_pinout
+-- - https://www.nesdev.org/wiki/PPU_OAM#Dynamic_RAM_decay
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≤◌
+from Rattle.cart.specs.Cart use cart_ppu_addr
+from Rattle.cart.specs.ManyParts use cart_beside
+from Rattle.cart.types use Cart, Dendy, Ntsc, Pal, Region
+from Rattle.ppu.specs.Background use access_lands, bg_idle_ale, bg_raises_ale, bg_step_access
+from Rattle.ppu.specs.Choice use
+    and_false, cond_off, cond_on, elim_bool, eqb_no, leb_no, leb_yes, ltb_no, ltb_yes
+from Rattle.ppu.specs.Many use
+    BlankRun, advance_in_frame, blank_place, count_up, decay_dots, decay_dots_suc, decay_dots_zero,
+    decay_is_fade, end_from, fade, iter_tick, iter_tick_one, iter_tick_suc, iter_tick_zero, latch_of,
+    own_after, own_twice, owned, ppu_dot, pre_in_frame, refresh_count, refreshes_in, skip_needs_pre,
+    tick_is_dot, with_latch
+from Rattle.ppu.specs.Pixel use pixel_own_address
+from Rattle.ppu.specs.Ppu use
+    dot_only, ppu_count_waits, ppu_end_dot, ppu_finish, ppu_line_body, ppu_tick, ppu_tick_blank,
+    ppu_tick_line, ppu_tick_mask
+from Rattle.ppu.specs.Registers use data_only, reg_finish_access, reg_finish_body, reg_tick_decay
+from Rattle.ppu.specs.Sprites use fetch_only, spr_turn_rows
+from Rattle.ppu.specs.Stretches use blank_count, blank_count_runs
+from Rattle.ppu.specs.Timing use
+    advance_dot_ppu, advance_dot_video, lines_for, ppu_is_rendering, region_timing, skip_last_dot
+from Rattle.ppu.types use Ppu, Video, timing-RegionTiming as RegionTiming
+from Rattle.quick.specs.Waiting use Alone, Waits
+from RattleGenerated.Prelude use Bool, bit_and, cond, eqb, false, leb, ltb, not, refl, true, ◌&&◌, ◌||◌
+from native.Bits use bit_and-two-pow-sub-one
+from native.Bool use
+    eqb-eq-false_iff, eqb-eq-true_iff, leb-eq-false_iff, leb-eq-true_iff, ltb-eq-false_iff, ltb-eq-true_iff
+from std.Bool use beq, true≢false
+from std.Logic use inl, inr, ◌≢◌, ◌⊎◌
+from std.Path use ap, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- State predicates and step functions ----
+
+-- Whether only a single pending `$2007` access keeps `many::settled` from holding.
+abbrev pub access_ready : Ppu → Bool
+access_ready ppu =
+  ltb 0 ppu.ppudata_read_pending && eqb ppu.bg.next_access 0 && eqb ppu.v_copy_delay 0
+    && eqb ppu.latch_follows 0 && eqb ppu.mask_delay 0 && eqb ppu.out_wait 0
+    && eqb ppu.spr.addr_held 0 && beq ppu.bg.was_on ppu.rendering_active
+    && eqb ppu.pixel.fine_x ppu.fine_x && eqb ppu.pixel.mask ppu.mask
+
+-- Like `Many.calm`, but keeping `ppudata_read_pending`.
+abbrev access-calm : Ppu → Ppu
+access-calm ppu = record ppu {
+  v_copy_delay = 0;
+  latch_follows = 0;
+  mask_delay = 0;
+  out_wait = 0;
+  sprite_overflow_pending = false;
+  bg = record ppu.bg { next_access = 0; was_on = ppu.rendering_active };
+  spr = record ppu.spr { addr_held = 0 };
+  pixel = record ppu.pixel { fine_x = ppu.fine_x; mask = ppu.mask };
+}
+
+-- Non-finishing wait dots remaining before `ppudata_read_pending` lands at `1` (read) or `7` (write).
+-- https://www.nesdev.org/wiki/PPU_scrolling#$2007_(PPUDATA)_reads_and_writes
+abbrev pub wait_dots : ℕ → ℕ
+wait_dots w = cond (leb w 6) (w - 1) (w - 7)
+
+-- State after `n` non-finishing wait dots of a `$2007` access on lines without a picture,
+-- leaving out the fading of the I/O latch.
+abbrev pub blank_wait_to : ℕ → Ppu → Ppu
+blank_wait_to n ppu =
+  let w = ppu.ppudata_read_pending in
+  let wl = wait_dots w in
+  let bus = bit_and ppu.v 16383 in
+  let at = ppu.scanline * 341 + ppu.dot + n in
+  record ppu {
+    scanline = at / 341;
+    dot = at % 341;
+    oam_addr = count_up (refresh_count ppu.region ppu.scanline ppu.dot n) ppu.oam_addr;
+    addr_latch = cond (leb 2 wl && ltb wl (n + 2)) (bit_and bus 255) ppu.addr_latch;
+    ppudata_read_pending = w - n;
+    bg = record ppu.bg {
+      addr_high = cond (eqb n 0) ppu.bg.addr_high ((bus / 256) % 256);
+    };
+    pixel = record ppu.pixel { own = own_after n ppu };
+  }
+
+-- State after one finishing dot of a `$2007` access on a blank line (`240 <= scanline < pre_render_line`),
+-- including decay, PAL forced OAM refresh, `reg_finish_access`, `pixel.own`, and beam advance.
+abbrev pub blank_finish_dot : Ppu → Cart → (Ppu × Cart)
+blank_finish_dot p c =
+  let t = region_timing p.region in
+  let p1 = decay_dots 1 p in
+  let own = pixel_own_address p1 in
+  let refreshes = t.forced_oam_refresh && leb 265 p1.scanline && leb p1.scanline 310
+    && leb 1 p1.dot && eqb (bit_and p1.dot 1) 0 in
+  let b = record p1 { oam_addr = cond refreshes ((p1.oam_addr + 1) % 256) p1.oam_addr } in
+  let f = reg_finish_access b c in
+  let next_dot = f.0.dot + 1 in
+  let wraps = leb 341 next_dot in
+  (record f.0 {
+    scanline = cond wraps (f.0.scanline + 1) f.0.scanline;
+    dot = cond wraps 0 next_dot;
+    pixel = record f.0.pixel { own = own };
+  }, f.1)
+
+-- Contract predicates for `dots::blank_wait`.
+abbrev pub BlankWaitSem : ℕ → Ppu → Ppu → Type 0
+BlankWaitSem n old new = (c : Cart) (vid : Video) → iter_tick n old c vid ≡ (new, c, vid)
+
+abbrev pub BlankWaitWaits : ℕ → Ppu → Type 0
+BlankWaitWaits n old = (vid : Video) → Waits n old vid
+
+-- ---- Small boolean and arithmetic helpers ----
+
+or-false : (b : Bool) → (b || false) ≡ b
+or-false true = refl
+or-false false = refl
+
+cond-zero : (b : Bool) (n : ℕ) → n ≡ 0 → cond b n 0 ≡ 0
+cond-zero true _ h = h
+cond-zero false _ _ = refl
+
+cond-proj : {A B : Type 0} (b : Bool) (x y : A) (f : A → B) (v : B) → f x ≡ v → f y ≡ v → f (cond b x y) ≡ v
+cond-proj true _ _ _ _ hx _ = hx
+cond-proj false _ _ _ _ _ hy = hy
+
+cond-off-two :
+  {A B : Type 0} (b1 b2 : Bool) (x y z : A) (f : A → B) →
+  b1 ≡ false → b2 ≡ false → f (cond b1 x (cond b2 y z)) ≡ f z
+cond-off-two b1 b2 x y z f h1 h2 = λ i. f (cond (h1 i) x (cond (h2 i) y z))
+
+ready-is-calm :
+  (p : Ppu) → access_ready p ≡ true → p.sprite_overflow_pending ≡ false →
+  (0 < p.ppudata_read_pending) × (p ≡ access-calm p)
+ready-is-calm p h ho =
+  let e0 : 0 < p.ppudata_read_pending = grind only (h) in
+  let e2 : p.latch_follows ≡ 0 = grind only (h) in
+  let e3 : p.bg.next_access ≡ 0 = grind only (h) in
+  let e4 : p.v_copy_delay ≡ 0 = grind only (h) in
+  let e5 : p.mask_delay ≡ 0 = grind only (h) in
+  let e6 : p.out_wait ≡ 0 = grind only (h) in
+  let e7 : p.spr.addr_held ≡ 0 = grind only (h) in
+  let e8 : p.bg.was_on ≡ p.rendering_active = grind only (h) in
+  let e9 : p.pixel.fine_x ≡ p.fine_x = grind only (h) in
+  let e10 : p.pixel.mask ≡ p.mask = grind only (h) in
+  ( e0
+  , λ i. record p {
+      v_copy_delay = e4 i;
+      latch_follows = e2 i;
+      mask_delay = e5 i;
+      out_wait = e6 i;
+      sprite_overflow_pending = ho i;
+      bg = record p.bg { next_access = e3 i; was_on = e8 i };
+      spr = record p.spr { addr_held = e7 i };
+      pixel = record p.pixel { fine_x = e9 i; mask = e10 i };
+    }
+  )
+
+alone-waits : (n : ℕ) (p : Ppu) (vid : Video) → ((m : ℕ) → m ≤ n → Alone m p vid) → Waits n p vid
+alone-waits n p vid h c m j few =
+  let a = h m few in
+  a.2 (cart_beside j c) ∙ sym (ap (λ (r : Ppu × Cart × Video). (r.0, cart_beside j r.1, r.2)) (a.2 c))
+
+blank-fewer :
+  (r : Region) (on : Bool) (line dot m n : ℕ) → m ≤ n → BlankRun r on line dot n → BlankRun r on line dot m
+blank-fewer _ _ _ _ _ _ few h =
+  ( h.0
+  , h.1
+  , omega (h.2, few)
+  , elim h.3 [ inl a ↦ inl a | inr b ↦ inr (omega (b, few)) ]
+  , h.4
+  , elim h.5 [
+      inl a ↦ inl a
+      | inr b ↦ inr (elim b [ inl x ↦ inl (omega (x, few)) | inr y ↦ inr (y.0, omega (y.1, few)) ])
+    ]
+  )
+
+-- ---- Blank-run geometry and OAM refresh splitting (matching `ppu::specs::Many`) ----
+
+one-refresh :
+  (b : Bool) (dot addr : ℕ) →
+  cond (b && leb 1 dot && eqb (bit_and dot 1) 0) ((addr + 1) % 256) addr
+    ≡ count_up (cond b (refreshes_in dot 1) 0) addr
+one-refresh false _ _ = refl
+one-refresh true dot addr =
+  let odd : bit_and dot 1 ≡ dot % 2 = bit_and-two-pow-sub-one 1 dot in
+  let b = leb 1 dot && eqb (bit_and dot 1) 0 in
+  elim_bool b
+    (λ h.
+      let e : 1 ≡ refreshes_in dot 1 = grind (h, odd) in
+      cond_on b ((addr + 1) % 256) addr h ∙ ap (λ (k : ℕ). count_up k addr) e)
+    (λ h.
+      let e : 0 ≡ refreshes_in dot 1 = grind (h, odd) in
+      cond_off b ((addr + 1) % 256) addr h ∙ ap (λ (k : ℕ). count_up k addr) e)
+
+blank-first :
+  (vbl pre : ℕ) (on : Bool) (line dot n : ℕ) →
+  dot < 341 → 240 * 341 ≤ line * 341 + dot → line * 341 + dot + suc n ≤ pre * 341 →
+  ((vbl * 341 + 1 < line * 341 + dot) ⊎ (line * 341 + dot + suc n ≤ vbl * 341 + 1)) →
+  ((on ≡ false) ⊎ (240 * 341 + 2 ≤ line * 341 + dot)) →
+  (ltb line 240 ≡ false) × (eqb line pre ≡ false)
+    × ((eqb line 240 && ltb dot 2 && on) ≡ false)
+    × ((eqb line vbl && eqb dot 1) ≡ false)
+blank-first vbl pre on line dot n hd hlow hhigh hflag hon =
+  let place = blank_place pre on line dot hd hlow (omega (hhigh)) hon in
+  (place.0, place.1, place.2,
+   elim_bool (eqb line vbl)
+     (λ e.
+       let hl : line ≡ vbl = (eqb-eq-true_iff line vbl).0 e in
+       let h1 : eqb dot 1 ≡ false =
+         eqb_no dot 1 (λ e1. elim hflag [ inl h ↦ omega (h, hl, e1) | inr h ↦ omega (h, hl, e1) ]) in
+       λ i. e i && h1 i)
+     (λ e. λ i. e i && eqb dot 1))
+
+blank-first-in :
+  (r : Region) (on : Bool) (line dot n : ℕ) → BlankRun r on line dot (suc n) →
+  let t = region_timing r in
+  (ltb line t.visible_lines ≡ false) × (eqb line t.pre_render_line ≡ false)
+    × ((eqb line t.post_render_line && ltb dot 2 && on) ≡ false)
+    × ((eqb line t.vblank_start_line && eqb dot 1) ≡ false)
+blank-first-in Ntsc on line dot n h = blank-first 241 261 on line dot n h.0 h.1 h.2 h.3 h.4
+blank-first-in Pal on line dot n h = blank-first 241 311 on line dot n h.0 h.1 h.2 h.3 h.4
+blank-first-in Dendy on line dot n h = blank-first 291 311 on line dot n h.0 h.1 h.2 h.3 h.4
+
+not-rendering-dot :
+  (line dot : ℕ) (on : Bool) →
+  (eqb line 240 && ltb dot 2 && on) ≡ false →
+  ((eqb line 240 && eqb dot 0) && on) ≡ false
+not-rendering-dot line dot on h =
+  elim_bool (eqb dot 0)
+    (λ h0.
+      let e0 : dot ≡ 0 = (eqb-eq-true_iff dot 0).0 h0 in
+      let hlt : ltb dot 2 ≡ true = ltb_yes dot 2 (omega (e0)) in
+      (λ i. (eqb line 240 && h0 i) && on)
+      ∙ sym (λ i. eqb line 240 && hlt i && on)
+      ∙ h)
+    (λ h0.
+      (λ i. (eqb line 240 && h0 i) && on)
+      ∙ (λ i. and_false (eqb line 240) i && on))
+
+blank-not-rendering :
+  (p : Ppu) (n : ℕ) → BlankRun p.region p.rendering_active p.scanline p.dot (suc n) →
+  ppu_is_rendering p ≡ false
+blank-not-rendering p n h =
+  let first = blank-first-in p.region p.rendering_active p.scanline p.dot n h in
+  let hpost : (region_timing p.region).post_render_line ≡ 240 =
+    elim p.region as (λ (r : Region). (region_timing r).post_render_line ≡ 240) [
+      Ntsc ↦ refl | Pal ↦ refl | Dendy ↦ refl
+    ] in
+  let h3 : (eqb p.scanline 240 && ltb p.dot 2 && p.rendering_active) ≡ false =
+    subst (λ (k : ℕ). (eqb p.scanline k && ltb p.dot 2 && p.rendering_active) ≡ false) hpost first.2 in
+  let h0 : ((eqb p.scanline 240 && eqb p.dot 0) && p.rendering_active) ≡ false =
+    not-rendering-dot p.scanline p.dot p.rendering_active h3 in
+  (λ i. (first.0 i || first.1 i || (eqb p.scanline (hpost i) && eqb p.dot 0)) && p.rendering_active)
+  ∙ h0
+
+count-up-add : (i j addr : ℕ) → count_up j (count_up i addr) ≡ count_up (i + j) addr
+count-up-add i j addr =
+  elim_bool (eqb i 0)
+    (λ hi.
+      let ei : i ≡ 0 = (eqb-eq-true_iff i 0).0 hi in
+      let e : j ≡ i + j = omega (ei) in
+      ap (count_up j) (cond_on (eqb i 0) addr ((addr + i) % 256) hi) ∙ ap (λ (k : ℕ). count_up k addr) e)
+    (λ hi.
+      let ni : i ≢ 0 = (eqb-eq-false_iff i 0).0 hi in
+      let hs : eqb (i + j) 0 ≡ false = eqb_no (i + j) 0 (λ e. ni (omega (e))) in
+      let mid : count_up j ((addr + i) % 256) ≡ (addr + (i + j)) % 256 =
+        elim_bool (eqb j 0)
+          (λ hj.
+            let ej : j ≡ 0 = (eqb-eq-true_iff j 0).0 hj in
+            let e : (addr + i) % 256 ≡ (addr + (i + j)) % 256 = omega (ej) in
+            cond_on (eqb j 0) ((addr + i) % 256) (((addr + i) % 256 + j) % 256) hj ∙ e)
+          (λ hj.
+            let e : ((addr + i) % 256 + j) % 256 ≡ (addr + (i + j)) % 256 = omega in
+            cond_off (eqb j 0) ((addr + i) % 256) (((addr + i) % 256 + j) % 256) hj ∙ e) in
+      ap (count_up j) (cond_off (eqb i 0) addr ((addr + i) % 256) hi)
+      ∙ mid
+      ∙ sym (cond_off (eqb (i + j) 0) addr ((addr + (i + j)) % 256) hs))
+
+pal-split :
+  (line dot n : ℕ) → dot < 341 → line * 341 + dot + suc n ≤ 311 * 341 →
+  ((line * 341 + dot + suc n ≤ 265 * 341) ⊎ ((265 ≤ line) × (dot + suc n ≤ 341))) →
+  let at = line * 341 + dot + 1 in
+  let l1 = at / 341 in
+  let d1 = at % 341 in
+  cond (leb 265 line && leb line 310) (refreshes_in dot (suc n)) 0
+    ≡ cond (leb 265 line && leb line 310) (refreshes_in dot 1) 0
+      + cond (leb 265 l1 && leb l1 310) (refreshes_in d1 n) 0
+pal-split line dot n hd hend k =
+  let at = line * 341 + dot + 1 in
+  let l1 = at / 341 in
+  let d1 = at % 341 in
+  let b = leb 265 line && leb line 310 in
+  let b1 = leb 265 l1 && leb l1 310 in
+  elim k
+    [ inl h ↦
+        let hb : b ≡ false = ap (λ (x : Bool). x && leb line 310) (leb_no 265 line (omega (h))) in
+        let hr : cond b1 (refreshes_in d1 n) 0 ≡ 0 =
+          elim_bool (leb 265 l1)
+            (λ e.
+              let hl : 265 ≤ l1 = (leb-eq-true_iff 265 l1).0 e in
+              cond-zero b1 (refreshes_in d1 n) (omega (hl, h, hd)))
+            (λ e. cond_off b1 (refreshes_in d1 n) 0 (ap (λ (x : Bool). x && leb l1 310) e)) in
+        cond_off b (refreshes_in dot (suc n)) 0 hb
+        ∙ sym (λ i. cond_off b (refreshes_in dot 1) 0 hb i + hr i)
+    | inr h ↦
+        let h1 : 265 ≤ line = h.0 in
+        let h2 : dot + suc n ≤ 341 = h.1 in
+        let e1 : leb 265 line ≡ true = leb_yes 265 line h1 in
+        let e2 : leb line 310 ≡ true = leb_yes line 310 (omega (hend)) in
+        let hb : b ≡ true = λ i. e1 i && e2 i in
+        let rest : cond b1 (refreshes_in d1 n) 0 ≡ refreshes_in (dot + 1) n =
+          elim_bool (ltb (dot + 1) 341)
+            (λ e.
+              let hlt : dot + 1 < 341 = (ltb-eq-true_iff (dot + 1) 341).0 e in
+              let el : l1 ≡ line = omega (hlt) in
+              let ed : d1 ≡ dot + 1 = omega (hlt) in
+              (λ i. cond (leb 265 (el i) && leb (el i) 310) (refreshes_in (ed i) n) 0)
+              ∙ cond_on b (refreshes_in (dot + 1) n) 0 hb)
+            (λ e.
+              let hge : 341 ≤ dot + 1 = (ltb-eq-false_iff (dot + 1) 341).0 e in
+              let z1 : refreshes_in d1 n ≡ 0 = omega (hge, hd, h2) in
+              let z2 : 0 ≡ refreshes_in (dot + 1) n = omega (hge, hd, h2) in
+              cond-zero b1 (refreshes_in d1 n) z1 ∙ z2) in
+        let sum : refreshes_in dot (suc n) ≡ refreshes_in dot 1 + refreshes_in (dot + 1) n = omega in
+        cond_on b (refreshes_in dot (suc n)) 0 hb
+        ∙ sum
+        ∙ sym (λ i. cond_on b (refreshes_in dot 1) 0 hb i + rest i)
+    ]
+
+refresh-split :
+  (region : Region) (on : Bool) (line dot n : ℕ) → BlankRun region on line dot (suc n) →
+  let at = line * 341 + dot + 1 in
+  refresh_count region line dot (suc n)
+    ≡ refresh_count region line dot 1 + refresh_count region (at / 341) (at % 341) n
+refresh-split Ntsc _ _ _ _ _ = refl
+refresh-split Pal _ line dot n h =
+  elim h.5 [ inl e ↦ absurd (true≢false e) | inr k ↦ pal-split line dot n h.0 h.2 k ]
+refresh-split Dendy _ _ _ _ _ = refl
+
+blank-next :
+  (region : Region) (on : Bool) (line dot n : ℕ) → BlankRun region on line dot (suc n) →
+  let at = line * 341 + dot + 1 in
+  BlankRun region on (at / 341) (at % 341) n
+blank-next region on line dot n h =
+  let at = line * 341 + dot + 1 in
+  let e : at / 341 * 341 + at % 341 ≡ line * 341 + dot + 1 = omega in
+  (omega, omega (h.1, e), omega (h.2, e),
+   elim h.3 [ inl k ↦ inl (omega (k, e)) | inr k ↦ inr (omega (k, e)) ],
+   elim h.4 [ inl k ↦ inl k | inr k ↦ inr (omega (k, e)) ],
+   elim h.5
+     [ inl k ↦ inl k
+     | inr (inl k) ↦ inr (inl (omega (k, e)))
+     | inr (inr k) ↦
+         let k0 : 265 ≤ line = k.0 in
+         let k1 : dot + suc n ≤ 341 = k.1 in
+         inr (inr (omega (k0), omega (k1, h.0)))
+     ])
+
+-- ---- Single blank dot with `ppudata_read_pending > 0` ----
+
+blank-with-access :
+  (p : Ppu) (n : ℕ) (c : Cart) (vid : Video) →
+  0 < p.ppudata_read_pending →
+  BlankRun p.region p.rendering_active p.scanline p.dot (suc n) →
+  let q = access-calm p in
+  let t = region_timing p.region in
+  let line = p.scanline in
+  let dot = p.dot in
+  let refreshes = t.forced_oam_refresh && leb 265 line && leb line 310
+    && leb 1 dot && eqb (bit_and dot 1) 0 in
+  let b = record q { oam_addr = cond refreshes ((p.oam_addr + 1) % 256) p.oam_addr } in
+  let f = reg_finish_access b c in
+  ppu_tick_line q line dot t c vid ≡ (f.0, f.1, vid)
+unfolding ppu_line_body
+blank-with-access p n c vid hw hrun =
+  let q = access-calm p in
+  let t = region_timing p.region in
+  let line = p.scanline in
+  let dot = p.dot in
+  let first = blank-first-in p.region p.rendering_active line dot n hrun in
+  let hrend : ppu_is_rendering q ≡ false = blank-not-rendering p n hrun in
+  let hpos : ltb 0 q.ppudata_read_pending ≡ true = ltb_yes 0 p.ppudata_read_pending hw in
+  let hlate : (ltb 0 q.ppudata_read_pending && not (ppu_is_rendering q)) ≡ true =
+    λ i. hpos i && not (hrend i) in
+  let refreshes = t.forced_oam_refresh && leb 265 line && leb line 310
+    && leb 1 dot && eqb (bit_and dot 1) 0 in
+  let b = record q { oam_addr = cond refreshes ((p.oam_addr + 1) % 256) p.oam_addr } in
+  let hblank : ppu_tick_blank q line dot t c ≡ (b, c) =
+    let idle = bg_idle_ale q c in
+    let step : (ends starts : Bool) → (Ppu × Cart) = λ ends starts.
+      let ref = not starts && t.forced_oam_refresh && leb 265 line && leb line 310
+        && leb 1 dot && eqb (bit_and dot 1) 0 in
+      (record (fetch_only q (cond (ends && eqb dot 0) (spr_turn_rows idle.0 idle.0.oam_addr true) q)) {
+         vblanks = cond starts ((q.vblanks + 1) % 18446744073709551616) q.vblanks;
+         vblank = cond (starts && not q.suppress_vbl) true q.vblank;
+         suppress_vbl = cond starts false q.suppress_vbl;
+         oam_addr = cond ref ((q.oam_addr + 1) % 256) q.oam_addr;
+       },
+       cond ends (cond (eqb dot 0) idle.1 (cart_ppu_addr c (bit_and q.v 16383))) c) in
+    λ i. step (first.2 i) (first.3 i) in
+  let out : (Ppu × Cart × Video) → (Ppu × Cart × Video) = λ r. (dot_only q r.0, r.1, r.2) in
+  cond-off-two (ltb line t.visible_lines) (eqb line t.pre_render_line) _ _ _ out first.0 first.1
+  ∙ (λ i.
+      let bl = hblank i in
+      let f = ppu_finish (hlate i) bl.0 bl.1 in
+      out (f.0, f.1, vid))
+
+finish-keeps-was-on : (p : Ppu) (c : Cart) → (reg_finish_access p c).0.bg.was_on ≡ p.bg.was_on
+unfolding reg_finish_body
+finish-keeps-was-on p c =
+  cond-proj (eqb p.ppudata_read_pending 1) _ _ (λ (r : Ppu × Cart). r.0.bg.was_on) p.bg.was_on
+    refl
+    (cond-proj (eqb p.ppudata_read_pending 7) _ _ (λ (r : Ppu × Cart). r.0.bg.was_on) p.bg.was_on
+      refl refl)
+
+-- ---- Non-finishing wait dots (`blank_wait_to`) ----
+
+wait-dots-props :
+  (w n : ℕ) → 0 < w → 0 < n → n ≤ wait_dots w →
+  (eqb w 1 ≡ false) × (eqb w 7 ≡ false)
+    × (0 < w - 1) × (wait_dots (w - 1) ≡ wait_dots w - 1)
+    × ((eqb w 3 || eqb w 9) ≡ eqb (wait_dots w) 2)
+wait-dots-props w n hw hn hle =
+  elim_bool (leb w 6)
+    (λ h6.
+      let le6 : w ≤ 6 = (leb-eq-true_iff w 6).0 h6 in
+      let ewl : wait_dots w ≡ w - 1 = cond_on (leb w 6) (w - 1) (w - 7) h6 in
+      let le6' : leb (w - 1) 6 ≡ true = leb_yes (w - 1) 6 (omega (le6)) in
+      let ewl' : wait_dots (w - 1) ≡ wait_dots w - 1 =
+        cond_on (leb (w - 1) 6) (w - 1 - 1) (w - 1 - 7) le6'
+        ∙ omega (ewl, hn, hle) in
+      let eale : (eqb w 3 || eqb w 9) ≡ eqb (wait_dots w) 2 = grind (le6, ewl) in
+      (eqb_no w 1 (λ e. omega (e, hn, hle, ewl)),
+       eqb_no w 7 (λ e. omega (e, le6)),
+       omega (hn, hle, ewl),
+       ewl',
+       eale))
+    (λ h6.
+      let ge7 : 7 ≤ w = omega ((leb-eq-false_iff w 6).0 h6) in
+      let ewl : wait_dots w ≡ w - 7 = cond_off (leb w 6) (w - 1) (w - 7) h6 in
+      let ge7' : leb (w - 1) 6 ≡ false = leb_no (w - 1) 6 (omega (ge7, hn, hle, ewl)) in
+      let ewl' : wait_dots (w - 1) ≡ wait_dots w - 1 =
+        cond_off (leb (w - 1) 6) (w - 1 - 1) (w - 1 - 7) ge7'
+        ∙ omega (ewl, ge7, hn, hle) in
+      let eale : (eqb w 3 || eqb w 9) ≡ eqb (wait_dots w) 2 = grind (ge7, ewl) in
+      (eqb_no w 1 (λ e. omega (e, ge7)),
+       eqb_no w 7 (λ e. omega (e, hn, hle, ewl)),
+       omega (ge7),
+       ewl',
+       eale))
+
+finish-wait-step :
+  (p : Ppu) (c : Cart) (n : ℕ) →
+  p.bg.next_access ≡ 0 → 0 < p.ppudata_read_pending → 0 < n → n ≤ wait_dots p.ppudata_read_pending →
+  let w = p.ppudata_read_pending in
+  let bus = bit_and p.v 16383 in
+  let low = cond (eqb (wait_dots w) 2) (bit_and bus 255) p.addr_latch in
+  reg_finish_access p c ≡
+    (record p {
+       addr_latch = low;
+       ppudata_read_pending = w - 1;
+       bg = record p.bg { addr_high = (bus / 256) % 256; next_access = 0 };
+     }, c)
+unfolding reg_finish_body
+finish-wait-step p c n hnext hw hn hle =
+  let w = p.ppudata_read_pending in
+  let bus = bit_and p.v 16383 in
+  let props = wait-dots-props w n hw hn hle in
+  let h1 : eqb w 1 ≡ false = props.0 in
+  let h7 : eqb w 7 ≡ false = props.1 in
+  let h2 : (eqb w 2 && ltb 0 p.bg.next_access && leb p.bg.next_access 6) ≡ false =
+    (λ i. eqb w 2 && ltb 0 (hnext i) && leb (hnext i) 6)
+    ∙ (λ i. and_false (eqb w 2) i && true) in
+  let hale : bg_raises_ale p ≡ eqb (wait_dots w) 2 =
+    (λ i. eqb w 3 || eqb w 9 || h2 i) ∙ or-false (eqb w 3 || eqb w 9) ∙ props.4 in
+  let hland : (eqb w 1 || eqb w 7) ≡ false = λ i. h1 i || h7 i in
+  let hpos : ltb 0 w ≡ true = ltb_yes 0 w hw in
+  let wrap : (Ppu × Cart) → (Ppu × Cart) = λ r. (data_only p r.0, r.1) in
+  let low = cond (eqb (wait_dots w) 2) (bit_and bus 255) p.addr_latch in
+  let p0 : Ppu = record p {
+    addr_latch = low;
+    bg = record p.bg { addr_high = (bus / 256) % 256 };
+  } in
+  let hnext0 : ltb 0 p0.bg.next_access ≡ false = ap (ltb 0) hnext in
+  let enext : cond (ltb 0 p0.bg.next_access) (p0.bg.next_access - 1) p0.bg.next_access ≡ 0 =
+    cond_off (ltb 0 p0.bg.next_access) (p0.bg.next_access - 1) p0.bg.next_access hnext0 ∙ hnext in
+  let step_p : bg_step_access p0 ≡ record p {
+    addr_latch = low;
+    ppudata_read_pending = w - 1;
+    bg = record p.bg { addr_high = (bus / 256) % 256; next_access = 0 };
+  } =
+    λ i. record p0 {
+      ppudata_read_pending = cond (hland i) (enext i) (cond (hpos i) (w - 1) w);
+      bg = record p0.bg { next_access = cond (hland i) 0 (enext i) };
+    } in
+  cond-off-two (eqb w 1) (eqb w 7) _ _ _ wrap h1 h7
+  ∙ (λ i.
+      let q : Ppu = record p {
+        addr_latch = cond (hale i) (bit_and bus 255) p.addr_latch;
+        bg = record p.bg { addr_high = (bus / 256) % 256 };
+      } in
+      (data_only p (bg_step_access q), c))
+  ∙ (λ i. (data_only p (step_p i), c))
+
+blank-wait-dot :
+  (p : Ppu) (n : ℕ) (c : Cart) (vid : Video) →
+  access_ready p ≡ true → p.sprite_overflow_pending ≡ false →
+  suc n ≤ wait_dots p.ppudata_read_pending →
+  BlankRun p.region p.rendering_active p.scanline p.dot (suc n) →
+  ppu_dot p c vid ≡ (blank_wait_to 1 p, c, vid)
+unfolding ppu_dot
+blank-wait-dot p n c vid hr ho hle hrun =
+  let t = region_timing p.region in
+  let line = p.scanline in
+  let dot = p.dot in
+  let first = blank-first-in p.region p.rendering_active line dot n hrun in
+  let calm_p = ready-is-calm p hr ho in
+  let hw : 0 < p.ppudata_read_pending = calm_p.0 in
+  let hc : p ≡ access-calm p = calm_p.1 in
+  let q : Ppu = access-calm p in
+  let b_ref = t.forced_oam_refresh && leb 265 line && leb line 310 in
+  let addr = cond (b_ref && leb 1 dot && eqb (bit_and dot 1) 0) ((p.oam_addr + 1) % 256) p.oam_addr in
+  let b : Ppu = record q { oam_addr = addr } in
+  let w = p.ppudata_read_pending in
+  let bus = bit_and p.v 16383 in
+  let low = cond (eqb (wait_dots w) 2) (bit_and bus 255) p.addr_latch in
+  let b1 : Ppu = record b {
+    addr_latch = low;
+    ppudata_read_pending = w - 1;
+    bg = record b.bg { addr_high = (bus / 256) % 256; next_access = 0 };
+  } in
+  let own = pixel_own_address p in
+  let b1_own : Ppu = owned own b1 in
+  let hskip : skip_last_dot t b1_own ≡ false =
+    ap (λ (e : Bool). t.odd_frame_skip && p.odd_frame && e && eqb dot (t.dots_per_line - 2) && (p.rendering_active && p.skips_dot)) first.1
+    ∙ skip_needs_pre t.odd_frame_skip p.odd_frame (eqb dot (t.dots_per_line - 2)) (p.rendering_active && p.skips_dot) in
+  let hat : line * 341 + dot + 1 < lines_for p.region * 341 = omega (hrun.2, pre_in_frame p.region) in
+  let adv = advance_in_frame p.region b1_own vid hskip hrun.0 hat in
+  let count = one-refresh b_ref dot p.oam_addr in
+  let ale1 : eqb (wait_dots w) 2 ≡ (leb 2 (wait_dots w) && ltb (wait_dots w) (1 + 2)) = grind in
+  let hline : ppu_tick_line q line dot t c vid ≡ (b1, c, vid) =
+    blank-with-access p n c vid hw hrun
+    ∙ (λ i.
+        let r = finish-wait-step b c (suc n) refl hw omega hle i in
+        (r.0, r.1, vid)) in
+  ap (λ (x : Ppu). ppu_dot x c vid) hc
+  ∙ ap (end_from p.region p.oam_addr own) hline
+  ∙ (λ i. (adv.0 i, c, adv.1 i))
+  ∙ (λ i.
+      (record (blank_wait_to 1 (sym hc i)) {
+         oam_addr = count i;
+         addr_latch = cond (ale1 i) (bit_and bus 255) p.addr_latch;
+       }, c, vid))
+
+blank-wait-compose :
+  (n : ℕ) (p : Ppu) →
+  0 < p.ppudata_read_pending → suc n ≤ wait_dots p.ppudata_read_pending →
+  BlankRun p.region p.rendering_active p.scanline p.dot (suc n) →
+  blank_wait_to n (blank_wait_to 1 p) ≡ blank_wait_to (suc n) p
+blank-wait-compose n p hw hle h =
+  let w = p.ppudata_read_pending in
+  let wl = wait_dots w in
+  let bus = bit_and p.v 16383 in
+  let low = bit_and bus 255 in
+  let hi = (bus / 256) % 256 in
+  let at = p.scanline * 341 + p.dot in
+  let l1 = (at + 1) / 341 in
+  let d1 = (at + 1) % 341 in
+  let e1 : (l1 * 341 + d1 + n) / 341 ≡ (at + suc n) / 341 = omega in
+  let e2 : (l1 * 341 + d1 + n) % 341 ≡ (at + suc n) % 341 = omega in
+  let first = refresh_count p.region p.scanline p.dot 1 in
+  let rest = refresh_count p.region l1 d1 n in
+  let split = refresh-split p.region p.rendering_active p.scanline p.dot n h in
+  let e3 : count_up rest (count_up first p.oam_addr)
+      ≡ count_up (refresh_count p.region p.scanline p.dot (suc n)) p.oam_addr =
+    count-up-add first rest p.oam_addr ∙ ap (λ (k : ℕ). count_up k p.oam_addr) (sym split) in
+  let props = wait-dots-props w (suc n) hw omega hle in
+  let ewl' : wait_dots (w - 1) ≡ wl - 1 = props.3 in
+  let latch1 = cond (leb 2 wl && ltb wl (1 + 2)) low p.addr_latch in
+  let e4 : cond (leb 2 (wait_dots (w - 1)) && ltb (wait_dots (w - 1)) (n + 2)) low latch1
+      ≡ cond (leb 2 wl && ltb wl (suc n + 2)) low p.addr_latch =
+    grind (ewl', hle) in
+  let e5 : (w - 1) - n ≡ w - suc n = omega in
+  let e6 = own_twice n p.bg.addr_high hi in
+  let e7 = own_twice n p.pixel.own (pixel_own_address p) in
+  λ i. record p {
+    scanline = e1 i;
+    dot = e2 i;
+    oam_addr = e3 i;
+    addr_latch = e4 i;
+    ppudata_read_pending = e5 i;
+    bg = record p.bg { addr_high = e6 i };
+    pixel = record p.pixel { own = e7 i };
+  }
+
+blank-wait-none : (p : Ppu) → p.dot < 341 → blank_wait_to 0 p ≡ p
+blank-wait-none p hd =
+  let at = p.scanline * 341 + p.dot + 0 in
+  let e1 : at / 341 ≡ p.scanline = omega (hd) in
+  let e2 : at % 341 ≡ p.dot = omega (hd) in
+  let b = (region_timing p.region).forced_oam_refresh && leb 265 p.scanline && leb p.scanline 310 in
+  let z : refreshes_in p.dot 0 ≡ 0 = omega in
+  let e3 : refresh_count p.region p.scanline p.dot 0 ≡ 0 = cond-zero b (refreshes_in p.dot 0) z in
+  let wl = wait_dots p.ppudata_read_pending in
+  let no_ale : (leb 2 wl && ltb wl (0 + 2)) ≡ false = grind in
+  let e4 : cond (leb 2 wl && ltb wl (0 + 2)) (bit_and (bit_and p.v 16383) 255) p.addr_latch ≡ p.addr_latch =
+    cond_off (leb 2 wl && ltb wl (0 + 2)) (bit_and (bit_and p.v 16383) 255) p.addr_latch no_ale in
+  let e5 : p.ppudata_read_pending - 0 ≡ p.ppudata_read_pending = omega in
+  λ i. record p {
+    scanline = e1 i;
+    dot = e2 i;
+    oam_addr = count_up (e3 i) p.oam_addr;
+    addr_latch = e4 i;
+    ppudata_read_pending = e5 i;
+  }
+
+pub blank_wait_dots :
+  (n : ℕ) (p : Ppu) (c : Cart) (vid : Video) →
+  access_ready p ≡ true → p.sprite_overflow_pending ≡ false →
+  n ≤ wait_dots p.ppudata_read_pending →
+  BlankRun p.region p.rendering_active p.scanline p.dot n →
+  iter_tick n p c vid ≡ (decay_dots n (blank_wait_to n p), c, vid)
+blank_wait_dots zero p c vid _ _ _ h =
+  let e : p ≡ decay_dots 0 (blank_wait_to 0 p) = sym (decay_dots_zero (blank_wait_to 0 p) ∙ blank-wait-none p h.0) in
+  iter_tick_zero p c vid ∙ (λ i. (e i, c, vid))
+blank_wait_dots (suc n) p c vid hr ho hle h =
+  let s = fade p.latch_decay_dots (latch_of p) in
+  let p1 : Ppu = with_latch (blank_wait_to 1 p) s in
+  let first : ppu_tick p c vid ≡ (p1, c, vid) =
+    tick_is_dot p c vid
+    ∙ ap (λ (q : Ppu). ppu_dot q c vid) (decay_is_fade p)
+    ∙ blank-wait-dot (with_latch p s) n c vid hr ho hle h in
+  let hw : 0 < p.ppudata_read_pending = (ready-is-calm p hr ho).0 in
+  let props = wait-dots-props p.ppudata_read_pending (suc n) hw omega hle in
+  let hpos1 : ltb 0 (p.ppudata_read_pending - 1) ≡ true = ltb_yes 0 (p.ppudata_read_pending - 1) props.2 in
+  let hpos0 : ltb 0 p.ppudata_read_pending ≡ true = ltb_yes 0 p.ppudata_read_pending hw in
+  let hr1 : access_ready p1 ≡ true =
+    (λ i. (hpos1 ∙ sym hpos0) i && eqb p.bg.next_access 0 && eqb p.v_copy_delay 0
+      && eqb p.latch_follows 0 && eqb p.mask_delay 0 && eqb p.out_wait 0
+      && eqb p.spr.addr_held 0 && beq p.bg.was_on p.rendering_active
+      && eqb p.pixel.fine_x p.fine_x && eqb p.pixel.mask p.mask)
+    ∙ hr in
+  let hle1 : n ≤ wait_dots p1.ppudata_read_pending = omega (hle, props.3) in
+  let rest = blank_wait_dots n p1 c vid hr1 ho hle1 (blank-next p.region p.rendering_active p.scanline p.dot n h) in
+  let whole = blank_wait_to (suc n) p in
+  let back : blank_wait_to n p1 ≡ reg_tick_decay whole =
+    ap (λ (q : Ppu). with_latch q s) (blank-wait-compose n p hw hle h) ∙ sym (decay_is_fade whole) in
+  let last = sym (decay_dots_suc n whole) in
+  iter_tick_suc n p c vid
+  ∙ ap (λ (r : Ppu × Cart × Video). iter_tick n r.0 r.1 r.2) first
+  ∙ rest
+  ∙ (λ i. (decay_dots n (back i), c, vid))
+  ∙ (λ i. (last i, c, vid))
+
+pub blank_wait_sem :
+  (n : ℕ) (p : Ppu) (left : ℕ) →
+  access_ready p ≡ true → p.sprite_overflow_pending ≡ false →
+  240 ≤ p.scanline → p.scanline < (region_timing p.region).pre_render_line → p.dot < 341 →
+  0 < n → n ≤ wait_dots p.ppudata_read_pending →
+  n ≤ blank_count (region_timing p.region) p.rendering_active p.scanline p.dot left →
+  BlankWaitSem n p (decay_dots n (blank_wait_to n p)) × BlankWaitWaits n p
+blank_wait_sem n p left hr ho hl hpre hd hpos hwl hroom =
+  let room = blank_count (region_timing p.region) p.rendering_active p.scanline p.dot left in
+  let run_room : BlankRun p.region p.rendering_active p.scanline p.dot room =
+    blank_count_runs p.region p.rendering_active p.scanline p.dot left hl hpre hd (omega (hpos, hroom)) in
+  let run_n : BlankRun p.region p.rendering_active p.scanline p.dot n =
+    blank-fewer p.region p.rendering_active p.scanline p.dot n room hroom run_room in
+  ( λ c vid. blank_wait_dots n p c vid hr ho hwl run_n
+  , λ vid. alone-waits n p vid (λ m few.
+      ( decay_dots m (blank_wait_to m p)
+      , vid
+      , λ c. blank_wait_dots m p c vid hr ho (omega (few, hwl))
+          (blank-fewer p.region p.rendering_active p.scanline p.dot m n few run_n)
+      ))
+  )
+
+-- ---- Single finishing dot (`blank_finish_dot`) ----
+
+step-pos :
+  (line dot : ℕ) → dot < 341 →
+  let at = line * 341 + dot + 1 in
+  let wraps = leb 341 (dot + 1) in
+  (at / 341 ≡ cond wraps (line + 1) line) × (at % 341 ≡ cond wraps 0 (dot + 1))
+step-pos line dot hd =
+  elim_bool (leb 341 (dot + 1))
+    (λ hw.
+      let hge : 341 ≤ dot + 1 = (leb-eq-true_iff 341 (dot + 1)).0 hw in
+      (omega (hd, hge) ∙ sym (cond_on (leb 341 (dot + 1)) (line + 1) line hw),
+       omega (hd, hge) ∙ sym (cond_on (leb 341 (dot + 1)) 0 (dot + 1) hw)))
+    (λ hw.
+      let hlt : dot + 1 < 341 = (leb-eq-false_iff 341 (dot + 1)).0 hw in
+      (omega (hlt) ∙ sym (cond_off (leb 341 (dot + 1)) (line + 1) line hw),
+       omega (hlt) ∙ sym (cond_off (leb 341 (dot + 1)) 0 (dot + 1) hw)))
+
+pub blank_finish_is_tick :
+  (p : Ppu) (c : Cart) (vid : Video) →
+  access_ready p ≡ true → p.sprite_overflow_pending ≡ false →
+  240 ≤ p.scanline → p.scanline < (region_timing p.region).pre_render_line → p.dot < 341 →
+  0 < blank_count (region_timing p.region) p.rendering_active p.scanline p.dot 1 →
+  let r = blank_finish_dot p c in
+  (r.0, r.1, vid) ≡ iter_tick 1 p c vid
+unfolding ppu_dot
+blank_finish_is_tick p c vid hr ho hl hpre hd hpos =
+  let t = region_timing p.region in
+  let line = p.scanline in
+  let dot = p.dot in
+  let room = blank_count t p.rendering_active line dot 1 in
+  let hrun_room : BlankRun p.region p.rendering_active line dot room =
+    blank_count_runs p.region p.rendering_active line dot 1 hl hpre hd hpos in
+  let hrun : BlankRun p.region p.rendering_active line dot 1 =
+    blank-fewer p.region p.rendering_active line dot 1 room (omega (hpos)) hrun_room in
+  let first = blank-first-in p.region p.rendering_active line dot 0 hrun in
+  let s = fade p.latch_decay_dots (latch_of p) in
+  let p1 : Ppu = with_latch p s in
+  let dec1 : decay_dots 1 p ≡ reg_tick_decay p =
+    decay_dots_suc 0 p ∙ decay_dots_zero (reg_tick_decay p) in
+  let ep1 : decay_dots 1 p ≡ p1 = dec1 ∙ decay_is_fade p in
+  let calm1 = ready-is-calm p1 hr ho in
+  let hw : 0 < p.ppudata_read_pending = calm1.0 in
+  let hc : p1 ≡ access-calm p1 = calm1.1 in
+  let q : Ppu = access-calm p1 in
+  let refreshes = t.forced_oam_refresh && leb 265 line && leb line 310
+    && leb 1 dot && eqb (bit_and dot 1) 0 in
+  let b : Ppu = record q { oam_addr = cond refreshes ((p.oam_addr + 1) % 256) p.oam_addr } in
+  let f = reg_finish_access b c in
+  let own = pixel_own_address p in
+  let hwas : f.0.bg.was_on ≡ p.rendering_active = finish-keeps-was-on b c in
+  let hend : ppu_end_dot f.0 p.oam_addr f.1 ≡ (f.0, f.1) =
+    λ i. (record f.0 { bg = record f.0.bg { was_on = sym hwas i } }, f.1) in
+  let f_own : Ppu = owned own f.0 in
+  let hskip : skip_last_dot t f_own ≡ false =
+    ap (λ (e : Bool). t.odd_frame_skip && p.odd_frame && e && eqb dot (t.dots_per_line - 2) && (p.rendering_active && p.skips_dot)) first.1
+    ∙ skip_needs_pre t.odd_frame_skip p.odd_frame (eqb dot (t.dots_per_line - 2)) (p.rendering_active && p.skips_dot) in
+  let hat : line * 341 + dot + 1 < lines_for p.region * 341 = omega (hrun.2, pre_in_frame p.region) in
+  let adv = advance_in_frame p.region f_own vid hskip hd hat in
+  let pos = step-pos line dot hd in
+  let finish_of : Ppu → (Ppu × Cart × Video) = λ (u : Ppu).
+    let own_u = pixel_own_address u in
+    let ref_u = t.forced_oam_refresh && leb 265 u.scanline && leb u.scanline 310
+      && leb 1 u.dot && eqb (bit_and u.dot 1) 0 in
+    let bu = record u { oam_addr = cond ref_u ((u.oam_addr + 1) % 256) u.oam_addr } in
+    let fu = reg_finish_access bu c in
+    let nd = fu.0.dot + 1 in
+    let wr = leb 341 nd in
+    (record fu.0 {
+      scanline = cond wr (fu.0.scanline + 1) fu.0.scanline;
+      dot = cond wr 0 nd;
+      pixel = record fu.0.pixel { own = own_u };
+    }, fu.1, vid) in
+  let e_end : end_from p.region p.oam_addr own (f.0, f.1, vid)
+      ≡ (record f_own { scanline = (line * 341 + dot + 1) / 341; dot = (line * 341 + dot + 1) % 341 }, f.1, vid) =
+    (λ i.
+      let e = hend i in
+      let m = ppu_tick_mask (owned own e.0) e.1 in
+      (advance_dot_ppu m.0 t, m.1, advance_dot_video m.0 t vid))
+    ∙ (λ i. (adv.0 i, f.1, adv.1 i)) in
+  let e_dot : ppu_dot p1 c vid ≡ finish_of q =
+    ap (λ (x : Ppu). ppu_dot x c vid) hc
+    ∙ ap (end_from p.region p.oam_addr own) (blank-with-access p1 0 c vid hw hrun)
+    ∙ e_end
+    ∙ (λ i. (record f_own { scanline = pos.0 i; dot = pos.1 i }, f.1, vid)) in
+  ap finish_of (ep1 ∙ hc)
+  ∙ sym e_dot
+  ∙ sym (ap (λ (x : Ppu). ppu_dot x c vid) (decay_is_fade p))
+  ∙ sym (tick_is_dot p c vid)
+  ∙ sym (iter_tick_one p c vid)

@@ -34,6 +34,10 @@ pub fn run_copy(nes: &mut Nes, quick: &mut Quick, input: Input, out: &Output) ->
         result ≡ true
         → specs.Went input (specs.real quick.old nes.old out.now) (specs.real quick.new nes.new out.now)
     }
+    ensures went_wired {
+        (w : types.Wiring) → w.lines.irq ≡ false → result ≡ true
+        → specs.WentWired w input (specs.real quick.old nes.old out.now) (specs.real quick.new nes.new out.now)
+    }
     ensures shorter {
         result ≡ true
         → specs.to_go quick.new nes.new input < specs.to_go quick.old nes.old input

@@ -32,11 +32,17 @@ pub mod Gather
 pub mod Reads
 pub mod PreRender
 pub mod PreRenderCounted
+pub mod LineZero
+pub mod BlankAccess
 
-pub from Apart use Again, AloneGoes, Passed, Undisturbed, on_board
-pub from Behind use Ahead, Blocked, Moved, Reached, Went, real, settled, to_blank, to_go, told
+pub from Apart use Again, AloneGoes, AloneGoesWired, Passed, PassedWired, Undisturbed, on_board
+pub from Behind use
+    Ahead, AheadIrq, AheadWired, Blocked, Moved, Reached, ReachedWired, Went, WentWired, fixed_wiring,
+    port0_at, real, run_frame_wired_post, settled, standard_wiring, to_blank, to_go, told, wire_at
 pub from Blank use Rests, caught
-pub from Clocks use Regular, before, flags, line_over, past, turn_if
+pub from BlankAccess use
+    BlankWaitSem, BlankWaitWaits, access_ready, blank_finish_dot, blank_wait_to, wait_dots
+pub from Clocks use Regular, before, flags, line_over, line_over_low, past, turn_if
 pub from Copy use
     Fits, Halts, ReadsNext, Room, StaysBlank, Unread, byte_of, copied, dots_in, filled, handed,
     replaced, seen_all
@@ -51,6 +57,9 @@ pub from Gather use held_v, table_of
 pub from Heard use Quiet, counts, heard
 pub from Jump use DrawnMany, Later, LineAfter, Shows, Skipped, found_show
 pub from Line use Fetched, Pictured, Starts, Struck
+pub from LineZero use
+    DeferredStarts, bg_zero, chosen_zero, front_zero, hit_zero, pixel_zero, set_pixel0, shift_deferred,
+    shift_slot
 pub from PreRender use PreFetched, PreRun, PreStarts, cut_frame
 pub from PreRenderCounted use PreBeat, after_pre_render, pre_line_over
 pub from Look use Looked, Paged, Sees, away, name_place, pattern_place, tables_in
@@ -92,7 +101,7 @@ pub from Rattle.cart.specs.Tables use
     latch_tables, latch_unit, mmc1_table_bank, n163_tables, names_outside, ntbank_tabled, paged_tabled,
     pattern_memory, tabled
 pub from Rattle.cpu.specs.Block use env, left
-pub from Rattle.nes.specs use nes_run_frame_post, timing_spec
+pub from Rattle.nes.specs use nes_run_frame_lines_post, nes_run_frame_post, timing_spec
 pub from Rattle.nes.specs.Apart use sounds, waits
 pub from Rattle.nes.specs.Beam use Far
 pub from Rattle.nes.specs.Clock use ppu_div
@@ -117,6 +126,7 @@ pub from Rattle.ppu.specs.Rises use Halved
 pub from Rattle.ppu.specs.Scroll use row_start
 pub from Rattle.ppu.specs.Tiles use Bytes, line_value, right_of, row_tile, sprites_on, tile_at
 pub from Rattle.ppu.specs.Timing use finish_frame_video, lines_for, region_timing
+pub from Rattle.ppu.specs.Units use shots_of, with_shots
 pub from Rattle.ppu.specs.Varied use
     BringsPicture, Real, column_from, columns_cart, given_tile, sight, sprite_fetch
 pub from Rattle.ppu.specs.Watch use tiles_high

@@ -31,14 +31,15 @@ from Rattle.quick.crate.needs use
     copy-copy-catch_up-requires-clause-beam-goal, copy-copy-returns-clause-sem-goal,
     copy-fill-loop-n-preserved-goal, copy-mmc5_rests-returns-clause-calm-goal,
     copy-room-board_rests-requires-clause-sided-goal, copy-run_copy-returns-clause-shorter-goal,
-    copy-run_copy-returns-clause-went-goal, copy-waits-returns-clause-sem-goal
+    copy-run_copy-returns-clause-went-goal, copy-run_copy-returns-clause-went_wired-goal,
+    copy-waits-returns-clause-sem-goal
 from Rattle.quick.crate.proofs.Look use element
-from Rattle.quick.specs.Behind use Ahead, Went, real, real_none, to_blank, told
+from Rattle.quick.specs.Behind use Ahead, Went, WentWired, real, real_none, to_blank, told
 from Rattle.quick.specs.Blank use blank_end, caught, late_dots, wait_falls
 from Rattle.quick.specs.Copy use
     Fits, byte_of, copied, copy_nearer, dots_in, filled, handed, kept_of, replaced, seen_all, source,
     wait_after
-from Rattle.quick.specs.CopyGoes use copy_goes, told_louder
+from Rattle.quick.specs.CopyGoes use copy_goes, copy_goes_wired, told_louder
 from Rattle.quick.specs.Halted use halted_clock_is, waiting
 from Rattle.quick.specs.Pages use covered_sides
 from Rattle.quick.specs.RestsMmc5 use mmc5_calm
@@ -352,6 +353,35 @@ copy-run_copy-returns-clause-went known = λ _.
   subst (λ (z : Nes × Output). Went input (real q x out) z) (sym to)
     (subst (λ (z : Nes × Output). Went input z (copied n x, louder ls all)) (sym from)
       (copy_goes n x all input fits))
+
+pub copy-run_copy-returns-clause-went_wired {𝓁} : copy-run_copy-returns-clause-went_wired-goal {𝓁}
+copy-run_copy-returns-clause-went_wired known = λ w hirq _.
+  let x = known.args.nes.old in
+  let q = known.args.quick.old in
+  let q1 = known.args.quick.new in
+  let out = known.args.out.now in
+  let input = known.args.input in
+  let n = known.room-count.result in
+  let fits : Fits n x input = known.room-count.ensures.fits (omega (known.if-count-eq0.is)) in
+  let there : known.args.nes.new ≡ copied n x =
+    arrives n x known.borrow-copy.new known.args.nes.new known.borrow-sound.new
+      known.copy.ensures.sem known.sound.ensures.sem known.end-nes in
+  let ls = levels_each (2 * n) x.apu in
+  let heard1 = known.borrow-sound-2.new in
+  let all = told q.heard out in
+  let levels : levels_each (2 * n) known.borrow-copy.new.apu ≡ ls =
+    ap (λ (m : Nes). levels_each (2 * n) m.apu) known.copy.ensures.sem in
+  let sound : told heard1 out ≡ louder (levels_each (2 * n) known.borrow-copy.new.apu) all =
+    told_louder out q.heard heard1 (levels_each (2 * n) known.borrow-copy.new.apu) known.sound.ensures.heard in
+  let done = known.look_ahead.ensures.settled in
+  let from : real q x out ≡ (x, all) = real_none q x out known.if-owed-ne0.is known.if-behind-ne0.is in
+  let to : real q1 known.args.nes.new out ≡ (copied n x, louder ls all) =
+    real_none q1 known.args.nes.new out done.0 done.1
+    ∙ (λ i. (there i, told (known.look_ahead.ensures.heard i) out))
+    ∙ (λ i. (copied n x, (sound ∙ ap (λ (l : List _). louder l all) levels) i)) in
+  subst (λ (z : Nes × Output). WentWired w input (real q x out) z) (sym to)
+    (subst (λ (z : Nes × Output). WentWired w input z (copied n x, louder ls all)) (sym from)
+      (copy_goes_wired w n x all input hirq fits))
 
 pub copy-run_copy-returns-clause-shorter {𝓁} : copy-run_copy-returns-clause-shorter-goal {𝓁}
 copy-run_copy-returns-clause-shorter known = λ _.
