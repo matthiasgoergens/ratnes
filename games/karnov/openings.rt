@@ -1,0 +1,81 @@
+// Independent checks on the console, using the same routines as ratnes
+// opening. This driver is a runtime test compiled in the builder sandbox.
+#![dialect(Rust)]
+#![targets("x86_64-linux")]
+
+use std::process::ExitCode;
+use exact::rules::{CmpOp, Cond};
+use exact::silent::{Stop, wait};
+use nes::{Input, Nes, Output, PowerOn};
+
+fn frame(n: &mut Nes, out: &mut Output, pads: [u8; 2]) -> bool {
+    let ok = nes::watch::frame(n, Input { pads, reset: false }, out);
+    n.ports.polled = false;
+    ok && n.ram[0x10] < 0x10
+}
+
+fn from_start(mut n: Nes, selected: u8, goals: &[Cond]) -> bool {
+    // The caller supplies the exact power-on prefix through the frame
+    // before Start. Check the Start frame and the PortsValid premise.
+    let mut out = Output::new();
+    let start = n.frames();
+    if !frame(&mut n, &mut out, [8, 0]) || n.ports.oe > 3 {
+        return false;
+    }
+    if n.ram[0x10] != 5 || n.ram[0x43] != selected {
+        return false;
+    }
+    let w = wait(&mut n, &mut out, goals, 7000000);
+    println!("stage={} start={} silent_cycles={} silent_frames={} next_frame={}",
+             selected + 1, start, w.cycles, w.frames, n.frames());
+    w.stop == Stop::Pads && w.frames >= 208 && n.frames() == start + 1 + w.frames as u64
+        && n.ram[0x10] == 11 && n.ram[0x61] == selected
+}
+
+fn phase(image: &[u8], p: PowerOn, goals: &[Cond]) -> bool {
+    let calm = exact::image::opening(image, cart::Region::Ntsc, p, goals, 2000000).unwrap();
+    println!("get={} dot={} opening_cycles={} opening_frames={}",
+             p.get_first, p.dot_offset, calm.cycles, calm.frames);
+    if calm.stop != Stop::Pads || calm.frames != 48 {
+        return false;
+    }
+    let rom = cart::parse(image).unwrap();
+    let mut n = Nes::power_on(rom, p).unwrap();
+    let mut out = Output::new();
+    for _ in 0..48 {
+        if !frame(&mut n, &mut out, [0, 0]) {
+            return false;
+        }
+    }
+    for selected in 0u8..9 {
+        if n.ram[0x10] != 4 || n.ram[0x43] != selected {
+            return false;
+        }
+        if !from_start(n.clone(), selected, goals) {
+            return false;
+        }
+        if !frame(&mut n, &mut out, [0x87, 1]) || !frame(&mut n, &mut out, [0, 0]) {
+            return false;
+        }
+    }
+    // A ninth press stays at stage 9.
+    n.ram[0x10] == 4 && n.ram[0x43] == 8
+}
+
+fn main() -> ExitCode {
+    let file = std::env::args().skip(1).next().unwrap();
+    let image = std::fs::read(&file).unwrap();
+    let goals = vec![Cond { op: CmpOp::Ge, addrs: vec![0x10], value: 0x10 }];
+    for parity in 0..2 {
+        for dot in 0u8..3 {
+            let mut p = PowerOn::default();
+            p.get_first = parity == 1;
+            p.dot_offset = dot;
+            if !phase(&image, p, &goals) {
+                return ExitCode::FAILURE;
+            }
+        }
+    }
+    println!("ok: 6 openings and 54 fixed prefixes");
+    ExitCode::SUCCESS
+}

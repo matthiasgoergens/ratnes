@@ -51,6 +51,13 @@ inputs and native `.rnm` for sub-frame timing or a specific power-on clock phase
       <a href="runs/contra-4598.rnm"><code>runs/contra-4598.rnm</code></a>
     </td>
   </tr>
+  <tr>
+    <td align="center" width="25%">
+      <a href="runs/README.md#5-karnov"><img src="runs/media/karnov-2855.gif" alt="Karnov, from stage 3 to the ending in 2,855 frames" width="210"></a><br>
+      <b>Karnov</b> — <code>2,855</code>f (<code>0:47.505</code>)<br>
+      <a href="runs/karnov-2855.rnm"><code>runs/karnov-2855.rnm</code></a>
+    </td>
+  </tr>
 </table>
 
 | Game | Best run | Time (NTSC) | Verified on | Notes |
@@ -59,6 +66,7 @@ inputs and native `.rnm` for sub-frame timing or a specific power-on clock phase
 | **The Legend of Zelda** | [`runs/zelda-162.rnm`](runs/zelda-162.rnm) · [`181`](runs/zelda-181.rnm) · [`191`](runs/zelda-191.rnm) | `2.70` / `3.01` / `3.18 s` | `ratnes`, Mesen 2.1.1 | Sub-frame `.rnm`: staff credits (`162`), whole ending (`181`), main-loop whole ending (`191`) |
 | **Battletoads** | [`runs/battletoads-3349.rnm`](runs/battletoads-3349.rnm) | `0:55.708` (`3,348f`) | proof-checked `ratnes`, `tools/clocked` | Requires `dot-offset 1` (set in `.rnm`); builds on [MESHUGGAH, feos and Koh1fds’ route](https://tasvideos.org/3528M) |
 | **Contra** | [`runs/contra-4598.rnm`](runs/contra-4598.rnm) | `1:16.51` (`4,598f`) | `ratnes`, `tools/clocked`, Mesen 2.1.1 with matching clocks | Two players warp from Stage 1 to the full credits. **Requires a specific power-on phase.** |
+| **Karnov** | [`runs/karnov-2855.rnm`](runs/karnov-2855.rnm) | `0:47.505` (`2,855f`) | `ratnes`, Mesen 2.1.1 with matching clocks | Stage select to stage 3, then a jump to the real ending. **Depends on the power-on phase.** [Bounds](games/karnov/README.md): at least 222 frames for any input (tested, not proved) |
 
 **[Contra replay settings](runs/README.md#4-contra)** · The warp requires NTSC with
 `dot-offset 0` and `get-first 0`. The movie applies both automatically in `ratnes`.
@@ -98,6 +106,8 @@ encoders, console verifiers and archivists at [TASVideos](https://tasvideos.org/
   reported a Famicom playback. We haven’t matched those reports to either timed file.
 - **Battletoads** builds on [MESHUGGAH, feos and Koh1fds’ movie](https://tasvideos.org/3528M)
   through the Level 3 restart. The new search covers the final 30 frames.
+- **Karnov** uses no published movie. We don’t know whether its jump to the ending was
+  known before. If you do, [please tell us](https://github.com/mikolalysenko/ratnes/issues/new).
 
 See the [publication credits](runs/README.md#publication-credits) for all 50 *Super Mario Bros.*
 movies in our catalog, plus the *Zelda*, *Battletoads* and *Contra* authors. The
@@ -340,7 +350,7 @@ To verify the independent Lean 4 CPU model locally: `python3 tools/lean/export.p
 ## Documentation
 
 - **Model & hardware:** [design.md](docs/design.md) · [properties.md](docs/properties.md) · [nondeterminism.md](docs/nondeterminism.md) · [boards.md](docs/boards.md) · [disk-system.md](docs/disk-system.md) · [vs-system.md](docs/vs-system.md) · [game-analysis.md](docs/game-analysis.md) · [toolkit.md](docs/toolkit.md)
-- **Speedrun research & tools:** [runs/](runs/README.md) · [timing.md](docs/timing.md) · [speedrun.md](docs/speedrun.md) · [search.md](docs/search.md) · [route.md](docs/route.md) · [video.md](docs/video.md) · [movie-format.md](docs/movie-format.md) · [savestate-format.md](docs/savestate-format.md) · [serve.md](docs/serve.md) · [tools/play](tools/play/README.md) · [tools/video](tools/video/README.md)
+- **Speedrun research & tools:** [runs/](runs/README.md) · [games/](games/README.md) · [timing.md](docs/timing.md) · [speedrun.md](docs/speedrun.md) · [search.md](docs/search.md) · [route.md](docs/route.md) · [video.md](docs/video.md) · [movie-format.md](docs/movie-format.md) · [savestate-format.md](docs/savestate-format.md) · [serve.md](docs/serve.md) · [tools/play](tools/play/README.md) · [tools/video](tools/video/README.md)
 - ***Super Mario Bros.*:** [optimality.md](docs/optimality.md) · [mario-proofs.md](docs/mario-proofs.md) · [lift-gap.md](docs/lift-gap.md) · [lift-attack.md](docs/lift-attack.md) · [mario-coverage.md](docs/mario-coverage.md)
 - **Accuracy & benchmarks:** [comparison.md](docs/comparison.md) · [compare-sweep.md](docs/compare-sweep.md) · [test-roms.md](docs/test-roms.md) · [game-bugs.md](docs/game-bugs.md) · [pinning.md](docs/pinning.md) · [corpus.md](docs/corpus.md)
 - **Proofs & specs:** [proving.md](docs/proving.md) · [semantics.md](docs/semantics.md) · [semantics-r1.md](docs/semantics-r1.md) · [semantics-lift.md](docs/semantics-lift.md) · [semantics-search.md](docs/semantics-search.md) · [lean.md](docs/lean.md)
@@ -353,6 +363,6 @@ The `ratnes` code is licensed under the [MIT License](LICENSE). Contributions ar
 
 ---
 
-*Note on formal verification: every function across all ten machine crates (`5,120` functions, `0 #[partial]`, `0` axioms, `0 unsafe`) is proved total in CI — `Nes::cycle` never panics and `Nes::run_frame` always terminates — and tied to `334,921` lines of AnTT specifications and proofs covering the chips (all `256 / 256` 6502 opcodes and `607` cartridge mapper numbers), console, movie formats, exact BFS checker, lifted console reduction (`R1`), and certificate/contract-book checker (`R3`), alongside a standalone zero-Mathlib Lean 4 export of all `256 / 256` 6502 opcodes (`51,200 / 51,200` SingleStepTests cases passing). See [docs/properties.md](docs/properties.md) and [docs/lean.md](docs/lean.md) for the crate-by-crate breakdown, what is proved versus only tested, and what remains open.*
+*Note on formal verification: every function across all ten machine crates (`5,123` functions, `0 #[partial]`, `0` axioms, `0 unsafe`) is proved total in CI — `Nes::cycle` never panics and `Nes::run_frame` always terminates — and tied to `336,797` lines of AnTT specifications and proofs covering the chips (all `256 / 256` 6502 opcodes and `607` cartridge mapper numbers), console, movie formats, exact BFS checker, lifted console reduction (`R1`), and certificate/contract-book checker (`R3`), alongside a standalone zero-Mathlib Lean 4 export of all `256 / 256` 6502 opcodes (`51,200 / 51,200` SingleStepTests cases passing). See [docs/properties.md](docs/properties.md) and [docs/lean.md](docs/lean.md) for the crate-by-crate breakdown, what is proved versus only tested, and what remains open.*
 
 *The logo was drawn by an image model. Nintendo and NES are trademarks of Nintendo, which has nothing to do with this project.*
