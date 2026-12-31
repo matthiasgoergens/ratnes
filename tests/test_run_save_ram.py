@@ -247,6 +247,33 @@ class SaveRamTests(unittest.TestCase):
         self.assertEqual(sav2[0], 0x02)
         self.assertEqual(sav2[8192], 0x02)
 
+    def test_the_second_chip_of_sorom_and_szrom_is_the_one_that_is_kept(self):
+        """Two chips of 8 KiB, and the battery is on the second. https://www.nesdev.org/wiki/MMC1#SxROM_board_types"""
+        def bank(value):
+            return bytes([0xA9, value]) + bytes([0x8D, 0x00, 0xA0, 0x4A]) * 4 + bytes([0x8D, 0x00, 0xA0])
+
+        # SOROM has CHR RAM and chooses the chip with bit 3 of $A000, SZROM CHR ROM and bit 4.
+        for name, chosen, chr_data in (("sorom", 0x08, b""), ("szrom", 0x10, bytes(65536))):
+            code = b""
+            for n, second in enumerate((0x00, chosen)):  # What each chip holds, and then a byte into it.
+                code += bank(second) + bytes([0xAD, 0x00, 0x60, 0x85, n, 0xA9, 0x11 * (n + 1), 0x8D, 0x00, 0x60])
+            code += bytes([0x4C, len(code) & 0xFF, 0xC0 | len(code) >> 8])
+            prg = bytearray(b"\xEA" * 32768)
+            prg[0x4000:0x4000 + len(code)] = code
+            prg[0x7FFC:0x7FFE] = b"\x00\xC0"
+            rom_path = self._save(name + ".nes", nes2(
+                bytes(prg), chr_data=chr_data, mapper=1, battery=True, prg_ram_shift=7, prg_nvram_shift=7,
+                chr_ram_shift=0 if chr_data else 7))
+            sav_path = os.path.join(self.dir.name, name + ".sav")
+            for before in ({0: 0x00, 1: 0x00}, {0: 0x00, 1: 0x22}):
+                with self.subTest(board=name, before=before):
+                    done = ratnes("run", rom_path, "--frames", 2, "--save-ram", sav_path, "--peek", "0000,0001")
+                    self.assertEqual(done.returncode, 0, done.stderr.decode(errors="replace"))
+                    self.assertEqual(parse_peek(done.stdout), before)
+                    with open(sav_path, "rb") as f:
+                        saved = f.read()
+                    self.assertEqual((len(saved), saved[0]), (8192, 0x22))
+
     def test_namco_163_saves_the_ram_inside_the_chip(self):
         # Counts runs in the chip's byte $05, through its address and data ports.
         # https://www.nesdev.org/wiki/INES_Mapper_019

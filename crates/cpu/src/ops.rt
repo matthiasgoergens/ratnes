@@ -476,11 +476,8 @@ pub fn prepare_indexed_store(cpu: &mut Cpu, op: u8, base_hi: u8, crossed: bool)
         }
     };
     cpu.data = val;
-    cpu.addr_hi = if crossed {
-        if drop_h { hi_plus_1 } else { val }
-    } else {
-        base_hi
-    };
+    // The mask is in the address on a crossing, whatever RDY does.
+    cpu.addr_hi = if crossed { val & hi_plus_1 } else { base_hi };
 }
 
 /// Executes an implied or accumulator instruction on its final cycle.

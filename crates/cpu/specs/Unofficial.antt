@@ -1097,17 +1097,17 @@ apply_extra_store r op base_hi crossed rdy_dropped =
     elim op [
       | USha ↦
           let v = sha_val r.a r.x base_hi rdy_dropped in
-          (r, (v, sh_addr_hi base_hi crossed rdy_dropped v))
+          (r, (v, sh_addr_hi base_hi crossed v))
       | UShy ↦
           let v = shy_val r.y base_hi rdy_dropped in
-          (r, (v, sh_addr_hi base_hi crossed rdy_dropped v))
+          (r, (v, sh_addr_hi base_hi crossed v))
       | UShx ↦
           let v = shx_val r.x base_hi rdy_dropped in
-          (r, (v, sh_addr_hi base_hi crossed rdy_dropped v))
+          (r, (v, sh_addr_hi base_hi crossed v))
       | UTas ↦
           let s1 = tas_s r.a r.x in
           let v = tas_val r.a r.x base_hi rdy_dropped in
-          (record r { s = s1 }, (v, sh_addr_hi base_hi crossed rdy_dropped v))
+          (record r { s = s1 }, (v, sh_addr_hi base_hi crossed v))
       | _ ↦ (r, (0, base_hi))
     ]
 
@@ -1253,17 +1253,17 @@ prepare_sh_store_spec c base_hi crossed rdy_dropped =
     let op = c.op in
     cond (eqb op 37)
         (let v = sha_val c.a c.x base_hi rdy_dropped in
-         record c { bus_data = v; addr_hi = sh_addr_hi base_hi crossed rdy_dropped v })
+         record c { bus_data = v; addr_hi = sh_addr_hi base_hi crossed v })
     (cond (eqb op 38)
         (let v = shy_val c.y base_hi rdy_dropped in
-         record c { bus_data = v; addr_hi = sh_addr_hi base_hi crossed rdy_dropped v })
+         record c { bus_data = v; addr_hi = sh_addr_hi base_hi crossed v })
     (cond (eqb op 39)
         (let v = shx_val c.x base_hi rdy_dropped in
-         record c { bus_data = v; addr_hi = sh_addr_hi base_hi crossed rdy_dropped v })
+         record c { bus_data = v; addr_hi = sh_addr_hi base_hi crossed v })
     (cond (eqb op 40)
         (let s1 = tas_s c.a c.x in
          let v = tas_val c.a c.x base_hi rdy_dropped in
-         record c { s = s1; bus_data = v; addr_hi = sh_addr_hi base_hi crossed rdy_dropped v })
+         record c { s = s1; bus_data = v; addr_hi = sh_addr_hi base_hi crossed v })
     c)))
 
 abbrev pub exec_clock_abi_w_extra : Core → Bool → ℕ → Core

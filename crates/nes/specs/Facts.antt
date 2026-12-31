@@ -1949,7 +1949,7 @@ read_dma_bus_spec_indep_counters n1 n2 dma_addr cpu_addr input is_dmc h =
           (let ra = apu_read_status nx.apu in
            cond is_dmc
              (record nx { apu = apu_dmc_supply ra.0 ext (dma_loads_early nx.dma); bus = ext }, ext, 0, 16405)
-             (let val = bit_or ra.1 (bit_and ext 32) in (record nx { apu = ra.0; bus = val }, val, 0, 16405)))
+             (let val = bit_or ra.1 (bit_and nx.bus 32) in (record nx { apu = ra.0; bus = val }, val, 0, 16405)))
           (cond (apu_active && (eqb reg 22 || eqb reg 23))
             (let port = reg - 22 in
              let rp = ports_read_port nx.ports port input.pads in

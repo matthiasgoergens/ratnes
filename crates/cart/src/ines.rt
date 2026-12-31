@@ -164,12 +164,13 @@ fn parse_mirroring(flags6: u8) -> Mirroring
     }
 }
 
-/// The Vs. System has 4 KiB of RAM for nametables on its own board, whatever a header says.
-/// https://www.nesdev.org/wiki/INES_Mapper_099
-fn wired_mirroring(mapper: u16, mirroring: Mirroring) -> Mirroring
-    ensures sem { result ≡ specs.wired_mirroring mapper mirroring }
+/// The Vs. System (`vs`) has 4 KiB of RAM for nametables on its own board, whatever a header or the mapper
+/// says: "all games always use 4-screen layout instead of horizontal or vertical mirroring".
+/// https://www.nesdev.org/wiki/Vs._System
+fn wired_mirroring(mapper: u16, vs: bool, mirroring: Mirroring) -> Mirroring
+    ensures sem { result ≡ specs.wired_mirroring mapper vs mirroring }
 {
-    if mapper == 99 || mapper == 186 { Mirroring::FourScreen } else { mirroring }
+    if vs || mapper == 99 || mapper == 186 { Mirroring::FourScreen } else { mirroring }
 }
 
 /// Parses a plain iNES 1.0 or archaic iNES header.
@@ -228,7 +229,7 @@ fn parse_ines(
     let header = Header {
         mapper,
         submapper: 0,
-        mirroring: wired_mirroring(mapper, mirroring),
+        mirroring: wired_mirroring(mapper, clean_ines && flags7 & 0x0F == 1, mirroring),
         vertical: (flags6 & 0x01) != 0,
         battery,
         trainer: has_trainer,
@@ -289,7 +290,7 @@ fn parse_nes2(
     let header = Header {
         mapper,
         submapper,
-        mirroring: wired_mirroring(mapper, mirroring),
+        mirroring: wired_mirroring(mapper, flags7 & 0x03 == 1, mirroring),
         vertical: (flags6 & 0x01) != 0,
         battery,
         trainer: has_trainer,

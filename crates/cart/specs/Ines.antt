@@ -25,9 +25,10 @@ parse_mirroring flags6 =
             Mirroring.Horizontal)
 
 -- The Vs. System and the Study Box have four screens, whatever a header says.
-abbrev pub wired_mirroring : (mapper : ℕ) → Mirroring → Mirroring
-wired_mirroring mapper mirroring =
-    cond (eqb mapper 99 || eqb mapper 186) Mirroring.FourScreen mirroring
+-- https://www.nesdev.org/wiki/Vs._System
+abbrev pub wired_mirroring : (mapper : ℕ) → (vs : Bool) → Mirroring → Mirroring
+wired_mirroring mapper vs mirroring =
+    cond (vs || eqb mapper 99 || eqb mapper 186) Mirroring.FourScreen mirroring
 
 -- NES 2.0 RAM/NVRAM shift count (bytes 10 and 11 nibbles):
 -- 0 means absent, any other `64 * 2^nibble`. No value is reserved.
@@ -83,7 +84,7 @@ parse_ines_header image mirroring battery has_trainer =
     (record {
         mapper = mapper;
         submapper = 0;
-        mirroring = wired_mirroring mapper mirroring;
+        mirroring = wired_mirroring mapper (clean && eqb (bit_and flags7 15) 1) mirroring;
         vertical = not (eqb (bit_and flags6 1) 0);
         battery = battery;
         trainer = has_trainer;
@@ -118,7 +119,7 @@ parse_nes2_header image mirroring battery has_trainer =
             | Ok chr_len ↦ Ok (record {
                 mapper = mapper;
                 submapper = submapper;
-                mirroring = wired_mirroring mapper mirroring;
+                mirroring = wired_mirroring mapper (eqb (bit_and flags7 3) 1) mirroring;
                 vertical = not (eqb (bit_and flags6 1) 0);
                 battery = battery;
                 trainer = has_trainer;

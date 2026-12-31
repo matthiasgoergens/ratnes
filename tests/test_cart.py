@@ -563,6 +563,12 @@ class CartTests(unittest.TestCase):
                     "11",
                 ])
 
+        # Bit 3 only counts on a cartridge with 512 KiB. https://www.nesdev.org/wiki/AxROM#Variants
+        for banks, bank in ((16, 10), (8, 2), (4, 2)):
+            with self.subTest(banks=banks):
+                img = nes2(tagged_banks(banks, 32768), mapper=7, chr_ram_shift=7)
+                self.assertEqual(self.check_cmds(img, ["w 8000 0A", "r 8001"]), [f"{byte_at(bank, 1):02X}"])
+
         # Submapper 2: AND bus conflicts -> 0x13 & 0x01 = 0x01 (bank 1, lower nametable).
         img_bc = nes2(prg, mapper=7, submapper=2, chr_ram_shift=7)
         out = self.check_cmds(img_bc, [

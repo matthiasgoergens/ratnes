@@ -782,9 +782,16 @@ impl Nes {
     fn takes_again(&self, timing: Timing, owner: BusOwner, cpu_write: bool, cpu_addr: u16) -> bool
         ensures sem { result ≡ specs.takes_again timing owner cpu_write cpu_addr self.now }
     {
+        // On the 2A07 the halted CPU doesn't read, as in `perform_bus_access`.
+        // https://www.nesdev.org/wiki/DMA#Register_conflicts
+        let halted = match owner {
+            BusOwner::HaltRepeat => true,
+            _ => false,
+        };
         is_data_read(owner, cpu_write, cpu_addr)
             && self.clock.ppu_wait <= timing.lines_at
             && self.ppu.second_read_waits()
+            && !(halted && is_pal_region(self.region))
     }
 
     fn refresh_status_sprites(&mut self, owner: BusOwner, data: u8, ppu: u8) -> u8
@@ -1093,7 +1100,9 @@ impl Nes {
                 self.apu.dmc_supply(ext, self.dma.loads_early());
                 return (ext, 0, 0x4015);
             }
-            let val = apu_val | (ext & 0x20);
+            // Nothing drives bit 5: it is still that of the byte before, and not `ext`'s, as the Visual
+            // 2A03 shows. https://www.nesdev.org/wiki/APU#Status_($4015)
+            let val = apu_val | (self.bus & 0x20);
             self.bus = val;
             return (val, 0, 0x4015);
         }
