@@ -217,6 +217,8 @@ struct RunState {
     lag_frames: u64,
     total_cycles: u64,
     total_master: u64,
+    /// Cycles in which the movie waited for `--reset-hold`: the numbers of its `e` lines leave them out.
+    held_cycles: u64,
     recorded: Vec<Frame>,
     recorded_events: Vec<CycleEvent>,
     recorded_flat: Vec<CycleEvent>,
@@ -1357,6 +1359,11 @@ fn should_stop(
     false
 }
 
+/// The cycle that an `e` line would name now.
+fn movie_cycle(state: &RunState) -> u64 {
+    state.total_cycles - state.held_cycles
+}
+
 fn apply_cycle_events(
     events: &[CycleEvent],
     event_idx: &mut usize,
@@ -1371,7 +1378,7 @@ fn apply_cycle_events(
     state: &mut RunState,
     options: &Options,
 ) -> bool {
-    while *event_idx < events.len() && events[*event_idx].cycle == state.total_cycles {
+    while *event_idx < events.len() && events[*event_idx].cycle == movie_cycle(state) {
         let ev = events[*event_idx];
         if ev.power {
             if !power_cycle(nes, out, image, power_on, region, overrides, options.wav.is_some(), options.save_ram.is_some()) {
@@ -1461,6 +1468,7 @@ fn new_run_state(
         lag_frames: 0,
         total_cycles: 0,
         total_master: 0,
+        held_cycles: 0,
         recorded: Vec::new(),
         recorded_events: Vec::new(),
         recorded_flat: Vec::new(),
@@ -1506,15 +1514,15 @@ fn clock_console(nes: &mut Nes, out: &mut Output, state: &mut RunState, input: I
 fn can_use_fast_path(
     events: &[CycleEvent],
     event_idx: usize,
-    total_cycles: u64,
+    movie_cycle: u64,
     frame_cycle_bound: u64,
     pure_event_movie: bool,
     state: &RunState,
     options: &Options,
 ) -> bool {
     let next_event_far = event_idx >= events.len()
-        || (events[event_idx].cycle > total_cycles
-            && events[event_idx].cycle - total_cycles > frame_cycle_bound);
+        || (events[event_idx].cycle > movie_cycle
+            && events[event_idx].cycle - movie_cycle > frame_cycle_bound);
     next_event_far
         && options.cycles == 0
         && !options.trace
@@ -1619,7 +1627,7 @@ fn run_normal(
                 hold_button(nes, out, &mut state, active_input, options.reset_hold);
             }
             in_frame = true;
-            if can_use_fast_path(events, event_idx, state.total_cycles, frame_cycle_bound, pure_event_movie, &state, options) {
+            if can_use_fast_path(events, event_idx, movie_cycle(&state), frame_cycle_bound, pure_event_movie, &state, options) {
                 if !step_fast_frame(nes, out, &mut state, active_input, pending_power, frame_start_master, frame_start_lag, cur_frame, options) {
                     return ExitCode::FAILURE;
                 }
@@ -1667,6 +1675,7 @@ fn hold_button(nes: &mut Nes, out: &mut Output, state: &mut RunState, input: Inp
         crate::cartsound::hear(nes, out, r);
     }
     state.total_cycles += count + 1;
+    state.held_cycles += count + 1;
     state.total_master += nes.counters.master - master_before;
 }
 
