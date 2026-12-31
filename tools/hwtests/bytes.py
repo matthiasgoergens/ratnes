@@ -1,4 +1,4 @@
-"""What single tests leave behind on ratnes, beside what is expected: bytes.py cpu|ppu|oam|bus RATNES KEY... [-- OPTIONS...]
+"""What single tests leave behind on ratnes, beside what is expected: bytes.py cpu|ppu|oam|bus|chr RATNES KEY... [-- OPTIONS...]
 
 Each test gets a ROM of its own, whose RAM still has its bytes at the end. With one test in the ROM the verdict can be
 "right" for the bytes of another place."""
@@ -23,7 +23,7 @@ def main():
             rom = os.path.join(folder, "one.nes")
             with open(rom, "wb") as f:
                 f.write(roms.rom(which, [case]).image())
-            for place in (None,) if which == "cpu" else range(4):
+            for place in roms.places(which):
                 ram = score.run_ratnes(args[1], rom, 200, *options, place=place)
                 verdict = ("not run", "right", "wrong", "wrong in time")[(score.verdicts(ram)[1] or [0])[0]]
                 at = case.count * (place or 0)

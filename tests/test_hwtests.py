@@ -1,4 +1,4 @@
-"""The four test ROMs that tools/hwtests builds, run on ratnes.
+"""The five test ROMs that tools/hwtests builds, run on ratnes.
 
 Their expected values come from a simulation of the console's chips, transistor by transistor (tools/hwtests/README.md
 says how). The ROMs are built here, so the repository holds none."""
@@ -62,6 +62,9 @@ class HardwareTests(unittest.TestCase):
             with self.subTest(place=place):
                 self.check("bus", place=place)
 
+    def test_chr(self):
+        self.check("chr")
+
 
 class SubjectTests(unittest.TestCase):
     """The tests here cover what AccuracyCoin covers (tools/hwtests/subjects.py)."""
@@ -74,11 +77,10 @@ class SubjectTests(unittest.TestCase):
     def test_each_subject_has_a_test(self):
         for subject in self.subjects:
             with self.subTest(subject=subject):
-                self.assertTrue(subjects.tests_of(subject, self.names) or subject in subjects.LEFT_OUT, "no test")
+                self.assertTrue(subjects.tests_of(subject, self.names), "no test")
 
     def test_the_map_names_nothing_else(self):
         self.assertEqual(sorted(set(subjects.SUBJECTS) - set(self.subjects)), [])
-        self.assertEqual(sorted(set(subjects.LEFT_OUT) - set(self.subjects)), [])
 
 
 if __name__ == "__main__":

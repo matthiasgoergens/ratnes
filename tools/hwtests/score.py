@@ -1,6 +1,6 @@
 """Runs the test ROM in several emulators and writes a table of what each got right.
 
-    score.py cpu|ppu|oam|bus ROM.nes [--ratnes PATH] [--mesen PATH] [--core NAME=PATH]... [--ram NAME=FILE]... [--list]
+    score.py cpu|ppu|oam|bus|chr ROM.nes [--ratnes PATH] [--mesen PATH] [--core NAME=PATH]... [--ram NAME=FILE]... [--list]
 
 ratnes is asked through `pipe`, Mesen through a script (https://www.mesen.ca/), and the others as libretro cores
 (https://docs.libretro.com/). Nothing is taken from the screen: the ROM leaves two bits for each test in RAM.
@@ -173,7 +173,7 @@ def main():
     parser.add_argument("--list", action="store_true", help="name each test that somebody gets wrong")
     args = parser.parse_args()
     frames, runs = 2 * roms.FRAMES[args.which], []
-    if args.ratnes and args.which == "cpu":
+    if args.ratnes and roms.places(args.which) == (None,):
         runs.append(("ratnes", run_ratnes(args.ratnes, args.rom, frames)))
     elif args.ratnes:
         runs += [("ratnes, place %d" % place, run_ratnes(args.ratnes, args.rom, frames, place=place)) for place in range(len(PLACES))]
@@ -198,7 +198,7 @@ def report(which, runs, everything):
         right = [sum(v == 1 for c, v in zip(cases, found[name][1]) if c.group == group) for name, _ in runs]
         print("| %s | %d | %s |" % (group, many, " | ".join(map(str, right))))
     for name, ram in runs:
-        if found[name][0] == 2 and which != "cpu" and ram[STUCK]:
+        if found[name][0] == 2 and None not in roms.places(which) and ram[STUCK]:
             print("%s hung in %d tests, and a reset went on" % (name, ram[STUCK]))
         if found[name][0] != 2:
             print("%s did not finish: state %d, %d tests" % (name, *map(int, (found[name][0], len(found[name][1])))))

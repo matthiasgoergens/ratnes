@@ -6,12 +6,8 @@ subject of tests/expected/accuracycoin.txt is missing.
 """
 import re
 
-# These have no test here, for the reason given.
-LEFT_OUT = {
-    "PPU Behavior / CHR ROM is not writable": "the ROMs have character RAM, so that the tests can choose the patterns",
-}
-
 SUBJECTS = {
+    "PPU Behavior / CHR ROM is not writable": "chr:CHARACTER ROM/WRITE",
     "CPU Behavior / ROM is not writable": "bus:OPEN BUS/ROM IS NOT WRITTEN",
     "CPU Behavior / RAM Mirroring": "bus:OPEN BUS/RAM",
     "CPU Behavior / PC Wraparound": "bus:CODE IN REGISTERS/OVER $FFFF",

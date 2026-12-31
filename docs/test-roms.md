@@ -46,7 +46,7 @@ where ratnes currently stands. The ratcheted expectation files under
 | `tests/expected/suites.txt` (programs of many authors, see [below](#test-programs-of-many-authors)) | 111 | 90 | 0 | 0 | 21 |
 | `tests/expected/suites_audio.txt` (their tests of sound) | 24 | 15 | 0 | 0 | 9 |
 | `tests/expected/suites_dma.txt` (their tests of the DMC's transfers) | 7 | 6 | 0 | 0 | 1 |
-| `tools/hwtests` (made here from the chips, see [below](#test-roms-from-the-chips-themselves)) | 4,019 | 4,017 | 2 | 0 | 0 |
+| `tools/hwtests` (made here from the chips, see [below](#test-roms-from-the-chips-themselves)) | 4,043 | 4,041 | 2 | 0 | 0 |
 
 The `$6000` protocol is the one that blargg's readme files describe: a signature at `$6001`, a status at
 `$6000` and a text at `$6004`. `ratnes run --blargg` looks at them at the end of each frame, and in a frame
@@ -191,7 +191,7 @@ We count both ROMs as failures in all figures, since that is the programs' verdi
 
 ## Test ROMs from the chips themselves
 
-[`tools/hwtests`](../tools/hwtests/README.md) makes four ROMs with 4,019 tests. AccuracyCoin asks about 147 subjects, and each of them but one has tests here
+[`tools/hwtests`](../tools/hwtests/README.md) makes five ROMs with 4,043 tests. AccuracyCoin asks about 147 subjects, and each of them has tests here
 as well; `tools/hwtests/subjects.py` says which. The rest goes further into the corners: each dot of a
 line in which sprite memory can be written, DMA in the middle of other accesses, two accesses in neighbouring cycles, programs that
 run in the PPU's registers, and 538 random programs that mix all of it.
@@ -202,8 +202,9 @@ run in the PPU's registers, and 538 random programs that mix all of it.
 | `ppu` | 1,013 | flags, the blank's interrupt, odd frames, scrolling, sprite 0, overflow, palettes, the picture |
 | `oam` | 680 | sprite memory: reads, writes and DMA in each dot, and the search for sprites |
 | `bus` | 784 | both chips together: reads and writes that nobody asked for, open bus, controllers, code in registers |
+| `chr` | 24 | a cartridge with character ROM: writes there change nothing but the address |
 
-**Where the answers come from.** The expected bytes are those of a simulation of the 2A03 and the 2C02, transistor by transistor, for
+**Where the answers come from.** But for `chr`, whose answers follow from what a ROM is, the expected bytes are those of a simulation of the 2A03 and the 2C02, transistor by transistor, for
 each of the four places that the two clocks can have. Where the simulation can't be right, published records of
 consoles decide. A second 2A03, read from another chip by other people, gives the same bytes in all `cpu` tests but
 three, the opcodes ANE, LXA and LAE, in which two values meet on a bus. We have run none of the ROMs on a real console, and the README lists each race that was settled by hand and what
@@ -218,11 +219,12 @@ would like to hear what it says.
 | `ppu` | 1,013 | 1,013 | 738 | 709 | 575 | 265 |
 | `oam` | 680 | 678 | 281 | 234 | 49 | 49 |
 | `bus` | 784 | 784 | 648 | 638 | 504 ¹ | 476 |
-| **all** | **4,019** | **4,017** | 3,130 | 2,957 | 2,483 | 2,086 |
+| `chr` | 24 | 24 | 24 | 24 | 24 | 24 |
+| **all** | **4,043** | **4,041** | 3,154 | 2,981 | 2,507 | 2,110 |
 
 ¹ FCEUmm stops for good in the first group of this ROM. The number is from running each test alone.
 
-Each number counts the tests whose bytes, and in `cpu` also whose time, are those of the chip. For the other three ROMs all
+Each number counts the tests whose bytes, and in `cpu` also whose time, are those of the chip. For `ppu`, `oam` and `bus` all
 answers have to fit one place of the clocks. Mesen 2.1.1, Nestopia, FCEUmm and QuickNES ran as they come, without options, and ratnes with
 the lowest of its results over the places. Its two misses are known ([semantics-ppu.md](semantics-ppu.md#known-differences)).
 **ratnes was corrected with these ROMs and its rules come from the same netlists**, so its own column shows that it does what the

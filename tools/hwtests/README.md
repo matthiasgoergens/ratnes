@@ -1,6 +1,6 @@
 # Test ROMs from the chips themselves
 
-Four ROMs for the NES that test the machine they run on. Each test starts from the same known state, runs a short
+Five ROMs for the NES that test the machine they run on. Each test starts from the same known state, runs a short
 program, and compares what it leaves behind with what a simulation of the console's chips, transistor by transistor, did
 with the same bytes. Where the simulation can't be right, the answers are records of consoles that others have published.
 
@@ -10,11 +10,13 @@ with the same bytes. Where the simulation can't be right, the answers are record
 | `ppu` | the PPU's flags, its interrupt, scrolling, the picture and the PPU's memory, dot by dot | `ppu.py`, `cases_ppu.py` | `ppu_expected.txt` |
 | `oam` | sprite memory: reads, writes and DMA in each dot of a line, and how the PPU looks for sprites | `ppu.py`, `cases_oam.py` | `oam_expected.txt` |
 | `bus` | the CPU and the PPU together: reads and writes that nobody asked for, DMA in the middle of an access, open bus, controllers, programs that run in registers | `ppu.py`, `cases_bus.py` | `bus_expected.txt` |
+| `chr` | whether a cartridge's character ROM keeps its bytes when a program writes there, and what such a write does instead | `chars.py` | follow from what a ROM is; no simulation |
 
     python3 tools/hwtests/build.py rom cpu.nes                   # the ROMs; needs nothing but Python
     python3 tools/hwtests/ppu.py rom ppu ppu.nes
     python3 tools/hwtests/ppu.py rom oam oam.nes
     python3 tools/hwtests/ppu.py rom bus bus.nes
+    python3 tools/hwtests/chars.py rom chr.nes
     python3 tools/hwtests/score.py ppu ppu.nes --mesen MESEN --core NAME=CORE --ratnes RATNES --list
 
 The ROMs aren't in the repository, only what makes them. `tests/test_hwtests.py` builds them and runs them on ratnes.
@@ -98,14 +100,13 @@ cycle it is in, and starts in a frame of the kind that leaves out a dot.
   results differ, the test is refused.
 - **A series must hit its moment.** Tests that differ only in when something happens form a series. `build.py` refuses a
   series in which every result is the same, unless it is marked `steady`.
-- **Every subject of AccuracyCoin has a test here**, but for one, and `subjects.py` says which one it is. That one is
-  whether character ROM can be written, and these ROMs have RAM there. `tests/test_hwtests.py` checks the list.
+- **Every subject of AccuracyCoin has a test here**, and `subjects.py` says which. `tests/test_hwtests.py` checks the list.
 
 ## How to read the result
 
 The screen shows each group with the tests passed, and the names of those that failed; a button turns the page. For
 programs, RAM has at `$0440` the letters `HWT`, then 1 while the tests run and 2 at the end, the number of tests that
-failed and the number of tests (two bytes each, low byte first), and for the other three ROMs than `cpu` the place of the clocks, 0 to 3.
+failed and the number of tests (two bytes each, low byte first), and for `ppu`, `oam` and `bus` the place of the clocks, 0 to 3.
 From `$0500` on there are two bits for each test, the first in the lowest bits: 0 not run, 1 right, 2 wrong bytes, 3
 right bytes in the wrong time.
 
@@ -122,7 +123,8 @@ of them fail in the same way is either a mistake that they share or a wrong expe
 Consoles differ there, so ratnes does it only with `--oam-addr-copies on`. `score.py` turns it on
 for `ppu`, `oam` and `bus`, which it runs once for each place of the clocks.
 
-The board is a UNROM of up to 512 KiB (NES 2.0, mapper 2) with 8 KiB of character RAM.
+The board is a UNROM of up to 512 KiB (NES 2.0, mapper 2) with 8 KiB of character RAM, and for `chr` an NROM with 8 KiB of
+character ROM.
 
 ## To make the expected values again
 
