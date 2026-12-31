@@ -36,14 +36,16 @@ The sections behind column 32 aren't part of the bound for the whole game yet. S
 | 3 | column 32 | column 34 | 60 | accepted on its own |
 | 4 | column 34 | column 36 | 73 | accepted on its own |
 | 5 | column 36 | column 38 | 86 | accepted on its own |
-| 6 | column 38 | column 42 | 111 | being written, closes in trials |
-| 7 | column 42 | column 46 | 137 | planned with the same settings |
+| 6 | column 38 | column 42 | 111 | accepted on its own |
+| 7 | column 42 | column 46 | 137 | being written, starts from the real ends of section 6 |
+| 8 | column 46 | column 50 | 162 | planned |
 
 "Accepted on its own" means that the proved `liftcheck` has read the section and found nothing that leads
 out of it, whatever is pressed. Each of them starts from all the situations in which the section before it
 leaves Mario alive; a program of ours has compared them, and the checker does that again when the
 whole chain is put together. What is missing for the bound: every section also ends where Mario is dying,
-and a book has to follow him from there. The frames in the last two lines are calculated.
+and a book has to follow him from there. Those for sections 3 and 4 are accepted and fit. As long as
+these books follow him only until the game takes the life, they limit the whole to about 2,105 frames. The frames in the last two lines are calculated.
 
 **What a frame is here.** For each picture the game does its work once: it reads the controllers,
 moves everything and prepares the next picture, about 60 times a second. We count these rounds of
@@ -102,4 +104,4 @@ New in the second section are a brick with several coins, a third goomba, and th
 - What follows after a death, further than 117 frames. Both sections also end where Mario is dying.
   Two more books follow him from there for 117 frames, through most of the fall. That is enough for now:
   that way costs about 54 frames more than the one over the ground.
-- Anything after column 32 for the whole game, and anything after column 38 at all.
+- Anything after column 32 for the whole game, and anything after column 42 at all.
