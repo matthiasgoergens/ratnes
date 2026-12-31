@@ -14,7 +14,8 @@ ratnes pipe ROM [--movie FILE] [--force] [--record FILE.rnm] [--reset-wiring fro
 
 - `ROM` is an iNES or NES 2.0 image, or a `.fds` disk image with `--fds-bios FILE` ([docs/disk-system.md](disk-system.md)).
 - `--movie FILE` loads an `.fm2` or `.rnm` movie, applies its `PowerOn` parameters at startup, and
-  enables the `step_movie` command.
+  enables the `step_movie` command. It refuses the movies that `ratnes run` can't replay, and those with coins for a
+  Vs. System, since it has no panel.
   A movie with `e` lines (cycle events) is played as `ratnes run` plays it, but can't be combined with
   `--record`, which holds whole frames.
 - `--force` bypasses the ROM hash mismatch check when loading `--movie`.

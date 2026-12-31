@@ -164,7 +164,8 @@ unambiguous and replay requires no lookahead:
   a subsequent event with `r` does not re-trigger reset unless an intervening
   event or frame boundary first released it. How long a button stayed down is
   not in a movie; `ratnes run --reset-hold N` adds a time after each `f` line's
-  reset, in which the CPU stands still.
+  reset, in which the CPU stands still. The cycles of that time are not among
+  those that `e` lines count.
 - **Power (`p`):** `p` is an instantaneous action, not a held level. Immediately
   before cycle `<cycle>` executes, the console is re-created via
   `Nes::power_on` using the movie's `PowerOn` parameters; then cycle `<cycle>`

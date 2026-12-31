@@ -104,12 +104,18 @@ with three threads.
 
 2,020, 1,965, 1,803 and 1,421 work the same way, but with a newer checker: the
 [checked Linux binary of 30 December](https://github.com/mikolalysenko/ratnes/actions/runs/52809867561).
-The tool compares its SHA-256 with the one in the record and refuses any
+The tool compares its SHA-256 with those in the record and refuses any
 other. With 14 threads the claim for 1,421 took 690 seconds and **more** 696,
 each with less than 8 GB of memory. For 1,803 it was 739.1 and 1,110.3 seconds and
 less than 9 GB, for 1,965 1,634.1 and 2,223.8 seconds and less than 14 GB, on a
 machine that had other work as well. For 2,020 it was 1,861.2 and 1,828.7 seconds with
 12 threads on a small server, and less than 12 GB.
+
+For 2,020 the tool also takes a newer checker, which finds the rows it needs faster:
+[`liftcheck-968f8814`](https://github.com/mikolalysenko/ratnes/releases/download/smb-proof-2020/liftcheck-968f8814),
+built and proved by [this run](https://github.com/mikolalysenko/ratnes/actions/runs/52875285657).
+It prints the same three lines. With 14 threads the claim took it 568.8 seconds and less
+than 12 GB, with about a third of the older one’s processor time.
 
 ## The statement about World 1-1
 
@@ -149,6 +155,8 @@ and image paths, separated by a single zero byte with no trailing separator.
 The paths can change across machines. The checker digest, PRG digest, book
 order and command arguments must still match. Elapsed times describe the
 recorded run and can vary on replay.
+
+`also_checked_by` lists the digests of other proved checkers that printed the same lines.
 
 A record in `unfinished/` has `"copy": true` and a fourth case, `real`. It is of version 2.
 

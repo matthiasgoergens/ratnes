@@ -82,7 +82,7 @@ fn ntbank_tabled(b: &Ntbank) -> bool
 {
     match b.kind {
         NtbankKind::N163 => n163_tables(b),
-        NtbankKind::Vrc6a | NtbankKind::Vrc6b | NtbankKind::Sunsoft4 => true,
+        NtbankKind::Vrc6a | NtbankKind::Vrc6b | NtbankKind::Sunsoft4 | NtbankKind::Sunsoft4Dual => true,
         NtbankKind::Vrc7 | NtbankKind::Vrc7a | NtbankKind::Vrc7b => true,
         _ => false,
     }

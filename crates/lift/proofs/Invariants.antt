@@ -32,7 +32,7 @@ from Rattle.lift.crate.given use
     typed_side-block_in-given, typed_side-covers-given, typed_side-hunt-given,
     typed_side-astray-given, typed_side-each_ok-given, typed_side-first_bad-given, typed_side-call_ok-given,
     typed_side-rows_ok-given, typed_side-blame-given, typed_side-fan-given, typed_side-fan-size-type, typed_side-deep-size-type,
-    typed_hint-trail-given, typed_hint-likely-given, typed_hint-bonded-given, typed_hint-skip-given, typed_hint-find-given,
+    typed_hint-trail-given, typed_hint-likely-given, typed_hint-bonded-given, typed_hint-skip-given, typed_hint-crowd-given, typed_hint-find-given,
     typed_sum-grounds-given, typed_sum-ruled_out-given,
     typed_joint-cell_owned-given, typed_joint-tie_owned-given, typed_joint-cells_owned-given,
     typed_joint-ties_owned-given, typed_joint-pacts_ok-given, typed_joint-sides_ok-given,
@@ -43,7 +43,7 @@ from Rattle.lift.crate.given use
     typed_joint-few_terms-given, typed_book-sum-given, typed_book-sums-given, typed_book-caps-given,
     typed_sum-copy_caps-given, typed_sum-bits-given, typed_sum-cut-given, typed_sum-beside-given, typed_sum-joined-given,
     typed_sum-listed-given, typed_sum-peak-given, typed_sum-base-given, typed_sum-rise-given,
-    typed_sum-fall-given, typed_sum-moved-given, typed_sum-below-given, typed_sum-passed_on-given,
+    typed_sum-fall-given, typed_sum-moved-given, typed_sum-below-given, typed_sum-passed_on-given, typed_sum-reach-given,
     typed_sum-caps_ok-given, typed_sum-within-given, typed_sum-caps_in-given, typed_sum-floors-given,
     typed_sum-over-given, typed_sum-strain-given, typed_sum-sieve-given,
     typed_fast-block_ok-given, typed_fast-ram_ok-given, typed_fast-among-given, typed_fast-near-given,
@@ -2043,6 +2043,12 @@ typed_hint-skip = record {
     loop-j-measure = λ now. length now.us - now.j;
 }
 
+abbrev pub typed_hint-crowd {𝓁} : typed_hint-crowd-given {𝓁, _}
+typed_hint-crowd = record {
+    loop-i = λ now. now.i ≤ 256;
+    loop-i-measure = λ now. 256 - now.i;
+}
+
 abbrev pub typed_hint-find {𝓁} : typed_hint-find-given {𝓁, _}
 typed_hint-find = record {
     loop-i = λ now. (now.i ≤ 12) × (now.j ≤ length now.us.now);
@@ -2265,6 +2271,12 @@ abbrev pub typed_sum-passed_on {𝓁} : typed_sum-passed_on-given {𝓁, _}
 typed_sum-passed_on = record {
     loop-i = λ now. now.i ≤ length now.a.now.caps;
     loop-i-measure = λ now. length now.a.caps - now.i;
+}
+
+abbrev pub typed_sum-reach {𝓁} : typed_sum-reach-given {𝓁, _}
+typed_sum-reach = record {
+    loop-j = λ now. now.j ≤ now.j;
+    loop-j-measure = λ now. length now.cs - now.j;
 }
 
 abbrev pub typed_sum-caps_ok {𝓁} : typed_sum-caps_ok-given {𝓁, _}
