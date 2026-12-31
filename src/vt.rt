@@ -1,6 +1,6 @@
 //! `Nes::cycle` and `Nes::run_frame` for whichever console the options and the cartridge ask for: a frame by
-//! blocks of instructions (`quick`), which is proved to be the same, or by cycles where something is wired
-//! otherwise than in a home console with standard controllers.
+//! blocks of instructions (`quick`), which is proved to be the same for standard controllers and console
+//! wiring (`quick::run_frame_wired`), or by cycles where an experimental VT02+ (`one_bus`) board is used.
 #![dialect(Rust)]
 
 use crate::console::{BLOWS, MICROPHONE, NOT_ON_THE_SECOND, Pads, standard_pads};
