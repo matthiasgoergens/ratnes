@@ -75,7 +75,8 @@ static u64 seen(const RtState *s, u32 pad, u32 e) {
     Child c;
     judge(s, pad, 0, &c);
     memcpy(key, c.key, 8);
-    return ((u64)key[1] << 32 | key[0]) | 1u;
+    /* The score and the niche may look at memory that doesn't count for the key. */
+    return ((((u64)key[1] << 32 | key[0]) ^ ((u64)(u32)c.score << 32 | c.info)) * 0x9E3779B185EBCA87ull) | 1u;
 }
 
 /* A run ends before a frame that the whole program gives up, for example because its work doesn't fit into a frame. A

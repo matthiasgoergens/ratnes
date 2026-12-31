@@ -712,6 +712,14 @@ def reaches(judge, b, path):
     return not subprocess.run([judge, b.plain, start, path, '--pads', '0', '--check']).returncode
 
 
+def arrival(judge, b, movie):
+    """The movie up to the frame in which the whole machine is at the goal, or None. That may be before the last input was held for long enough."""
+    for less in range(b.q.numbers['hold'] - 1, -1, -1):
+        part = movie[:len(movie) - less]
+        if reaches(judge, b, b.write('arrival.pads', ''.join('%02X %02X\n' % p for p in part))): return part
+    return None
+
+
 def ready(a):
     """The question, and the programs for it."""
     q = Question(a.question)
@@ -747,13 +755,7 @@ class Windows:
 
     def movie(self, run): return self.q.start + [p for p in run for _ in range(self.q.numbers['hold'])]
 
-    def arrival(self, run):
-        """The movie up to the frame in which the whole machine is at the goal, or None. That may be before the last input was held for long enough."""
-        movie = self.movie(run)
-        for less in range(self.q.numbers['hold'] - 1, -1, -1):
-            part = movie[:len(movie) - less]
-            if reaches(self.judge, self.first, self.first.write('windows.pads', ''.join('%02X %02X\n' % p for p in part))): return part
-        return None
+    def arrival(self, run): return arrival(self.judge, self.first, self.movie(run))
 
     def whole(self, run):
         """The highest score after each input on the whole machine, up to where the run ends there, and whether it arrives."""
@@ -838,11 +840,12 @@ def search(a):
         q = copy.copy(q)
         movie = scout(b, q, a, '--hold', str(KEEP))
         if movie:
-            if reaches(judge, first, b.write('scout.found', ''.join('%02X %02X\n' % p for p in movie))): best = keep(a, q, movie)
+            there = arrival(judge, first, movie)
+            if there: best = keep(a, q, there)
             windows.take(movie)
         best = windows.go(q, lambda: left(a, q) <= 0 or a.played > 2 * max(windows.last, 500000)) or best
         along = windows.movie(windows.mender.run)[len(q.start):]
-        if left(a, q) <= 0: return 0 if best else 1
+        if left(a, q) <= 0 or best and not q.numbers['frames']: return 0 if best else 1
         if along:
             q.ways.append((0, along))
             q.tests.append(along)
@@ -857,8 +860,8 @@ def search(a):
         along = [movie[len(q.start):]] if movie else [w for _, w in q.ways[-3:]]
         if q.sense and along: b.find_niche(along + b.learned()) # now all along the way
         if movie:
-            path = b.write('scout.found', ''.join('%02X %02X\n' % p for p in movie))
-            if reaches(judge, first, path): best = keep(a, q, movie, 0)
+            there = arrival(judge, first, movie)
+            if there: best = keep(a, q, there, 0)
     for round_ in range(1, 41):
         if stale: b, stale = first.reduced(q), False
         work = b.goal()
@@ -878,19 +881,19 @@ def search(a):
             print('no %s way%s' % ('shorter' if best else 'such', ': nothing was left out' if r == 5 else ' at width %d' % q.numbers['width']))
             if r == 5: return 0 if best else 1
         elif r not in (0, 4) or not os.path.exists(out): return 1 if r == 5 else r or 1
-        elif turns and not b.whole and not reaches(judge, first, out):
+        elif turns and not b.whole and not arrival(judge, first, read_pads(out)):
             print('the found inputs do not reach the goal in the whole game')
             windows.take(read_pads(out))
         else:
             # what was found counts only if the whole game, instruction by instruction, agrees
-            if not reaches(judge, first, out):
+            movie = arrival(judge, first, read_pads(out))
+            if not movie:
                 way = (0, read_pads(out)[len(q.start):])
                 if not b.whole or way in q.ways: raise Mistake('the found inputs do not reach the goal in the whole game: leave out lift or reduce')
                 q.ways.append(way)
                 stale = True
                 print('the found inputs do not reach the goal in the whole game; round %d learns from them' % (round_ + 1), file=sys.stderr)
                 continue
-            movie = read_pads(out)
             best = keep(a, q, movie)
             if turns: windows.take(movie)
             if r == 4 or q.numbers['frames'] < 1: return 0

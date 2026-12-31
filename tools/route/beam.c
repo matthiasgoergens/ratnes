@@ -639,7 +639,7 @@ int main(int argc, char **argv) {
     }
     if (!inputs) die("no --pads");
     if (!threads || threads > 256) die("bad --threads");
-    if (!width || width * inputs >= 0xFFFFFFFFu) die("--width times the inputs has to be below 2^32");
+    if (!width || width * inputs > 700000000u) die("--width times the inputs has to be below 700 million"); /* the card's table has 1.5 slots or more for each, and counts words in 32 bits */
     FILE *f = fopen(argv[1], "rb");
     if (!f || fread(&rom, sizeof rom, 1, f) != 1) die("cannot read the ROM file");
     fclose(f);
@@ -675,7 +675,11 @@ int main(int argc, char **argv) {
         rt_context(&c, &entire, &first, start[i][0], start[i][1]);
         const u32 e = rt_frame(&c);
         if (e) { fprintf(stderr, "beam: error %u at %08X in frame %zu of the start\n", e, c.err_at, i); return 2; }
-        if (check && i >= known) seek_on(&first, start[i][0] | (u32)start[i][1] << 8);
+        if (check && i >= known) {
+            const u32 pad = start[i][0] | (u32)start[i][1] << 8;
+            seek_on(&first, pad);
+            if (seek_dead(&first, pad)) return 1;
+        }
     }
     if (check) {
         const u32 pad = before ? start[before - 1][0] | (u32)start[before - 1][1] << 8 : 0u;
@@ -732,7 +736,7 @@ int main(int argc, char **argv) {
             printf("\n0 layers, %llu frames\n", (unsigned long long)road.frames);
             return 0;
         }
-        if (!way && road.from > road.n) die("--from is behind the end of --run");
+        if (!way && road.from >= road.n) die("--from is behind the end of --run");
         l.states[0] = first;
         before = 0; /* the result begins at --from */
         if (road.arrives) frames = road.from + 1 < road.n ? road.n - road.from - 1 : 0; /* only what arrives sooner */
@@ -765,7 +769,7 @@ int main(int argc, char **argv) {
         }
         if (facts.goals && !found) {
             found = facts.goals; answer = depth + 1;
-            printf("goal after %zu inputs, frame %zu from power-on, in %zu ways%s%s\n", answer, before + answer * SEEK_HOLD, found, exact ? "; nothing was left out, so no way with these inputs is shorter" : "", exact && RT_PLAIN ? ", if the lift is right" : "");
+            printf("goal after %zu inputs, frame %zu from power-on, in %zu ways%s%s\n", answer, before + answer * SEEK_HOLD, found, exact ? "; nothing was left out, so no way with these inputs is shorter, if states with the same memory go on alike" : "", exact && RT_PLAIN ? " and the lift is right" : "");
             fflush(stdout);
         }
         if (found && depth + 1 >= answer + more) { t_choose += now() - t; depth++; break; }

@@ -145,7 +145,7 @@ FN void expand(ROMQ RtRom *rom, FROM RtState *from, RtState *mid, RtState *s, PA
         const u32 pad = pads[i];
         u32 e = 0;
         COPY(s, from);
-        for (u32 k = 0; k < SEEK_HOLD && !e && (!k || !seek_goal(s, pad)); k++) {
+        for (u32 k = 0; k < SEEK_HOLD && !e && (!k || !(seek_goal(s, pad) || seek_dead(s, pad))); k++) {
             Ctx c;
             rt_context(&c, rom, s, pad & 255u, pad >> 8);
             e = rt_frame(&c);
@@ -190,7 +190,7 @@ FN void expand(ROMQ RtRom *rom, FROM RtState *from, RtState *mid, RtState *s, PA
 #endif
             frames++;
             seek_on(s, pad);
-            if (!e && frames < SEEK_HOLD && !seek_goal(s, pad)) go = 2;
+            if (!e && frames < SEEK_HOLD && !seek_goal(s, pad) && !seek_dead(s, pad)) go = 2;
             else {
                 if (keep) { if (e) STAGE(s) = GONE; *keep = *s; return; }
                 judge(s, pad, e, &out[i]); i++; go = 0;

@@ -218,6 +218,24 @@ def waiting_game(seed):
     return harness.ines(bytes(prg), bytes([255] * 0x2000))
 
 
+def odd_game():
+    """Code that is nearly what the tools look for. A stirred number whose jump goes on to another place, as far into its 8 KiB as
+    the loop would begin; a count that isn't what ends its loop, and goes past 0; a store with an index past $FFFF, into RAM;
+    and two whose first read, in the page before, is of $2002 or a pad."""
+    lda_sta = lambda v, reg: bytes([0xA9, v, 0x8D, reg & 0xFF, reg >> 8])
+    reset = asm(0xC000, [
+        h("78 D8 A2 FF 9A A9 00 8D 00 20 8D 01 20 AA"), ("ram",), h("95 00 CA"), (0xD0, "ram"), lda_sta(0x40, 0x4017),
+        ("w1",), h("2C 02 20"), (0x10, "w1"), ("w2",), h("2C 02 20"), (0x10, "w2"), lda_sta(0x80, 0x2000), h("4C 00 C1")])
+    idle = asm(0xC100, [h("A5 1A"), ("same",), h("C5 1A"), (0xF0, "same"), h("E6 36 A0 0A A2 02"), ("count",), h("CA A5 36"), (0xD0, "count"), h("86 37 84 38 4C 00 C8")])
+    nmi = asm(0xD000, [
+        h("48 8A 48 98 48 E6 1A A9 00 85 36 A2 12 9D F0 3F AD 02 20 85 40 A2 80 A5 1A 9D 80 FF"),
+        h("A2 01 8E 16 40 CA 8E 16 40 A2 26 9D F0 40 A0 08"), ("pad",), h("AD 16 40 4A 26 04 88"), (0xD0, "pad"), h("68 A8 68 AA 68 40")])
+    prg = bytearray(b"\xEA" * 0x4000)
+    for at, code in ((0xC000, reset), (0xC100, idle), (0xC800, h("A5 30 65 31 85 31 4C 00 E8")), (0xD000, nmi), (0xE800, h("E6 33 A5 33 85 30 4C 00 C1")), (0xFFFA, h("00 D0 00 C0 00 C0"))):
+        prg[at - 0xC000:at - 0xC000 + len(code)] = code
+    return harness.ines(bytes(prg), bytes(0x2000))
+
+
 def walker(long=False, wind=False, gate=False, rests=False):
     """`long`: in column 5 at full speed the program does so much that nobody needs that the frame doesn't end in time.
     `wind`: $14 changes in every frame by the place and the speed before it, whatever the input is, and helps in column 6.
@@ -556,6 +574,10 @@ class RouteTests(unittest.TestCase):
         for seed in range(8):
             self.assertTrue(set(lift.COUNTED.values()) & set(self.machine(waiting_game(seed), seed, (seed % 3, seed // 2 % 2)).waits()))
 
+    def test_code_that_looks_like_something_else(self):
+        for seed in range(2):
+            self.machine(odd_game(), seed, (seed, seed))
+
     def test_the_board_s_interrupts_are_those_of_ratnes(self):
         for seed in range(16):
             self.machine(counted_game(seed), seed, (seed % 3, seed // 2 % 2))
@@ -680,6 +702,38 @@ class RouteTests(unittest.TestCase):
         # the place, the speed, the air, the mark of death; the pad, whose old bits are shifted out; the counter; the sound's 16
         self.assertRegex(text, r"auto: 23 bytes")
         self.assertIn("no way with these inputs is shorter", text)
+
+    def test_a_score_of_memory_that_does_not_count(self):
+        """The routine for the sound can't go if the score looks at what it writes, even if two states with other sounds are equal."""
+        self.write("width = 300\nlift = plain\nreduce = safe\nignore = 0x04 0x1A 0x70-0x7F 0x100-0x1FF\nscore = x + ram[0x70] // 64\n")
+        status, text = self.says("search", self.path("q.txt"))
+        self.assertEqual(status, 0, text)
+        self.assertIn("reduced: 0 of 3 calls can be left out", text)
+
+    def test_held_inputs_and_what_is_seen_for_one_frame(self):
+        """An input counts for five frames. The goal is there in one of them only; then a place where it's over is passed in one."""
+        more = "width = 300\nhold = 5\nignore = 0x04 0x1A 0x70-0x7F 0x100-0x1FF\n"
+        self.write(more + "goal = x >= 0xC00 and x < 0xC43\n")
+        status, text = self.says("search", self.path("q.txt"))
+        self.assertEqual(status, 0, text)
+        ram = self.theirs(self.path("walker.nes"), route.read_pads(self.path("q.fm2")))
+        there = [f for f in range(len(ram) // 2048) if 0xC00 <= ram[f * 2048 + 0x10] + 256 * ram[f * 2048 + 0x11] < 0xC43]
+        self.assertEqual(there, [len(ram) // 2048 - 1])
+        self.write(more + "dead = x >= 0x300 and x < 0x343\nframes = 60\n")
+        status, text = self.says("search", self.path("q.txt"))
+        self.assertNotEqual(status, 0, text)
+        self.assertIn("no goal", text)
+
+    def test_nothing_shorter_is_possible(self):
+        """The start ends two frames before the goal, and an input counts for five."""
+        self.search("width = 300\nignore = 0x04 0x1A 0x70-0x7F 0x100-0x1FF\n")
+        near = route.read_pads(self.path("q.fm2"))[:-2]
+        self.write("width = 300\nhold = 5\nbudget = 1\nignore = auto\n")
+        with open(self.path("start.pads"), "w") as f:
+            f.write("".join("%02X %02X\n" % p for p in near))
+        status, text = self.says("search", self.path("q.txt"))
+        self.assertEqual(status, 0, text)
+        self.assertEqual(len(route.read_pads(self.path("q.fm2"))), len(near) + 2)
 
     def test_calls_left_out(self):
         text = self.search("width = 300\nlift = plain\nreduce = safe\nignore = 0x04 0x1A 0x70-0x7F 0x100-0x1FF\n")
