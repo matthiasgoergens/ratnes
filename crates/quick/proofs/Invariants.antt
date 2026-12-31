@@ -12,11 +12,13 @@ from Rattle.ppu.specs.Varied use Real, columns_cart, given_tile, sight, sprites_
 from Rattle.ppu.specs.Watch use column_turns, joined_sprites
 from Rattle.ppu.specs.Woven use woven_tick
 from Rattle.quick.crate.given use
-    clocks-line-given, clocks-pre_render-given, copy-fill-given, dots-one_by_one-given, dots-ticks-given,
-    draw-border-given, draw-paint-given, draw-sprites-given, jump-later-given, jump-sprites-given,
-    lag-counted-given, lag-dots-given, lag-one_by_one-given, lag-picture-given, lag-partway-given,
-    lag-settle_ports-given, line-after-given, line-after_frame-given, line-halves-given, line-lines-given,
-    line-run-given, reads-after-given, reads-columns-given, rises-one_half-given, run_frame-given
+    clocks-line-given, clocks-line_low_zero-given, clocks-pre_render-given, copy-fill-given,
+    dots-one_by_one-given, dots-ticks-given, draw-border-given, draw-paint-given, draw-sprites-given,
+    jump-later-given, jump-sprites-given, lag-counted-given, lag-dots-given, lag-one_by_one-given,
+    lag-picture-given, lag-partway-given, lag-settle_ports-given, line-after-given,
+    line-after_frame-given, line-deferred_starts-given, line-halves-given, line-lines-given,
+    line-prepare_deferred-given, line-run-given, reads-after-given, reads-columns-given,
+    rises-one_half-given, run_frame-given
 from Rattle.quick.specs.Behind use Ahead, Reached, real, to_go, told
 from Rattle.quick.specs.Clocks use begun, flags, past, steps
 from Rattle.quick.specs.Columns use Continued
@@ -30,7 +32,9 @@ from Rattle.quick.specs.Lag use flip, ports_run
 from Rattle.quick.specs.Line use Patterned
 from Rattle.quick.specs.Look use Sees
 from Rattle.quick.specs.Reads use Known, brought
-from RattleGenerated.Prelude use bit_and
+from Rattle.ppu.specs.Units use shots_of, with_shots
+from Rattle.quick.specs.LineZero use shift_slots
+from RattleGenerated.Prelude use bit_and, false
 from native.Bool use eqb
 from native.List use get_or
 from std.Bool use cond, ◌||◌
@@ -49,6 +53,20 @@ clocks-line = record {
       ≡ joined_sprites (steps now.args.beat.now) (flags now.args.sprites.now) 8 0 now.tiles
           (column_turns (steps now.args.beat.now) 1 now.tiles
             (begun now.args.beat.now now.tiles now.args.cart.old)));
+  loop-i-measure = λ now. 8 - now.i;
+}
+
+abbrev pub clocks-line_low_zero {𝓁} : clocks-line_low_zero-given {𝓁, _}
+clocks-line_low_zero = record {
+  loop-i = λ now.
+    (now.i ≤ 8)
+    × (now.way.given ≡ past now.args.beat.now now.way.at)
+    × (now.way.at ≤ 8 * now.i + 257)
+    × (joined_sprites (steps now.args.beat.now) (flags now.args.sprites.now) (8 - now.i) now.i now.up
+        (now.way.at, now.cart.old)
+      ≡ joined_sprites (steps now.args.beat.now) (flags now.args.sprites.now) 8 0 now.tiles
+          (column_turns (steps now.args.beat.now) 1 now.tiles
+            (begun now.args.beat.now false now.args.cart.old)));
   loop-i-measure = λ now. 8 - now.i;
 }
 
@@ -153,6 +171,24 @@ line-after = record {
 abbrev pub line-after_frame {𝓁} : line-after_frame-given {𝓁, _}
 line-after_frame = record {
   loop-i = λ now. (now.i ≤ 8) × Patterned now.i now.lo now.hi now.args.ppu.old now.args.cart.now;
+  loop-i-measure = λ now. 8 - now.i;
+}
+
+abbrev pub line-deferred_starts {𝓁} : line-deferred_starts-given {𝓁, _}
+line-deferred_starts = record {
+  loop-i = λ now.
+    (1 ≤ now.i)
+    × (now.i ≤ 8)
+    × ((j : ℕ) → 0 < j → j < now.i → get_or now.args.ppu.now.spr.is_zero j false ≡ false);
+  loop-i-measure = λ now. 8 - now.i;
+}
+
+abbrev pub line-prepare_deferred {𝓁} : line-prepare_deferred-given {𝓁, _}
+line-prepare_deferred = record {
+  loop-i = λ now.
+    (now.i ≤ 8)
+    × (with_shots now.ppu.old (shift_slots (8 - now.i) now.i (shots_of now.ppu.old))
+        ≡ with_shots now.args.ppu.old (shift_slots 8 0 (shots_of now.args.ppu.old)));
   loop-i-measure = λ now. 8 - now.i;
 }
 

@@ -5,11 +5,11 @@
 //! them in one step.
 #![dialect(Rust)]
 
-use cart::{Board, Cart};
+use cart::{Board, Cart, Region};
 use ppu::background::{at_addr, nt_addr};
 use ppu::line::{self, Column};
 use ppu::timing::{region_timing, RegionTiming};
-use ppu::{many, Ppu, Video};
+use ppu::{many, palette, sprites, Ppu, Video};
 use crate::clocks::{self, Beat};
 use crate::draw::{self, Row};
 use crate::jump;
@@ -218,6 +218,214 @@ fn after_frame(ppu: &mut Ppu, cart: &Cart, look: &Look, video: &mut Video)
     let b = column(ppu, cart, look, line::right(v, 1));
     let name = look.name(cart, &ppu.ciram, nt_addr(line::right(v, 2)));
     line::fetches(ppu, video, true, &lo, &hi, &a, &b, name);
+}
+
+/// Whether line 0 after a skipped pre-render dot (`counting_reset_pending = true`) can be taken
+/// in one step from here (dot 0 or 1).
+/// https://www.nesdev.org/wiki/PPU_frame_timing#Even/Odd_Frames
+pub fn deferred_starts(ppu: &Ppu) -> bool
+    ensures sem { result ≡ true → specs.DeferredStarts ppu.now }
+{
+    if ppu.dot > 1
+        || ppu.scanline != 0
+        || !ppu.rendering_active
+        || ppu.v >= 0x8000
+        || !many::settled(ppu)
+        || ppu.oam_addr != 0
+        || !ppu.spr.counting_reset_pending
+    {
+        return false;
+    }
+    let mut i: usize = 1;
+    while i < 8 {
+        if ppu.spr.is_zero[i] {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+/// The background pixel of column 0, before dot 1 shifts the registers.
+/// https://www.nesdev.org/wiki/PPU_rendering#Preface
+fn bg_zero(ppu: &Ppu) -> u8
+    ensures sem { result ≡ specs.bg_zero ppu.now }
+{
+    let bit = 7 - (ppu.pixel.fine_x & 7);
+    let lo = (ppu.bg.shift_pat_lo >> 8) as u8;
+    let hi = (ppu.bg.shift_pat_hi >> 8) as u8;
+    let alo = (ppu.bg.shift_at_lo >> 8) as u8;
+    let ahi = (ppu.bg.shift_at_hi >> 8) as u8;
+    let p0 = (lo >> bit) & 1;
+    let p1 = (hi >> bit) & 1;
+    let a0 = (alo >> bit) & 1;
+    let a1 = (ahi >> bit) & 1;
+    let color = (p1 << 1) | p0;
+    if ppu.mask_out & 0x08 == 0 || color == 0 || ppu.mask_out & 0x02 == 0 {
+        return 0;
+    }
+    (a1 << 3) | (a0 << 2) | color
+}
+
+/// The sprite pixel of column 0, using the pre-reset `spr.active`.
+/// https://www.nesdev.org/wiki/PPU_registers#PPUMASK
+fn front_zero(ppu: &Ppu) -> u8
+    ensures sem { result ≡ specs.front_zero ppu.now }
+{
+    if ppu.mask_out & 0x10 == 0 || ppu.mask_out & 0x04 == 0 {
+        0
+    } else {
+        sprites::front_pixel(ppu)
+    }
+}
+
+/// Whether sprite 0 hits at column 0.
+/// https://www.nesdev.org/wiki/PPU_OAM#Sprite_zero_hits
+fn hit_zero(ppu: &Ppu, back: u8, spr: u8) -> bool
+    requires { (back ≡ specs.bg_zero ppu.now) × (spr ≡ specs.front_zero ppu.now) }
+    ensures sem { result ≡ specs.hit_zero ppu.now }
+{
+    back != 0 && spr & 0x20 != 0
+}
+
+/// The packed pixel for screen position (0, 0), before dot 1 applies the counting reset.
+/// https://www.nesdev.org/wiki/PPU_rendering#Preface
+fn pixel_zero(ppu: &Ppu, back: u8, spr: u8) -> u16
+    requires { (back ≡ specs.bg_zero ppu.now) × (spr ≡ specs.front_zero ppu.now) }
+    ensures sem { result ≡ specs.pixel_zero ppu.now }
+{
+    match ppu.region {
+        Region::Pal | Region::Dendy => return 0x000F,
+        Region::Ntsc => {}
+    }
+    let chosen = if spr == 0 || (back != 0 && spr & 0x10 != 0) {
+        back
+    } else {
+        0x10 | (spr & 0x0F)
+    };
+    let color = palette::read_color(&ppu.palette, chosen as u16, 0);
+    palette::pack_pixel(palette::grey(color, ppu.pixel.mask), ppu.mask_out)
+}
+
+/// Replaces pixel 0 (scanline 0, column 0) of the video buffer.
+#[inline(always)]
+fn put_pixel0(video: &mut Video, val: u16)
+    ensures sem { video.new ≡ specs.set_pixel0 video.old val }
+{
+    video.pixels[0] = val;
+}
+
+/// Shifts sprite slot `i` from its pre-reset line-0 state into the equivalent normal-start slot.
+#[inline(always)]
+fn shift_slot_one(ppu: &mut Ppu, i: usize)
+    requires slot { i < 8 }
+    ensures sem {
+        ppu.new ≡ specs.with_shots ppu.old (specs.shift_slot i (specs.shots_of ppu.old))
+    }
+{
+    let on = ppu.spr.active[i];
+    let mut x1 = ppu.spr.x[i];
+    let mut lo1 = ppu.spr.pat_lo[i];
+    let mut hi1 = ppu.spr.pat_hi[i];
+    if on {
+        lo1 <<= 1;
+        hi1 <<= 1;
+    } else if x1 > 0 {
+        x1 -= 1;
+    }
+    if x1 < 255 {
+        ppu.spr.x[i] = x1 + 1;
+        ppu.spr.pat_lo[i] = lo1;
+        ppu.spr.pat_hi[i] = hi1;
+    } else {
+        ppu.spr.x[i] = 255;
+        ppu.spr.pat_lo[i] = 0;
+        ppu.spr.pat_hi[i] = 0;
+    }
+    ppu.spr.active[i] = false;
+}
+
+/// Transforms a pre-reset line-0 state into the equivalent normal-start state (`Starts`)
+/// after capturing pixel 0's sprite-0 hit `hit0`.
+/// https://www.nesdev.org/wiki/PPU_frame_timing#Even/Odd_Frames
+fn prepare_deferred(ppu: &mut Ppu, hit0: bool)
+    ensures sem { ppu.new ≡ specs.shift_deferred hit0 ppu.old }
+{
+    let mut i: usize = 0;
+    while i < 8 {
+        shift_slot_one(ppu, i);
+        i += 1;
+    }
+    if hit0 {
+        ppu.sprite0_hit = true;
+    }
+    ppu.spr.oam2_addr = 0;
+    ppu.spr.oam2_overflow = false;
+    ppu.spr.counting_reset_pending = false;
+}
+
+/// Line 0 after a skipped pre-render dot (`counting_reset_pending = true`), on a board that does
+/// not count in it. Returns how many dots that were, or 0 if not at such a dot or fewer than the
+/// rest of the line are left.
+/// https://www.nesdev.org/wiki/PPU_frame_timing#Even/Odd_Frames
+pub fn deferred_line0(ppu: &mut Ppu, cart: &mut Cart, video: &mut Video, left: u64) -> u64
+    ensures within { result ≤ left }
+    ensures sem { (ppu.new, cart.new, video.new) ≡ specs.iter_tick result ppu.old cart.old video.old }
+{
+    if !deferred_starts(ppu) || !look::covers(cart) || counts(&cart.board) {
+        return 0;
+    }
+    let count = 341 - ppu.dot as u32;
+    let need = count as u64;
+    if left < need {
+        return 0;
+    }
+    let back = bg_zero(ppu);
+    let spr = front_zero(ppu);
+    let hit0 = hit_zero(ppu, back, spr);
+    let pixel0 = pixel_zero(ppu, back, spr);
+    prepare_deferred(ppu, hit0);
+    let look = look::find(cart);
+    front(ppu, cart, &look, video);
+    after(ppu, cart, &look, video);
+    heard(cart);
+    put_pixel0(video, pixel0);
+    many::decay(ppu, count);
+    need
+}
+
+/// Line 0 after a skipped pre-render dot (`counting_reset_pending = true`), on a board that
+/// counts in it, with decay. `beat` says how the processor's cycles lie in it, and `over` of
+/// them are over at its end.
+/// https://www.nesdev.org/wiki/PPU_frame_timing#Even/Odd_Frames
+/// https://www.nesdev.org/wiki/MMC3#IRQ_Specifics
+pub fn counted_deferred_line0(
+    ppu: &mut Ppu, cart: &mut Cart, look: &Look, beat: &Beat, over: u32, video: &mut Video,
+)
+    requires sees { specs.Sees look.now cart.old }
+    requires board { specs.Counted cart.old }
+    requires starts { specs.DeferredStarts ppu.old }
+    requires regular { specs.Regular beat.now }
+    requires from { beat.now.from ≡ ppu.old.dot }
+    requires enough { specs.past beat.now 341 ≤ over }
+    ensures sem {
+        ((ppu.new, cart.new, video.new) ≡ specs.after_line beat.now over (ppu.old, cart.old, video.old))
+        × specs.Counted cart.new
+        × specs.Sees look.now cart.new
+    }
+{
+    let back = bg_zero(ppu);
+    let spr = front_zero(ppu);
+    let hit0 = hit_zero(ppu, back, spr);
+    let pixel0 = pixel_zero(ppu, back, spr);
+    prepare_deferred(ppu, hit0);
+    front(ppu, cart, look, video);
+    let tiles = ppu.ctrl_out & 0x10 != 0;
+    let sprites = halves(ppu);
+    after(ppu, cart, look, video);
+    put_pixel0(video, pixel0);
+    clocks::line_low_zero(cart, beat, tiles, &sprites, over);
+    many::decay(ppu, 341 - beat.from);
 }
 
 /// The rest of the line from dot 0 or 1 on, but for the decay of the register latch.
