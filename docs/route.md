@@ -117,7 +117,7 @@ the number passed so far, so that the score can point somewhere else after each:
 
 **Give it time.** `time = 600`, or `budget = 12` for 12 million frames, keeps the best way so far and looks for a shorter one until
 the time is over or nothing was left out. It begins with a quick beam, 300 states wide, whose states keep an input for eight
-frames. Then come [searches within the run](#searches-within-a-run), until they have found nothing for as long as they
+frames (with `hold = N`, for eight times N). Then come [searches within the run](#searches-within-a-run), until they have found nothing for as long as they
 took for the best. From then on they take turns with beams over the whole way, the first as wide as the question says and each
 later one four times as wide. A beam gets as many seconds as the searches after it, or as many frames, and the first at most half of
 what is left of the budget.
@@ -194,13 +194,18 @@ What speaks against it:
   and nothing on *Mega Man 2* and *Ninja Gaiden*. The rest comes from the searches within the run.
 - A frame costs more here: such a search plays 0.1 to 0.5 million frames in a second of processor time, because states that keep their input
   have no siblings to share work with.
-- Finding the bytes on which the score hangs takes 3 to 7 million frames more. A search with `niche = auto` does it twice, with or without
+- Finding the bytes on which the score hangs takes 3 to 7 million frames more. A search with `niche = auto` does it once or twice, with or without
   `budget`, and `improve` once. The numbers of frames in these tables don't include them. On the Mac mini with other work it took 1 to 35
   seconds each time, and `time` does include it.
 - `lift = plain` doesn't see every frame that is too long for the console. On *Super Mario Bros. 3* this makes some runs others on the whole
   machine. Then the run is used only up to there, and new ones of that kind are given up.
 
-None of these questions uses `reduce`. It works together with these searches in the tests, but there are no measurements.
+- Each of these searches plays the known run once more. With runs of up to 1,500 inputs that is a tenth to a fifth of all frames; with much longer ones
+  it would be most of them. Such a run is better improved level by level, each with a question of its own.
+
+With `reduce` the wide beams play the reduced program, but the searches within a run never do. A reduction is only right on the ways that it
+has learned from, and it learns from its mistakes in a wide beam. A narrow search would only stop at them: with `reduce = bold` and a
+run of 701 inputs on *Batman*, `improve` found nothing at first, where it finds 689 without the reduction.
 
 The idea of making a plan better by searching around it is from [Nakhost and Müller 2010](https://cdn.aaai.org/ojs/13402/13402-40-16920-1-2-20201228.pdf),
 that of windows from [Siddiqui and Haslum 2015](https://jair.org/index.php/jair/article/view/10966). Both are kinds of large neighbourhood

@@ -87,11 +87,16 @@ typedef struct {
 typedef struct { u64 frames, errors, goals, goal_at, twins, old, lost; i32 top; } Facts; /* about a layer's children */
 
 enum { CHUNK = 256 };
-/* --hold: the input of a new hold is kept, so it matters even if this frame doesn't read the pads, and two states are only equal if they
- * keep the same. phase: how far the children are within the hold, 0 if they choose again. */
+/* --hold: a frame that doesn't read the pads gives one child for all inputs. If states keep the input that they choose here, a later
+ * frame may read it, so there is a child for each, and they count as different. phase: how far the children are within the hold, 0 if
+ * they choose again. States that keep different inputs and become equal later are still taken for one: keeping them all apart
+ * filled the beam with near copies, and the runs got longer on three of four games. */
 static void tell_held_apart(Child *out, int chosen, u32 phase) {
-    if (chosen && !(out[0].info & CHILD_DROP)) for (u32 k = 1; k < inputs; k++) if (out[k].info & CHILD_SAME) { out[k] = out[0]; out[k].info |= CHILD_SAME; }
-    for (u32 k = 0; k < inputs && phase; k++) if (!(out[k].info & CHILD_DROP)) { out[k].key[0] ^= mixed(k + 1u + 1000u * phase); out[k].key[1] ^= mixed(k + 77777u + 1000u * phase); }
+    if (!chosen || !phase || (out[0].info & CHILD_DROP)) return;
+    for (u32 k = 1; k < inputs; k++) if (out[k].info & CHILD_SAME) {
+        out[k] = out[0]; out[k].info |= CHILD_SAME;
+        out[k].key[0] ^= mixed(k + 1u); out[k].key[1] ^= mixed(k + 77777u);
+    }
 }
 static void cpu_expand_part(size_t k, void *arg) {
     Layer *l = arg;
