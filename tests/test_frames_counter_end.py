@@ -247,8 +247,8 @@ MMC5_INIT = (
 
 def mmc3_rom(ctrl_fixed, ctrl_mask=0x00, latch_mask=0x03, latch_fixed=0x00,
              oam_mode="random", flags6=0, dark_stretches=False, sei_stretches=False,
-             wait_mask=0x0F, reload_prob=2, irq_reenable=True):
-    """Build a synthetic MMC3 ROM targeting a specific counter-end regime."""
+             wait_mask=0x0F, reload_prob=2, irq_reenable=True, mapper=4, extra_init=()):
+    """Build a synthetic MMC3 (or mmc3_hosted) ROM targeting a specific counter-end regime."""
     irq_body = store(0x00, 0xE000)
     if irq_reenable:
         irq_body += store(0x00, 0xE001)
@@ -283,7 +283,7 @@ def mmc3_rom(ctrl_fixed, ctrl_mask=0x00, latch_mask=0x03, latch_fixed=0x00,
             + [0x58]                                 # CLI
         ))
     loop += JSR_NUMBER + [0x29, wait_mask, 0x09, 0x01, 0xAA] + JSR_WAIT
-    return build_rom(4, MMC3_INIT, loop, irq_body, ctrl_init=ctrl_fixed,
+    return build_rom(mapper, MMC3_INIT + list(extra_init), loop, irq_body, ctrl_init=ctrl_fixed,
                      oam_mode=oam_mode, flags6=flags6)
 
 
@@ -429,6 +429,25 @@ class CounterEnd(unittest.TestCase):
         for region in ("ntsc", "pal", "dendy"):
             with self.subTest(region):
                 self.both(rom, 60, "--region", region)
+
+    def test_mmc3_hosted_counter_end(self):
+        # TxSROM (mapper 118) and TQROM / Mmc3x (mapper 119, mixed CHR ROM/RAM) under low latches,
+        # mid-line re-opens, dark stretches, and SEI pending stretches.
+        txsrom_init = store(0x00, 0x8000) + store(0x80, 0x8001) + store(0x02, 0x8000) + store(0x84, 0x8001)
+        tqrom_init = store(0x02, 0x8000) + store(0x44, 0x8001) + store(0x03, 0x8000) + store(0x45, 0x8001)
+        cases = {
+            "TxSROM (mapper 118)": mmc3_rom(
+                0x80, ctrl_mask=0x38, latch_mask=0x03, dark_stretches=True,
+                sei_stretches=True, wait_mask=0x07, mapper=118, extra_init=txsrom_init,
+            ),
+            "TQROM (mapper 119)": mmc3_rom(
+                0x80, ctrl_mask=0x38, latch_mask=0x03, dark_stretches=True,
+                sei_stretches=True, wait_mask=0x07, mapper=119, extra_init=tqrom_init,
+            ),
+        }
+        for name, rom in cases.items():
+            with self.subTest(name):
+                self.both(rom, 60)
 
     def test_mmc5_near_target_and_frame_end(self):
         sharp = mmc5_multi_split_rom(coarse_y_bad=False)
