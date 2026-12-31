@@ -917,6 +917,27 @@ class RouteTests(unittest.TestCase):
             self.assertIn("goal after", first)
             self.assertIn("which arrives", text)
 
+    def test_searches_from_saved_states(self):
+        """Each search within a run begins at a state that was kept when the run was played. It finds what it finds without that."""
+        there, seen = improve.Mender.call, []
+        said = lambda r: ([l for l in r[0].splitlines() if not re.match(r"\d+ layers|run:|top:", l)], r[1])
+
+        def both(mender, name, way, *more, run=None):
+            mine = there(mender, name, way, *more, run=run)
+            if name != "play":
+                i = more.index("--marks")
+                full = there(mender, name + "a", way, *more[:i], *more[i + 2:], run=run)
+                seen.append((said(mine) == said(full), mine[2] < full[2], more, said(mine), said(full)))
+            return mine
+        self.write("budget = 1\nlift = plain\nignore = auto\nniche = auto\n")
+        kit.write(self.path("slow.fm2"), kit.Movie([(0, 0)] * START + self.slow_run()))
+        with unittest.mock.patch.object(improve.Mender, "call", both):
+            status, text = self.says("improve", self.path("q.txt"), self.path("slow.fm2"))
+        self.assertEqual(status, 0, text)
+        self.assertGreater(len(seen), 50)
+        self.assertEqual([x[2:] for x in seen if not x[0]], [])
+        self.assertGreater(sum(x[1] for x in seen), len(seen) // 2)
+
     def test_a_goal_within_a_window_of_held_inputs(self):
         """beam.c writes such a way frame by frame, but a run has one input for each layer."""
         class Told(improve.Mender):

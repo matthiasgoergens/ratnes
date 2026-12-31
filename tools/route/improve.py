@@ -31,6 +31,7 @@ class Mender:
         os.makedirs(folder, exist_ok=True)
         self.random = random.Random(seed)
         self.frames, self.leads, self.jobs, self.refused, self.tries = 0, [], 0, 0, {}
+        self.marks, self.marked = os.path.join(folder, 'marks'), None # what the searches read of the run, and for which program and run it is
         self.take(run)
 
     def call(self, name, way, *more, run=None):
@@ -59,6 +60,12 @@ class Mender:
         if says != 'arrives': n = top.index(score)
         return (0, n, -score) if says == 'arrives' else (1, -score, n), run[:n], top[:n + 1]
 
+    def mark(self):
+        """Plays the run once for all searches that begin within it (mend.h)."""
+        if self.marked == (self.order[:2], self.run): return
+        self.frames += self.call('play', None, '--window', '0', '--marks', self.marks)[2]
+        self.marked = self.order[:2], self.run
+
     def take(self, run):
         """This is the run from now on."""
         self.value, self.run, self.top = self.worth(run)
@@ -83,7 +90,7 @@ class Mender:
         """One search: (value, run) if it finds a better one, the leads that it has found, and its frames. It runs beside others, so it changes nothing here."""
         n, lead, at, size, width, lens, quota, hold = job
         way = lead.way if lead else self.run
-        text, (arrived, *ahead), played = self.call('w%d' % n, lead and way, '--from', str(at), '--window', str(size), *(['--lens', lens] if lens else []), '--quota', str(quota), '--hold', str(hold), '--width', str(width))
+        text, (arrived, *ahead), played = self.call('w%d' % n, lead and way, '--marks', self.marks, '--from', str(at), '--window', str(size), *(['--lens', lens] if lens else []), '--quota', str(quota), '--hold', str(hold), '--width', str(width))
         if arrived:
             m = re.search(r'mended: (\d+) inputs, score (-?\d+)', text)
             if not m: arrived = arrived[::self.hold] # a goal within the window: beam.c writes it frame by frame
@@ -128,6 +135,7 @@ class Mender:
             c = max(cells, key=lambda c: (self.promise(cells[c][2], cells[c][0], c), c))
             self.tries[c] = self.tries.get(c, 0) + 1
             jobs.append(self.plan(*cells[c], width))
+        self.mark()
         with concurrent.futures.ThreadPoolExecutor(self.threads) as pool: found = list(pool.map(self.window, jobs))
         self.frames += sum(played for _, _, played in found)
         best, wrong = None, []

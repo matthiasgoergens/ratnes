@@ -4,7 +4,7 @@
  *
  *   beam ROM.bin START.pads OUT.pads --pads 82,83,80 [--width N] [--frames N] [--quota N] [--threads N]
  *        [--whole ROM.bin --again LIBRARY --again-rom ROM.bin] [--patient] [--sample FILE] [--check] [--hand FILE] [--seen MB] [--more N] [--gpu] [--every N] [--dot-offset N] [--get-first 0|1]
- *        [--hold N] [--run FILE --from N --window N [--way FILE] [--lens BYTES]]
+ *        [--hold N] [--run FILE --from N --window N [--marks FILE] [--way FILE] [--lens BYTES]]
  *
  * --check only plays OUT.pads, on the whole program, and ends with status 0 if its last frame reaches the goal. START.pads is
  * its beginning, before the search.
@@ -27,6 +27,7 @@
 #include "machine.h"
 #include "layer.h"
 
+#include <fcntl.h>
 #include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -83,6 +84,7 @@ typedef struct {
     u8 *known;  /* winners that were played already, or 0 */
     const Pick *held; /* in this layer each state keeps its input: how it was reached, or 0 */
     u32 hold, phase;  /* for how many layers inputs are kept, and how far within that the children are */
+    RtState *kept;    /* room for the only child of each state in such a layer, or 0: then the winners needn't be played again */
 } Layer;
 typedef struct { u64 frames, errors, goals, goal_at, twins, old, lost; i32 top; } Facts; /* about a layer's children */
 
@@ -105,6 +107,12 @@ static void cpu_expand_part(size_t k, void *arg) {
         Child *out = &l->child[i * inputs];
         const u32 one = l->held ? l->held[i].input : 0;
         if (l->held) no_children(inputs, out);
+        if (l->held && l->kept) {
+            RtState *to = &l->kept[i];
+            expand(&rom, &l->states[i], &mid, &s, &pads[one], 1, 0, to);
+            judge(to, pads[one], STAGE(to) == GONE, &out[one]);
+            continue;
+        }
         expand(&rom, &l->states[i], &mid, &s, &pads[one], l->held ? 1 : inputs, &out[one], 0);
         if (l->hold > 1u) tell_held_apart(out, !l->held, l->phase);
     }
@@ -114,6 +122,7 @@ static void cpu_follow_part(size_t k, void *arg) {
     for (size_t i = k * CHUNK; i < l->picked && i < (k + 1) * CHUNK; i++) {
         const Pick p = l->pick[i];
         if (l->known && l->known[i]) continue;
+        if (l->held && l->kept) { l->next[i] = l->kept[p.parent]; continue; }
         l->next[i] = l->states[p.parent];
         if (l->again) l->came[i] = l->again(&blocks, &l->next[i], pads[p.input], &l->child[(size_t)p.parent * inputs + p.input]);
         else follow(&rom, &l->next[i], pads[p.input]);
@@ -611,6 +620,7 @@ int main(int argc, char **argv) {
         else if (!strcmp(o, "--sample")) { if (!(samples = fopen(v, "w"))) die("cannot write the --sample file"); }
         else if (!strcmp(o, "--again")) again = v;
         else if (!strcmp(o, "--run")) run = v;
+        else if (!strcmp(o, "--marks")) road.marks = v;
         else if (!strcmp(o, "--lens")) read_lens(v);
         else if (!strcmp(o, "--way")) way = v;
         else if (!strcmp(o, "--hold")) road.hold = strtoull(v, 0, 0);
@@ -655,8 +665,9 @@ int main(int argc, char **argv) {
     fclose(f);
     (void)c; (void)dot; (void)get; (void)check; (void)known;
 #else
-    if (rt_init(&c, &entire, &first, 0, dot, get)) die("the machine stops at power-on");
-    for (size_t i = 1; i < before; i++) {
+    const int marked = run && road.marks && road.window; /* then the start was played before */
+    if (!marked && rt_init(&c, &entire, &first, 0, dot, get)) die("the machine stops at power-on");
+    for (size_t i = 1; i < before && !marked; i++) {
         rt_context(&c, &entire, &first, start[i][0], start[i][1]);
         const u32 e = rt_frame(&c);
         if (e) { fprintf(stderr, "beam: error %u at %08X in frame %zu of the start\n", e, c.err_at, i); return 2; }
@@ -703,13 +714,13 @@ int main(int argc, char **argv) {
         if (seen_mb) { q.seen = room(slots * 8); q.seen_mask = slots - 1; }
     }
     if (!road.hold || (g && road.hold > 1)) die("bad --hold: it is for the processor");
+    if (road.hold > 1 && !whole) l.kept = room(width * sizeof(RtState));
     if (run) {
         u16 *other_way = 0;
-        if (g || !l.states) die("--run is for the processor");
-        other.ways = 64; /* nobody learns from these: the whole program doesn't know the --lens, and finds other niches */
+        if (g || whole) die("--run is for the processor, and a program without a reduction");
         road.n = read_way(run, &road.pad);
         if (way && read_way(way, &other_way) < road.from) die("--from is behind the end of --way");
-        play_known(&l, &first, other_way);
+        if (road.marks && road.window) take_known(&l, &first, other_way); else play_known(&l, &first, other_way);
         printf("run: %zu inputs, score %d, %s\n", road.n, road.arrives ? road.ends : road.top[road.n], road.arrives ? "arrives" : "doesn't arrive");
         if (!road.window) {
             printf("top:");

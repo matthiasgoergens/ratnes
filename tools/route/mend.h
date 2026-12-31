@@ -1,6 +1,6 @@
 /*
  * mend.h: a part of beam.c. A short search that begins in the middle of a run which is known, and looks for a way to be ahead of
- * it: --run FILE [--way FILE] --from N --window N [--hold N] [--lens BYTES]. improve.py puts many of them together.
+ * it: --run FILE [--way FILE] --from N --window N [--marks FILE] [--hold N] [--lens BYTES]. improve.py puts many of them together.
  *
  * The files have inputs after the start, one line for each layer of the search. The search begins after the first N of --way, or
  * else of --run, and lasts for a window. A state is ahead of the run by L layers if its score is at least the highest that the
@@ -15,18 +15,22 @@
  *
  * A run that doesn't arrive yet is known up to its highest score. Whoever has a higher one is ahead.
  *
+ * --marks: with --window 0 the run is only played, and the file gets what that brings and a state for every 32 layers. With a window
+ * the search takes it from there and plays no more than the way from the last of these states to its beginning.
+ *
  * --hold: states choose their input only in every Nth layer and keep it in between. --lens: other niches than the question's.
  */
 #ifndef ROUTE_MEND_H
 #define ROUTE_MEND_H
 
-enum { TRIED_STATES = 16, BEHIND = 32 /* a rest that is behind the run for so many layers is given up */, LOOKS = 16 /* so often it looks who is ahead */ };
+enum { TRIED_STATES = 16, BEHIND = 32 /* a rest that is behind the run for so many layers is given up */, LOOKS = 16 /* so often it looks who is ahead */, MARK = 32 };
 static struct {
     u16 *pad;
     i32 *top;          /* the highest score after so many inputs or fewer */
     size_t n, from, window, hold;
     int arrives, niches; /* do they tell states apart? */
     u64 frames;        /* played here */
+    const char *marks;
     size_t until, left_out, length; /* the answer: where the old run goes on, and how long the new one is */
     i32 ends;          /* its score at the goal */
 } road = {.hold = 1};
@@ -50,10 +54,40 @@ static void read_lens(char *v) {
 /* One layer more on the whole program: what came_out says. */
 static u32 play_on(const Layer *l, RtState *s, u16 pad) {
     static const Child nothing;
+    (void)l;
     road.frames += SEEK_HOLD;
-    if (l->again) return l->again(&blocks, s, pad, &nothing);
     follow(&rom, s, pad);
     return came_out(s, pad, &nothing);
+}
+typedef struct { u64 size, n, arrives, niches; int64_t ends; u64 none[3]; } Marks; /* then n + 1 highest scores, and the states from a multiple of 64 bytes on */
+static size_t states_at(size_t n) { return (sizeof(Marks) + 4 * (n + 1) + 63) / 64 * 64; }
+static void write_marks(const RtState *state) {
+    const Marks m = {sizeof(RtState), road.n, (u64)road.arrives, (u64)road.niches, road.ends};
+    FILE *f = fopen(road.marks, "wb");
+    if (!f || fwrite(&m, sizeof m, 1, f) != 1 || fwrite(road.top, 4, road.n + 1, f) != road.n + 1 || fseek(f, (long)states_at(road.n), SEEK_SET)
+        || fwrite(state, sizeof *state, road.n / MARK + 1, f) != road.n / MARK + 1 || fclose(f)) die("cannot write the --marks file");
+}
+static const Marks *read_marks(void) {
+    const int fd = open(road.marks, O_RDONLY);
+    const off_t size = fd < 0 ? 0 : lseek(fd, 0, SEEK_END);
+    const Marks *m = size < (off_t)sizeof *m ? MAP_FAILED : mmap(0, (size_t)size, PROT_READ, MAP_PRIVATE, fd, 0);
+    if (m == MAP_FAILED || m->size != sizeof(RtState) || (size_t)size != states_at(m->n) + (m->n / MARK + 1) * sizeof(RtState)) die("the --marks file is not for this run");
+    close(fd);
+    return m;
+}
+/* As play_known, with what was written when the run was played. */
+static void take_known(const Layer *l, RtState *s, const u16 *way) {
+    const Marks *m = read_marks();
+    const RtState *state = (const RtState *)((const char *)m + states_at(m->n));
+    if (m->n != road.n) die("the --marks file is not for this run");
+    road.top = (i32 *)(m + 1); road.arrives = (int)m->arrives; road.ends = (i32)m->ends; road.length = road.n;
+    road.niches = !lens.n && m->niches;
+    for (size_t i = 1; i <= road.n / MARK && lens.n; i++) road.niches |= niche_of(&state[i], 0) != niche_of(&state[0], 0);
+    size_t same = 0; /* so far the way is the run's */
+    while (same < road.from && same < road.n && (!way || way[same] == road.pad[same])) same++;
+    size_t i = same / MARK * MARK;
+    *s = state[i / MARK];
+    for (; i < road.from && (way || i < road.n); i++) if (play_on(l, s, (way ? way : road.pad)[i]) & (CAME_STOPPED | CAME_DEAD)) die("the --way stops");
 }
 /* Plays the run, and leaves in `s` the state from which the search begins. */
 static void play_known(const Layer *l, RtState *s, const u16 *way) {
@@ -61,6 +95,8 @@ static void play_known(const Layer *l, RtState *s, const u16 *way) {
     const u32 niche = niche_of(&t, 0);
     if (!(road.top = malloc(4 * (road.n + 1)))) die("not enough memory");
     road.top[0] = seek_score(&t, 0);
+    RtState *state = room((road.n / MARK + 1) * sizeof t);
+    state[0] = t;
     for (size_t i = 0; i < road.n && !road.arrives; i++) {
         if (i == road.from && !way) *s = t;
         const u32 r = play_on(l, &t, road.pad[i]);
@@ -68,9 +104,11 @@ static void play_known(const Layer *l, RtState *s, const u16 *way) {
         const i32 v = seek_score(&t, road.pad[i]);
         road.top[i + 1] = v > road.top[i] ? v : road.top[i];
         road.niches |= niche_of(&t, road.pad[i]) != niche;
+        if ((i + 1) % MARK == 0) state[(i + 1) / MARK] = t;
         if (r & CAME_GOAL) { road.arrives = 1; road.n = i + 1; road.ends = v; }
     }
     road.length = road.n;
+    if (road.marks) write_marks(state);
     if (way) for (size_t i = 0; i < road.from; i++) if (play_on(l, s, way[i]) & (CAME_STOPPED | CAME_DEAD)) die("the --way stops");
 }
 /* The highest score of the run by layer `at`. After its end it stands still. */
