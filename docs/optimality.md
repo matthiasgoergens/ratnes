@@ -10,10 +10,10 @@ table at the end says so. Tracked in issue #25.
 > Start is held to the first frame on which the game is in its victory mode in world 8 is at
 > least **T**; and a movie exists that takes exactly T.
 
-The current interval for any finish is **1,965 ≤ T ≤ 3,389 frames**.
-The [lower bound](#the-1965-frame-check) covers every allowed input.
+The current interval for any finish is **2,020 ≤ T ≤ 3,389 frames**.
+The [lower bound](#the-2020-frame-check) covers every allowed input.
 [Elián’s replay](#the-3389-frame-replay) supplies the upper bound.
-That leaves **1,424 frames** between them. Finding the minimum remains open.
+That leaves **1,369 frames** between them. Finding the minimum remains open.
 
 We also time finishes at the axe in 8-4 separately. The best such movie
 checked here takes 17,826 frames, counting the first Start press at frame 40
@@ -1580,9 +1580,67 @@ establish a bound.
 | Potential | **None at present.** The last one, worth 16,398 steps at the first Start press (16,167 without one optional assumption), fell by at most one per step on 1.008×10⁹ transitions of L, but inputs saved since then break it in real play by up to 1,496 in one step, mostly after a death ([lift-gap.md](lift-gap.md#what-has-broken-s5-since)). It is withdrawn, like the 16,945 before it, and is being rebuilt level by level |
 | Exact search on the console | From the state after the first 195 frames of the published run, with eight moves on controller 1 each held for one frame, controller 2 released, no Reset, and the avoid rule of [search.md](search.md) holding at the start and at every frame end including the goal, moving one pixel right needs **6 frames** (`15,902` states, `28,186` edges). With `crates/cpu/src/monitor.rt` and `nes::watch::frame`, `Direct.Answer` in `crates/exact` now drops the CPU premise completely ([semantics-search.md](semantics-search.md)); reproduced on CI proof-checked binaries (`run 50644058349`, `365 s`; earlier `3027b846` and `f5f946a`). A local result about one host-supplied root (#29) |
 | Attack on the lifted machine | `3.99 × 10⁹` steps (`3,993,115,992`) with both controllers free across R1–R3 (`3.48 × 10⁹` R1-safety checked): **0** faster runs, **0** R1 safety or control-flow violations, and **6** real console-confirmed SMB anomalies (springboard scroll leak, W4-4 loopback underflow & 5-slot object-scan overflow, display-buffer overflows up to 79 B, W4-2 vine L+R jump, W1-2 wrong warps). Observations, not proofs ([lift-attack.md](lift-attack.md)) |
-| Current proved bound | **[1,965 frames from Start](#the-1965-frame-check)** for all 65,536 initial controller shift-register pairs. The gap to [Elián’s 3,389-frame replay](#the-3389-frame-replay) is **1,424 frames**. The gap to `17,826` at the axe is `15,861`. |
+| Current proved bound | **[2,020 frames from Start](#the-2020-frame-check)** for all 65,536 initial controller shift-register pairs. The gap to [Elián’s 3,389-frame replay](#the-3389-frame-replay) is **1,369 frames**. The gap to `17,826` at the axe is `15,806`. |
 
 The [World 1-1 work in progress](../wip/smb-1-1/) describes the remaining level and its proposed bounds. The opening check below leaves the full level and the fastest possible finish open. See [issue #25](https://github.com/mikolalysenko/ratnes/issues/25).
+
+### The 2,020-frame check
+
+On 30 December 2026 the [proof-checked `liftcheck` binary](https://github.com/mikolalysenko/ratnes/actions/runs/52809867561)
+accepted **152 + 1,868 = 2,020 frames from Start**, under the
+[same assumptions as the 428-frame check](#the-428-frame-check): any input on both controllers,
+all 65,536 initial shift-register pairs, and as the ending `$075F=07` with `$0770=02` at the same
+time, on any level.
+
+This certificate goes the same way as [the one for 1,965](#the-1965-frame-check): from the first
+Start press through **all of World 1-1** and on into World 1-2, until the game begins to draw column
+32 there. It assumes no starting state after the first 152 frames.
+
+**New: Mario’s position until column 76 of World 1-1.** In the certificate before, the price followed
+Mario himself until column 66 had been drawn. Now it does so for ten columns more, with the first pit
+in between. When column 76 has been drawn, he is at x 863 at least. In the certificate before, the
+cheapest way went into the pipe to the bonus room as soon as column 66 had been drawn. That way costs
+more now, so the cheapest one goes over the ground.
+
+| Frames | Sum | Part |
+| ---: | ---: | --- |
+| 152 | 152 | first Start press to the start of World 1-1 |
+| 324 | 476 | outdoors until column 76 has been drawn; Mario’s position counts here |
+| 488 | 964 | over the ground until the flagpole’s column has been drawn |
+| 22 | 986 | until the touch of the pole |
+| 370 | 1,356 | the clock counts down to zero |
+| 647 | 2,003 | the castle, the black screens and the short scene before 1-2, until control |
+| 17 | 2,020 | World 1-2: a hit at once, and 16 frames behind it |
+
+**What isn’t counted yet.** From column 76 of World 1-1 on, this proof still counts how far the game has
+drawn the level, and not where Mario is. A column costs four frames there; at his highest speed he needs
+more than six. In [Elián’s run](#the-3389-frame-replay) the pole is touched in frame 1,376, on the
+cheapest way of this proof in frame 986.
+
+| Check on this certificate | Result | Elapsed |
+|---|---|---:|
+| `--via-delay 152 --segment … --remaining 1868` | Accepted | 1,861.2 s |
+| Raise the claim to 2,021 with the same prices | Insufficient price at gate 0, row 0 | 1,828.7 s |
+| Alter one starting fact (`$075F = 01`) | Not allowed by the first book, at gate 0, row 0 | 5.3 s |
+
+The checker read 78 books of contracts with 37,588,586 rows and compared 904,629 ways out with the
+starting situations of the books behind them. The claim and the price test used 12 threads and less
+than 12 GB. With the controls these are 84 inputs, 5,128,336,379 bytes. The price test says only that
+these prices can’t pay for one more frame. More false versions were refused as well, each at its
+false place. How the way is cut, and what each piece says, is in
+[the folder of the 1-1 proof](../wip/smb-1-1/).
+
+**Check it yourself.** All proof files are in the [release](https://github.com/mikolalysenko/ratnes/releases/tag/smb-proof-2020),
+with the checker and a short guide. You need Linux on x86-64, 12 GB of memory for the checker,
+and your own copy of the game. The [inventory](../wip/smb-1-1/checkpoints/2020.json)
+records the hashes, commands and results.
+
+**What comes next.** Mario’s position in the rest of 1-1, and then in [World 1-2](../wip/smb-1-2/).
+
+| Item | SHA-256 |
+|---|---|
+| Input manifest | `9ca3b73a40f29c6a33692642c05852f6a37cbc2b65a109e30324c52591959386` |
+| Run and control log manifest | `3a4f1462321dac0770aa4c9354ce86e124681586028d18f1b891234c0dd611a5` |
 
 ### The 1,965-frame check
 
@@ -2109,7 +2167,8 @@ The gap column measures the distance to the 17,826-frame axe run. Subtract 14,43
 
 | Bound | Shift registers | Gap to `17,826` | CI run / commit (`liftcheck` SHA-256) | Members / size | Time / peak RSS | Notes & cert hashes (meta / pages SHA-256) |
 | ---: | --- | ---: | --- | --- | --- | --- |
-| **1,965** | **any (all 65,536)** | **15,861** | [`52809867561`](https://github.com/mikolalysenko/ratnes/actions/runs/52809867561) (`1287077c…`) | 82 inputs, 5,003,629,912 B | 1,634.1 s / under 14 GB | [152 + 1,813 frames, controls and hashes](#the-1965-frame-check). All of World 1-1 with the game clock, Mario’s position until column 66, and the first two sections of 1-2. The full replay used 14 threads. |
+| **2,020** | **any (all 65,536)** | **15,806** | [`52809867561`](https://github.com/mikolalysenko/ratnes/actions/runs/52809867561) (`1287077c…`) | 84 inputs, 5,128,336,379 B | 1,861.2 s / under 12 GB | [152 + 1,868 frames, controls and hashes](#the-2020-frame-check). All of World 1-1 with the game clock, Mario’s position until column 76, and the first two sections of 1-2. The full replay used 12 threads. |
+| 1,965 | **any (all 65,536)** | **15,861** | [`52809867561`](https://github.com/mikolalysenko/ratnes/actions/runs/52809867561) (`1287077c…`) | 82 inputs, 5,003,629,912 B | 1,634.1 s / under 14 GB | [152 + 1,813 frames, controls and hashes](#the-1965-frame-check). All of World 1-1 with the game clock, Mario’s position until column 66, and the first two sections of 1-2. The full replay used 14 threads. |
 | 1,803 | **any (all 65,536)** | **16,023** | [`52809867561`](https://github.com/mikolalysenko/ratnes/actions/runs/52809867561) (`1287077c…`) | 64 inputs, 3,875,279,386 B | 739.1 s / under 9 GB | [152 + 1,651 frames, controls and hashes](#the-1803-frame-check). All of World 1-1 with the game clock, until control in 1-2. The full replay used 14 threads. |
 | 1,421 | **any (all 65,536)** | **16,405** | [`52809867561`](https://github.com/mikolalysenko/ratnes/actions/runs/52809867561) (`1287077c…`) | 66 inputs, 3,496,707,011 B | 689.9 s / under 8 GB | [152 + 1,269 frames, controls and hashes](#the-1421-frame-check). All of World 1-1, until control in 1-2. The full replay used 14 threads. |
 | 769 | **any (all 65,536)** | **17,057** | [`51712393736`](https://github.com/mikolalysenko/ratnes/actions/runs/51712393736) (`5356febc…`) | 36 inputs, 2,132,915,749 B | 6,178.4 s / under 7 GB | [152 + 617 frames, controls and hashes](#the-769-frame-check). World 1-1 up to the flagpole. The full replay used three threads and one job. |
