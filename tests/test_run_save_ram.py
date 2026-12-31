@@ -274,6 +274,42 @@ class SaveRamTests(unittest.TestCase):
                         saved = f.read()
                     self.assertEqual((len(saved), saved[0]), (8192, 0x22))
 
+    def test_the_chip_with_the_battery_of_racermate_is_the_one_that_is_kept(self):
+        """Two chips of 32 KiB of CHR RAM, and the battery is on the second.
+        https://www.nesdev.org/wiki/INES_Mapper_168"""
+        def store(value, address):
+            return bytes([0xA9, value, 0x8D, address & 0xFF, address >> 8])
+
+        def at(address):
+            return store(address >> 8, 0x2006) + store(address & 0xFF, 0x2006)
+
+        wait = bytes([0x2C, 0x02, 0x20, 0x10, 0xFB])
+        code = bytes([0x78]) + wait + wait
+        # A byte into each chip, after the lock of the second is open, and what the second held before.
+        code += store(0x04, 0xC000) + store(0x00, 0xC000)
+        code += store(0x08, 0x8000) + at(0x1034) + bytes([0xAD, 0x07, 0x20, 0xAD, 0x07, 0x20, 0x85, 0x00])
+        code += at(0x1034) + store(0x5A, 0x2007) + store(0x00, 0x8000) + at(0x1034) + store(0xA5, 0x2007)
+        spin = 0xC000 + len(code)
+        code += bytes([0x4C, spin & 0xFF, spin >> 8])
+        prg = bytearray(b"\xEA" * 0x20000)
+        prg[0x1C000:0x1C000 + len(code)] = code
+        prg[0x1FFFA:0x20000] = b"\x00\xC0" * 3
+        images = {
+            "nes2": nes2(bytes(prg), chr_data=b"", mapper=168, battery=True, chr_ram_shift=9, chr_nvram_shift=9),
+            "ines": ines(bytes(prg), mapper=168, flags6=0x02),
+        }
+        for name, rom in images.items():
+            rom_path = self._save(name + "-168.nes", rom)
+            sav_path = os.path.join(self.dir.name, name + "-168.sav")
+            for before in (0x00, 0x5A):
+                with self.subTest(header=name, before=before):
+                    done = ratnes("run", rom_path, "--frames", 4, "--save-ram", sav_path, "--peek", "0000")
+                    self.assertEqual(done.returncode, 0, done.stderr.decode(errors="replace"))
+                    self.assertEqual(parse_peek(done.stdout), {0: before})
+                    with open(sav_path, "rb") as f:
+                        saved = f.read()
+                    self.assertEqual((len(saved), saved[0x34], saved[0x1034]), (32768, 0x5A, 0x00))
+
     def test_namco_163_saves_the_ram_inside_the_chip(self):
         # Counts runs in the chip's byte $05, through its address and data ports.
         # https://www.nesdev.org/wiki/INES_Mapper_019

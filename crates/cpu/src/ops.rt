@@ -388,8 +388,10 @@ pub fn store_val(cpu: &Cpu, op: u8) -> u8
 
 /// Prepares `cpu.data` and `cpu.addr_hi` for the final write cycle of an
 /// indexed store, including page-cross high-byte corruption for SHA/SHY/SHX/TAS.
-/// If RDY went low on the preceding dummy read cycle, the `& (H + 1)` term is
-/// dropped on the NMOS 6502.
+/// If RDY went low on the preceding dummy read cycle, the byte that is stored
+/// goes without its `& (H + 1)`. The address of a store that crosses a page
+/// keeps it: that is what the 2A03's transistor netlist does
+/// (`tools/hwtests/cases_apu.py`, "STORES THAT CROSS A PAGE").
 /// https://www.nesdev.org/wiki/CPU_unofficial_opcodes
 pub fn prepare_indexed_store(cpu: &mut Cpu, op: u8, base_hi: u8, crossed: bool)
     ensures {
