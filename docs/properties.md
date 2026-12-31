@@ -142,6 +142,7 @@ Some other functional facts are proved as well:
 | `Nes::run_frame` | It returns: its loop's measure is the distance to the next vertical blank |
 | `Nes::cycle`, `Nes::run_frame` | The cartridge's ROM bytes are unchanged: a game cannot rewrite itself |
 | The memory map | A write below `$2000` changes the one byte of RAM at the address modulo 2048, and the bus latch, and no other byte of RAM; a read there returns that byte ([`crates/nes/proofs/Theorems.antt`](../crates/nes/proofs/Theorems.antt)) |
+| `Nes::save`, `Nes::key` | They append the bytes of a written encoding. Two consoles with the same ROM and equal savestates are equal; with equal keys they are equal but for the counters, `ports.polled` and the PPU's six fields of `KeyEq` ([`crates/nes/proofs/StateCodec.antt`](../crates/nes/proofs/StateCodec.antt)). The two assumptions of the CPU's and the cartridge's codecs stay. Decoding is not specified for the whole console yet |
 | The codecs of the APU, the cartridge, the CPU and the PPU | Decoding what `save` wrote gives back the same state; two states with equal keys are equal (for a cartridge given the same ROM; for the PPU modulo the six omitted counter/power-on fields `KeyEq`) ([`crates/apu/proofs/StateCodec.antt`](../crates/apu/proofs/StateCodec.antt), [`crates/cart/proofs/StateCodec.antt`](../crates/cart/proofs/StateCodec.antt), [`crates/cpu/proofs/StateCodec.antt`](../crates/cpu/proofs/StateCodec.antt), [`crates/ppu/proofs/StateCodec.antt`](../crates/ppu/proofs/StateCodec.antt)). For the APU and PPU this holds of every state the program can reach, with no hypothesis; for the cartridge it assumes each RAM is under 2^32 bytes; for the CPU it assumes the two unused bits of the status byte hold their fixed pattern, which the code keeps but the type does not yet carry |
 | The movie formats | `parse` and `write` compute the written decoding and encoding of `.rnm` and of FM2; for every valid movie, decoding its `.rnm` encoding gives the same movie back, and decoding its FM2 encoding gives the part of it that FM2 can carry; two files that decode to the same movie replay the same ([`crates/movie/proofs/Rnm.antt`](../crates/movie/proofs/Rnm.antt), [`crates/movie/proofs/Fm2.antt`](../crates/movie/proofs/Fm2.antt), [semantics-movie.md](semantics-movie.md)). The two hashes are total and tested only |
 | The clock | NTSC and Dendy run exactly three PPU dots per CPU cycle in steady state, PAL sixteen every five cycles; the power-on alignment shifts every dot by a constant ([`crates/nes/proofs/Theorems.antt`](../crates/nes/proofs/Theorems.antt)) |
@@ -151,7 +152,8 @@ Some other functional facts are proved as well:
 | `cart::ciram_index` | Horizontal and vertical arrangements mirror the four nametables onto the console's two as documented |
 | `Ppu::nmi`, `Ppu::read` | The NMI output is the vblank flag gated by its enable bit; reading `$2002` clears the vblank flag and the write toggle |
 
-What is not proved yet: that equal state keys give equal futures. `cycle` computes the written
+What is not proved yet: that equal state keys give equal futures. Equal keys do mean equal consoles,
+up to the fields that the key leaves out; that those change nothing is left. `cycle` computes the written
 specification of the console (`ensures cycle_sem`), with `cpu_clock_eq_fn` bundling official
 opcodes and the 105 unofficial opcodes specified by separate contracts on `Cpu::clock`
 ([design](design.md#why-rattle-and-how-the-proofs-attach)).

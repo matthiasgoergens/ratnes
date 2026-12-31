@@ -166,7 +166,8 @@ fn same_cart_part(a: &Nes, b: &Nes) -> Option<&'static str> {
     None
 }
 
-/// Both writers append: what `out` holds stays, and records can follow each other.
+/// Both writers append: what `out` holds stays, and records can follow each other. That is proved
+/// for every console; this checks the compiled program.
 fn check_append(nes: &Nes, saved: &[u8], key: &[u8]) -> Result<(), String> {
     let lead: [u8; 7] = [0xA5, 0x00, 0xFF, 0x43, 0x4F, 0x4E, 0x53];
     let mut all: Vec<u8> = Vec::new();
