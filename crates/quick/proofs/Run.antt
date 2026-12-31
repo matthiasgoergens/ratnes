@@ -21,8 +21,9 @@ from Rattle.nes.types use Input, Nes, Output, Wires
 from Rattle.ppu.specs.Ppu use ppu_nmi
 from Rattle.quick.crate.needs use
     advance-advance_wired-requires-clause-ahead-goal, advance-returns-clause-ahead-goal,
-    advance-returns-clause-went-goal, finish_block-returns-clause-sem-goal,
-    finish_block-returns-then-polled-ne0-clause-sem-goal,
+    advance-returns-clause-went-goal, catch_picture-returns-clause-closer-goal,
+    catch_picture-returns-clause-count-goal, catch_picture-returns-clause-stands-goal,
+    finish_block-returns-clause-sem-goal, finish_block-returns-then-polled-ne0-clause-sem-goal,
     finish_block-returns-then-status_until-eq0-clause-sem-goal,
     go_on-look_from-requires-clause-owing-goal, go_on-returns-clause-closer-goal,
     go_on-returns-clause-count-goal, go_on-returns-clause-stands-goal, hear-returns-clause-moved-goal,
@@ -67,7 +68,7 @@ from Rattle.quick.specs.Behind use
     went_heard_wired, went_to_standard, went_wired_one, wire_at
 from Rattle.quick.specs.Lag use byte_or_zero
 from Rattle.quick.specs.StatusBlock use asked, asked_on, steps_polled_bound
-from Rattle.quick.specs.Turns use turned, turned_near, turned_stands
+from Rattle.quick.specs.Turns use caught_near, caught_stands, turned, turned_near, turned_stands
 from Rattle.quick.types use Quick, Wiring
 from RattleGenerated.Prelude use Bool, List, Some, cond, eqb, false, length, refl, true, ◌≡◌, ◌⊎◌, ◌||◌
 from native.List use take
@@ -138,7 +139,7 @@ look_from-returns-clause-ahead known =
       inl way ↦ (omega (way.left-is), omega (way.left-is, way.if-sound-shown.is))
       | inr way ↦ (omega (way.left-is, way.if-sound-shown.is), omega (way.left-is))
     ] in
-  let some : 0 < left = omega (known.if-left-lt8.is) in
+  let some : 0 < left = omega (known.if-left-eq0.is) in
   let fewer : left ≤ pick.picture - old.owed = omega (two.1, shown.ensures.value) in
   let within : (old.behind + left ≤ sound.result) × (old.owed + left ≤ beam.result)
       × (old.owed + left ≤ board.result) =
@@ -238,6 +239,38 @@ go_on-returns-clause-closer known =
     ap (λ (n : Nes). to_blank n input) known.end-nes
     ∙ ap (λ (y : Nes × Output). to_blank y.0 input) at in
   omega (near.2, same, known.look_from.ensures.same.0, known.if-cycles-owed.is)
+
+pub catch_picture-returns-clause-stands {𝓁} : catch_picture-returns-clause-stands-goal {𝓁}
+catch_picture-returns-clause-stands known =
+  let q = known.args.quick.old in
+  let q1 = known.args.quick.new in
+  let nes = known.args.nes.old in
+  let out = known.args.out.old in
+  ap (λ (n : Nes). real q1 n known.args.out.new) known.end-nes
+  ∙ ap (λ (y : Nes × Output). real q1 y.0 y.1) known.picture.ensures.sem
+  ∙ caught_stands q q1 nes out known.look_from.ensures.same
+
+pub catch_picture-returns-clause-count {𝓁} : catch_picture-returns-clause-count-goal {𝓁}
+catch_picture-returns-clause-count known =
+  let q = known.args.quick.old in
+  let nes = known.args.nes.old in
+  let out = known.args.out.old in
+  let near = caught_near q nes out known.args.input known.requires.owed known.requires.ahead.0 in
+  ap (λ (n : Nes). n.counters.vblanks) known.end-nes
+  ∙ ap (λ (y : Nes × Output). y.0.counters.vblanks) known.picture.ensures.sem
+  ∙ near.0
+
+pub catch_picture-returns-clause-closer {𝓁} : catch_picture-returns-clause-closer-goal {𝓁}
+catch_picture-returns-clause-closer known =
+  let q = known.args.quick.old in
+  let nes = known.args.nes.old in
+  let out = known.args.out.old in
+  let input = known.args.input in
+  let near = caught_near q nes out input known.requires.owed known.requires.ahead.0 in
+  let same : to_blank known.args.nes.new input ≡ to_blank (picture q.owed (nes, out)).0 input =
+    ap (λ (n : Nes). to_blank n input) known.end-nes
+    ∙ ap (λ (y : Nes × Output). to_blank y.0 input) known.picture.ensures.sem in
+  omega (near.1, same, known.look_from.ensures.ahead.0.0)
 
 -- ============================================================================
 -- A block
