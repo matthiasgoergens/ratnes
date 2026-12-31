@@ -63,9 +63,9 @@ pub from Draw use
     clipped, code, column_code, eight_over, mix_code, over, paint_value, shown, sprite_more, sprite_over,
     two_bits, visible
 pub from Gather use held_v, table_of
-pub from Heard use Quiet, counts, heard
+pub from Heard use Quiet, counts, heard, heard_level
 pub from Jump use DrawnMany, Later, LineAfter, Shows, Skipped, found_show
-pub from Line use Fetched, Pictured, Starts, Struck
+pub from Line use Fetched, LateStarts, Pictured, Starts, Struck, four_pixels, restore_four_pixels
 pub from LineZero use
     DeferredStarts, bg_zero, chosen_zero, front_zero, hit_zero, pixel_zero, set_pixel0, shift_deferred,
     shift_slot
@@ -134,6 +134,7 @@ pub from Rattle.ppu.specs.Events use dots_to_event
 pub from Rattle.ppu.specs.Falls use drop
 pub from Rattle.ppu.specs.Finds use ListedOn, at_line
 pub from Rattle.ppu.specs.HearsWithin use Clearing
+pub from Rattle.ppu.specs.Loads use at_sprite, last_pixels
 pub from Rattle.ppu.specs.Many use iter_tick
 pub from Rattle.ppu.specs.ManyLines use TakesMany, meets_on
 pub from Rattle.ppu.specs.Plain use column_read
