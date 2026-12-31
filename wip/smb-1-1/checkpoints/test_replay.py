@@ -177,6 +177,25 @@ class Checkpoints(unittest.TestCase):
             self.assertEqual(command[command.index("--threads") + 1], "7")
 
     @patch("replay.subprocess.run")
+    def test_another_checker_has_to_be_named_in_the_record(self, run):
+        record = replay.load(2020)
+        lines = [subprocess.CompletedProcess([], int(case != "claim"),
+                                             (record["checks"][case]["result"] + "\n").encode())
+                 for case in replay.CASES]
+        self.assertEqual(len(record["also_checked_by"]), 1)
+        for sha in replay.checkers(record):
+            run.side_effect = lines
+            with patch("replay.sha256", return_value=sha), patch("builtins.print"):
+                replay.replay(record, Path("."), Path("liftcheck"), Path("image"), 7)
+        self.assertEqual(run.call_count, 6)
+        old = replay.load(1965)
+        self.assertEqual(replay.checkers(old), [old["checker_sha256"]])
+        with patch("replay.sha256", return_value=record["also_checked_by"][0]):
+            with self.assertRaisesRegex(ValueError, "checker digest"):
+                replay.replay(old, Path("."), Path("liftcheck"), Path("image"), 7)
+        self.assertEqual(run.call_count, 6)
+
+    @patch("replay.subprocess.run")
     def test_replay_requires_exact_controls(self, run):
         record = replay.load(431)
         root = Path(".")
