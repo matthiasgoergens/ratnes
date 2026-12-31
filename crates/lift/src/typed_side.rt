@@ -231,6 +231,7 @@ fn near(
     let mut s = typed_hint::recall(h, seen, d);
     if s == 0 { s = routine::newest(&seen.seen, d); }
     let mut j = hunt(prg, t, a, w, d, e, how, v, us, rs, seen, cap, ANY, s, 1);
+    if j == 0 && h.brisk { return false; }
     if j == 0 { j = hunt(prg, t, a, w, d, e, how, v, us, rs, seen, cap, LIKELY, s, rs.len()); }
     if j == 0 { j = hunt(prg, t, a, w, d, e, how, v, us, rs, seen, cap, UNLIKELY, s, rs.len()); }
     if j == 0 { return false; }
@@ -420,11 +421,12 @@ fn unsplit(
     case_ok(prg, t, o, lead, ys, p, ns, seen, a, h)
 }
 
-// The same, if a try is worth it at depth k of the split. Many states of a
-// split go to one row whatever the cells hold that are left to split.
+// The same, if a try is worth it at depth k of the split: after the first
+// state with another value for cell k. Many states of a split go to one row
+// whatever the cells hold that are left to split.
 fn tried(
     prg: &[u8], t: &Table, o: &Own, lead: bool, ys: &[Term], p: &Pact, ns: &[Row], seen: &Trails,
-    n: &Row, fs: &[Vec<u32>], m: &AbsState, k: usize, a: &mut Row, h: &mut Hints,
+    n: &Row, fs: &[Vec<u32>], m: &AbsState, k: usize, first: bool, a: &mut Row, h: &mut Hints,
 ) -> bool
     requires non_empty { 0 < length prg.now }
     requires twin { specs.typed_deep.Twin a.old n.now }
@@ -436,8 +438,10 @@ fn tried(
     ensures twin { specs.typed_deep.Twin a.new n.now }
 {
     let pc = m.regs.pc;
-    if !typed_hint::bold(h, pc, k) { return false; }
+    if !first || !typed_hint::bold(h, pc, k) { return false; }
+    typed_hint::hurry(h, true);
     let good = unsplit(prg, t, o, lead, ys, p, ns, seen, n, fs, m, a, h);
+    typed_hint::hurry(h, false);
     typed_hint::told(h, pc, k, good);
     good
 }
@@ -462,7 +466,6 @@ fn deep(
     if typed::peek(m, c).mask == 0xFF {
         return deep(prg, t, o, lead, ys, p, ns, seen, n, fs, m, cuts, k + 1, a, h);
     }
-    if tried(prg, t, o, lead, ys, p, ns, seen, n, fs, m, k, a, h) { return true; }
     let vs = typed_sum::choice(t, &n.ones, &n.twos, m, c);
     fan(prg, t, o, lead, ys, p, ns, seen, n, fs, m, cuts, k, c, &vs, a, h)
 }
@@ -490,11 +493,14 @@ fn fan(
     ensures twin { specs.typed_deep.Twin a.new n.now }
 {
     let mut q = *m;
+    let mut first = true;
     let mut v: u16 = 0;
     while v < 256 {
         if vs[v as usize] == 1 {
             typed::fix(&mut q, c, v as u8);
             if !deep(prg, t, o, lead, ys, p, ns, seen, n, fs, &q, cuts, k + 1, a, h) { return false; }
+            if tried(prg, t, o, lead, ys, p, ns, seen, n, fs, m, k, first, a, h) { return true; }
+            first = false;
         }
         v += 1;
     }

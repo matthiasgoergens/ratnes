@@ -146,7 +146,7 @@ typed_side-fan-loop-v-preserved k =
             let one = get_or_of_get_elem? vs v k.element-vs.value 0 k.element-vs.is in
             absurd (way.if-vs-eq1.is (sym one ∙ shown))) ] in
     let twin : Twin k.if-vs-eq1.a n = elim k.if-vs-eq1.branch [
-          inl way ↦ subst (λ (z : Row). Twin z n) (sym way.a-is) way.deep.ensures.twin
+          inl way ↦ subst (λ (z : Row). Twin z n) (sym way.a-is) way.tried.ensures.twin
         | inr way ↦ subst (λ (z : Row). Twin z n) (sym way.a-is) old.1 ] in
     let settled : Settled m k.if-vs-eq1.q c = elim k.if-vs-eq1.branch [
           inl way ↦

@@ -100,10 +100,11 @@ pub(crate) struct Hint {
     last: [u32; 4096],
     when: [u32; 4096],
     turn: u32,
+    pub(crate) brisk: bool,
 }
 
 fn none() -> Hint {
-    Hint { last: [0; 4096], when: [0; 4096], turn: 0 }
+    Hint { last: [0; 4096], when: [0; 4096], turn: 0, brisk: false }
 }
 
 /// One for each list of Trails. A place in one list says nothing about the
@@ -125,7 +126,14 @@ fn slot(pc: u16, k: usize) -> usize
     (pc as usize).wrapping_mul(8).wrapping_add(k) % SLOTS
 }
 
-/// Whether to try a state at pc as it is before cell k of its split is split.
+/// A search that is brisk ends after the first two rows. A try that may fail
+/// is one: to find that no row fits, all of them have to be looked at.
+pub(crate) fn hurry(h: &mut Hints, on: bool) {
+    h.rows.brisk = on;
+    h.exits.brisk = on;
+}
+
+/// Whether to try a state at pc whose cell k would be split next as it is.
 /// Where that failed before, the next try waits, longer each time.
 pub(crate) fn bold(h: &mut Hints, pc: u16, k: usize) -> bool {
     let i = slot(pc, k);
