@@ -329,7 +329,7 @@ a GeForce RTX 5090 and a Ryzen 7 9850X3D (8 cores, 16 threads) and little else t
 
 | Machine | PC, graphics card | Width | PC, processor | Width |
 |---|---:|---:|---:|---:|
-| whole machine, every cycle | 49.2 million | 300,000 | 5.2 million | 60,000 |
+| whole machine, every cycle | 54.6 million | 300,000 | 5.2 million | 60,000 |
 | `lift = plain` | 120 million | 1,000,000 | 9.3 million | 60,000 |
 | `lift = plain`, `reduce = bold` | 201 million | 1,000,000 | 18.0 million | 200,000 |
 
@@ -343,7 +343,8 @@ The whole level, 1,262 inputs to the flagpole, with `lift = plain` and `reduce =
 
 All of these find the flagpole after the same 1,262 inputs. On the way to the pipe every layer was compared between the card and the
 processor, at width 20,011, for the whole machine and for the reduced one: the same number of states, of equal children and the
-same best score in all 179. The same holds for 110 layers of *Super Mario Bros. 3*, *Batman*, *Castlevania* and *Mega Man 2*, at width 3,001.
+same best score in all 179. The same holds for 110 layers of *Super Mario Bros. 3*, *Batman*, *Castlevania* and *Mega Man 2*, at width 3,001, and for 150 layers
+of *Contra*, *Mega Man 2* and *Castlevania* on the whole machine, at width 2,000.
 The test suite has no graphics card, so such a comparison is worth repeating after a change to the machine or to the card's code.
 
 Seven games on the same card, with `niche = auto`, a width of 100,000 and the first 160 layers. `lift = auto` takes the program alone
@@ -352,12 +353,12 @@ where it agrees with the whole machine:
 | Game | Machine | Frames per second |
 |---|---|---:|
 | *Super Mario Bros.* | plain | 78.9 million (114 million at a width of 1,000,000) |
-| *Batman* | plain | 43.5 million (64.0 million at a width of 1,000,000) |
-| *Ninja Gaiden* | plain | 36.1 million |
-| *Super Mario Bros. 3* | plain | 20.6 million (25.7 million at a width of 500,000) |
-| *Mega Man 2* | whole | 18.1 million |
-| *Castlevania* | whole | 15.5 million |
-| *Contra* | whole | 6.9 million |
+| *Batman* | plain | 43.9 million (62.8 million at a width of 1,000,000) |
+| *Ninja Gaiden* | plain | 34.6 million |
+| *Super Mario Bros. 3* | plain | 26.5 million (32.5 million at a width of 500,000) |
+| *Mega Man 2* | whole | 20.3 million |
+| *Castlevania* | whole | 15.7 million |
+| *Contra* | whole | 11.3 million |
 
 A Mac mini (Apple M6, 8 threads) with other work at the same time reaches 1.3 to 1.8 million frames a second for the whole machine,
 2.5 to 2.8 million with `lift = plain` and 2.8 to 4.5 million with `reduce = bold` as well; its graphics card up to 6.9 million.

@@ -152,7 +152,7 @@ who made these measurements possible. CI checks the recorded [test-ROM verdicts]
 | **[`nes-test-roms`](https://github.com/christopherpow/nes-test-roms)** | **199 / 201** judged + **5 / 5** audio | `112` using blargg’s protocol · `72` onscreen · `15` picture · `5` audio ([one unreadable, 83 unjudged](docs/test-roms.md#overall-summary)) |
 | **[External hardware suites](docs/test-roms.md#test-programs-of-many-authors)** | **111 / 111** judged | Expansion audio, submappers, VRC2/4/6/7, MMC1A, MMC3B reload, MMC5, N163, `INC $2007` across all 4 clock phases ([suites.txt](tests/expected/suites.txt), [suites_audio.txt](tests/expected/suites_audio.txt), [suites_dma.txt](tests/expected/suites_dma.txt)) |
 | **Netlist clock-edge suite** | **201 / 201** × 4 phases | 2A03/2C02 switch-level register & OAM timing programs ([test_clock_edges.py](tests/test_clock_edges.py), [test_ppu_eval_stop.py](tests/test_ppu_eval_stop.py)) |
-| **[Our own test ROMs](docs/test-roms.md#test-roms-from-the-chips-themselves)** | **4,041 / 4,043** × 4 phases | Five ROMs whose expected values come from the simulated chips, with every AccuracyCoin subject in them; the `2` failures are [known](docs/semantics-ppu.md#known-differences) and come in one phase ([test_hwtests.py](tests/test_hwtests.py), [other emulators](docs/test-roms.md#other-emulators)) |
+| **[Our own test ROMs](docs/test-roms.md#test-roms-from-the-chips-themselves)** | **4,094 / 4,096** × 4 phases | Five ROMs whose expected values come from the simulated chips, with every AccuracyCoin subject in them; the `2` failures are [known](docs/semantics-ppu.md#known-differences) and come in one phase ([test_hwtests.py](tests/test_hwtests.py), [other emulators](docs/test-roms.md#other-emulators)) |
 | **[`holy-mapperel`](https://github.com/pinobatch/holy-mapperel) + [`saxtest`](https://github.com/HeeminTV/Famicom-Tests) + [`full_nes_palette`](https://forums.nesdev.org/viewtopic.php?t=1209)** | **40 / 40** + **1 / 1** + **1 / 1** | Plus `6` [Tengen RAMBO-1 ROMs](https://github.com/teaguecl/nes_tengen_rambo1_research). `49` board modules cover `607` mapper numbers (`472` documented, `135` experimental; [docs/boards.md](docs/boards.md)) |
 
 Cartridge and system support includes MMC5 (with PPU reads and vertical split), the [Famicom Disk System](docs/disk-system.md) (`.fds`), the [Vs. System](docs/vs-system.md), selectable PPU revisions (`--ppu 2C02G|2C02E|2C03`), selectable MMC3 revisions (`sharp-b`, `alt`, `mmc6`, `nec-a`, `nec-b`), and five expansion sound chips (Namco 163, VRC6, VRC7, Sunsoft 5B, and MMC5). In a 600-frame boot sweep across 132 mappers, **2,181 of 2,182** commercial ROMs booted cleanly with zero crashes — including **1,702 of 1,702** on the earlier 16-mapper set after fixing all five round-2 failures, with one remaining mapper-206 ROM stuck ([docs/compare-sweep.md](docs/compare-sweep.md#011-all-games-boot-sweep-2026-12-29-2182-roms-across-132-mappers)).
@@ -161,7 +161,7 @@ Cartridge and system support includes MMC5 (with PPU reads and vertical split), 
 
 Real consoles differ by revision and power-on state, so every known hardware chance variable is exposed as a parameter ([docs/nondeterminism.md](docs/nondeterminism.md)) and every unpinned timing constant stays marked `UNPINNED` in the source ([docs/pinning.md](docs/pinning.md)). Known limits compared with full gate-level simulators (Visual 2A03/2C02, BreakNES) or broader multi-peripheral emulators:
 
-- **Remaining sub-dot edges ([#14](https://github.com/mikolalysenko/ratnes/issues/14)):** `44` bytes that still differ from the netlists across the 22 stress suites, most of them a race on the carry of coarse X when rendering is switched in mid-line ([listed here](docs/semantics-ppu.md#known-differences)), and `2` of the 4,043 tests of our own ROMs: a write to `$2004` with another access right behind it at the start of the pre-render line. APU and cartridge half-cycle edges are still being closed.
+- **Remaining sub-dot edges ([#14](https://github.com/mikolalysenko/ratnes/issues/14)):** `44` bytes that still differ from the netlists across the 22 stress suites, most of them a race on the carry of coarse X when rendering is switched in mid-line ([listed here](docs/semantics-ppu.md#known-differences)), and `2` of the 4,096 tests of our own ROMs: a write to `$2004` with another access right behind it at the start of the pre-render line. APU and cartridge half-cycle edges are still being closed.
 - **PAL, Dendy & analog:** PAL and Dendy sub-dot edges have no published transistor netlist and remain `UNPINNED`; analog effects (beyond optional `--ntsc` composite decoding and expansion audio mixing) sit outside the digital core semantics.
 - **Breadth caveats:** `135` of the `607` mappers are marked experimental (derived from other emulators, not verified on hardware); FDS and Vs. System are covered by synthetic hardware tests rather than commercial disk/arcade dumps (and Vs. dual-CPU is not implemented yet); peripherals beyond standard pads, four-player adapters, the light gun, Arkanoid Vaus, and the Vs. control panel are not modelled.
 
@@ -246,11 +246,11 @@ Frames per second in a search of *Super Mario Bros.* 1-1 with ten inputs, on a G
 
 | What is played | Graphics card | Processor |
 |---|---:|---:|
-| the whole machine, every cycle | 49.2 million | 5.2 million |
+| the whole machine, every cycle | 54.6 million | 5.2 million |
 | the program without the picture and the clock | 120 million | 9.3 million |
 | also without the calls that the goal doesn't need | 201 million | 18.0 million |
 
-On the card, *Batman* plays 64.0 million frames per second, *Ninja Gaiden* 36.1, *Super Mario Bros. 3* 25.7, *Mega Man 2* 18.1, *Castlevania* 15.5 and *Contra* 6.9.
+On the card, *Batman* plays 62.8 million frames per second, *Ninja Gaiden* 34.6, *Super Mario Bros. 3* 32.5, *Mega Man 2* 20.3, *Castlevania* 15.7 and *Contra* 11.3.
 
 ## sentar
 
@@ -375,6 +375,6 @@ The `ratnes` code is licensed under the [MIT License](LICENSE). Contributions ar
 
 ---
 
-*Note on formal verification: every function across all ten machine crates (`5,140` functions, `0 #[partial]`, `0` axioms, `0 unsafe`) is proved total in CI — `Nes::cycle` never panics and `Nes::run_frame` always terminates — and tied to `339,424` lines of AnTT specifications and proofs covering the chips (all `256 / 256` 6502 opcodes and `607` cartridge mapper numbers), console, movie formats, exact BFS checker, lifted console reduction (`R1`), and certificate/contract-book checker (`R3`), alongside a standalone zero-Mathlib Lean 4 export of all `256 / 256` 6502 opcodes (`51,200 / 51,200` SingleStepTests cases passing). See [docs/properties.md](docs/properties.md) and [docs/lean.md](docs/lean.md) for the crate-by-crate breakdown, what is proved versus only tested, and what remains open.*
+*Note on formal verification: every function across all ten machine crates (`5,154` functions, `0 #[partial]`, `0` axioms, `0 unsafe`) is proved total in CI — `Nes::cycle` never panics and `Nes::run_frame` always terminates — and tied to `339,487` lines of AnTT specifications and proofs covering the chips (all `256 / 256` 6502 opcodes and `607` cartridge mapper numbers), console, movie formats, exact BFS checker, lifted console reduction (`R1`), and certificate/contract-book checker (`R3`), alongside a standalone zero-Mathlib Lean 4 export of all `256 / 256` 6502 opcodes (`51,200 / 51,200` SingleStepTests cases passing). See [docs/properties.md](docs/properties.md) and [docs/lean.md](docs/lean.md) for the crate-by-crate breakdown, what is proved versus only tested, and what remains open.*
 
 *The logo was drawn by an image model. Nintendo and NES are trademarks of Nintendo, which has nothing to do with this project.*
