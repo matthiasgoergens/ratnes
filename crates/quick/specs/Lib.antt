@@ -31,8 +31,10 @@ pub mod TilesLatched
 pub mod Gather
 pub mod Reads
 
-pub from Apart use Again, AloneGoes, Passed, Undisturbed, on_board
-pub from Behind use Ahead, Blocked, Moved, Reached, Went, real, settled, to_blank, to_go, told
+pub from Apart use Again, AloneGoes, AloneGoesWired, Passed, PassedWired, Undisturbed, on_board
+pub from Behind use
+    Ahead, AheadIrq, AheadWired, Blocked, Moved, Reached, ReachedWired, Went, WentWired, fixed_wiring,
+    port0_at, real, run_frame_wired_post, settled, standard_wiring, to_blank, to_go, told, wire_at
 pub from Blank use Rests, caught
 pub from Clocks use Regular, before, flags, line_over, past, turn_if
 pub from Copy use
@@ -87,7 +89,7 @@ pub from Rattle.cart.specs.Tables use
     latch_tables, latch_unit, mmc1_table_bank, n163_tables, names_outside, ntbank_tabled, paged_tabled,
     pattern_memory, tabled
 pub from Rattle.cpu.specs.Block use env, left
-pub from Rattle.nes.specs use nes_run_frame_post, timing_spec
+pub from Rattle.nes.specs use nes_run_frame_lines_post, nes_run_frame_post, timing_spec
 pub from Rattle.nes.specs.Apart use sounds, waits
 pub from Rattle.nes.specs.Beam use Far
 pub from Rattle.nes.specs.Clock use ppu_div
