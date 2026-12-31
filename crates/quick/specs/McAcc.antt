@@ -129,7 +129,7 @@ mcacc_fall_a12 m a =
           let c2 = cond (sym h i) (mmc3_clock_irq m) m in
           record c2 { a12_low_cycles = bit_and (c2.a12_low_cycles + 1) 7; a12_last = false }))
 
-mcacc_fall_eq :
+pub mcacc_fall_eq :
   (m : Mmc3)
   → mcacc_fall m
     ≡ record (cond (eqb m.a12_low_cycles 0) (mmc3_clock_irq m) m)
@@ -376,15 +376,15 @@ mcacc_seen_false m h =
       ∙ (λ i. record m { a12_last = sym off i })
       ∙ sym (cond_off m.a12_last (mcacc_fall m) m off))
 
-mcacc_seen_a12 : (high : Bool) (m : Mmc3) → (seen high m).a12_last ≡ high
+pub mcacc_seen_a12 : (high : Bool) (m : Mmc3) → (seen high m).a12_last ≡ high
 unfolding mmc3_ppu_addr
 mcacc_seen_a12 true _ = refl
 mcacc_seen_a12 false _ = refl
 
-mcacc_seen_is : (high : Bool) (m : Mmc3) → mmc3_is_mcacc m ≡ true → mmc3_is_mcacc (seen high m) ≡ true
+pub mcacc_seen_is : (high : Bool) (m : Mmc3) → mmc3_is_mcacc m ≡ true → mmc3_is_mcacc (seen high m) ≡ true
 mcacc_seen_is high m hm = same_mcacc m (seen high m) (counted_banks m (cond high 4096 0)) hm
 
-mcacc_seen_still : (high : Bool) (m : Mmc3) → mmc3_is_mcacc m ≡ true → m.a12_last ≡ high → seen high m ≡ m
+pub mcacc_seen_still : (high : Bool) (m : Mmc3) → mmc3_is_mcacc m ≡ true → m.a12_last ≡ high → seen high m ≡ m
 mcacc_seen_still true m hm ha = mcacc_seen_true m hm ∙ (λ i. record m { a12_last = sym ha i })
 mcacc_seen_still false m hm ha = mcacc_seen_false m hm ∙ cond_off m.a12_last (mcacc_fall m) m ha
 
@@ -462,7 +462,7 @@ mcacc_falls_banks n m =
 pub mcacc_falls_is : (n : ℕ) (m : Mmc3) → mmc3_is_mcacc m ≡ true → mmc3_is_mcacc (mcacc_falls n m) ≡ true
 mcacc_falls_is n m hm = same_mcacc m (mcacc_falls n m) (mcacc_falls_banks n m) hm
 
-mcacc_falls_a12 : (n : ℕ) (m : Mmc3) → m.a12_last ≡ false → (mcacc_falls n m).a12_last ≡ false
+pub mcacc_falls_a12 : (n : ℕ) (m : Mmc3) → m.a12_last ≡ false → (mcacc_falls n m).a12_last ≡ false
 mcacc_falls_a12 zero m ha = ap (λ x. x.a12_last) (iterate_none mcacc_fall m) ∙ ha
 mcacc_falls_a12 (suc k) m _ = ap (λ x. x.a12_last) (iterate_step mcacc_fall k m)
 
@@ -487,7 +487,7 @@ mcacc_dot_flat c step level high (suc n) x m hm ha same =
   ap (dot_levels own level (suc x) n) one
   ∙ mcacc_dot_flat c step level high n (suc x) m hm ha (λ d h1 h2. same d (omega (h1)) (omega (h2)))
 
-mcacc_dot_const :
+pub mcacc_dot_const :
   (c : Cart) (step : ℕ → ℕ) (level : ℕ → Bool) (high : Bool) (n x : ℕ) (m : Mmc3)
   → mmc3_is_mcacc m ≡ true → 0 < n
   → ((d : ℕ) → x ≤ d → d < x + n → level d ≡ high)
@@ -533,7 +533,7 @@ mcacc_pulse c step level high x r m hm ha hr h1 h2 =
   ∙ ap (with-chip c) (mcacc_seen_pulse high m hm ha)
 
 -- Levels of `line_level` on each 4-dot half of a tile or sprite fetch.
-level_low :
+pub level_low :
   (tiles : Bool) (sprites : ℕ → Bool) (k d : ℕ) → 8 * k + 1 ≤ d → d < 8 * k + 5
   → line_level tiles sprites d ≡ false
 level_low tiles sprites k d h1 h2 =
@@ -547,7 +547,7 @@ level_high tiles sprites k d h1 h2 =
   let e : leb 4 ((d - 1) % 8) ≡ true = leb_yes 4 ((d - 1) % 8) (omega (h1, h2)) in
   λ i. e i && cond (leb 257 d && leb d 320) (sprites ((d - 257) / 8)) tiles
 
-level_tile :
+pub level_tile :
   (tiles : Bool) (sprites : ℕ → Bool) (k d : ℕ) → 8 * k + 5 ≤ d → d < 8 * k + 9 → (k < 32) ⊎ (40 ≤ k)
   → line_level tiles sprites d ≡ tiles
 level_tile tiles sprites k d h1 h2 hk =
@@ -569,7 +569,7 @@ level_sprite tiles sprites i d hi h1 h2 =
   ∙ (λ j. cond (e1 j && e2 j) (sprites (e3 j)) tiles)
 
 -- `n` background columns starting at column `k` (dots `8*k+5 .. 8*(k+n)+5`).
-mcacc_columns :
+pub mcacc_columns :
   (c : Cart) (step : ℕ → ℕ) (tiles : Bool) (sprites : ℕ → Bool) (n k : ℕ) (m : Mmc3)
   → k + n ≤ 32 → mmc3_is_mcacc m ≡ true → m.a12_last ≡ false
   → dot_levels (clocked step) (line_level tiles sprites) (8 * k + 5) (8 * n) (with-chip c m)
@@ -740,7 +740,7 @@ sprite_falls_same f g same =
     cond (same 0 omega k) 1 0 + cond (same 1 omega k) 1 0 + cond (same 2 omega k) 1 0 + cond (same 3 omega k) 1 0
     + cond (same 4 omega k) 1 0 + cond (same 5 omega k) 1 0 + cond (same 6 omega k) 1 0 + cond (same 7 omega k) 1 0
 
-mcacc_seen_entry :
+pub mcacc_seen_entry :
   (m : Mmc3) → mmc3_is_mcacc m ≡ true → seen false m ≡ mcacc_falls (cond m.a12_last 1 0) m
 mcacc_seen_entry m hm =
   mcacc_seen_false m hm

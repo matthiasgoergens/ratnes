@@ -435,6 +435,12 @@ class AcclaimAndFourScreen(unittest.TestCase):
             for region in ("ntsc", "pal", "dendy"):
                 with self.subTest(board=name, region=region):
                     self._compare(rom, 48, "--region", region)
+        # Spider-Man-style case: BG in $0000, mixed 8x16 sprites, large & small latches, and mid-line
+        # $E001 IRQ re-arming during active rendering (exercises both whole-line and mid-line MC-ACC bounds).
+        spider = build_mcacc_quiet_rom(seed=300)
+        for region in ("ntsc", "pal"):
+            with self.subTest(board="MC-ACC quiet-bounds", region=region):
+                self._compare(spider, 40, "--region", region)
 
 
 def build_mcacc_rom(four_screen=False, seed=100):
@@ -689,6 +695,198 @@ def build_mcacc_rom(four_screen=False, seed=100):
     prg = _noise(24576, seed) + bank
     chr_data = _noise(16384, seed + 1)
     return nes2_rom(prg, chr_data, mapper=4, submapper=3, four_screen=four_screen)
+
+
+def build_mcacc_quiet_rom(seed=300):
+    """MC-ACC ROM focused on exercising the quiet-cycles bounds:
+    - BG in $0000 with mixed 8x16 sprites and long quiet stretches (latches 20, 40, 60) -> whole lines
+      with IRQ armed and mixed 8x16 sprites.
+    - BG in $1000 with small latches (0, 1, 2, 3 -> prefix-column bound) and large latches (12, 24 ->
+      whole-line bound).
+    - Mid-line $E001 enable during dots 2..256 (with variable jitter) so mcacc_mid_line runs directly
+      after CPU writes."""
+    a = Asm(0xE000)
+
+    a.label("delay_x")
+    a.emit(DEX)
+    a.br(BNE, "delay_x")
+    a.emit(RTS)
+
+    a.label("reset")
+    a.emit(SEI, CLD)
+    a.imm(LDX_IMM, 0xFF)
+    a.emit(TXS)
+    a.imm(LDA_IMM, 0x00)
+    a.abs(STA_ABS, 0x2000)
+    a.abs(STA_ABS, 0x2001)
+    a.imm(STA_ZP, 0x00)
+    a.imm(STA_ZP, 0x01)
+    a.imm(LDA_IMM, 0x40)
+    a.abs(STA_ABS, 0x4017)
+    a.abs(STA_ABS, 0xE000)
+
+    for reg, bank in ((0, 0), (1, 2), (2, 4), (3, 5), (4, 6), (5, 7)):
+        a.imm(LDA_IMM, reg)
+        a.abs(STA_ABS, 0x8000)
+        a.imm(LDA_IMM, bank)
+        a.abs(STA_ABS, 0x8001)
+
+    for w in ("vbl1", "vbl2"):
+        a.label(w)
+        a.abs(BIT_ABS, 0x2002)
+        a.br(BPL, w)
+
+    # Fill nametables and palettes.
+    a.imm(LDA_IMM, 0x20)
+    a.abs(STA_ABS, 0x2006)
+    a.imm(LDA_IMM, 0x00)
+    a.abs(STA_ABS, 0x2006)
+    a.imm(LDY_IMM, 0x08)
+    a.imm(LDX_IMM, 0x00)
+    a.label("fill_nt")
+    a.emit(TXA)
+    a.imm(EOR_IMM, 0x3A)
+    a.abs(STA_ABS, 0x2007)
+    a.emit(INX)
+    a.br(BNE, "fill_nt")
+    a.emit(DEY)
+    a.br(BNE, "fill_nt")
+
+    a.imm(LDA_IMM, 0x3F)
+    a.abs(STA_ABS, 0x2006)
+    a.imm(LDA_IMM, 0x00)
+    a.abs(STA_ABS, 0x2006)
+    a.imm(LDX_IMM, 0x00)
+    a.label("fill_pal")
+    a.emit(TXA, CLC)
+    a.imm(ADC_IMM, 0x05)
+    a.imm(AND_IMM, 0x3F)
+    a.abs(STA_ABS, 0x2007)
+    a.emit(INX)
+    a.imm(CMP_IMM, 0x20)
+    a.br(BNE, "fill_pal")
+
+    # OAM: mixed even/odd 8x16 sprites across many bands.
+    a.imm(LDX_IMM, 0x00)
+    a.label("fill_oam")
+    a.imm(LDA_IMM, 0xFE)
+    a.abs(STA_ABSX, 0x0200)
+    a.emit(INX)
+    a.br(BNE, "fill_oam")
+
+    entries = [
+        (10, 0x01, 0x00, 12), (10, 0x02, 0x01, 28), (10, 0x03, 0x02, 44), (10, 0x04, 0x03, 60),
+        (40, 0x11, 0x00, 20), (40, 0x13, 0x01, 36), (40, 0x12, 0x02, 52), (40, 0x15, 0x03, 68),
+        (100, 0x21, 0x00, 30), (100, 0x20, 0x01, 50), (100, 0x23, 0x02, 70), (100, 0x22, 0x03, 90),
+        (160, 0x31, 0x00, 15), (160, 0x33, 0x01, 35), (160, 0x35, 0x02, 55), (160, 0x37, 0x03, 75),
+    ]
+    for idx, (y, tile, attr, x) in enumerate(entries):
+        for off, val in enumerate((y, tile, attr, x)):
+            a.imm(LDA_IMM, val)
+            a.abs(STA_ABS, 0x0200 + idx * 4 + off)
+
+    a.imm(LDA_IMM, 0x02)
+    a.abs(STA_ABS, 0x4014)
+    a.imm(LDA_IMM, 0x00)
+    a.abs(STA_ABS, 0x2005)
+    a.abs(STA_ABS, 0x2005)
+    a.imm(LDA_IMM, 0xA0)  # NMI on, 8x16 sprites, BG in $0000
+    a.abs(STA_ABS, 0x2000)
+    a.imm(LDA_IMM, 0x1E)
+    a.abs(STA_ABS, 0x2001)
+    a.emit(CLI)
+
+    a.label("idle")
+    a.emit(NOP, NOP)
+    a.abs_label(JMP_ABS, "idle")
+
+    # ---- NMI ----
+    a.label("nmi")
+    a.emit(PHA, TXA, PHA, TYA, PHA)
+    a.imm(INC_ZP, 0x00)
+
+    a.imm(LDA_ZP, 0x00)
+    a.emit(ASL_A)
+    a.abs(STA_ABS, 0x0203)
+    a.imm(LDA_IMM, 0x02)
+    a.abs(STA_ABS, 0x4014)
+
+    a.imm(LDA_ZP, 0x00)
+    a.emit(ASL_A, ASL_A)
+    a.abs(STA_ABS, 0x2005)
+    a.imm(LDA_ZP, 0x00)
+    a.abs(STA_ABS, 0x2005)
+
+    # Alternate BG in $0000 (bit 4 = 0, Spider-Man style) and BG in $1000 (bit 4 = 1) with 8x16 sprites.
+    a.imm(LDA_ZP, 0x00)
+    a.imm(AND_IMM, 0x04)
+    a.emit(ASL_A, ASL_A)  # bit 4 = (frame & 4) != 0
+    a.imm(ORA_IMM, 0xA0)  # NMI on, 8x16 sprites
+    a.abs(STA_ABS, 0x2000)
+    a.imm(LDA_IMM, 0x1E)
+    a.abs(STA_ABS, 0x2001)
+
+    a.abs(STA_ABS, 0xE000)
+    # Every odd frame: wait into active rendering (dots 2..256) before arming $E001!
+    a.imm(LDA_ZP, 0x00)
+    a.imm(AND_IMM, 0x01)
+    a.br(BEQ, "arm_vblank")
+
+    a.imm(LDY_IMM, 0x06)
+    a.label("q_wait")
+    a.imm(LDX_IMM, 0x80)
+    a.abs_label(JSR, "delay_x")
+    a.emit(DEY)
+    a.br(BNE, "q_wait")
+
+    a.imm(LDA_ZP, 0x00)
+    a.imm(AND_IMM, 0x0F)
+    a.emit(CLC)
+    a.imm(ADC_IMM, 0x01)
+    a.emit(TAX)
+    a.abs_label(JSR, "delay_x")
+
+    a.label("arm_vblank")
+    # Pick latch across 0, 1, 2, 3, 12, 24, 40, 60.
+    a.imm(LDA_ZP, 0x00)
+    a.imm(AND_IMM, 0x07)
+    a.imm(CMP_IMM, 0x04)
+    a.br(BPL, "large_latch")
+    a.abs(STA_ABS, 0xC000)
+    a.abs_label(JMP_ABS, "do_arm")
+    a.label("large_latch")
+    a.emit(ASL_A, ASL_A, ASL_A)  # 32, 40, 48, 56
+    a.abs(STA_ABS, 0xC000)
+    a.label("do_arm")
+    a.abs(STA_ABS, 0xC001)
+    a.abs(STA_ABS, 0xE001)
+
+    a.emit(PLA, TAY, PLA, TAX, PLA, RTI)
+
+    # ---- IRQ ----
+    a.label("irq")
+    a.emit(PHA, TXA, PHA)
+    a.imm(INC_ZP, 0x01)
+    a.abs(STA_ABS, 0xE000)
+    a.imm(LDA_ZP, 0x01)
+    a.emit(ASL_A, ASL_A)
+    a.abs(STA_ABS, 0x2005)
+    a.abs(STA_ABS, 0x2005)
+    # Re-arm mid-frame with latch 15 on even IRQ counts (hits mid-line enable during rendering!).
+    a.imm(LDA_ZP, 0x01)
+    a.imm(AND_IMM, 0x01)
+    a.br(BNE, "q_irq_done")
+    a.imm(LDA_IMM, 0x0F)
+    a.abs(STA_ABS, 0xC000)
+    a.abs(STA_ABS, 0xC001)
+    a.abs(STA_ABS, 0xE001)
+    a.label("q_irq_done")
+    a.emit(PLA, TAX, PLA, RTI)
+
+    bank = a.finish(8192, "nmi", "reset", "irq")
+    prg = _noise(24576, seed) + bank
+    chr_data = _noise(16384, seed + 1)
+    return nes2_rom(prg, chr_data, mapper=4, submapper=3, four_screen=False)
 
 
 if __name__ == "__main__":

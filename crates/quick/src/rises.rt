@@ -31,7 +31,7 @@ use nes::Nes;
 use ppu::many::{blank_room, settled};
 use ppu::timing::region_timing;
 use ppu::Ppu;
-use crate::{line, look, reads};
+use crate::{clocks, line, look, reads};
 
 /// More dots than there are after the picture.
 const BLANK: u32 = 100_000;
@@ -61,6 +61,9 @@ fn counter_cycles(nes: &Nes, b: &Mmc3) -> u32
     }
     if nes.ppu.scanline >= 240 {
         return counter_blank(nes, b);
+    }
+    if b.is_mcacc() {
+        return clocks::mcacc_cycles(nes, b);
     }
     mmc3_cycles(nes)
 }
@@ -266,7 +269,7 @@ pub fn rests(b: &Paged) -> bool
 /// https://www.nesdev.org/wiki/MMC5#Scanline_IRQ_Status_.28.245204.2C_read.2Fwrite.29
 pub fn expects(cart: &Cart) -> bool {
     match &cart.board {
-        Board::Mmc3(b) => b.irq_enabled && !b.irq_pending && !b.is_mcacc(),
+        Board::Mmc3(b) => b.irq_enabled && !b.irq_pending,
         Board::Mmc5(b) => {
             b.irq_enabled && !vram_flag(&cart.vram, VRAM_IRQ_PENDING) && reads::in_frame(b, &cart.vram)
         }
