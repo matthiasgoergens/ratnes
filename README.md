@@ -246,11 +246,11 @@ Frames per second in a search of *Super Mario Bros.* 1-1 with ten inputs, on a G
 
 | What is played | Graphics card | Processor |
 |---|---:|---:|
-| the whole machine, every cycle | 49.2 million | 5.2 million |
+| the whole machine, every cycle | 54.6 million | 5.2 million |
 | the program without the picture and the clock | 120 million | 9.3 million |
 | also without the calls that the goal doesn't need | 201 million | 18.0 million |
 
-On the card, *Batman* plays 64.0 million frames per second, *Ninja Gaiden* 36.1, *Super Mario Bros. 3* 25.7, *Mega Man 2* 18.1, *Castlevania* 15.5 and *Contra* 6.9.
+On the card, *Batman* plays 62.8 million frames per second, *Ninja Gaiden* 34.6, *Super Mario Bros. 3* 32.5, *Mega Man 2* 20.3, *Castlevania* 15.7 and *Contra* 11.3.
 
 ## sentar
 
