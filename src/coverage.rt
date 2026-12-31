@@ -144,7 +144,8 @@ fn region_geom(region: Region) -> Geom {
         Region::Pal | Region::Dendy => Geom {
             dots_per_line: 341,
             visible_lines: 240,
-            vblank_start_line: 241,
+            // The Dendy's PPU waits for 51 lines after the picture. https://www.nesdev.org/wiki/Cycle_reference_chart
+            vblank_start_line: if region == Region::Dendy { 291 } else { 241 },
             pre_render_line: 311,
             lines_per_frame: 312,
             odd_frame_skip: false,
@@ -610,7 +611,7 @@ impl Coverage {
         }
         inc_hist(&mut self.r2002_hist, line, dot);
         let near_set = (line == g.vblank_start_line && dot <= 6)
-            || (line == g.visible_lines && dot >= g.dots_per_line - 3);
+            || (line == g.vblank_start_line - 1 && dot >= g.dots_per_line - 3);
         let near_clear = (line == g.pre_render_line && dot <= 6)
             || (line == g.pre_render_line - 1 && dot >= g.dots_per_line - 3);
         if near_set {
