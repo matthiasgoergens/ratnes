@@ -7,7 +7,7 @@ from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌
 from Rattle.cart.specs.Boards use mmc5_vram_flag
 from Rattle.cart.specs.Cart use cart_irq
 from Rattle.cart.specs.Hush use Hush, cart_hush, hush_fits, hush_holds, licensed_holds
-from Rattle.cart.specs.LineMmc5 use Framed
+from Rattle.cart.specs.LineMmc5 use Framed, Holding, Rendered
 from Rattle.cart.specs.Sides use
     LicensedFor, licensed_mmc3, licensed_mmc5, licensed_paged, licensed_zero, two_sided
 from Rattle.cart.types use Cart, Region, board-mmc3-Mmc3 as Mmc3, board-mmc5-Mmc5 as Mmc5, board-paged-Paged as Paged
@@ -15,6 +15,7 @@ from Rattle.nes.specs.Clock use ppu_div, timing_spec
 from Rattle.nes.specs.Hushed use Hushed, hush_hushed
 from Rattle.nes.specs.Woven use due
 from Rattle.nes.types use Nes
+from Rattle.ppu.specs.Background use nt_addr
 from Rattle.ppu.specs.Choice use and_false, and_true, cond_holds, cond_off, cond_on, elim_bool, eqb_no
 from Rattle.ppu.specs.Ends use skips_last
 from Rattle.ppu.specs.HearsWithin use Midway
@@ -58,12 +59,19 @@ from Rattle.quick.crate.needs use
     rises-mmc3_mid_spr-returns-then-high_entry_ok-clause-hushed-goal,
     rises-mmc5_asked_cycles-returns-clause-hushed-goal,
     rises-mmc5_asked_cycles-returns-then-dark-clause-hushed-goal,
+    rises-mmc5_asked_picture-returns-clause-hushed-goal,
     rises-mmc5_blank-returns-clause-hushed-goal,
     rises-mmc5_cycles-mmc5_blank-requires-clause-fits-goal,
     rises-mmc5_cycles-mmc5_picture-requires-clause-fits-goal, rises-mmc5_dots-returns-clause-quiet-goal,
-    rises-mmc5_dots-returns-then-begins-clause-quiet-goal, rises-mmc5_lines-returns-clause-free-goal,
+    rises-mmc5_dots-returns-then-begins-clause-quiet-goal,
+    rises-mmc5_in_picture-returns-clause-holding-goal,
+    rises-mmc5_lines-returns-clause-free-goal,
     rises-mmc5_lines-returns-then-free-left-clause-free-goal,
     rises-mmc5_off-returns-clause-hushed-goal,
+    rises-mmc5_one_picture-returns-then-addr_latch-truncating_cast-clause-hushed-goal,
+    rises-mmc5_one_picture-returns-then-dots-gt0-clause-hushed-goal,
+    rises-mmc5_one_picture-returns-then-lines-gt0-clause-hushed-goal,
+    rises-mmc5_one_picture-returns-then-mid-gt0-clause-hushed-goal,
     rises-mmc5_picture-returns-clause-hushed-goal,
     rises-mmc5_rest-returns-clause-rests-goal, rises-mmc5_rest-returns-then-dot-le256-clause-rests-goal,
     rises-one_half-loop-i-preserved-goal, rises-one_half-returns-clause-halved-goal,
@@ -78,6 +86,8 @@ from Rattle.quick.specs.QuietMmc3 use
     low_before_high, mmc3_lines_hushed, mmc3_mid_bg_hushed, mmc3_mid_end_hushed, mmc3_mid_spr_hushed,
     mode_cost, mode_tail, monotone_tall, sprite_high_is
 from Rattle.quick.specs.QuietMmc5 use Fits5, mmc5_blank_hushed
+from Rattle.quick.specs.QuietMmc5One use
+    FreeOne5, cap, mmc5_asked_mid_hushed, mmc5_mid_zero_hushed, mmc5_one_line_hushed, nt_addr_low
 from Rattle.quick.specs.QuietOff use mmc5_asked_blank_hushed, mmc5_asked_off_hushed, mmc5_off_hushed
 from Rattle.quick.specs.WithinMmc5 use Around5, mmc5_quiet_hushed
 from RattleGenerated.Prelude use
@@ -1117,6 +1127,171 @@ rises-mmc5_dots-returns-clause-quiet known = λ go.
   let some : 0 < lines = omega (known.if-lines-eq0.is) in
   let free = known.mmc5_lines-lines.ensures.free in
   inr ((omega (free.0, some), λ k less. free.1 k (omega (less, some))), known.mmc5_rest.ensures.rests go)
+
+pub rises-mmc5_in_picture-returns-clause-holding {𝓁} : rises-mmc5_in_picture-returns-clause-holding-goal {𝓁}
+rises-mmc5_in_picture-returns-clause-holding known _ =
+  ( known.ranges.b-ext, known.ranges.b-fill_tile, known.ranges.b-invariant.fill_color_ok
+  , bytes_in known.args.vram.now known.ranges.vram-items)
+
+pub rises-mmc5_asked_picture-returns-clause-hushed {𝓁} : rises-mmc5_asked_picture-returns-clause-hushed-goal {𝓁}
+rises-mmc5_asked_picture-returns-clause-hushed known = λ _.
+  let nes : Nes = known.args.nes.now in
+  let b : Mmc5 = known.args.b.now in
+  let p : Ppu = nes.ppu in
+  let r = known.ranges in
+  let dots : ℕ = known.mmc5_mid_zero-dots.result in
+  let some : 0 < dots = omega (known.if-dots-eq0.is) in
+  let rend : Rendered nes.cart.vram =
+    subst Rendered known.deref.ensures.value
+      (known.mmc5_in_picture.ensures.rendered known.if-not-mmc5_in_picture.is) in
+  let hold : Holding b nes.cart.vram =
+    subst (Holding b) known.deref.ensures.value
+      (known.mmc5_in_picture.ensures.holding known.if-not-mmc5_in_picture.is) in
+  let cnt : b.scanline_counter < 240 = known.mmc5_in_picture.ensures.count known.if-not-mmc5_in_picture.is in
+  let idle : b.m2_idle ≤ 1 = known.mmc5_in_picture.ensures.idle known.if-not-mmc5_in_picture.is in
+  let framed : Framed (cap p.dot) 0 b nes.cart.vram =
+    (rend, known.mmc5_mid_zero-dots.ensures.small some, omega (cnt), hold) in
+  mmc5_asked_mid_hushed dots known.over_before.result b nes
+    known.requires.split known.requires.board known.requires.active framed known.requires.pending idle
+    (bytes_in p.ciram r.nes-ppu-ciram-items) (bytes_in p.spr.secondary_oam r.nes-ppu-spr-secondary_oam-items)
+    r.nes-ppu-addr_latch r.nes-ppu-bg-latch_nt
+    (known.mmc5_mid_zero-dots.ensures.mid some)
+    ((r.nes-ppu-frame, r.nes-ppu-vblanks), (r.nes-counters-frames, r.nes-counters-vblanks),
+     known.requires.wait.0, known.requires.wait.1)
+    known.over_before.ensures.count
+
+pub rises-mmc5_one_picture-returns-then-lines-gt0-clause-hushed {𝓁} :
+  rises-mmc5_one_picture-returns-then-lines-gt0-clause-hushed-goal {𝓁}
+rises-mmc5_one_picture-returns-then-lines-gt0-clause-hushed known = λ _.
+  let nes : Nes = known.args.nes.now in
+  let b : Mmc5 = known.args.b.now in
+  let p : Ppu = nes.ppu in
+  let r = known.ranges in
+  let fits : Fits5 b nes = known.requires.fits in
+  let lines : ℕ = known.mmc5_one_lines-lines.result in
+  let extra : ℕ = known.if-add-lt240.extra in
+  let free : FreeOne5 lines b = known.mmc5_one_lines-lines.ensures.free in
+  let rend : Rendered nes.cart.vram =
+    subst Rendered known.deref.ensures.value
+      (known.mmc5_in_picture.ensures.rendered known.if-not-mmc5_in_picture.is) in
+  let hold : Holding b nes.cart.vram =
+    subst (Holding b) known.deref.ensures.value
+      (known.mmc5_in_picture.ensures.holding known.if-not-mmc5_in_picture.is) in
+  let idle : b.m2_idle ≤ 1 = known.mmc5_in_picture.ensures.idle known.if-not-mmc5_in_picture.is in
+  let framed : Framed 2 lines b nes.cart.vram =
+    (rend, known.if-nt_match_count-le2.is, free.0, hold) in
+  let hextra : (extra ≡ 0) ⊎ ((extra ≡ 4) × (p.scanline + lines < 240)) =
+    elim known.if-add-lt240.branch [
+      inl w ↦ inr (w.extra-is, w.if-add-lt240.is)
+      | inr w ↦ inl w.extra-is
+    ] in
+  let latch : p.dot ≡ 2 → p.addr_latch ≡ bit_and (nt_addr p.v) 255 =
+    λ d2. elim known.after-if-dot-lt2.branch [
+      inl w ↦ absurd (omega (w.if-dot-lt2.is, d2))
+      | inr w ↦
+        let small : bit_and p.v 255 % (2 ^ 8) ≡ bit_and p.v 255 = omega (bit_and-le_right p.v 255) in
+        w.if-addr_latch-truncating_cast.is ∙ small ∙ sym (nt_addr_low p.v)
+    ] in
+  mmc5_one_line_hushed lines extra known.over_before.result b nes
+    fits.1 fits.0 framed free fits.2 idle
+    (known.begins.ensures.sem known.if-begins.is) known.mmc5_one_lines-lines.ensures.room hextra
+    (known.if-v-lt32768.is, known.if-rem-lt30.is) latch
+    (bytes_in p.ciram r.nes-ppu-ciram-items) (bytes_in p.oam r.nes-ppu-oam-items)
+    r.nes-ppu-spr-secondary_oam-length r.nes-ppu-pixel-out-length
+    ((r.nes-ppu-frame, r.nes-ppu-vblanks), (r.nes-counters-frames, r.nes-counters-vblanks), fits.3, fits.4)
+    known.over_before.ensures.count
+
+pub rises-mmc5_one_picture-returns-then-mid-gt0-clause-hushed {𝓁} :
+  rises-mmc5_one_picture-returns-then-mid-gt0-clause-hushed-goal {𝓁}
+rises-mmc5_one_picture-returns-then-mid-gt0-clause-hushed known = λ _.
+  let nes : Nes = known.args.nes.now in
+  let b : Mmc5 = known.args.b.now in
+  let p : Ppu = nes.ppu in
+  let r = known.ranges in
+  let fits : Fits5 b nes = known.requires.fits in
+  let mid : ℕ = known.mmc5_mid_zero-mid.result in
+  let some : 0 < mid = known.if-mid-gt0.is in
+  let rend : Rendered nes.cart.vram =
+    subst Rendered known.deref.ensures.value
+      (known.mmc5_in_picture.ensures.rendered known.if-not-mmc5_in_picture.is) in
+  let hold : Holding b nes.cart.vram =
+    subst (Holding b) known.deref.ensures.value
+      (known.mmc5_in_picture.ensures.holding known.if-not-mmc5_in_picture.is) in
+  let cnt : b.scanline_counter < 240 = known.mmc5_in_picture.ensures.count known.if-not-mmc5_in_picture.is in
+  let idle : b.m2_idle ≤ 1 = known.mmc5_in_picture.ensures.idle known.if-not-mmc5_in_picture.is in
+  let framed : Framed (cap p.dot) 0 b nes.cart.vram =
+    (rend, known.mmc5_mid_zero-mid.ensures.small some, omega (cnt), hold) in
+  mmc5_mid_zero_hushed mid known.over_before-then-mid-gt0.result b nes
+    fits.1 fits.0 framed fits.2 idle
+    (bytes_in p.ciram r.nes-ppu-ciram-items) (bytes_in p.spr.secondary_oam r.nes-ppu-spr-secondary_oam-items)
+    r.nes-ppu-addr_latch r.nes-ppu-bg-latch_nt
+    (known.mmc5_mid_zero-mid.ensures.mid some)
+    ((r.nes-ppu-frame, r.nes-ppu-vblanks), (r.nes-counters-frames, r.nes-counters-vblanks), fits.3, fits.4)
+    known.over_before-then-mid-gt0.ensures.count
+
+pub rises-mmc5_one_picture-returns-then-addr_latch-truncating_cast-clause-hushed {𝓁} :
+  rises-mmc5_one_picture-returns-then-addr_latch-truncating_cast-clause-hushed-goal {𝓁}
+rises-mmc5_one_picture-returns-then-addr_latch-truncating_cast-clause-hushed known = λ _.
+  let nes : Nes = known.args.nes.now in
+  let b : Mmc5 = known.args.b.now in
+  let p : Ppu = nes.ppu in
+  let r = known.ranges in
+  let fits : Fits5 b nes = known.requires.fits in
+  let rend : Rendered nes.cart.vram =
+    subst Rendered known.deref.ensures.value
+      (known.mmc5_in_picture.ensures.rendered known.if-not-mmc5_in_picture.is) in
+  let hold : Holding b nes.cart.vram =
+    subst (Holding b) known.deref.ensures.value
+      (known.mmc5_in_picture.ensures.holding known.if-not-mmc5_in_picture.is) in
+  let cnt : b.scanline_counter < 240 = known.mmc5_in_picture.ensures.count known.if-not-mmc5_in_picture.is in
+  let idle : b.m2_idle ≤ 1 = known.mmc5_in_picture.ensures.idle known.if-not-mmc5_in_picture.is in
+  let framed : Framed 2 0 b nes.cart.vram =
+    (rend, known.if-nt_match_count-le2.is, omega (cnt), hold) in
+  let free : FreeOne5 0 b = (omega (cnt), λ k hk. absurd (omega (hk))) in
+  let latch : p.dot ≡ 2 → p.addr_latch ≡ bit_and (nt_addr p.v) 255 =
+    λ d2. elim known.after-if-dot-lt2.branch [
+      inl w ↦ absurd (omega (w.if-dot-lt2.is, d2))
+      | inr w ↦
+        let small : bit_and p.v 255 % (2 ^ 8) ≡ bit_and p.v 255 = omega (bit_and-le_right p.v 255) in
+        w.if-addr_latch-truncating_cast.is ∙ small ∙ sym (nt_addr_low p.v)
+    ] in
+  mmc5_one_line_hushed 0 4 known.over_before-then-addr_latch-truncating_cast.result b nes
+    fits.1 fits.0 framed free fits.2 idle
+    (known.begins.ensures.sem known.if-begins.is) (omega (known.requires.line))
+    (inr (refl, omega (known.requires.line)))
+    (known.if-v-lt32768.is, known.if-rem-lt30.is) latch
+    (bytes_in p.ciram r.nes-ppu-ciram-items) (bytes_in p.oam r.nes-ppu-oam-items)
+    r.nes-ppu-spr-secondary_oam-length r.nes-ppu-pixel-out-length
+    ((r.nes-ppu-frame, r.nes-ppu-vblanks), (r.nes-counters-frames, r.nes-counters-vblanks), fits.3, fits.4)
+    known.over_before-then-addr_latch-truncating_cast.ensures.count
+
+pub rises-mmc5_one_picture-returns-then-dots-gt0-clause-hushed {𝓁} :
+  rises-mmc5_one_picture-returns-then-dots-gt0-clause-hushed-goal {𝓁}
+rises-mmc5_one_picture-returns-then-dots-gt0-clause-hushed known = λ _.
+  let nes : Nes = known.args.nes.now in
+  let b : Mmc5 = known.args.b.now in
+  let p : Ppu = nes.ppu in
+  let r = known.ranges in
+  let fits : Fits5 b nes = known.requires.fits in
+  let dots : ℕ = known.mmc5_mid_zero-dots.result in
+  let some : 0 < dots = known.if-dots-gt0.is in
+  let rend : Rendered nes.cart.vram =
+    subst Rendered known.deref.ensures.value
+      (known.mmc5_in_picture.ensures.rendered known.if-not-mmc5_in_picture.is) in
+  let hold : Holding b nes.cart.vram =
+    subst (Holding b) known.deref.ensures.value
+      (known.mmc5_in_picture.ensures.holding known.if-not-mmc5_in_picture.is) in
+  let cnt : b.scanline_counter < 240 = known.mmc5_in_picture.ensures.count known.if-not-mmc5_in_picture.is in
+  let idle : b.m2_idle ≤ 1 = known.mmc5_in_picture.ensures.idle known.if-not-mmc5_in_picture.is in
+  let framed : Framed (cap p.dot) 0 b nes.cart.vram =
+    (rend, known.mmc5_mid_zero-dots.ensures.small some, omega (cnt), hold) in
+  mmc5_mid_zero_hushed dots known.over_before-then-dots-gt0.result b nes
+    fits.1 fits.0 framed fits.2 idle
+    (bytes_in p.ciram r.nes-ppu-ciram-items) (bytes_in p.spr.secondary_oam r.nes-ppu-spr-secondary_oam-items)
+    r.nes-ppu-addr_latch r.nes-ppu-bg-latch_nt
+    (known.mmc5_mid_zero-dots.ensures.mid some)
+    ((r.nes-ppu-frame, r.nes-ppu-vblanks), (r.nes-counters-frames, r.nes-counters-vblanks), fits.3, fits.4)
+    known.over_before-then-dots-gt0.ensures.count
 
 pub rises-mmc5_picture-returns-clause-hushed {𝓁} : rises-mmc5_picture-returns-clause-hushed-goal {𝓁}
 rises-mmc5_picture-returns-clause-hushed known = λ _.

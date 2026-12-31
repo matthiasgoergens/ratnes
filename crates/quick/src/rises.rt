@@ -26,7 +26,7 @@
 #![dialect(Rust)]
 
 use cart::board::mmc3::Mmc3;
-use cart::board::mmc5::{vram_flag, Mmc5, VRAM_IRQ_PENDING};
+use cart::board::mmc5::{vram_flag, Mmc5, VRAM_IN_FRAME, VRAM_IRQ_PENDING, VRAM_RENDERING};
 use cart::board::paged::{Paged, PagedKind};
 use cart::{Board, Cart};
 use nes::clock;
@@ -511,8 +511,8 @@ fn mmc5_off(nes: &Nes, b: &Mmc5) -> u32
 }
 
 /// An MMC5 whose scanline interrupt is already pending (`VRAM_IRQ_PENDING == true`).
-/// While rendering is off or in vertical blank, if `irq_enabled` and `nt_match_count < 3`, CPU cycles never
-/// clear the pending flag, so the IRQ line remains asserted.
+/// While rendering is off, in vertical blank, or mid-line with `nt_match_count <= cap(dot)`, the pending
+/// flag cannot be cleared, so the IRQ line remains asserted.
 /// https://www.nesdev.org/wiki/MMC5#Scanline_IRQ_Status_.28.245204.2C_read.2Fwrite.29
 fn mmc5_asked_cycles(nes: &Nes, b: &Mmc5) -> u32
     requires board { specs.Has5 b.now nes.now }
@@ -530,8 +530,11 @@ fn mmc5_asked_cycles(nes: &Nes, b: &Mmc5) -> u32
     if dark(p) {
         return over_before(nes, BLANK);
     }
+    if p.scanline < 240 {
+        return mmc5_asked_picture(nes, b);
+    }
     let t = region_timing(p.region);
-    if p.scanline < 240 || p.scanline >= t.pre_render_line || p.dot >= 341 {
+    if p.scanline >= t.pre_render_line || p.dot >= 341 {
         return 0;
     }
     if !settled(p) || p.sprite_overflow_pending {
@@ -540,12 +543,149 @@ fn mmc5_asked_cycles(nes: &Nes, b: &Mmc5) -> u32
     over_before(nes, blank_room(p, &t, BLANK))
 }
 
-/// In a line of the picture, up to where [`mmc5_dots`] says.
+/// An MMC5 whose scanline interrupt is already pending, during a visible scanline.
+/// While `nt_match_count <= cap(dot)`, 0 MMC5 lines start across the rest of the segment, so the pending
+/// flag cannot be cleared.
+/// https://www.nesdev.org/wiki/MMC5#Scanline_IRQ_Status_.28.245204.2C_read.2Fwrite.29
+fn mmc5_asked_picture(nes: &Nes, b: &Mmc5) -> u32
+    requires board { specs.Has5 b.now nes.now }
+    requires split { specs.two_sided nes.now.cart.board ≡ true }
+    requires active { b.now.irq_enabled ≡ true }
+    requires pending { specs.mmc5_vram_flag nes.now.cart.vram 1024 ≡ true }
+    requires line { nes.now.ppu.scanline < 240 }
+    requires wait {
+        (0 < nes.now.clock.ppu_wait) × (nes.now.clock.ppu_wait ≤ (specs.timing_spec nes.now.region).cpu_div)
+    }
+    ensures hushed { 0 < result → specs.Hushed result result (specs.cart_irq nes.now.cart) nes.now }
+{
+    if !mmc5_in_picture(b, &nes.cart.vram) {
+        return 0;
+    }
+    let dots = mmc5_mid_zero(&nes.ppu, b);
+    if dots == 0 {
+        return 0;
+    }
+    over_before(nes, dots)
+}
+
+/// Whether the MMC5 is in its frame with rendering on and `scanline_counter < 240`.
+/// https://www.nesdev.org/wiki/MMC5#Scanline_Detection_and_Scanline_IRQ
+fn mmc5_in_picture(b: &Mmc5, vram: &[u8]) -> bool
+    ensures rendered { result ≡ true → specs.Rendered vram.now }
+    ensures holding { result ≡ true → specs.Holding b.now vram.now }
+    ensures count { result ≡ true → b.now.scanline_counter < 240 }
+    ensures idle { result ≡ true → b.now.m2_idle ≤ 1 }
+{
+    let shown = vram_flag(vram, VRAM_RENDERING);
+    let begun = vram_flag(vram, VRAM_IN_FRAME);
+    if !shown || !begun || b.scanline_counter >= 240 {
+        return false;
+    }
+    b.m2_idle <= 1
+}
+
+/// Maximum `nt_match_count` before `dot` for a 0-line mid-line stretch.
+fn mmc5_cap(dot: u32) -> u8
+    requires pos { 1 ≤ dot }
+    ensures sem { result ≡ specs.cap dot }
+{
+    let s = (dot - 1) % 8;
+    if s < 2 { 0 } else if s < 4 { 1 } else { 2 }
+}
+
+/// Mid-line 0-line stretch across `1..=256`, `257..=320` (via `sprite_at`), and `321..=339`.
+/// https://www.nesdev.org/wiki/PPU_rendering#Line-by-line_timing
+fn mmc5_mid_zero(p: &Ppu, b: &Mmc5) -> u32
+    requires line { p.now.scanline < 240 }
+    ensures mid { 0 < result → specs.MidZero5 p.now result }
+    ensures small { 0 < result → b.now.nt_match_count ≤ specs.cap p.now.dot }
+{
+    let dot = p.dot as u32;
+    if dot == 0 || dot >= 340 || !p.rendering_active || !settled(p) {
+        return 0;
+    }
+    if b.nt_match_count > mmc5_cap(dot) {
+        return 0;
+    }
+    if dot <= 256 {
+        if dot == 1 && p.spr.counting_reset_pending {
+            return 0;
+        }
+        return 257 - dot;
+    }
+    if dot <= 320 {
+        let i = ((dot - 257) / 8) as usize;
+        let j = (dot - 257) % 8;
+        if !sprite_at(p, i, j) {
+            return 0;
+        }
+        return 341 - dot;
+    }
+    341 - dot
+}
+
+/// How many MMC5 scanlines remain before `$5203` or line 240, at 1 MMC5 line per scanline.
+/// https://www.nesdev.org/wiki/MMC5#IRQ_Scanline_Compare_Value_.28.245203.29
+fn mmc5_one_lines(b: &Mmc5, at: u32) -> u32
+    requires frame { b.now.scanline_counter < 240 }
+    requires line { at < 240 }
+    ensures free { specs.FreeOne5 result b.now }
+    ensures room { at + result ≤ 240 }
+{
+    let count = b.scanline_counter as u32;
+    let named = if b.irq_scanline < 240 { b.irq_scanline as u32 } else { 240 };
+    let end = if count < named { named } else { 240 };
+    let free = end - count - 1;
+    let left = 240 - at;
+    if free < left { free } else { left }
+}
+
+/// Sharp 1-line/scanline and 0-line mid-line bounds for MMC5 in the picture.
+/// https://www.nesdev.org/wiki/MMC5#Scanline_Detection_and_Scanline_IRQ
+fn mmc5_one_picture(nes: &Nes, b: &Mmc5) -> u32
+    requires fits { specs.Fits5 b.now nes.now }
+    requires line { nes.now.ppu.scanline < 240 }
+    ensures hushed { 0 < result → specs.Hushed result result (specs.cart_irq nes.now.cart) nes.now }
+{
+    if !mmc5_in_picture(b, &nes.cart.vram) {
+        return 0;
+    }
+    let p = &nes.ppu;
+    if begins(p)
+        && b.nt_match_count <= 2
+        && p.v < 0x8000
+        && (p.v / 32) % 32 < 30
+        && (p.dot < 2 || p.addr_latch == (p.v & 0xFF) as u8)
+    {
+        let lines = mmc5_one_lines(b, p.scanline as u32);
+        if lines > 0 {
+            let extra: u32 = if p.scanline as u32 + lines < 240 { 4 } else { 0 };
+            return over_before(nes, 341 * lines + extra - p.dot as u32);
+        }
+        let mid = mmc5_mid_zero(p, b);
+        if mid > 0 {
+            return over_before(nes, mid);
+        }
+        return over_before(nes, 4 - p.dot as u32);
+    }
+    let dots = mmc5_mid_zero(p, b);
+    if dots > 0 {
+        return over_before(nes, dots);
+    }
+    0
+}
+
+/// In a line of the picture, using the sharp 1-line/scanline and 0-line mid-line bounds first,
+/// falling back to the 3-lines/scanline bound (`mmc5_dots`) when `coarse_y >= 30` or `nt_match_count == 3`.
 fn mmc5_picture(nes: &Nes, b: &Mmc5) -> u32
     requires fits { specs.Fits5 b.now nes.now }
     requires line { nes.now.ppu.scanline < 240 }
     ensures hushed { 0 < result → specs.Hushed result result (specs.cart_irq nes.now.cart) nes.now }
 {
+    let sharp = mmc5_one_picture(nes, b);
+    if sharp > 0 {
+        return sharp;
+    }
     if !reads::in_frame(b, &nes.cart.vram) {
         return 0;
     }

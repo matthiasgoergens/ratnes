@@ -27,6 +27,7 @@ pub mod QuietFalls
 pub mod QuietCounter
 pub mod QuietOff
 pub mod QuietMmc3
+pub mod QuietMmc5One
 pub mod RestsMmc5
 pub mod TilesMmc5
 pub mod TilesLatched
@@ -61,6 +62,7 @@ pub from QuietCounter use FitsMmc3, HasMmc3
 pub from QuietFalls use Fits48, HasFile
 pub from QuietMmc3 use Dot0Entry, Dot1Entry, HighEntry, ModeHolds, Monotone, low_before_high, mode_cost, mode_tail
 pub from QuietMmc5 use Fits5, Has5
+pub from QuietMmc5One use FreeOne5, MidZero5, cap
 pub from QuietOff use Asked5, Off
 pub from Reads use Asked, Drawn, Known, brought
 pub from RestsMmc5 use OnMmc5
@@ -80,7 +82,7 @@ pub from Rattle.cart.specs.Boards use
     latch_has_ram, mmc1_prg_ram_offset, mmc2_prg_bank, mmc3_is_mcacc, mmc3_is_mmc6, mmc3_prg_bank, mmc5_vram_flag
 pub from Rattle.cart.specs.Cart use cart_irq, cart_ppu_read_val
 pub from Rattle.cart.specs.Hush use Mmc3Needs, cart_hush, hush_fits, mmc3_quiet, paged_rests
-pub from Rattle.cart.specs.LineMmc5 use Framed
+pub from Rattle.cart.specs.LineMmc5 use Framed, Holding, Rendered
 pub from Rattle.cart.specs.Many use cart_clocks
 pub from Rattle.cart.specs.ManyParts use cart_mixes
 pub from Rattle.cart.specs.Range use ByteList
