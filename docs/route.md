@@ -132,8 +132,8 @@ number of threads. They run on the processor, also with `--gpu`.
 
 Seven questions, each about one level: from its start to a place in it, with `niche = auto`. The numbers are inputs to the goal,
 and a dash means that it wasn't reached. A beam of width 300 plays 3 to 9 million frames together with the search before it, width 1,000
-plays 7 to 18 million. The states of these beams choose an input in every frame. The last three columns are one search with `budget = 12`, after 2, 6 and 12 million frames: the median of
-five seeds, and the best and the worst.
+plays 7 to 18 million. The states of these beams choose an input in every frame. The last three columns are one search with
+`budget = 12`, after 2, 6 and 12 million frames: the median of five seeds, and the best and the worst.
 
 | Level | Width 300 | Width 1,000 | Best of all beams | 2 million | 6 million | 12 million |
 |---|---:|---:|---:|---:|---:|---:|
@@ -174,15 +174,15 @@ What speaks against it:
 - A frame costs more here: such a search plays 0.1 to 0.5 million frames in a second of processor time, because states that keep their input
   have no siblings to share work with.
 - Finding the bytes on which the score hangs takes 3 to 7 million frames more. A search with `niche = auto` does it twice, with or without
-  `budget`, and `improve` once. No number of frames on this page includes them.
+  `budget`, and `improve` once. The numbers of frames in these tables don't include them.
 - `lift = plain` doesn't see every frame that is too long for the console. On *Super Mario Bros. 3* this makes some runs others on the whole
   machine. Then the run is used only up to there, and new ones of that kind are given up.
 
 None of these questions uses `reduce`. It works together with these searches in the tests, but there are no measurements.
 
 The idea of making a plan better by searching around it is from [Nakhost and Müller 2010](https://cdn.aaai.org/ojs/13402/13402-40-16920-1-2-20201228.pdf),
-that of windows from [Siddiqui and Haslum 2015](https://jair.org/index.php/jair/article/view/10966), who follow
-[Shaw 1998](https://doi.org/10.1007/3-540-49481-2_30). To keep the best state of each part of the way and to go on from there is
+that of windows from [Siddiqui and Haslum 2015](https://jair.org/index.php/jair/article/view/10966). Both are kinds of large neighbourhood
+search ([Shaw 1998](https://doi.org/10.1007/3-540-49481-2_30)). To keep the best state of each part of the way and to go on from there is
 the idea of [Go-Explore](https://arxiv.org/abs/2004.12919), and what it changes to keep an input for some frames was measured by
 [Braylan and others 2015](https://cdn.aaai.org/ocs/ws/ws0098/10156-45978-1-PB.pdf).
 
