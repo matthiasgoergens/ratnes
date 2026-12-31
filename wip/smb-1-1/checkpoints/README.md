@@ -111,6 +111,25 @@ less than 9 GB, for 1,965 1,634.1 and 2,223.8 seconds and less than 14 GB, on a
 machine that had other work as well. For 2,020 it was 1,861.2 and 1,828.7 seconds with
 12 threads on a small server, and less than 12 GB.
 
+## The statement about World 1-1
+
+[`unfinished/5839.json`](unfinished/5839.json) is the record of another statement: in the first 5,839
+frames no ending comes as long as the game hasn’t counted 1-1 as finished. What it says and why it
+holds for the real game is in the [proof notes](../../../docs/optimality.md#no-ending-before-world-1-1-is-finished-for-5839-frames).
+Its files are in the [release](https://github.com/mikolalysenko/ratnes/releases/tag/smb-proof-1-1-5839).
+
+```sh
+python3 -B replay.py 5839 --unfinished --packet "$PACKET" --checker "$LIFTCHECK" --image "$IMAGE"
+```
+
+The three cases run on a copy of the game that the tool makes from `IMAGE` and deletes again. In the
+copy one instruction is changed, at `$B2FD`: where the game counts 1-1 as finished, a life is lost.
+A fourth case, **real**, uses the untouched image and has to be refused at that place. It names one
+of the castle’s books first, so it fails within seconds. The claim took 1,616.5 seconds with
+12 threads and less than 11 GB of memory.
+
+## Threads
+
 From 769 on the tool uses all cores, at most 14. `--threads N` sets another
 number. With fewer threads a run needs less memory and more time.
 
@@ -130,6 +149,8 @@ and image paths, separated by a single zero byte with no trailing separator.
 The paths can change across machines. The checker digest, PRG digest, book
 order and command arguments must still match. Elapsed times describe the
 recorded run and can vary on replay.
+
+A record in `unfinished/` has `"copy": true` and a fourth case, `real`. It is of version 2.
 
 In version 2 the certificate is a chain of books that meet at gates, and its
 command line doesn’t follow a fixed pattern. So each case lists its arguments

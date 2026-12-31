@@ -15,6 +15,10 @@ The [lower bound](#the-2020-frame-check) covers every allowed input.
 [Elián’s replay](#the-3389-frame-replay) supplies the upper bound.
 That leaves **1,369 frames** between them. Finding the minimum remains open.
 
+A [second checked statement](#no-ending-before-world-1-1-is-finished-for-5839-frames) is about shortcuts
+from World 1-1. As long as the game hasn’t counted 1-1 as finished, its ending can’t come in the
+first 5,839 frames.
+
 We also time finishes at the axe in 8-4 separately. The best such movie
 checked here takes 17,826 frames, counting the first Start press at frame 40
 and the axe at frame 17,865. The lower bound applies to both goals.
@@ -1641,6 +1645,83 @@ records the hashes, commands and results.
 |---|---|
 | Input manifest | `9ca3b73a40f29c6a33692642c05852f6a37cbc2b65a109e30324c52591959386` |
 | Run and control log manifest | `3a4f1462321dac0770aa4c9354ce86e124681586028d18f1b891234c0dd611a5` |
+
+### No ending before World 1-1 is finished, for 5,839 frames
+
+On 30 December 2026 the [proof-checked `liftcheck` binary](https://github.com/mikolalysenko/ratnes/actions/runs/52809867561) accepted a second statement,
+**152 + 5,687 = 5,839 frames**. It stands beside the bound for the whole game:
+
+> From the first Start press, whatever is pressed on both controllers, the game doesn’t show its
+> ending in the first 5,839 frames unless it has counted World 1-1 as finished before.
+
+This isn’t a lower bound for every finish. The fastest known one takes 3,389 frames, and it finishes
+1-1 and ends in 1-2, so the statement doesn’t speak about it. It says that a way that ends the game
+without finishing 1-1, known or not, can’t beat it.
+
+**How it is checked.** The checker answers one kind of question: from which frame on can the ending
+come? It can’t be asked “before the level is finished”. So it is asked about a **copy of the game
+with one changed instruction**. The game counts 1-1 as finished with a single instruction, at
+`$B2FD`. In the copy the player loses a life there instead. So in the copy 1-1 can’t be finished:
+whoever gets through the castle starts again. For this copy the checker accepted that no ending
+comes in the first 5,839 frames, under the
+[same assumptions as the 428-frame check](#the-428-frame-check).
+
+**What that says about the real game.** This step is an argument and not part of the check:
+
+1. Only six of the books, those for the castle, run the changed instruction, in one row each. No
+   other row of the proof runs one of the three bytes or reads one from a known address. Where the
+   address of a read isn’t known, the checker takes every value as possible, so such a row is right for
+   both games.
+2. So the whole proof except these six rows is right for the real game too, and a run of the real game
+   stays inside it until it gets to that instruction.
+3. An ending before that moment is therefore ruled out for the real game in the same 5,839 frames.
+
+The checker has accepted line 1 with the real game as well: the way to the start of 1-1, the list of
+situations in front of the books and 54 books as parts of the
+[2,020-frame proof](#the-2020-frame-check) (13 of them with other numbers for the books that they lead
+to), six more books one by one, and in the six castle books everything except the changed instruction.
+For this these six were written once more, with the part that has that instruction at the end. With the
+real game the checker accepted 2,885,595 of their 2,885,601 rows and refused only the last row of each,
+the changed instruction. That the six have the same contents as those in the proof was compared with a
+small program.
+
+**Where the number comes from.** It is where this proof stops and not the time of a way that exists.
+On the cheapest way that the books can’t rule out, Mario falls into a pit as soon as column 76 has been
+drawn, and goes on falling for 126 screens. Then the game’s counter for them has gone through all
+positive values, and the books promise nothing behind that. In the real game the life is lost much
+sooner, when the music for it has ended. The books don’t use this yet.
+
+| Frames | Sum | Part |
+| ---: | ---: | --- |
+| 152 | 152 | first Start press to the start of World 1-1 |
+| 2 | 154 | the first pictures of the level |
+| 309 | 463 | outdoors until column 76 has been drawn; then the books can’t rule out that Mario falls into a pit at once. These are 322 frames of play. 13 of them, one for each unit of the clock, are given back at the fall, because no castle counts the clock down behind it |
+| 5,376 | 5,839 | the fall: 126 screens at six lines a frame at most |
+
+| Check on this certificate | Result | Elapsed |
+|---|---|---:|
+| `--via-delay 152 --segment … --remaining 5687`, the copy | Accepted | 1,616.5 s |
+| Raise the claim to 5,840 with the same prices | Insufficient price at gate 0, row 0 | 759.0 s |
+| Alter one starting fact (`$075F = 01`) | Not allowed by the first book, at gate 0, row 0 | 4.9 s |
+| **The real game** instead of the copy | Refused at `$B2FD` | 4.5 s |
+
+The checker read 66 books of contracts with 35,290,769 rows and compared 894,516 ways out with the
+starting situations of the books behind them, with 12 threads and less than 11 GB. 41 of the
+books are the files of the 2,020-frame proof, byte for byte. Eleven more
+false versions were refused as well, each at its false place: four books that promise one frame too
+many, two wrong bytes in start rows, and five games with one more changed instruction.
+
+**What it doesn’t say.** Nothing about play after 1-1 has been counted as finished, and nothing about
+later than frame 5,839. That the ending can’t come from 1-1 however long one plays there is still open.
+
+**Check it yourself.** All proof files are in the [release](https://github.com/mikolalysenko/ratnes/releases/tag/smb-proof-1-1-5839). The replay tool makes the copy
+from your own game file: `python3 -B replay.py 5839 --unfinished …`. The
+[inventory](../wip/smb-1-1/checkpoints/unfinished/5839.json) records the hashes, commands and results.
+
+| Item | SHA-256 |
+|---|---|
+| Input manifest | `8f60aa79bdb2d99eaf7cb00c18a3bf8c41f18c90ffcda0db8385e820c1bce9fe` |
+| Run and control log manifest | `26033ad8baa134dd7220e860c70d844cd6df95a2ef1f515e7cfe4e3069620073` |
 
 ### The 1,965-frame check
 

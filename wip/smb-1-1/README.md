@@ -12,9 +12,13 @@ State of 30 December 2026:
   the screens before 1-2. It counts the game clock and, until column 76 of 1-1, how far Mario is.
 - **Fastest known finish: 3,389 frames**, [Elián’s replay](../../docs/optimality.md#the-3389-frame-replay).
   That leaves 1,369 frames between the two.
-- **Not proved:** that the ending can't be shown in 1-1 at all, however long one plays there. In the
-  first 2,020 frames it can't. For "never" two things are missing: falls deeper than a hundred
-  screens, and a theorem that speaks of all frames and not only of the first N.
+- **Checked: no ending in the first 5,839 frames unless 1-1 was finished before**
+  ([what was checked](../../docs/optimality.md#no-ending-before-world-1-1-is-finished-for-5839-frames)).
+  So a shortcut out of 1-1, known or not, can't beat the fastest known finish. This was checked on a
+  copy of the game in which 1-1 can't be finished; a short argument carries it over to the real game.
+- **Not proved:** that the ending can't be shown in 1-1 at all, however long one plays there. For
+  "never" two things are missing: falls deeper than 126 screens, and a theorem that speaks of all
+  frames and not only of the first N.
 
 If you find a mistake, or want to take one of the open parts, please say so in
 [issue #25](https://github.com/mikolalysenko/ratnes/issues/25) or open a pull request.
@@ -160,6 +164,10 @@ This compares every file with the record. Then it checks the claim, the claim on
 a changed starting fact; the last two have to be refused. The first took 31 minutes and the second 30,
 with 12 threads on a small server. The tool uses all cores, at most 14; with `--threads N` you can set
 a smaller number, which needs less memory and more time.
+
+The statement about 1-1 has its own [record](checkpoints/unfinished/5839.json) and its own release,
+[`smb-proof-1-1-5839`](https://github.com/mikolalysenko/ratnes/releases/tag/smb-proof-1-1-5839). It is checked in the same way, with `5839 --unfinished` in place of
+`2020`. The tool makes the changed copy from your own file.
 
 The release [`smb-1-1-wip-2026-12-25`](https://github.com/mikolalysenko/ratnes/releases/tag/smb-1-1-wip-2026-12-25)
 has the books as they were on 25 December, together with the `liftcheck` that accepted them (Linux,
