@@ -45,7 +45,7 @@ from Rattle.quick.crate.needs use
 from Rattle.quick.specs.Clocks use
     LateBeat, Regular, late_past_is, late_steps_between, past, past_is, steps, steps_between
 from Rattle.quick.specs.Lag use
-    byte_or_zero, counted_is, flip, flip_next, ports_rest, ports_run, ports_run_is
+    byte_or_zero, counted_is, flip, flip_next, ports_after_two, ports_rest, ports_run, ports_run_is
 from Rattle.quick.specs.Line use LateStarts, Starts
 from Rattle.quick.specs.Reads use known_found
 from Rattle.quick.specs.StatusBlock use asked, refresh_sprites_ppu
@@ -1034,7 +1034,7 @@ lag-settle_ports-loop-n-preserved known =
   let odd = known.args.odd in
   let pads = known.args.pads in
   let p0 = known.args.ports.old in
-  let more : n < known.args.cycles = known.loop-n-test.is in
+  let more : n < known.if-cycles-lt2.few = known.loop-n-test.is in
   let same : suc n ≡ known.n.result = omega (known.n.is) in
   let turn : not known.loop-n.turn ≡ flip (suc n) odd =
     ap not inv.1 ∙ sym (flip_next n odd) in
@@ -1048,10 +1048,24 @@ lag-settle_ports-loop-n-preserved known =
 pub lag-settle_ports-returns-clause-sem {𝓁} : lag-settle_ports-returns-clause-sem-goal {𝓁}
 lag-settle_ports-returns-clause-sem known =
   let inv = known.loop-n.invariant in
-  let all : known.loop-n.n ≡ known.args.cycles = omega (inv.0, known.loop-n-test.is) in
+  let n = known.args.cycles in
+  let odd = known.args.odd in
+  let pads = known.args.pads in
+  let p0 = known.args.ports.old in
+  let few : ℕ = known.if-cycles-lt2.few in
+  let all : known.loop-n.n ≡ few = omega (inv.0, known.loop-n-test.is) in
+  let enough : ports_run few p0 odd pads ≡ ports_run n p0 odd pads =
+    elim known.if-cycles-lt2.branch [
+      inl way ↦ ap (λ (k : ℕ). ports_run k p0 odd pads) way.few-is
+      | inr way ↦
+        ap (λ (k : ℕ). ports_run k p0 odd pads) way.few-is
+        ∙ ports_after_two n p0 odd pads (omega (way.if-cycles-lt2.is)) known.ranges.ports-shift-length
+            known.ranges.pads-length
+    ] in
   known.end-ports
   ∙ inv.2
-  ∙ ap (λ (k : ℕ). ports_run k known.args.ports.old known.args.odd known.args.pads) all
+  ∙ ap (λ (k : ℕ). ports_run k p0 odd pads) all
+  ∙ enough
 
 -- ============================================================================
 -- All of it
