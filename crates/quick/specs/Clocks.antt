@@ -225,6 +225,13 @@ line_over b tiles sprites cycles c =
   cart_beside (cycles - past b 341)
     (arrive (steps b) 341 (line_joined (steps b) 1 tiles sprites (begun b tiles c)))
 
+-- The same where dot 0 shows a nametable address (A12 low), as on line 0 after a skipped pre-render dot.
+-- https://www.nesdev.org/wiki/PPU_frame_timing#Even/Odd_Frames
+abbrev pub line_over_low : Beat → Bool → (ℕ → Bool) → ℕ → Cart → Cart
+line_over_low b tiles sprites cycles c =
+  cart_beside (cycles - past b 341)
+    (arrive (steps b) 341 (line_joined (steps b) 1 tiles sprites (begun b false c)))
+
 -- The cycles that are left after the last turn come at once.
 pub over_rest :
   (b : Beat) → Regular b → (at cycles : ℕ) (c : Cart) → at ≤ 341 → past b 341 ≤ cycles →

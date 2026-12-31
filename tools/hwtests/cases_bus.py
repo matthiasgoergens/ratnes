@@ -290,6 +290,19 @@ def activated():
             code = "bit $2002\nldx #$21\nstx $2006\nldx #0\nstx $2006\nldx #$44\n" + "stx $2007\n" * 4 + "lda #$14\nsta $44\nlda #$40\nsta $45\n"
             code += "lda #$60\nsta $02FF\nldx #$21\nstx $2006\nldx #0\nstx $2006\nbit $2007\n" + STROBE + "ldx #$91\nldy #0\nlda #2\n" + "jmp *+3\n" * half + "stx $2002\njsr $%04X\n" % at
             yield "CODE IN REGISTERS", "DMA %s, HALF %d" % (name, half), code + left(0x4016, 0) + left(0x4017, 1), 2
+    # The sprites get what $4015 says, while a pulse sounds. Its bit 5 is that of the byte before: 0 for $15 and $35, 1 for $55
+    # and $75, whatever is in RAM there. The way to those bytes in OAM is by writing them back, since $2003 may copy a row.
+    code = "lda #1\nsta $4015\nlda #8\nsta $4003\n"
+    for i in range(4):
+        code += "".join("lda #$%02X\nsta $%04X\n" % (value, 0x214 + 32 * i + j)
+                        for j, value in enumerate((0x20 * (i // 2), 0xD8 + 0x20 * (i % 2), 0xEA, 0xAD)))
+    code += "lda #$60\nsta $02FF\nbit $2002\nldx #$21\nstx $2006\nldx #0\nstx $2006\nldx #$44\n" + "stx $2007\n" * 4
+    code += "lda #$14\nsta $44\nlda #$40\nsta $45\nldx #$21\nstx $2006\nldx #0\nstx $2006\nbit $2007\nldx #$91\nldy #0\nlda #2\n"
+    code += "stx $2002\njsr $3FFE\nldy #0\n"
+    for i in range(4):
+        code += "ldx #%d\nw%d: lda $2004\nsta $2004\ndex\nbne w%d\n" % (31 if i else 21, i, i)
+        code += "lda $2004\nsta $%04X\nsta $2004\n" % (0x300 + i)
+    yield "CODE IN REGISTERS", "DMA OVER $4015", code, 4
 
 
 # ---- programs in the registers ----

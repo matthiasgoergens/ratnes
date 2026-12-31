@@ -98,15 +98,12 @@ impl Apu {
     /// first CPU cycle is a PUT cycle (`odd_cycle == false`). With
     /// `get_first == true` the whole APU is half an APU cycle ahead: it is
     /// the same state clocked once, so the first CPU cycle is a GET cycle and
-    /// every unit clocked by the APU (pulse, noise and DMC timers, the frame
-    /// counter) keeps its place relative to GET and PUT. In particular the
-    /// DMC timer still reloads on GET cycles (see `Dmc::power_on`), and the
-    /// frame counter is one CPU cycle further on, as a power-on `$4017`
-    /// write landing on a PUT cycle takes effect one cycle sooner
-    /// (https://www.nesdev.org/wiki/PPU_power_up_state,
-    /// https://www.nesdev.org/wiki/APU_Frame_Counter).
+    /// every unit clocked by the APU (pulse, noise and DMC timers) keeps its
+    /// place relative to GET and PUT. In particular the DMC timer still reloads
+    /// on GET cycles (see `Dmc::power_on`). The frame counter is three cycles
+    /// further on (`FrameCounter::reset`), as measured on a console.
     /// The units' own power-on contents are not pinned on hardware; only
-    /// their phase relative to GET and PUT is. UNPINNED: that the APU is one
+    /// their phase relative to GET and PUT is. UNPINNED: that the timers are one
     /// CPU cycle ahead rather than behind; no test checks it.
     pub fn power_on_with_phase(pal: bool, swapped_duty: bool, get_first: bool) -> Apu
         ensures valid { specs.ApuValid result }
@@ -115,6 +112,7 @@ impl Apu {
         let mut apu = Apu::power_on_with_swapped_duty(pal, swapped_duty);
         if get_first {
             apu.clock();
+            apu.frame.reset(true);
         }
         apu
     }
@@ -128,17 +126,21 @@ impl Apu {
         Apu::power_on_with_swapped_duty(pal, false)
     }
 
-    /// The reset line was asserted. Acts as writing $00 to $4015, resets the
-    /// triangle phase to 0, clears bits 6-1 of the DMC output level (leaving
-    /// bit 0 untouched), restarts the DMC's timer and output unit, leaves the
-    /// noise LFSR untouched, and re-applies the previous $4017 mode/inhibit.
+    /// The reset line was asserted. Acts as writing $00 to $4015, empties the periods and counters of all
+    /// channels, clears bits 6-1 of the DMC output level (leaving bit 0 untouched), restarts the DMC's timer and
+    /// output unit, and starts the frame counter again. What a program has set otherwise stays: volumes, duty, sweep,
+    /// the noise's mode, the DMC's rate, address and length, the mode of $4017. So does the noise's LFSR.
+    /// The wiki has the triangle's phase, the DMC's level and the LFSR, and marks the other registers "unchanged?".
+    /// The rest is read off the 2A03's transistor netlist (docs/pinning.md, "What a reset leaves of the APU").
     /// https://www.nesdev.org/wiki/CPU_power_up_state
     pub fn reset(&mut self)
         ensures valid { specs.ApuValid self.new }
         ensures sem { self.new ≡ specs.apu_reset self.old }
     {
         self.write_status(0x00);
-        self.triangle.step = 0;
+        self.pulse1.reset();
+        self.pulse2.reset();
+        self.triangle.reset();
         self.noise.reset(self.odd_cycle);
         self.dmc.reset(self.odd_cycle);
         self.frame.reset(self.odd_cycle);

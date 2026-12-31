@@ -238,24 +238,27 @@ def odd_game():
     return harness.ines(bytes(prg), bytes(0x2000))
 
 
-def walker(long=False, wind=False, gate=False, rests=False):
+def walker(long=False, wind=False, gate=False, rests=False, paints=False):
     """`long`: in column 5 at full speed the program does so much that nobody needs that the frame doesn't end in time.
     `wind`: $14 changes in every frame by the place and the speed before it, whatever the input is, and helps in column 6.
     `gate`: a step takes TURNS[n] + $15 turns of a long loop, where n is the time - 6 * the place. For a run that is far
     ahead TURNS has -1. The routine for the sound, which comes first, sets $15 to 2 for it, and to 1 for all others.
-    `rests`: it does nothing in every second frame, and doesn't read the pads there."""
+    `rests`: it does nothing in every second frame, and doesn't read the pads there.
+    `paints`: each frame reads a byte of the memory for tiles, of a nametable and of the cartridge's RAM, two of that, stirs $17 with them,
+    and then puts others there, which hang on the input. The tiles are in memory that can be written."""
     lda_sta = lambda v, reg: bytes([0xA9, v, 0x8D, reg & 0xFF, reg >> 8])
     reset = asm(0xC000, [
         h("78 D8 A2 FF 9A A9 00 8D 00 20 8D 01 20 AA"), ("ram",), h("95 00 CA"), (0xD0, "ram"),
         ("w1",), h("2C 02 20"), (0x10, "w1"), ("w2",), h("2C 02 20"), (0x10, "w2"),
         lda_sta(0x40, 0x4017), lda_sta(0x90, 0x2000), ("idle",), (0x4C, "idle")])
+    there = lambda high: h("AD 02 20 A5 1A 29 03 09") + bytes([high]) + h("8D 06 20 A9 22 8D 06 20") # the same address for all inputs
     ahead = h("A5 11 0A 85 16 0A 65 16 85 16 A5 1A 38 E5 16 AA")
     far = [n < 5 or n > 247 for n in range(256)]
     # $04 the pad, A in bit 7 and Right in bit 0; $10/$11 the place, $12 the speed, $13 frames left in the air, $20 dead
     nmi = asm(0xD000, [
         h("48 8A 48 98 48 AD 02 20 E6 1A"), *rests * [h("A5 1A 4A"), (0xB0, "out")], lda_sta(0, 0x2003), lda_sta(2, 0x4014),
         h("A2 01 8E 16 40 CA 8E 16 40 A0 08"), ("pad",), h("AD 16 40 4A 26 04 88"), (0xD0, "pad"),
-        *wind * [(0x20, "wind")], *gate * [(0x20, "sound")], (0x20, "move"), (0x20, "slope"), *(not gate) * [(0x20, "sound")], ("out",), h("68 A8 68 AA 68 40"),
+        *wind * [(0x20, "wind")], *gate * [(0x20, "sound")], (0x20, "move"), (0x20, "slope"), *paints * [(0x20, "paint")], *(not gate) * [(0x20, "sound")], ("out",), h("68 A8 68 AA 68 40"),
         ("move",), *gate * [
             ahead, h("BD 00 D8 18 65 15 AA A5 18"), ("turn",), h("49 FF" * 58 + "18 69 01 CA"), (0xD0, "turn"), h("85 18")],
         h("A5 20"), (0xD0, "done"),
@@ -269,6 +272,9 @@ def walker(long=False, wind=False, gate=False, rests=False):
         ("slope",), h("A5 11 C9") + bytes([SLOPE]), (0x90, "flat"), h("A5 12 C9") + bytes([FAST]), (0x90, "flat"),
         h("A5 1A C9") + bytes([LATE]), (0xB0, "flat"),
         h("18 A5 10 69 40 85 10 A5 11 69 00 85 11"), ("flat",), h("60"),
+        *paints * [
+            ("paint",), h("A5 12 65 04 85 19"), *(there(high) + h("AD 07 20 AD 07 20 45 17 85 17") + there(high) + h("E6 19 A5 19 8D 07 20") for high in (0x00, 0x20)),
+            h("A5 1A 29 07 AA BD 00 60 18 65 17 5D 00 7F 85 17 A5 19 9D 00 60 0A 9D 00 7F"), lda_sta(0, 0x2006), lda_sta(0, 0x2006), h("60")],
         ("sound",)] + gate * [ahead, h("BD 00 D9 85 15")] + long * [h("A5 11 C9 05"), (0xD0, "short"), h("A5 12 C9") + bytes([FAST]), (0x90, "short"),
         h("A2 20 A0 00"), ("long",), h("88"), (0xD0, "long"), h("CA"), (0xD0, "long"), ("short",)] + [
         h("A2 0F"), ("s",), h("B5 70 65 1A 95 70 CA"), (0x10, "s"), h("60"),
@@ -278,7 +284,7 @@ def walker(long=False, wind=False, gate=False, rests=False):
     turns = bytes(255 if there else n & 3 for n, there in enumerate(far)), bytes(1 + there for there in far)
     for at, code in ((0xC000, reset), (0xD000, nmi), (0xD800, turns[0]), (0xD900, turns[1]), (0xFFFA, h("00 D0 00 C0 00 C0"))):
         prg[at - 0xC000:at - 0xC000 + len(code)] = code
-    return harness.ines(bytes(prg), bytes(0x2000))
+    return harness.ines(bytes(prg), b"" if paints else bytes(0x2000))
 
 
 def room(i):
@@ -766,6 +772,20 @@ class RouteTests(unittest.TestCase):
         status, text = self.says("search", self.path("q.txt"))
         self.assertEqual(status, 0, text)
         self.assertEqual(len(route.read_pads(self.path("q.fm2"))), len(near) + 2)
+
+    def test_what_a_child_wrote_is_put_back(self):
+        """The card's form gives a state's next child back only those parts of the large memories that the last one wrote."""
+        more = "rom = paints.nes\nwidth = 300\nignore = 0x04 0x70-0x7F 0x100-0x1FF\nscore = x + ram[0x17]\nframes = 40\ngoal = 0\n"
+        with open(self.path("paints.nes"), "wb") as f: f.write(walker(paints=True))
+        told = []
+        for form, *args in (("",), ("", "--interpret"), ("card",)):
+            self.write(more)
+            r = subprocess.run([sys.executable, "-B", os.path.join(ROUTE, "route.py"), "search", self.path("q.txt"), "--every", "1", *args],
+                               env=dict(os.environ, ROUTE_CACHE=self.path("cache"), ROUTE_FORM=form), capture_output=True, text=True, timeout=600)
+            told.append(self.layers(r.stderr))
+        self.assertEqual(len(told[0]), 40, r.stdout + r.stderr)
+        self.assertEqual(told[0], told[1])
+        self.assertEqual(told[0], told[2])
 
     def test_calls_left_out(self):
         text = self.search("width = 300\nlift = plain\nreduce = safe\nignore = 0x04 0x1A 0x70-0x7F 0x100-0x1FF\n")

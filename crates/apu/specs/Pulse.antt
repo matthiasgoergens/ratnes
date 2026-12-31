@@ -2,7 +2,7 @@
 -- Reference: https://www.nesdev.org/wiki/APU_Pulse
 
 from Prim.Native.Nat use bit_and, bit_or, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌^◌
-from Rattle.apu.specs.Envelope use envelope_clock, envelope_output, envelope_power_on, envelope_restart, envelope_write_control
+from Rattle.apu.specs.Envelope use envelope_clock, envelope_output, envelope_power_on, envelope_reset, envelope_restart, envelope_write_control
 from Rattle.apu.specs.Length use length_clock, length_is_active, length_load, length_power_on, length_set_halt
 from Rattle.apu.specs.Sweep use sweep_clock, sweep_is_muting, sweep_power_on, sweep_write
 from Rattle.apu.types use pulse-Pulse
@@ -32,6 +32,16 @@ pulse_power_on ones_complement = record {
   envelope = envelope_power_on;
   sweep = sweep_power_on ones_complement;
   length = length_power_on;
+}
+
+-- The reset line empties the period and the counters, and the other settings stay.
+abbrev pub pulse_reset : pulse-Pulse → pulse-Pulse
+pulse_reset p = record p {
+  duty_pos = 0;
+  timer_period = 0;
+  timer_counter = 0;
+  envelope = envelope_reset p.envelope;
+  sweep = record p.sweep { divider = 0 };
 }
 
 -- Writes register offset 0-3 ($4000-$4003 or $4004-$4007).

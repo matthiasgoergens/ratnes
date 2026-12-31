@@ -7,8 +7,8 @@ from Rattle.apu.specs.Dmc use dmc_clock_timer, dmc_is_active, dmc_output, dmc_po
 from Rattle.apu.specs.Frame use frame_clear_irq, frame_clock, frame_power_on, frame_reset, frame_write
 from Rattle.apu.specs.Length use length_flush_pending, length_is_active, length_set_enabled
 from Rattle.apu.specs.Noise use noise_clock_half_frame, noise_clock_quarter_frame, noise_clock_timer, noise_output, noise_power_on, noise_reset, noise_write
-from Rattle.apu.specs.Pulse use pulse_clock_half_frame, pulse_clock_quarter_frame, pulse_clock_timer, pulse_output, pulse_output_for, pulse_power_on, pulse_write
-from Rattle.apu.specs.Triangle use triangle_clock_half_frame, triangle_clock_quarter_frame, triangle_clock_timer, triangle_output, triangle_power_on, triangle_write
+from Rattle.apu.specs.Pulse use pulse_clock_half_frame, pulse_clock_quarter_frame, pulse_clock_timer, pulse_output, pulse_output_for, pulse_power_on, pulse_reset, pulse_write
+from Rattle.apu.specs.Triangle use triangle_clock_half_frame, triangle_clock_quarter_frame, triangle_clock_timer, triangle_output, triangle_power_on, triangle_reset, triangle_write
 from Rattle.apu.types use Apu, Levels, length-LengthCounter
 from native.Bool use eqb, leb
 from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
@@ -56,7 +56,9 @@ abbrev pub apu_reset : Apu → Apu
 apu_reset a =
   let cleared = apu_write_status a 0 in
   record cleared {
-    triangle = record cleared.triangle { step = 0 };
+    pulse1 = pulse_reset cleared.pulse1;
+    pulse2 = pulse_reset cleared.pulse2;
+    triangle = triangle_reset cleared.triangle;
     noise = noise_reset cleared.noise cleared.odd_cycle;
     dmc = dmc_reset cleared.dmc cleared.odd_cycle;
     frame = frame_reset cleared.frame cleared.odd_cycle;
@@ -99,11 +101,14 @@ apu_clock a =
 -- Power-on state with an explicit CPU/APU clock phase. `get_first = false`
 -- is `apu_power_on_swapped` (the first CPU cycle is PUT); `get_first = true`
 -- is the same APU clocked once, half an APU cycle ahead, so the first CPU
--- cycle is GET and every APU-clocked unit keeps its phase against GET/PUT.
+-- cycle is GET and every APU-clocked unit keeps its phase against GET/PUT. The
+-- frame counter is where a reset on a GET cycle puts it.
 -- https://www.nesdev.org/wiki/DMA
 abbrev pub apu_power_on_phase : Bool → Bool → Bool → Apu
 apu_power_on_phase pal swapped_duty get_first =
-  cond get_first (apu_clock (apu_power_on_swapped pal swapped_duty)) (apu_power_on_swapped pal swapped_duty)
+  let put = apu_power_on_swapped pal swapped_duty in
+  let get = apu_clock put in
+  cond get_first (record get { frame = frame_reset get.frame true }) put
 
 -- Reads $4015 (IF-D NT21) and schedules clearing the frame IRQ flag.
 -- Bit 5 is returned as 0 here; open bus is merged in `crates/nes`.

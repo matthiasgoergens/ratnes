@@ -62,6 +62,19 @@ class VsBoardTests(BoardCase):
                           ines(prg_rom(4), rom(1, 8192), mapper=99)):
             self.assertEqual(self.run_cmds(rom_image, fill + TABLES), "11 22 33 44".split())
 
+    def test_four_screens_with_any_mapper(self):
+        """The games on other boards have the same console behind them, so MMC1's mirroring does nothing."""
+        fill = ["pw %d%d00 %02X" % (2, low, value) for low, value in ((0, 0x11), (4, 0x22), (8, 0x33))] + ["pw 2C00 44"]
+        for name in ("ines", "nes2"):
+            for mapper in (1, 2, 151):
+                plain = ines(prg_rom(4), rom(1, 8192), mapper=mapper) if name == "ines" else nes2(
+                    prg_rom(4), rom(1, 8192), mapper=mapper)
+                vs = bytearray(plain)
+                vs[7] |= 1  # The console: https://www.nesdev.org/wiki/NES_2.0#Header
+                with self.subTest(header=name, mapper=mapper):
+                    self.assertEqual(self.run_cmds(bytes(vs), fill + TABLES), "11 22 33 44".split())
+                    self.assertNotEqual(self.run_cmds(plain, fill + TABLES), "11 22 33 44".split())
+
     def test_program(self):
         """A program's own write to $4016 reaches the board, beside the controllers' strobe."""
         a = _Asm(0xE200)

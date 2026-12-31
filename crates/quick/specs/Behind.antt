@@ -7,7 +7,7 @@
 -- `left` cycles. `block_goes` says that a block (`Blocked`) keeps to that and leads from the one console
 -- to the other by cycles of `Nes::cycle` (`Went`).
 
-from Prim.Native.Nat use suc, zero, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌, ◌^◌
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≤◌, ◌^◌
 from Rattle.apu.specs use apu_dmc_request, apu_irq
 from Rattle.apu.specs.Held use expand, levels-add, levels_each
 from Rattle.apu.specs.Many use Quiet, apu_clocks, apu_clocks-add
@@ -18,25 +18,42 @@ from Rattle.cart.specs.Sides use
     two_sided
 from Rattle.cart.types use Cart, Dendy, Ntsc, Pal, Region
 from Rattle.cpu.specs.Block use Env, World, env, start, steps
+from Rattle.cpu.types use block-Map as Map
 from Rattle.nes.specs.Beam use Far, calm_by, picture_far
 from Rattle.nes.specs.Blocks use
-    Begins, Calm, blocked, blocked_later, block_behind, fits-as, later, louder_more, louder_none, stirs
-from Rattle.nes.specs.Clock use cpu_div, ppu_div, timing_spec
+    Begins, Calm, blocked, blocked_later, block_behind, block_behind_wired, fits-as, later, louder_more,
+    louder_none, stirs
+from Rattle.nes.specs.Clock use cpu_div, moment, ppu_div, timing_spec
+from Rattle.nes.specs.Dma use dma_replaced
+from Rattle.nes.specs.Dots use Counts
 from Rattle.nes.specs.Hushed use Hushed, hushed_after, hushed_less
+from Rattle.nes.specs.Lines use
+    nes_cycle_lines_post, nes_cycle_lines_post_zero, nes_cycle_lines_step, nes_cycle_wired_step,
+    nes_run_frame_lines_post, nes_run_frame_wired_post, no_lines
 from Rattle.nes.specs.NesCycle use
     RunFrameExec, RunFramePrefix, nes_cycle_step, nes_run_frame_post, reset_edge, rf_base, rf_done, rf_more,
-    rf_snoc
-from Rattle.nes.specs.Picture use DmaIdle, cycle_heard, louder, picture, picture_rest, picture_sound
-from Rattle.nes.types use Input, Nes, Output
-from Rattle.ppu.specs.Ppu use ppu_nmi
+    rf_snoc, run_ppu_spec
+from Rattle.nes.specs.Picture use
+    DmaIdle, cycle_heard, cycle_lines_heard, louder, picture, picture_cycle, picture_cycles, picture_louder,
+    picture_rest, picture_sound
+from Rattle.nes.specs.Woven use due
+from Rattle.nes.types use Input, Nes, Output, Wires
+from Rattle.ppu.specs.Choice use cond_holds, elim_bool
+from Rattle.ppu.specs.Ppu use ppu_blank_line, ppu_nmi
 from Rattle.ppu.specs.Timing use dots_to_vblank, frame_dots
+from Rattle.ppu.types use Ppu
 from Rattle.quick.specs.Pages use Covered, Table, covered_sides, table_fits
-from Rattle.quick.types use Quick
+from Rattle.quick.specs.Status use DotsSteady
+from Rattle.quick.specs.StatusBlock use
+    AfterPoll, CleanStatus, LowNesEq, StatusInfo, asked, asked_apu, asked_louder, asked_low_eq,
+    asked_on, asked_rest, asked_sound, block_behind_polled, block_behind_polled_wired, low_nes_far,
+    picture_counts, picture_dots_steady, steps_polled_bound
+from Rattle.quick.types use Quick, Wiring
 from RattleGenerated.Prelude use
-    Bool, List, None, Some, [], cond, eqb, false, leb, length, not, refl, true, ◌&&◌, ◌∷◌, ◌≡◌, ◌⊎◌,
-    ◌||◌
-from native.List use get_elem?, length-append, take, take-append_of_le, take-length
-from native.Nat use mul-le-mul_right
+    Bool, List, None, Some, [], bit_and, bit_or, cond, eqb, false, leb, length, not, refl, true, ◌&&◌, ◌∷◌,
+    ◌≡◌, ◌⊎◌, ◌||◌
+from native.List use get_elem?, get_or, length-append, take, take-append_of_le, take-length
+from native.Nat use add-mul, mul-le-mul_right
 from std.List use append_assoc, ◌++◌
 from std.Logic use inl, inr
 from std.Option use some-injective
@@ -68,6 +85,24 @@ real_none q nes out ho hb =
   (λ i. picture (ho i) (settled (hb i) nes, louder (levels_each (hb i) nes.apu) o))
   ∙ (λ i. (nes, louder_none o i))
 
+-- When `0 < res.1`, `$2002` reads as `res.0` for `res.1` cycles starting `owed` cycles ahead of `nes`.
+abbrev pub StatusCache : Nes → ℕ → ℕ → (ℕ × ℕ) → Type 0
+StatusCache nes owed left res =
+  0 < res.1 →
+    (res.1 ≤ left)
+    × (dma_replaced nes.dma ≡ None)
+    × (dots : ℕ)
+    × (0 < nes.clock.ppu_wait)
+    × (nes.clock.ppu_wait ≤ (timing_spec nes.region).cpu_div)
+    × (owed + res.1 ≤ due nes.region nes.clock.ppu_wait dots)
+    × DotsSteady res.0 dots nes.ppu
+    × Counts nes.ppu.frame nes.ppu.vblanks
+
+-- When `0 < q.map.status_until`, `$2002` reads as `q.map.status` for `q.map.status_until` cycles from
+-- where the processor stands (`q.owed` cycles ahead of `nes`).
+abbrev pub StatusSteady : Quick → Nes → Type 0
+StatusSteady q nes = StatusCache nes q.owed q.left (q.map.status, q.map.status_until)
+
 -- For `left` cycles nobody but the processor has a say, whether or not the chips have caught up. The
 -- cartridge's interrupt line is `line` for so long.
 abbrev pub Ahead : Quick → Nes → Input → Type 0
@@ -77,9 +112,10 @@ Ahead q nes input =
   × (nes.counters.vblanks < 2 ^ 64)
   × (0 < q.owed + q.left → Far ((q.owed + q.left) * (timing_spec nes.region).cpu_div) nes)
   × (0 < q.left
-      → ((line : Bool) × Begins (env nes.cart.rom.prg q.map) q.left (q.owed + q.left) line
-          (settled q.behind nes) input)
-        × (nes.reset_held ≡ false))
+      → ((line : Bool) × Begins (env nes.cart.rom.prg (record q.map { status_until = 0 })) q.left
+          (q.owed + q.left) line (settled q.behind nes) input)
+        × (nes.reset_held ≡ false)
+        × StatusSteady q nes)
 
 -- One or more cycles of the console lead from `x` to `y`, and no vertical blank began before the last.
 abbrev pub Went : Input → (Nes × Output) → (Nes × Output) → Type 0
@@ -275,7 +311,7 @@ pub looked :
   → Covered nes.cart
   → Table nes.cart q.map
   → q.map.irq ≡ (apu_irq nes.apu || cart_irq nes.cart)
-  → q.map.status_until ≡ 0
+  → StatusSteady q nes
   → input.reset ≡ false
   → DmaIdle nes.dma
   → length nes.ram ≡ 2048
@@ -284,7 +320,7 @@ pub looked :
 looked q nes input sound beam board some hl hv (hs, hm, hn) quiet served beamed hushed hlic hc ht hirq hst
     hreset hdma hram hh =
   let d : ℕ = (timing_spec nes.region).cpu_div in
-  let e : Env = env nes.cart.rom.prg q.map in
+  let e : Env = env nes.cart.rom.prg (record q.map { status_until = 0 }) in
   let far : Far ((q.owed + q.left) * d) nes =
     let f = beamed (omega (some, hm)) in
     let less : (q.owed + q.left) * d ≤ beam * d = mul-le-mul_right d hm in
@@ -298,7 +334,7 @@ looked q nes input sound beam board some hl hv (hs, hm, hn) quiet served beamed 
     , hc.5
     , hushed_less board q.left board (q.owed + q.left) line nes (omega (hn)) hn
         (hushed sides (omega (some, hn)))
-    , table_fits nes.cart q.map hc ht
+    , table_fits nes.cart (record q.map { status_until = 0 }) hc ht
     , hreset
     , hdma
     , λ m h.
@@ -307,36 +343,65 @@ looked q nes input sound beam board some hl hv (hs, hm, hn) quiet served beamed 
         ap (λ (a : Apu). apu_irq a || line) (onward m)
         ∙ ap (λ (b : Bool). b || line) (quiet (q.behind + m) (omega (h, hs))).0
         ∙ sym hirq
-    , hst
+    , refl
     , hram
     , licensed_less board q.left nes.cart (omega (hn)) hlic
     ) in
-  (omega (hm, hl.1), omega (hs, hl.0), hv, (λ _. far), λ _. ((line, begins), hh))
+  (omega (hm, hl.1), omega (hs, hl.0), hv, (λ _. far), λ _. ((line, begins), hh, hst))
 
 -- ============================================================================
 -- A block
 -- ============================================================================
 
--- What `run_block` of `src/lib.rt` does: `n` cycles of the processor on plain memory, and what the
--- rest of the console does meanwhile, but for the two chips.
-abbrev pub Blocked : Nes → Quick → Input → Nes → Quick → Type 0
-Blocked nes q input nes1 q1 =
+-- What `finish_block` does to the console and `Quick` after `n` cycles of a block (with `polled`).
+abbrev pub BlockTail : ℕ → ℕ → Nes → Quick → Output → Nes → Quick → Output → Type 0
+BlockTail n polled nes q out nes1 q1 out1 =
+  ((polled ≡ 0)
+    × (nes1 ≡ nes)
+    × (out1 ≡ out)
+    × (q1 ≡ record q {
+        owed = q.owed + n;
+        behind = q.behind + n;
+        left = q.left - n;
+        map = record q.map { status_until = q.map.status_until - n };
+      }))
+  ⊎ ((p : ℕ) × (polled ≡ suc p)
+    × ((nes1, out1) ≡ asked_on (picture (q.owed + p) (nes, out)))
+    × (q1 ≡ record q {
+        owed = n - suc p;
+        behind = q.behind + n;
+        left = 0;
+        map = record q.map { status_until = 0 };
+      }))
+
+-- What `run_block` of `src/lib.rt` does: `n` cycles of the processor on plain memory (possibly answering
+-- reads of `$2002` before `status_until`), and what the rest of the console does meanwhile, catching up
+-- to and replaying the last `$2002` read if any.
+abbrev pub Blocked : Nes → Quick → Output → Input → Nes → Quick → Output → Type 0
+Blocked nes q out input nes1 q1 out1 =
   (n : ℕ) × (w : World)
   × (0 < n)
   × (n ≤ q.left)
   × (steps (env nes.cart.rom.prg q.map) (ppu_nmi nes.ppu) 0 n
       (start nes.cpu nes.ram nes.cart.prg_ram nes.bus) ≡ Some w)
-  × (nes1 ≡ record (later n (settled q.behind nes) w input) {
-        apu = nes.apu;
-        reset_held = nes.reset_held;
-      })
-  × (q1 ≡ record q { owed = q.owed + n; behind = q.behind + n; left = q.left - n })
+  × (let after = record (later n (settled q.behind nes) w input) {
+       apu = nes.apu;
+       reset_held = nes.reset_held;
+     } in
+     BlockTail n w.polled after q out nes1 q1 out1)
 
 -- What a step that leaves the chips behind promises.
 abbrev pub Goes : Quick → Nes → Output → Input → Quick → Nes → Type 0
 Goes q nes out input q1 nes1 =
   Ahead q1 nes1 input
   × Went input (real q nes out) (real q1 nes1 out)
+  × (nes1.counters.vblanks ≡ nes.counters.vblanks)
+  × (to_go q1 nes1 input < to_go q nes input)
+
+abbrev BlockGoes : Quick → Nes → Output → Input → Quick → Nes → Output → Type 0
+BlockGoes q nes out input q1 nes1 out1 =
+  Ahead q1 nes1 input
+  × Went input (real q nes out) (real q1 nes1 out1)
   × (nes1.counters.vblanks ≡ nes.counters.vblanks)
   × (to_go q1 nes1 input < to_go q nes input)
 
@@ -348,105 +413,58 @@ begins-less e n m q line nes input hn (h0, h1, h2, h3, h4, h5, h6, h7, h8, h9, h
   , λ k hk. h6 k (omega (hk, hn)), λ k hk. h7 k (omega (hk, hn)), h8, h9
   , licensed_less m n nes.cart hn h10)
 
-block-here :
-  (q : Quick) (nes : Nes) (out : Output) (input : Input) (n : ℕ) (w : World)
-  → Ahead q nes input
-  → 0 < n
-  → n ≤ q.left
-  → steps (env nes.cart.rom.prg q.map) (ppu_nmi nes.ppu) 0 n
-      (start nes.cpu nes.ram nes.cart.prg_ram nes.bus) ≡ Some w
-  → Goes q nes out input
-      (record q { owed = q.owed + n; behind = q.behind + n; left = q.left - n })
-      (record (later n (settled q.behind nes) w input) {
-        apu = nes.apu;
-        reset_held = nes.reset_held;
-      })
-block-here q nes out input n w (r0, r1, hv, hfar, hleft) h0 hn hs =
-  let e : Env = env nes.cart.rom.prg q.map in
-  let s : Nes = settled q.behind nes in
-  let some : 0 < q.left = omega (h0, hn) in
-  let hl = hleft some in
-  let total : ℕ = q.owed + q.left in
-  let line : Bool = hl.0.0 in
-  let hb : Begins e q.left total line s input = hl.0.1 in
-  let hr : nes.reset_held ≡ false = hl.1 in
-  let q1 : Quick = record q { owed = q.owed + n; behind = q.behind + n; left = q.left - n } in
-  let mine : Output = told q.heard out in
-  let before : List Levels = levels_each q.behind nes.apu in
-  let o : Output = louder before mine in
-  let far : Far (total * (timing_spec nes.region).cpu_div) nes = hfar (omega (some)) in
-  let calm : Calm total s (ppu_nmi nes.ppu) nes.counters.vblanks = calm_by total s hv far in
-  let x : Nes × Output = picture q.owed (s, o) in
-  let count : x.0.counters.vblanks ≡ nes.counters.vblanks =
-    (picture_far total q.owed s o omega hv far).2 in
-  let nes1 : Nes = record (later n s w input) { apu = nes.apu; reset_held = nes.reset_held } in
-  let r = block_behind e n total line s o input (ppu_nmi nes.ppu) nes.counters.vblanks x.0 x.1 0 q.owed w
-    (begins-less e n q.left total line s input hn hb) calm refl (omega (hn)) hs rf_base in
-  let same : blocked n s w input ≡ settled (q.behind + n) nes1 =
-    blocked_later n s w input h0
-    ∙ (λ i. record (later n s w input) {
-        apu = sym (apu_clocks-add q.behind n nes.apu) i;
-        reset_held = sym hr i;
-      }) in
-  let turned : n + q.owed ≡ q.owed + n = omega in
-  let sound : louder (levels_each n s.apu) o ≡ louder (levels_each (q.behind + n) nes.apu) mine =
-    louder_more before (levels_each n s.apu) mine
-    ∙ ap (λ (ls : List Levels). louder ls mine) (sym (levels-add q.behind n nes.apu)) in
-  let ends : picture (n + q.owed) (blocked n s w input, louder (levels_each n s.apu) o) ≡ real q1 nes1 out =
-    λ i. picture (turned i) (same i, sound i) in
-  let path : (let y = real q1 nes1 out in
-      RunFramePrefix nes_cycle_step nes.counters.vblanks input (n + 0) x.0 x.1 y.0 y.1) =
-    subst (λ (y : Nes × Output).
-        RunFramePrefix nes_cycle_step nes.counters.vblanks input (n + 0) x.0 x.1 y.0 y.1) ends r.0 in
-  let went : Went input x (real q1 nes1 out) =
-    last-step (omega (h0)) (subst (λ (v : ℕ). let y = real q1 nes1 out in
-        RunFramePrefix nes_cycle_step v input (n + 0) x.0 x.1 y.0 y.1) (sym count) path) in
-  let all : (q.owed + n) + (q.left - n) ≡ total = omega (hn) in
-  let onward : (m : ℕ) → apu_clocks m (apu_clocks (q.behind + n) nes.apu) ≡ apu_clocks (n + m) s.apu =
-    λ m. ap (apu_clocks m) (apu_clocks-add q.behind n nes.apu) ∙ sym (apu_clocks-add n m s.apu) in
-  let far1 : Far (((q.owed + n) + (q.left - n)) * (timing_spec nes.region).cpu_div) nes1 =
-    subst (λ (t : ℕ). Far (t * (timing_spec nes.region).cpu_div) nes) (sym all) far in
-  let c1 : Cart = cart_after n (stirs w) w.wram nes.cart in
-  let like = after_like n (stirs w) w.wram nes.cart hb.0 r.1.1 (hb.10 n hn) in
-  let sides1 : two_sided c1.board ≡ true = after_two_sided n (stirs w) w.wram nes.cart hb.0 in
-  let rest : ℕ = (q.owed + n) + (q.left - n) in
-  let begins1 : Begins e (q.left - n) rest line (settled (q.behind + n) nes1) input =
-    ( sides1
-    , after_few n (stirs w) w.wram nes.cart hb.1
-    , hushed_less (q.left - n) (q.left - n) total rest line nes1 omega (omega (all))
-        (hushed_after n q.left total line (stirs w) w.wram nes hn hb.2)
-    , fits-as e nes.cart c1 like hb.3
-    , hb.4
-    , hb.5
-    , λ m hm. ap apu_dmc_request (onward m) ∙ hb.6 (n + m) (omega (hm, hn))
-    , λ m hm. ap (λ (a : Apu). apu_irq a || line) (onward m) ∙ hb.7 (n + m) (omega (hm, hn))
-    , hb.8
-    , r.1.0
-    , licensed_after q.left n (stirs w) w.wram nes.cart hn hb.10
-    ) in
-  ( ( omega (r0, hn)
-    , omega (r1, hn)
-    , hv
-    , λ _. far1
-    , λ _. ((line, begins1), hr)
-    )
-  , went
-  , refl
-  , omega (h0, hn)
-  )
+picture-apu :
+  (k : ℕ) (nes : Nes) (out : Output) (a : Apu)
+  → picture k (record nes { apu = a }, out) ≡ (let x = picture k (nes, out) in (record x.0 { apu = a }, x.1))
+unfolding picture
+picture-apu zero _ _ _ = refl
+picture-apu (suc k) nes out a = ap (λ (y : Nes × Output). picture_cycle y.0 y.1) (picture-apu k nes out a)
 
--- A block leads on from the console that the fast one stands for.
-pub block_goes :
-  (q q1 : Quick) (nes nes1 : Nes) (out : Output) (input : Input)
-  → Ahead q nes input
-  → Blocked nes q input nes1 q1
-  → Ahead q1 nes1 input
-    × Went input (real q nes out) (real q1 nes1 out)
-    × (nes1.counters.vblanks ≡ nes.counters.vblanks)
-    × (to_go q1 nes1 input < to_go q nes input)
-block_goes q q1 nes nes1 out input h (n, w, h0, hn, hs, hn1, hq1) =
-  subst (λ (s : Nes × Quick). Goes q nes out input s.1 s.0) (λ i. (sym hn1 i, sym hq1 i))
-    (block-here q nes out input n w h h0 hn hs)
+caught-picture :
+  (k behind : ℕ) (heard : List Held) (nes : Nes) (out : Output)
+  → let ls = levels_each behind nes.apu in
+    let x = picture k (nes, out) in
+    picture k (settled behind nes, louder ls (told heard out))
+      ≡ (settled behind x.0, louder (levels_each behind x.0.apu) (told heard x.1))
+caught-picture k behind heard nes out =
+  let a : Apu = apu_clocks behind nes.apu in
+  let ls : List Levels = levels_each behind nes.apu in
+  let e : List Levels = expand heard in
+  let x : Nes × Output = picture k (nes, out) in
+  let kept : x.0.apu ≡ nes.apu = ap (λ (n : Nes). n.apu) (picture_rest k nes out).0 in
+  let still : x.1.audio ≡ out.audio =
+    ap (λ (y : Nes × Output). y.1.audio) (picture_sound k nes out out.audio) in
+  picture-apu k nes (louder ls (told heard out)) a
+  ∙ ap (λ (y : Nes × Output). (record y.0 { apu = a }, y.1)) (picture_louder k nes (told heard out) ls)
+  ∙ ap (λ (y : Nes × Output). (record y.0 { apu = a }, louder ls y.1)) (picture_sound k nes out (out.audio ++ e))
+  ∙ (λ i.
+      ( record x.0 { apu = apu_clocks behind (sym kept i) }
+      , louder (levels_each behind (sym kept i)) (record x.1 { audio = sym still i ++ e })
+      ))
+
+caught-asked :
+  (behind : ℕ) (heard : List Held) (nes : Nes) (out : Output)
+  → let ls = levels_each behind nes.apu in
+    let x = asked nes out in
+    asked (settled behind nes) (louder ls (told heard out))
+      ≡ (settled behind x.0, louder (levels_each behind x.0.apu) (told heard x.1))
+caught-asked behind heard nes out =
+  let a : Apu = apu_clocks behind nes.apu in
+  let ls : List Levels = levels_each behind nes.apu in
+  let e : List Levels = expand heard in
+  let x : Nes × Output = asked nes out in
+  let kept : x.0.apu ≡ nes.apu = ap (λ (n : Nes). n.apu) (asked_rest nes out).0 in
+  let still : x.1.audio ≡ out.audio =
+    ap (λ (y : Nes × Output). y.1.audio) (asked_sound nes out out.audio) in
+  asked_apu nes (louder ls (told heard out)) a
+  ∙ ap (λ (y : Nes × Output). (record y.0 { apu = a }, y.1)) (asked_louder nes (told heard out) ls)
+  ∙ ap (λ (y : Nes × Output). (record y.0 { apu = a }, louder ls y.1)) (asked_sound nes out (out.audio ++ e))
+  ∙ (λ i.
+      ( record x.0 { apu = apu_clocks behind (sym kept i) }
+      , louder (levels_each behind (sym kept i)) (record x.1 { audio = sym still i ++ e })
+      ))
+
+-- `block_goes` is defined after `block_goes_wired` at the bottom of this file.
 
 -- ============================================================================
 -- What is heard
@@ -641,3 +659,480 @@ reached_on input n0 o0 x y hx (inl (_, (j, path))) (n, mid, more, step) =
     inl same ↦ inl (same, (suc whole.0, rf_snoc whole.1 step same))
     | inr new ↦ inr (new, prefix_ends whole.1 omega (rf_done step new))
   ]
+
+-- ============================================================================
+-- Console wiring (`Wiring`)
+-- ============================================================================
+
+abbrev pub standard_wiring : Wiring
+standard_wiring = record { lines = no_lines; open_bus = 0; mic_period = 0 }
+
+abbrev pub fixed_wiring : Wires → Wiring
+fixed_wiring lines = record { lines = lines; open_bus = 0; mic_period = 0 }
+
+abbrev pub port0_at : (base open_bus mic_period bus cycles : ℕ) → ℕ
+port0_at base open_bus mic_period bus cycles =
+  let with_open = cond (not (eqb open_bus 0)) (bit_or base (bit_and bus open_bus)) base in
+  cond (not (eqb mic_period 0) && eqb ((cycles / mic_period) % 2) 1) (bit_or with_open 4) with_open
+
+abbrev pub wire_of : Wiring → (bus cycles : ℕ) → Wires
+wire_of w bus cycles =
+  record w.lines {
+    ports = port0_at (get_or w.lines.ports 0 0) w.open_bus w.mic_period bus cycles ∷ get_or w.lines.ports 1 0 ∷ [];
+  }
+
+abbrev pub wire_at : Wiring → Nes → Wires
+wire_at w nes = wire_of w nes.bus nes.counters.cycles
+
+two-words : (l : List ℕ) → length l ≡ 2 → get_or l 0 0 ∷ get_or l 1 0 ∷ [] ≡ l
+two-words [] bad = absurd (omega (bad))
+two-words (_ ∷ []) bad = absurd (omega (bad))
+two-words (_ ∷ _ ∷ []) _ = refl
+two-words (_ ∷ _ ∷ _ ∷ _) bad = absurd (omega (bad))
+
+pub wire_fixed :
+  (lines : Wires) (nes : Nes) → length lines.ports ≡ 2
+  → wire_at (fixed_wiring lines) nes ≡ lines
+wire_fixed lines nes hl = λ i. record lines { ports = two-words lines.ports hl i }
+
+-- The picture chip's dots change neither `bus` nor `counters.cycles`, so `wire_at` is unchanged.
+pub wire_picture :
+  (w : Wiring) (k : ℕ) (nes : Nes) (out : Output)
+  → wire_at w (picture k (nes, out)).0 ≡ wire_at w nes
+wire_picture w k nes out =
+  let hb : (picture k (nes, out)).0.bus ≡ nes.bus =
+    ap (λ (n : Nes). n.bus) (picture_rest k nes out).0 in
+  let hc : (picture k (nes, out)).0.counters.cycles ≡ nes.counters.cycles =
+    picture_cycles k nes out in
+  λ i. wire_of w (hb i) (hc i)
+
+abbrev pub run_frame_wired_post : Nes → Nes → Output → Output → Input → Wiring → Type 0
+run_frame_wired_post old new out_old out_new input w =
+  nes_run_frame_wired_post old new out_old out_new input (wire_at w)
+
+abbrev pub AheadIrq : Bool → ℕ → Quick → Nes → Input → Type 0
+AheadIrq ext ppu q nes input =
+  Ahead q nes input
+  × (0 < q.left → (ext ≡ false) × (0 < q.map.status_until → ppu ≡ 0))
+
+abbrev pub AheadWired : Wiring → Quick → Nes → Input → Type 0
+AheadWired w q nes input = AheadIrq w.lines.irq w.lines.ppu q nes input
+
+abbrev pub WentWired : Wiring → Input → (Nes × Output) → (Nes × Output) → Type 0
+WentWired w input x y =
+  (n : ℕ) × (mid : Nes × Output)
+  × RunFramePrefix (nes_cycle_wired_step (wire_at w)) x.0.counters.vblanks input n x.0 x.1 mid.0 mid.1
+  × nes_cycle_wired_step (wire_at w) mid.0 mid.1 input y.0 y.1
+
+abbrev pub GoesWired : Wiring → Quick → Nes → Output → Input → Quick → Nes → Type 0
+GoesWired w q nes out input q1 nes1 =
+  AheadWired w q1 nes1 input
+  × WentWired w input (real q nes out) (real q1 nes1 out)
+  × (nes1.counters.vblanks ≡ nes.counters.vblanks)
+  × (to_go q1 nes1 input < to_go q nes input)
+
+abbrev pub BlockGoesWired : Wiring → Quick → Nes → Output → Input → Quick → Nes → Output → Type 0
+BlockGoesWired w q nes out input q1 nes1 out1 =
+  AheadWired w q1 nes1 input
+  × WentWired w input (real q nes out) (real q1 nes1 out1)
+  × (nes1.counters.vblanks ≡ nes.counters.vblanks)
+  × (to_go q1 nes1 input < to_go q nes input)
+
+abbrev pub ReachedWired : Wiring → Input → (n0 : Nes) → (o0 : Output) → (Nes × Output) → Type 0
+ReachedWired w input n0 o0 x =
+  ((x.0.counters.vblanks ≡ n0.counters.vblanks)
+    × ((j : ℕ) × RunFramePrefix (nes_cycle_wired_step (wire_at w)) n0.counters.vblanks input j n0 o0 x.0 x.1))
+  ⊎ ((x.0.counters.vblanks ≡ n0.counters.vblanks → ⊥)
+    × ((k : ℕ) × (1 ≤ k) × RunFrameExec (nes_cycle_wired_step (wire_at w)) n0.counters.vblanks input k n0 o0 x.0 x.1))
+
+pub prefix_map :
+  {s1 s2 : Nes → Output → Input → Nes → Output → Type 0}
+  {v0 : ℕ} {input : Input} {j : ℕ} {n0 n1 : Nes} {o0 o1 : Output}
+  → ((a b : Nes) (oa ob : Output) → s1 a oa input b ob → s2 a oa input b ob)
+  → RunFramePrefix s1 v0 input j n0 o0 n1 o1
+  → RunFramePrefix s2 v0 input j n0 o0 n1 o1
+prefix_map _ rf_base = rf_base
+prefix_map f (rf_snoc p s same) = rf_snoc (prefix_map f p) (f _ _ _ _ s) same
+
+pub exec_map :
+  {s1 s2 : Nes → Output → Input → Nes → Output → Type 0}
+  {v0 : ℕ} {input : Input} {k : ℕ} {n0 n1 : Nes} {o0 o1 : Output}
+  → ((a b : Nes) (oa ob : Output) → s1 a oa input b ob → s2 a oa input b ob)
+  → RunFrameExec s1 v0 input k n0 o0 n1 o1
+  → RunFrameExec s2 v0 input k n0 o0 n1 o1
+exec_map f (rf_done s diff) = rf_done (f _ _ _ _ s) diff
+exec_map f (rf_more s same rest) = rf_more (f _ _ _ _ s) same (exec_map f rest)
+
+pub last-step-by :
+  {step : Nes → Output → Input → Nes → Output → Type 0}
+  {v0 : ℕ} {input : Input} {j : ℕ} {n0 n2 : Nes} {o0 o2 : Output}
+  → 0 < j
+  → RunFramePrefix step v0 input j n0 o0 n2 o2
+  → (i : ℕ) × (mid : Nes × Output)
+    × RunFramePrefix step v0 input i n0 o0 mid.0 mid.1
+    × step mid.0 mid.1 input n2 o2
+last-step-by bad rf_base = absurd (omega (bad))
+last-step-by _ (rf_snoc {j = i} {n1 = n1} {o1 = o1} path s _) = (i, (n1, o1), path, s)
+
+prefix_on_by :
+  {step : Nes → Output → Input → Nes → Output → Type 0}
+  {v0 : ℕ} {input : Input} {i j : ℕ} {n0 n1 n2 : Nes} {o0 o1 o2 : Output}
+  → RunFramePrefix step v0 input i n0 o0 n1 o1
+  → RunFramePrefix step v0 input j n1 o1 n2 o2
+  → (k : ℕ) × RunFramePrefix step v0 input k n0 o0 n2 o2
+prefix_on_by {i = i} p rf_base = (i, p)
+prefix_on_by p (rf_snoc q s same) =
+  let r = prefix_on_by p q in
+  (suc r.0, rf_snoc r.1 s same)
+
+prefix_ends_by :
+  {step : Nes → Output → Input → Nes → Output → Type 0}
+  {v0 : ℕ} {input : Input} {j k : ℕ} {n0 n1 n2 : Nes} {o0 o1 o2 : Output}
+  → RunFramePrefix step v0 input j n0 o0 n1 o1
+  → 1 ≤ k
+  → RunFrameExec step v0 input k n1 o1 n2 o2
+  → (m : ℕ) × (1 ≤ m) × RunFrameExec step v0 input m n0 o0 n2 o2
+prefix_ends_by {k = k} rf_base h ex = (k, h, ex)
+prefix_ends_by (rf_snoc p s same) _ ex = prefix_ends_by p omega (rf_more s same ex)
+
+pub went_wired_one :
+  (w : Wiring) (input : Input) (x y : Nes × Output)
+  → nes_cycle_wired_step (wire_at w) x.0 x.1 input y.0 y.1 → WentWired w input x y
+went_wired_one w input x y h = (0, x, rf_base, h)
+
+pub went_to_standard :
+  (input : Input) (x y : Nes × Output)
+  → WentWired standard_wiring input x y → Went input x y
+went_to_standard input x y (n, mid, path, last) =
+  ( n, mid
+  , prefix_map (λ a b oa ob. nes_cycle_lines_post_zero a b oa ob input) path
+  , nes_cycle_lines_post_zero mid.0 y.0 mid.1 y.1 input last
+  )
+
+pub standard_frame_post :
+  (old new : Nes) (o0 o1 : Output) (input : Input)
+  → run_frame_wired_post old new o0 o1 input standard_wiring
+  → nes_run_frame_post old new o0 o1 input
+standard_frame_post old new o0 o1 input (k, some, ex) =
+  (k, some, exec_map (λ a b oa ob. nes_cycle_lines_post_zero a b oa ob input) ex)
+
+pub fixed_frame_post :
+  (old new : Nes) (o0 o1 : Output) (input : Input) (lines : Wires)
+  → length lines.ports ≡ 2
+  → run_frame_wired_post old new o0 o1 input (fixed_wiring lines)
+  → nes_run_frame_lines_post old new o0 o1 input lines
+fixed_frame_post old new o0 o1 input lines hl (k, some, ex) =
+  ( k, some
+  , exec_map (λ a b oa ob s. subst (nes_cycle_lines_post a b oa ob input) (wire_fixed lines a hl) s) ex
+  )
+
+pub reached_wired_on :
+  (w : Wiring) (input : Input) (n0 : Nes) (o0 : Output) (x y : Nes × Output)
+  → x.0.counters.vblanks ≡ n0.counters.vblanks
+  → ReachedWired w input n0 o0 x
+  → WentWired w input x y
+  → ReachedWired w input n0 o0 y
+reached_wired_on w input n0 o0 x y hx (inr bad) _ = absurd (bad.0 hx)
+reached_wired_on w input n0 o0 x y hx (inl (_, (j, path))) (n, mid, more, step) =
+  let on : RunFramePrefix (nes_cycle_wired_step (wire_at w)) n0.counters.vblanks input n x.0 x.1 mid.0 mid.1 =
+    subst (λ (v : ℕ). RunFramePrefix (nes_cycle_wired_step (wire_at w)) v input n x.0 x.1 mid.0 mid.1) hx more in
+  let whole = prefix_on_by path on in
+  elim (same-or-not y.0.counters.vblanks n0.counters.vblanks) [
+    inl same ↦ inl (same, (suc whole.0, rf_snoc whole.1 step same))
+    | inr new ↦ inr (new, prefix_ends_by whole.1 omega (rf_done step new))
+  ]
+
+pub went_heard_wired :
+  (w : Wiring) (old new : Nes) (out out1 out2 : Output) (heard heard1 : List Held) (input : Input)
+  → nes_cycle_wired_step (wire_at w) old out input new out1
+  → Moved heard out1 heard1 out2
+  → nes_cycle_wired_step (wire_at w) old (told heard out) input new (told heard1 out2)
+went_heard_wired w old new out out1 out2 heard heard1 input step moved =
+  let (l, audio, wants, all) = cycle_lines_heard old new out out1 input (wire_at w old) step in
+  let left : out1.audio ≡ cond out1.want_audio (out.audio ++ (l ∷ [])) out.audio =
+    audio ∙ ap (λ (b : Bool). cond b (out.audio ++ (l ∷ [])) out.audio) (sym wants) in
+  subst (λ (o : Output). nes_cycle_lines_post old new (told heard out) o input (wire_at w old))
+    (sym (moved out.audio l left)) (all (out.audio ++ expand heard))
+
+unheard-wired :
+  (w : Wiring) (old new : Nes) (out out1 : Output) (input : Input)
+  → out.want_audio ≡ false
+  → nes_cycle_wired_step (wire_at w) old out input new out1
+  → (out1.want_audio ≡ false) × (out1.audio ≡ out.audio)
+    × ((a : List Levels)
+        → nes_cycle_wired_step (wire_at w) old (record out { audio = a }) input new (record out1 { audio = a }))
+unheard-wired w old new out out1 input quiet step =
+  let (l, audio, wants, all) = cycle_lines_heard old new out out1 input (wire_at w old) step in
+  let none : (a : List Levels) → cond out.want_audio (a ++ (l ∷ [])) a ≡ a = λ a.
+    ap (λ (b : Bool). cond b (a ++ (l ∷ [])) a) quiet in
+  let none1 : (a : List Levels) → cond out1.want_audio (a ++ (l ∷ [])) a ≡ a = λ a.
+    ap (λ (b : Bool). cond b (a ++ (l ∷ [])) a) (wants ∙ quiet) in
+  ( wants ∙ quiet
+  , audio ∙ none out.audio
+  , λ a. subst (λ (s : List Levels).
+        nes_cycle_lines_post old new (record out { audio = a }) (record out1 { audio = s }) input (wire_at w old))
+      (none1 a) (all a)
+  )
+
+exec-unheard-wired :
+  (w : Wiring) → {v0 : ℕ} {input : Input} {k : ℕ} {n0 n1 : Nes} {o0 o1 : Output}
+  → o0.want_audio ≡ false
+  → RunFrameExec (nes_cycle_wired_step (wire_at w)) v0 input k n0 o0 n1 o1
+  → (o1.audio ≡ o0.audio)
+    × ((a : List Levels)
+        → RunFrameExec (nes_cycle_wired_step (wire_at w)) v0 input k n0 (record o0 { audio = a }) n1 (record o1 { audio = a }))
+exec-unheard-wired w {input = input} {n0 = n0} {n1 = n1} {o0 = o0} {o1 = o1} quiet (rf_done step new) =
+  let one = unheard-wired w n0 n1 o0 o1 input quiet step in
+  (one.1, λ a. rf_done (one.2 a) new)
+exec-unheard-wired w {input = input} {n0 = n0} {o0 = o0} quiet (rf_more {n1 = n1} {o1 = o1} step same more) =
+  let one = unheard-wired w n0 n1 o0 o1 input quiet step in
+  let rest = exec-unheard-wired w one.0 more in
+  (rest.0 ∙ one.1, λ a. rf_more (one.2 a) same (rest.1 a))
+
+pub frame_unheard_wired :
+  (w : Wiring) (old new : Nes) (out out1 : Output) (heard : List Held) (input : Input)
+  → out.want_audio ≡ false
+  → run_frame_wired_post old new out out1 input w
+  → run_frame_wired_post old new (told heard out) (told heard out1) input w
+frame_unheard_wired w old new out out1 heard input quiet (k, some, path) =
+  let r = exec-unheard-wired w quiet path in
+  let same : record out1 { audio = out.audio ++ expand heard } ≡ told heard out1 =
+    λ i. record out1 { audio = sym r.0 i ++ expand heard } in
+  ( k, some
+  , subst (λ (o : Output). RunFrameExec (nes_cycle_wired_step (wire_at w)) old.counters.vblanks input k old (told heard out) new o)
+      same (r.1 (out.audio ++ expand heard))
+  )
+
+-- A block leads on from the console that the fast one stands for, with console wiring `w`.
+pub block_goes_wired :
+  (w : Wiring) (q q1 : Quick) (nes nes1 : Nes) (out out1 : Output) (input : Input)
+  → AheadWired w q nes input
+  → Blocked nes q out input nes1 q1 out1
+  → BlockGoesWired w q nes out input q1 nes1 out1
+unfolding picture
+block_goes_wired w q q1 nes nes1 out out1 input ((r0, r1, hv, hfar, hleft), hwired) (n, world, h0, hn, hs, htail) =
+  let e : Env = env nes.cart.rom.prg q.map in
+  let e0 : Env = env nes.cart.rom.prg (record q.map { status_until = 0 }) in
+  let s : Nes = settled q.behind nes in
+  let some : 0 < q.left = omega (h0, hn) in
+  let down : w.lines.irq ≡ false = (hwired some).0 in
+  let hppu_if : 0 < q.map.status_until → w.lines.ppu ≡ 0 = (hwired some).1 in
+  let hl = hleft some in
+  let total : ℕ = q.owed + q.left in
+  let line : Bool = hl.0.0 in
+  let hb : Begins e0 q.left total line s input = hl.0.1 in
+  let hr : nes.reset_held ≡ false = hl.1 in
+  let hst : StatusSteady q nes = hl.2 in
+  let mine : Output = told q.heard out in
+  let before : List Levels = levels_each q.behind nes.apu in
+  let o : Output = louder before mine in
+  let far : Far (total * (timing_spec nes.region).cpu_div) nes = hfar (omega (some)) in
+  let calm : Calm total s (ppu_nmi nes.ppu) nes.counters.vblanks = calm_by total s hv far in
+  let x : Nes × Output = picture q.owed (s, o) in
+  let count : x.0.counters.vblanks ≡ nes.counters.vblanks =
+    (picture_far total q.owed s o omega hv far).2 in
+  let after : Nes = record (later n s world input) { apu = nes.apu; reset_held = nes.reset_held } in
+  let same : blocked n s world input ≡ settled (q.behind + n) after =
+    blocked_later n s world input h0
+    ∙ (λ i. record (later n s world input) {
+        apu = sym (apu_clocks-add q.behind n nes.apu) i;
+        reset_held = sym hr i;
+      }) in
+  let turned : n + q.owed ≡ q.owed + n = omega in
+  let sound : louder (levels_each n s.apu) o ≡ louder (levels_each (q.behind + n) nes.apu) mine =
+    louder_more before (levels_each n s.apu) mine
+    ∙ ap (λ (ls : List Levels). louder ls mine) (sym (levels-add q.behind n nes.apu)) in
+  let bound = steps_polled_bound e (ppu_nmi nes.ppu) 0 n (start nes.cpu nes.ram nes.cart.prg_ram nes.bus) world hs omega in
+  let q1_un : Quick = record q {
+      owed = q.owed + n;
+      behind = q.behind + n;
+      left = q.left - n;
+      map = record q.map { status_until = q.map.status_until - n };
+    } in
+  let ahead_un : ((length world.ram ≡ 2048) × (length world.wram ≡ length nes.cart.prg_ram))
+      → StatusSteady q1_un after → Ahead q1_un after input = λ sz hst1.
+    let all : (q.owed + n) + (q.left - n) ≡ total = omega (hn) in
+    let onward : (m : ℕ) → apu_clocks m (apu_clocks (q.behind + n) nes.apu) ≡ apu_clocks (n + m) s.apu =
+      λ m. ap (apu_clocks m) (apu_clocks-add q.behind n nes.apu) ∙ sym (apu_clocks-add n m s.apu) in
+    let far1 : Far (((q.owed + n) + (q.left - n)) * (timing_spec nes.region).cpu_div) after =
+      subst (λ (t : ℕ). Far (t * (timing_spec nes.region).cpu_div) nes) (sym all) far in
+    let c1 : Cart = cart_after n (stirs world) world.wram nes.cart in
+    let like = after_like n (stirs world) world.wram nes.cart hb.0 sz.1 (hb.10 n hn) in
+    let sides1 : two_sided c1.board ≡ true = after_two_sided n (stirs world) world.wram nes.cart hb.0 in
+    let rest : ℕ = (q.owed + n) + (q.left - n) in
+    let begins1 : Begins e0 (q.left - n) rest line (settled (q.behind + n) after) input =
+      ( sides1
+      , after_few n (stirs world) world.wram nes.cart hb.1
+      , hushed_less (q.left - n) (q.left - n) total rest line after omega (omega (all))
+          (hushed_after n q.left total line (stirs world) world.wram nes hn hb.2)
+      , fits-as e0 nes.cart c1 like hb.3
+      , hb.4
+      , hb.5
+      , λ m hm. ap apu_dmc_request (onward m) ∙ hb.6 (n + m) (omega (hm, hn))
+      , λ m hm. ap (λ (a : Apu). apu_irq a || line) (onward m) ∙ hb.7 (n + m) (omega (hm, hn))
+      , hb.8
+      , sz.0
+      , licensed_after q.left n (stirs world) world.wram nes.cart hn hb.10
+      ) in
+    (omega (r0, hn), omega (r1, hn), hv, (λ _. far1), (λ _. ((line, begins1), hr, hst1))) in
+  elim_bool (eqb q.map.status_until 0)
+    (λ heq.
+      let hsu0 : q.map.status_until ≡ 0 = grind (heq) in
+      elim htail [
+        inl (_, hn1, ho1, hq1) ↦
+          let hmap0 : q.map ≡ record q.map { status_until = 0 } = λ i. record q.map { status_until = hsu0 i } in
+          let hs0 : steps e0 (ppu_nmi nes.ppu) 0 n (start nes.cpu nes.ram nes.cart.prg_ram nes.bus) ≡ Some world =
+            subst (λ (m : Map). steps (env nes.cart.rom.prg m) (ppu_nmi nes.ppu) 0 n
+                (start nes.cpu nes.ram nes.cart.prg_ram nes.bus) ≡ Some world) hmap0 hs in
+          let r = block_behind_wired (wire_at w) e0 n total line s o input (ppu_nmi nes.ppu) nes.counters.vblanks
+            x.0 x.1 0 q.owed world (λ _. down) (begins-less e0 n q.left total line s input hn hb) calm refl
+            (omega (hn)) hs0 rf_base in
+          let ends : picture (n + q.owed) (blocked n s world input, louder (levels_each n s.apu) o) ≡ real q1_un after out =
+            λ i. picture (turned i) (same i, sound i) in
+          let path : (let y = real q1_un after out in
+              RunFramePrefix (nes_cycle_wired_step (wire_at w)) nes.counters.vblanks input (n + 0) x.0 x.1 y.0 y.1) =
+            subst (λ (y : Nes × Output).
+                RunFramePrefix (nes_cycle_wired_step (wire_at w)) nes.counters.vblanks input (n + 0) x.0 x.1 y.0 y.1)
+              ends r.0 in
+          let went : WentWired w input x (real q1_un after out) =
+            last-step-by (omega (h0)) (subst (λ (v : ℕ). let y = real q1_un after out in
+                RunFramePrefix (nes_cycle_wired_step (wire_at w)) v input (n + 0) x.0 x.1 y.0 y.1)
+              (sym count) path) in
+          let hst1 : StatusSteady q1_un after = λ bad. absurd (omega (bad, hsu0)) in
+          let ahead1_w : AheadWired w q1_un after input =
+            (ahead_un r.1 hst1, λ _. (down, λ bad. absurd (omega (bad, hsu0)))) in
+          let res : BlockGoesWired w q nes out input q1_un after out = (ahead1_w, went, refl, omega (h0, hn)) in
+          subst (λ (z : Nes × Quick × Output). BlockGoesWired w q nes out input z.1 z.0 z.2)
+            (λ i. (sym hn1 i, sym hq1 i, sym ho1 i)) res
+        | inr (p, hwp, _, _) ↦ absurd (omega (hsu0, bound.1 p hwp omega))
+      ])
+    (λ heq.
+      let hsu_pos : 0 < q.map.status_until = grind (heq) in
+      let hppu : w.lines.ppu ≡ 0 = hppu_if hsu_pos in
+      let st = hst hsu_pos in
+      let sinfo : StatusInfo e q.owed s = (st.1, st.2, st.3, st.4, st.5, st.6, st.7) in
+      let r = block_behind_polled_wired (wire_at w) e n total line s o input (ppu_nmi nes.ppu) nes.counters.vblanks
+        x.0 x.1 0 q.owed world (λ _. down) (λ _. hppu) (begins-less e0 n q.left total line s input hn hb) sinfo
+        calm refl refl (omega (hn)) hs rf_base in
+      elim htail [
+        inl (hw0, hn1, ho1, hq1) ↦
+          let f_end : ℕ → Nes × Output = λ pl.
+            let t : Nes × Output = (blocked n s world input, louder (levels_each n s.apu) o) in
+            elim pl [ zero ↦ picture (n + q.owed) t | suc p ↦ picture (n - suc p) (asked_on (picture (p + q.owed) t)) ] in
+          let ends : AfterPoll q.owed n s o world input ≡ real q1_un after out =
+            ap f_end hw0
+            ∙ (λ i. picture (turned i) (same i, sound i)) in
+          let path : (let y = real q1_un after out in
+              RunFramePrefix (nes_cycle_wired_step (wire_at w)) nes.counters.vblanks input (n + 0) x.0 x.1 y.0 y.1) =
+            subst (λ (y : Nes × Output).
+                RunFramePrefix (nes_cycle_wired_step (wire_at w)) nes.counters.vblanks input (n + 0) x.0 x.1 y.0 y.1)
+              ends r.0 in
+          let went : WentWired w input x (real q1_un after out) =
+            last-step-by (omega (h0)) (subst (λ (v : ℕ). let y = real q1_un after out in
+                RunFramePrefix (nes_cycle_wired_step (wire_at w)) v input (n + 0) x.0 x.1 y.0 y.1)
+              (sym count) path) in
+          let hst1 : StatusSteady q1_un after = λ hrem.
+            ( omega (st.0)
+            , elim_bool world.wrote (λ h. rw h refl) (λ h. rw h refl)
+            , st.2, st.3, st.4, omega (hrem, st.5), st.6, st.7
+            ) in
+          let ahead1_w : AheadWired w q1_un after input = (ahead_un r.1 hst1, λ _. (down, λ _. hppu)) in
+          let res : BlockGoesWired w q nes out input q1_un after out = (ahead1_w, went, refl, omega (h0, hn)) in
+          subst (λ (z : Nes × Quick × Output). BlockGoesWired w q nes out input z.1 z.0 z.2)
+            (λ i. (sym hn1 i, sym hq1 i, sym ho1 i)) res
+        | inr (p, hwp, hno1, hq1) ↦
+          let hp_n : suc p ≤ n = omega (hwp, bound.0) in
+          let hp_su : p < q.map.status_until = bound.1 p hwp omega in
+          let mid : Nes × Output = picture (q.owed + p) (after, out) in
+          let fin : Nes × Output = asked mid.0 mid.1 in
+          let q1_p : Quick = record q {
+              owed = n - suc p;
+              behind = q.behind + n;
+              left = 0;
+              map = record q.map { status_until = 0 };
+            } in
+          let p_add : p + q.owed ≡ q.owed + p = omega in
+          let f_end : ℕ → Nes × Output = λ pl.
+            let t : Nes × Output = (blocked n s world input, louder (levels_each n s.apu) o) in
+            elim pl [ zero ↦ picture (n + q.owed) t | suc p0 ↦ picture (n - suc p0) (asked_on (picture (p0 + q.owed) t)) ] in
+          let ends : AfterPoll q.owed n s o world input ≡ real q1_p fin.0 fin.1 =
+            ap f_end hwp
+            ∙ (λ i. picture (n - suc p) (asked_on (picture (p_add i) (same i, sound i))))
+            ∙ ap (λ (z : Nes × Output). picture (n - suc p) (asked_on z))
+                (caught-picture (q.owed + p) (q.behind + n) q.heard after out)
+            ∙ ap (picture (n - suc p)) (caught-asked (q.behind + n) q.heard mid.0 mid.1) in
+          let path : (let y = real q1_p fin.0 fin.1 in
+              RunFramePrefix (nes_cycle_wired_step (wire_at w)) nes.counters.vblanks input (n + 0) x.0 x.1 y.0 y.1) =
+            subst (λ (y : Nes × Output).
+                RunFramePrefix (nes_cycle_wired_step (wire_at w)) nes.counters.vblanks input (n + 0) x.0 x.1 y.0 y.1)
+              ends r.0 in
+          let went : WentWired w input x (real q1_p fin.0 fin.1) =
+            last-step-by (omega (h0)) (subst (λ (v : ℕ). let y = real q1_p fin.0 fin.1 in
+                RunFramePrefix (nes_cycle_wired_step (wire_at w)) v input (n + 0) x.0 x.1 y.0 y.1)
+              (sym count) path) in
+          let pds = picture_dots_steady (q.owed + p) q.map.status st.2 after out st.3 st.4 st.6 (omega (hp_su, st.5)) in
+          let hcnt_mid = picture_counts (q.owed + p) after out st.7 in
+          let hreg_mid : mid.0.region ≡ nes.region =
+            ap (λ (z : Nes). z.region) (picture_rest (q.owed + p) after out).0 in
+          let hclean_mid : (let t = timing_spec mid.0.region in
+              let at = cond (ppu_blank_line mid.0.ppu) t.flag_at t.read_at in
+              let r1 = run_ppu_spec mid.0 at mid.1 in
+              CleanStatus r1.0.ppu (moment t r1.0.clock.ppu_wait)) =
+            subst (λ (g : Region).
+              let t = timing_spec g in
+              let at = cond (ppu_blank_line mid.0.ppu) t.flag_at t.read_at in
+              let r1 = run_ppu_spec mid.0 at mid.1 in
+              CleanStatus r1.0.ppu (moment t r1.0.clock.ppu_wait)) (sym hreg_mid) pds.3 in
+          let pc : Nes × Output = picture (suc (q.owed + p)) (after, out) in
+          let alow : LowNesEq fin pc = asked_low_eq mid.0 mid.1 pds.0 pds.1 hcnt_mid hclean_mid in
+          let pf = picture_far total (suc (q.owed + p)) after out (omega (hp_n, hn)) hv far in
+          let d = (timing_spec nes.region).cpu_div in
+          let hreg_fin : fin.0.region ≡ nes.region =
+            ap (λ (z : Nes). z.region) (sym alow.0)
+            ∙ ap (λ (z : Nes). z.region) (picture_rest (suc (q.owed + p)) after out).0 in
+          let hd_fin : (timing_spec fin.0.region).cpu_div ≡ d =
+            ap (λ (g : Region). (timing_spec g).cpu_div) hreg_fin in
+          let far_fin : Far (total * d - suc (q.owed + p) * d) fin.0 =
+            low_nes_far fin pc (total * d - suc (q.owed + p) * d) alow pf.0 in
+          let mul_sum : ((n - suc p) + suc (q.owed + p)) * d ≡ (n - suc p) * d + suc (q.owed + p) * d =
+            add-mul (n - suc p) (suc (q.owed + p)) d in
+          let mul_le : ((n - suc p) + suc (q.owed + p)) * d ≤ total * d =
+            mul-le-mul_right d (omega (hp_n, hn)) in
+          let add0 : (n - suc p) + 0 ≡ n - suc p = omega in
+          let e_mul : (q1_p.owed + 0) * (timing_spec fin.0.region).cpu_div ≡ (n - suc p) * d =
+            λ i. add0 i * hd_fin i in
+          let far1 : Far ((q1_p.owed + 0) * (timing_spec fin.0.region).cpu_div) fin.0 =
+            (far_fin.0, omega (far_fin.1, mul_sum, mul_le, e_mul)) in
+          let hv_fin : fin.0.counters.vblanks ≡ nes.counters.vblanks =
+            ap (λ (z : Nes). z.counters.vblanks) (sym alow.0) ∙ pf.2 in
+          let hv_lt : fin.0.counters.vblanks < 2 ^ 64 = subst (λ v. v < 2 ^ 64) (sym hv_fin) hv in
+          let ahead1 : Ahead q1_p fin.0 input =
+            (omega (r0, hn), omega (r1, hn), hv_lt, (λ _. far1), (λ bad. absurd (omega (bad)))) in
+          let ahead1_w : AheadWired w q1_p fin.0 input = (ahead1, λ bad. absurd (omega (bad))) in
+          let hw_fin : fin.0.clock.ppu_wait ≡ pc.0.clock.ppu_wait =
+            ap (λ (z : Nes). z.clock.ppu_wait) (sym alow.0) in
+          let hrh_fin : fin.0.reset_held ≡ nes.reset_held =
+            ap (λ (z : Nes). z.reset_held) (sym alow.0)
+            ∙ ap (λ (z : Nes). z.reset_held) (picture_rest (suc (q.owed + p)) after out).0 in
+          let hdots_fin : dots_to_vblank fin.0.ppu.region fin.0.ppu.scanline fin.0.ppu.dot
+              ≡ dots_to_vblank pc.0.ppu.region pc.0.ppu.scanline pc.0.ppu.dot =
+            ap (λ (u : Ppu). dots_to_vblank u.region u.scanline u.dot) (sym alow.2.0) in
+          let hedge_fin : edge_dots (reset_edge fin.0 input) ≡ edge_dots (reset_edge nes input) =
+            ap (λ b. edge_dots (input.reset && not b)) hrh_fin in
+          let near_fin : to_blank fin.0 input ≤ to_blank nes input =
+            omega (hd_fin, hw_fin, hdots_fin, hedge_fin, pf.1.2, pf.3) in
+          let res : BlockGoesWired w q nes out input q1_p fin.0 fin.1 =
+            (ahead1_w, went, hv_fin, omega (near_fin, some)) in
+          subst (λ (z : (Nes × Output) × Quick). BlockGoesWired w q nes out input z.1 z.0.0 z.0.1)
+            (λ i. (sym hno1 i, sym hq1 i)) res
+      ])
+
+-- A block leads on from the console that the fast one stands for (standard wiring).
+pub block_goes :
+  (q q1 : Quick) (nes nes1 : Nes) (out out1 : Output) (input : Input)
+  → Ahead q nes input
+  → Blocked nes q out input nes1 q1 out1
+  → BlockGoes q nes out input q1 nes1 out1
+block_goes q q1 nes nes1 out out1 input h blk =
+  let g = block_goes_wired standard_wiring q q1 nes nes1 out out1 input (h, λ _. (refl, λ _. refl)) blk in
+  (g.0.0, went_to_standard input (real q nes out) (real q1 nes1 out1) g.1, g.2, g.3)

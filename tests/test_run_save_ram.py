@@ -247,6 +247,69 @@ class SaveRamTests(unittest.TestCase):
         self.assertEqual(sav2[0], 0x02)
         self.assertEqual(sav2[8192], 0x02)
 
+    def test_the_second_chip_of_sorom_and_szrom_is_the_one_that_is_kept(self):
+        """Two chips of 8 KiB, and the battery is on the second. https://www.nesdev.org/wiki/MMC1#SxROM_board_types"""
+        def bank(value):
+            return bytes([0xA9, value]) + bytes([0x8D, 0x00, 0xA0, 0x4A]) * 4 + bytes([0x8D, 0x00, 0xA0])
+
+        # SOROM has CHR RAM and chooses the chip with bit 3 of $A000, SZROM CHR ROM and bit 4.
+        for name, chosen, chr_data in (("sorom", 0x08, b""), ("szrom", 0x10, bytes(65536))):
+            code = b""
+            for n, second in enumerate((0x00, chosen)):  # What each chip holds, and then a byte into it.
+                code += bank(second) + bytes([0xAD, 0x00, 0x60, 0x85, n, 0xA9, 0x11 * (n + 1), 0x8D, 0x00, 0x60])
+            code += bytes([0x4C, len(code) & 0xFF, 0xC0 | len(code) >> 8])
+            prg = bytearray(b"\xEA" * 32768)
+            prg[0x4000:0x4000 + len(code)] = code
+            prg[0x7FFC:0x7FFE] = b"\x00\xC0"
+            rom_path = self._save(name + ".nes", nes2(
+                bytes(prg), chr_data=chr_data, mapper=1, battery=True, prg_ram_shift=7, prg_nvram_shift=7,
+                chr_ram_shift=0 if chr_data else 7))
+            sav_path = os.path.join(self.dir.name, name + ".sav")
+            for before in ({0: 0x00, 1: 0x00}, {0: 0x00, 1: 0x22}):
+                with self.subTest(board=name, before=before):
+                    done = ratnes("run", rom_path, "--frames", 2, "--save-ram", sav_path, "--peek", "0000,0001")
+                    self.assertEqual(done.returncode, 0, done.stderr.decode(errors="replace"))
+                    self.assertEqual(parse_peek(done.stdout), before)
+                    with open(sav_path, "rb") as f:
+                        saved = f.read()
+                    self.assertEqual((len(saved), saved[0]), (8192, 0x22))
+
+    def test_the_chip_with_the_battery_of_racermate_is_the_one_that_is_kept(self):
+        """Two chips of 32 KiB of CHR RAM, and the battery is on the second.
+        https://www.nesdev.org/wiki/INES_Mapper_168"""
+        def store(value, address):
+            return bytes([0xA9, value, 0x8D, address & 0xFF, address >> 8])
+
+        def at(address):
+            return store(address >> 8, 0x2006) + store(address & 0xFF, 0x2006)
+
+        wait = bytes([0x2C, 0x02, 0x20, 0x10, 0xFB])
+        code = bytes([0x78]) + wait + wait
+        # A byte into each chip, after the lock of the second is open, and what the second held before.
+        code += store(0x04, 0xC000) + store(0x00, 0xC000)
+        code += store(0x08, 0x8000) + at(0x1034) + bytes([0xAD, 0x07, 0x20, 0xAD, 0x07, 0x20, 0x85, 0x00])
+        code += at(0x1034) + store(0x5A, 0x2007) + store(0x00, 0x8000) + at(0x1034) + store(0xA5, 0x2007)
+        spin = 0xC000 + len(code)
+        code += bytes([0x4C, spin & 0xFF, spin >> 8])
+        prg = bytearray(b"\xEA" * 0x20000)
+        prg[0x1C000:0x1C000 + len(code)] = code
+        prg[0x1FFFA:0x20000] = b"\x00\xC0" * 3
+        images = {
+            "nes2": nes2(bytes(prg), chr_data=b"", mapper=168, battery=True, chr_ram_shift=9, chr_nvram_shift=9),
+            "ines": ines(bytes(prg), mapper=168, flags6=0x02),
+        }
+        for name, rom in images.items():
+            rom_path = self._save(name + "-168.nes", rom)
+            sav_path = os.path.join(self.dir.name, name + "-168.sav")
+            for before in (0x00, 0x5A):
+                with self.subTest(header=name, before=before):
+                    done = ratnes("run", rom_path, "--frames", 4, "--save-ram", sav_path, "--peek", "0000")
+                    self.assertEqual(done.returncode, 0, done.stderr.decode(errors="replace"))
+                    self.assertEqual(parse_peek(done.stdout), {0: before})
+                    with open(sav_path, "rb") as f:
+                        saved = f.read()
+                    self.assertEqual((len(saved), saved[0x34], saved[0x1034]), (32768, 0x5A, 0x00))
+
     def test_namco_163_saves_the_ram_inside_the_chip(self):
         # Counts runs in the chip's byte $05, through its address and data ports.
         # https://www.nesdev.org/wiki/INES_Mapper_019

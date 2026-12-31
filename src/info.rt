@@ -20,6 +20,7 @@
 //! `named_by` follows if the lines above are not what the header says, but what an older one stands
 //! for (`src/image.rt`): `checksum` for a game of `src/known.rt`, or `flag` for bit 3 of byte 6.
 //!
+//! One for the PlayChoice-10 has `console` (`playchoice-10`).
 //! An image for the Vs. System has four more: `console` (`vs`), `vs_ppu`, `vs_board` (one CPU or
 //! two, and the protection) and `first_stick` (`left` or `right`, the first player's).
 #![dialect(Rust)]
@@ -93,6 +94,9 @@ pub fn info(path: &str) -> ExitCode {
     }
     if crate::console::needed_by(&image) {
         crate::print("console: famicom\n");
+    }
+    if crate::vs::is_playchoice(&image, h.nes2) {
+        crate::print("console: playchoice-10\n");
     }
     if let Some(board) = cart::vs_board(&image, h.nes2) {
         crate::print(&format!(

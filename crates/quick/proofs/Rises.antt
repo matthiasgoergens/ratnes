@@ -9,8 +9,9 @@ from Rattle.cart.specs.Cart use cart_irq
 from Rattle.cart.specs.Hush use Hush, cart_hush, hush_fits, hush_holds, licensed_holds
 from Rattle.cart.specs.LineMmc5 use Framed, Holding, Rendered
 from Rattle.cart.specs.Sides use
-    LicensedFor, licensed_mmc3, licensed_mmc5, licensed_paged, licensed_zero, two_sided
-from Rattle.cart.types use Cart, Region, board-mmc3-Mmc3 as Mmc3, board-mmc5-Mmc5 as Mmc5, board-paged-Paged as Paged
+    LicensedFor, hosted_uncounted, licensed_mmc5, licensed_paged, licensed_uncounted, licensed_zero, two_sided
+from Rattle.cart.types use
+    Cart, Region, board-mmc3-Mmc3 as Mmc3, board-mmc5-Mmc5 as Mmc5, board-paged-Paged as Paged
 from Rattle.nes.specs.Clock use ppu_div, timing_spec
 from Rattle.nes.specs.Hushed use Hushed, hush_hushed
 from Rattle.nes.specs.Woven use due
@@ -39,7 +40,7 @@ from Rattle.quick.crate.needs use
     rises-classify_sprites-returns-then-not-seen_even-clause-high-goal,
     rises-classify_sprites-returns-then-not-seen_odd-clause-mono-goal,
     rises-counter_blank-returns-clause-hushed-goal,
-    rises-counter_cycles-counter_blank-requires-clause-fits-goal,
+    rises-counter_cycles-counter_fitted-requires-clause-fits-goal,
     rises-counter_off-returns-clause-hushed-goal,
     rises-cycles-returns-clause-hushed-goal, rises-cycles-returns-clause-licensed-goal,
     rises-falls_blank-returns-clause-hushed-goal,
@@ -349,7 +350,7 @@ rises-mmc3_from_start-returns-clause-hushed known = λ _.
   let few : known.over_before.result ≤ due nes.region nes.clock.ppu_wait (341 * whole + mode_tail mode + (1 - p.dot)) =
     subst (λ n. known.over_before.result ≤ due nes.region nes.clock.ppu_wait n) dots_eq known.over_before.ensures.count in
   mmc3_lines_hushed nes b mode whole raw known.over_before.result
-    known.requires.fits known.requires.active.1 known.mmc3_raw_rises-raw.ensures.needs
+    known.requires.fits known.requires.chip known.requires.active.1 known.mmc3_raw_rises-raw.ensures.needs
     known.requires.starts known.requires.no_ovf
     (bytes_in c.rom.chr r.nes-cart-rom-chr-facts.1) (bytes_in c.chr_ram r.nes-cart-chr_ram-facts.1)
     (bytes_in c.vram r.nes-cart-vram-facts.1) (bytes_in p.ciram r.nes-ppu-ciram-items)
@@ -474,7 +475,7 @@ rises-mmc3_mid_bg-returns-then-high_entry_ok-clause-hushed known = λ _.
     subst (λ d. known.over_before.result ≤ due nes.region nes.clock.ppu_wait (257 - d)) dot_is
       known.over_before.ensures.count in
   mmc3_mid_bg_hushed nes b (257 - p.dot) raw known.over_before.result
-    known.requires.fits known.requires.active.1 known.mmc3_raw_rises-raw.ensures.needs known.mmc3_raw_rises-raw.ensures.pos
+    known.requires.fits known.requires.chip known.requires.active.1 known.mmc3_raw_rises-raw.ensures.needs known.mmc3_raw_rises-raw.ensures.pos
     known.requires.ready.0 known.requires.ready.1 info.0 (omega (known.requires.dots)) info.1
     r.nes-ppu-addr_latch r.nes-ppu-bg-latch_nt
     (bytes_in c.rom.chr r.nes-cart-rom-chr-facts.1) (bytes_in c.chr_ram r.nes-cart-chr_ram-facts.1)
@@ -509,7 +510,7 @@ rises-mmc3_mid_bg-returns-then-step-lt4-clause-hushed known = λ _.
     cond_on (ltb ((p.dot - 1) % 8) 4) (4 - (p.dot - 1) % 8) 0
       ((ltb-eq-true_iff ((p.dot - 1) % 8) 4).1 (omega (step_eq, known.if-step-lt4.is))) in
   mmc3_mid_bg_hushed nes b (4 - known.step.result) raw known.over_before-then-step-lt4.result
-    known.requires.fits known.requires.active.1 known.mmc3_raw_rises-raw.ensures.needs known.mmc3_raw_rises-raw.ensures.pos
+    known.requires.fits known.requires.chip known.requires.active.1 known.mmc3_raw_rises-raw.ensures.needs known.mmc3_raw_rises-raw.ensures.pos
     known.requires.ready.0 known.requires.ready.1 info.0
     (omega (known.requires.dots, dot_is, known.if-dot-eq0.is, step_eq, known.if-step-lt4.is)) info.1
     r.nes-ppu-addr_latch r.nes-ppu-bg-latch_nt
@@ -611,7 +612,7 @@ rises-mmc3_mid_spr-returns-then-hi_end-eq8-clause-hushed known = λ _.
             ∙ (λ l. leb 4 ((d - 1) % 8) && th_on l) ∙ and_true (leb 4 ((d - 1) % 8))
         ] in
       mmc3_mid_spr_hushed nes b i j n line_end raw known.over_before.result
-        known.requires.fits known.requires.active.1 known.mmc3_raw_rises-raw.ensures.needs known.mmc3_raw_rises-raw.ensures.pos
+        known.requires.fits known.requires.chip known.requires.active.1 known.mmc3_raw_rises-raw.ensures.needs known.mmc3_raw_rises-raw.ensures.pos
         known.requires.ready.0 known.requires.ready.1 known.requires.line place hi hj
         (omega (known.requires.dots.1, end_info.0, end_info.1)) hskip
         (known.sprite_at.ensures.sem known.if-not-sprite_at.is)
@@ -630,7 +631,7 @@ rises-mmc3_mid_spr-returns-then-hi_end-eq8-clause-hushed known = λ _.
           level_after_320 (tiles_high p) (sprite_high p) d a
           ∙ (λ l. leb 4 ((d - 1) % 8) && th_off l) ∙ and_false (leb 4 ((d - 1) % 8)) in
       mmc3_mid_spr_hushed nes b i j n 321 raw known.over_before.result
-        known.requires.fits known.requires.active.1 known.mmc3_raw_rises-raw.ensures.needs known.mmc3_raw_rises-raw.ensures.pos
+        known.requires.fits known.requires.chip known.requires.active.1 known.mmc3_raw_rises-raw.ensures.needs known.mmc3_raw_rises-raw.ensures.pos
         known.requires.ready.0 known.requires.ready.1 known.requires.line place hi hj
         (omega (known.requires.dots.1, end_info.0, end_info.1)) hskip
         (known.sprite_at.ensures.sem known.if-not-sprite_at.is)
@@ -720,7 +721,7 @@ rises-mmc3_mid_spr-returns-then-high_entry_ok-clause-hushed known = λ _.
         known.sprite_run_end-lo_end.ensures.bounds.0 known.sprite_run_end-lo_end.ensures.bounds.1
         known.sprite_run_end-lo_end.ensures.same stop_cases d a (omega (b1, dot_le_mid, mid_le)) in
   mmc3_mid_spr_hushed nes b i j n mid raw known.over_before-then-high_entry_ok.result
-    known.requires.fits known.requires.active.1 known.mmc3_raw_rises-raw.ensures.needs known.mmc3_raw_rises-raw.ensures.pos
+    known.requires.fits known.requires.chip known.requires.active.1 known.mmc3_raw_rises-raw.ensures.needs known.mmc3_raw_rises-raw.ensures.pos
     known.requires.ready.0 known.requires.ready.1 known.requires.line place hi hj
     (omega (stop_le, end_info.0, dot_le_mid, mid_le)) hskip
     (known.sprite_at.ensures.sem known.if-not-sprite_at.is)
@@ -784,7 +785,7 @@ rises-mmc3_mid_spr-returns-clause-hushed known = λ _.
         known.sprite_run_end-lo_end-2.ensures.bounds.0 known.sprite_run_end-lo_end-2.ensures.bounds.1
         known.sprite_run_end-lo_end-2.ensures.same stop_cases d (omega (a, place)) (omega (b1, dot_lt)) in
   mmc3_mid_spr_hushed nes b i j n p.dot raw known.over_before-2.result
-    known.requires.fits known.requires.active.1 known.mmc3_raw_rises-raw.ensures.needs known.mmc3_raw_rises-raw.ensures.pos
+    known.requires.fits known.requires.chip known.requires.active.1 known.mmc3_raw_rises-raw.ensures.needs known.mmc3_raw_rises-raw.ensures.pos
     known.requires.ready.0 known.requires.ready.1 known.requires.line place hi hj
     (omega (stop_le, end_info.0, dot_lt)) hskip
     (known.sprite_at.ensures.sem known.if-not-sprite_at.is)
@@ -834,7 +835,7 @@ rises-mmc3_mid_end-returns-then-high_entry_ok-clause-hushed known = λ _.
                 (omega (a, b1, dot_is, w1.if-dot-ge337.is, dot_lt, end_info.0))
         ] in
       mmc3_mid_end_hushed nes b n p.dot raw known.over_before.result
-        known.requires.fits known.requires.active.1 known.mmc3_raw_rises-raw.ensures.needs known.mmc3_raw_rises-raw.ensures.pos
+        known.requires.fits known.requires.chip known.requires.active.1 known.mmc3_raw_rises-raw.ensures.needs known.mmc3_raw_rises-raw.ensures.pos
         known.requires.ready.0 known.requires.ready.1 known.requires.line
         known.requires.dots.0 known.requires.dots.1 (omega (dot_lt, end_info.0)) hskip
         r.nes-ppu-addr_latch r.nes-ppu-bg-latch_nt
@@ -853,7 +854,7 @@ rises-mmc3_mid_end-returns-then-high_entry_ok-clause-hushed known = λ _.
           level_after_320 (tiles_high p) (sprite_high p) d (omega (a, known.requires.dots.0))
           ∙ (λ i. leb 4 ((d - 1) % 8) && th_on i) ∙ and_true (leb 4 ((d - 1) % 8)) in
       mmc3_mid_end_hushed nes b n line_end raw known.over_before.result
-        known.requires.fits known.requires.active.1 known.mmc3_raw_rises-raw.ensures.needs known.mmc3_raw_rises-raw.ensures.pos
+        known.requires.fits known.requires.chip known.requires.active.1 known.mmc3_raw_rises-raw.ensures.needs known.mmc3_raw_rises-raw.ensures.pos
         known.requires.ready.0 known.requires.ready.1 known.requires.line
         known.requires.dots.0 known.requires.dots.1 (omega (dot_lt, end_info.0)) hskip
         r.nes-ppu-addr_latch r.nes-ppu-bg-latch_nt
@@ -882,7 +883,7 @@ rises-mmc3_mid_end-returns-then-step-lt4-clause-hushed known = λ _.
       level_low_half (tiles_high p) (sprite_high p) d (omega (a, known.requires.dots.0))
         (omega (a, b1, known.requires.dots.0, step_eq, known.if-step-lt4.is)) in
   mmc3_mid_end_hushed nes b n p.dot raw known.over_before-then-step-lt4.result
-    known.requires.fits known.requires.active.1 known.mmc3_raw_rises-raw.ensures.needs known.mmc3_raw_rises-raw.ensures.pos
+    known.requires.fits known.requires.chip known.requires.active.1 known.mmc3_raw_rises-raw.ensures.needs known.mmc3_raw_rises-raw.ensures.pos
     known.requires.ready.0 known.requires.ready.1 known.requires.line
     known.requires.dots.0 known.requires.dots.1 (omega (in337)) (inl in337)
     r.nes-ppu-addr_latch r.nes-ppu-bg-latch_nt
@@ -897,17 +898,20 @@ rises-mmc3_mid_end-returns-then-step-lt4-clause-hushed known = λ _.
 pub rises-counter_off-returns-clause-hushed {𝓁} : rises-counter_off-returns-clause-hushed-goal {𝓁}
 rises-counter_off-returns-clause-hushed known = λ _.
   let r = known.ranges in
-  counter_off_hushed 100000 known.over_before.result known.args.b.now known.args.nes.now
+  counter_off_hushed 100000 known.over_before.result known.args.nes.now
     known.requires.fits known.requires.off
     (r.nes-ppu-frame, r.nes-ppu-vblanks) (r.nes-counters-frames, r.nes-counters-vblanks)
     known.over_before.ensures.count
 
-pub rises-counter_cycles-counter_blank-requires-clause-fits {𝓁} :
-  rises-counter_cycles-counter_blank-requires-clause-fits-goal {𝓁}
-rises-counter_cycles-counter_blank-requires-clause-fits known =
+pub rises-counter_cycles-counter_fitted-requires-clause-fits {𝓁} :
+  rises-counter_cycles-counter_fitted-requires-clause-fits-goal {𝓁}
+rises-counter_cycles-counter_fitted-requires-clause-fits known =
   let length_is : known.timing.result.cpu_div ≡ (timing_spec known.args.nes.now.region).cpu_div =
     λ i. (known.timing.ensures.sem i).cpu_div in
-  (known.requires.board, omega (known.if-wait-eq0.is), omega (known.if-wait-cpu_div.is, length_is))
+  ( sym known.is_counter.ensures.sem ∙ known.if-not-is_counter.is
+  , omega (known.if-wait-eq0.is)
+  , omega (known.if-wait-cpu_div.is, length_is)
+  )
 
 pub rises-counter_blank-returns-clause-hushed {𝓁} : rises-counter_blank-returns-clause-hushed-goal {𝓁}
 rises-counter_blank-returns-clause-hushed known = λ _.
@@ -922,7 +926,7 @@ rises-counter_blank-returns-clause-hushed known = λ _.
   let few =
     subst (λ (n : ℕ). known.over_before.result ≤ due nes.region nes.clock.ppu_wait n) count
       known.over_before.ensures.count in
-  counter_blank_hushed 100000 known.over_before.result known.args.b.now nes known.requires.fits
+  counter_blank_hushed 100000 known.over_before.result nes known.requires.fits
     (sym known.settled.ensures.sem ∙ known.if-not-settled.is)
     known.if-sprite_overflow_pending.is
     (omega (known.if-scanline-lt240.is))
@@ -1506,10 +1510,9 @@ rises-cycles-returns-clause-hushed known =
   let nes : Nes = known.args.nes.now in
   let Still : ℕ → Type 0 = λ n. 0 < n → Hushed n n (cart_irq nes.cart) nes in
   elim known.match-board.branch [
-    inl way ↦ subst Still (sym way.value-is) way.counter_cycles.ensures.hushed
-    | inr (inl way) ↦ subst Still (sym way.value-is) way.mmc5_cycles.ensures.hushed
-    | inr (inr (inl way)) ↦ subst Still (sym way.value-is) way.falls_cycles.ensures.hushed
-    | inr (inr (inr way)) ↦ λ some. absurd (omega (some, way.value-is))
+    inl way ↦ subst Still (sym way.value-is) way.mmc5_cycles.ensures.hushed
+    | inr (inl way) ↦ subst Still (sym way.value-is) way.falls_cycles.ensures.hushed
+    | inr (inr way) ↦ subst Still (sym way.value-is) way.counter_cycles.ensures.hushed
   ]
 
 pub rises-cycles-returns-clause-licensed {𝓁} : rises-cycles-returns-clause-licensed-goal {𝓁}
@@ -1517,10 +1520,19 @@ rises-cycles-returns-clause-licensed known =
   let c : Cart = known.args.nes.now.cart in
   let Holds : ℕ → Type 0 = λ n. LicensedFor n c in
   elim known.match-board.branch [
-    inl way ↦ subst Holds (sym way.value-is) (licensed_mmc3 way.counter_cycles.result c way.in-Mmc3.is)
-    | inr (inl way) ↦ subst Holds (sym way.value-is) (licensed_mmc5 way.mmc5_cycles.result c way.in-Mmc5.is)
-    | inr (inr (inl way)) ↦ subst Holds (sym way.value-is) (licensed_paged way.falls_cycles.result c way.in-Paged.is)
-    | inr (inr (inr way)) ↦ subst Holds (sym way.value-is) (licensed_zero c)
+    inl way ↦ subst Holds (sym way.value-is) (licensed_mmc5 way.mmc5_cycles.result c way.in-Mmc5.is)
+    | inr (inl way) ↦ subst Holds (sym way.value-is) (licensed_paged way.falls_cycles.result c way.in-Paged.is)
+    | inr (inr way) ↦
+      let n : ℕ = way.counter_cycles.result in
+      let lic : LicensedFor n c = elim (either (ltb 0 n)) [
+          inl pos ↦
+            let some : 0 < n = (ltb-eq-true_iff 0 n).0 pos in
+            licensed_uncounted n c (hosted_uncounted c.board (way.counter_cycles.ensures.hosted some))
+          | inr zero_ ↦
+            let none : n ≡ 0 = omega ((ltb-eq-false_iff 0 n).0 zero_) in
+            subst Holds (sym none) (licensed_zero c)
+        ] in
+      subst Holds (sym way.value-is) lic
   ]
 
 way-near :

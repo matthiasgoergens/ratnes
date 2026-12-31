@@ -8,11 +8,14 @@
 //!   tnd_out   = 159.79 / (1 / (tri/8227 + noise/12241 + dmc/22638) + 100)
 //!   output    = pulse_out + tnd_out
 //!
-//! Pure integer arithmetic is used throughout (no floating point): each cycle
-//! is mixed into `[0, MIX_SCALE]` (where `MIX_SCALE = 1_000_000`), averaged
-//! across the exact set of CPU cycles belonging to each 48 kHz output sample,
-//! and scaled to 16-bit signed PCM `[0, 32767]`. A cartridge's sound chip is added to it before that,
-//! and what goes over 16 bits is cut off.
+//! Pure integer arithmetic is used throughout (no floating point): each cycle is mixed into
+//! `[0, MIX_SCALE]` (where `MIX_SCALE = 1_000_000`), and a cartridge's sound chip is added to it. The mix is
+//! averaged over each 192,000th of a second, a low-pass filter (`LOW_PASS`) takes away what 48,000 samples a
+//! second can't hold, and `MIX_SCALE` becomes 32,767. Without that filter a tone above 24 kHz comes back as one
+//! that can be heard: the triangle's 55.9 kHz, with which games silence it, as 7.9 kHz.
+//!
+//! A console has filters of its own after the converters (`Circuit`). Its high-pass filter takes the constant
+//! part away, so silence is 0 and the sound has room on both sides. What still goes over 16 bits is cut off.
 #![dialect(Rust)]
 
 pub const SAMPLE_RATE: u32 = 48_000;
@@ -37,10 +40,114 @@ pub fn mix_levels(pulse1: u8, pulse2: u8, triangle: u8, noise: u8, dmc: u8) -> u
     if total > MIX_SCALE { MIX_SCALE } else { total }
 }
 
-/// Exact rational resampler averaging CPU-cycle mixed values into 48 kHz PCM.
+/// What the sound goes through after the converters.
+/// "The NES hardware follows the DACs with a surprisingly involved circuit": of the first order, a high-pass filter at
+/// 90 Hz and a low-pass filter at 14 kHz. "The Famicom hardware instead ONLY specifies a first-order high-pass
+/// filter at 37 Hz". https://www.nesdev.org/wiki/APU_Mixer
+/// UNPINNED for the NES-101 and the AV Famicom, of which that page says nothing.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Circuit {
+    /// Nothing at all: each sample is the mix's average over its CPU cycles, as `mix_levels` has it. For measurements.
+    Mix,
+    Nes,
+    Famicom,
+}
+
+/// The mix is averaged to this many values for each sample, which the filters take.
+const FINE: u64 = 4;
+/// How far filters of the first order go in a step, in 65,536ths: 1 - exp(-2 pi f / rate). 14 kHz at 192,000 steps
+/// a second, 90 and 37 Hz at 48,000.
+const LOW_14_KHZ: i64 = 24_088;
+const HIGH_90_HZ: i64 = 768;
+const HIGH_37_HZ: i64 = 317;
+
+/// The first half of a low-pass filter that is the same backwards, in 65,536ths: a sinc of 22.8 kHz at 192 kHz in a
+/// Kaiser window with beta = 6.5. It leaves everything up to 18 kHz as it is and takes 0.3 dB from 20 kHz. What
+/// comes back below 20 kHz, which is from 28 kHz on, gets 70 dB quieter at least.
+const LOW_PASS: [i64; 48] = [
+    -3, -1, 5, 12, 14, 6, -11, -31, -37, -21, 17, 60,
+    81, 55, -15, -101, -150, -120, -4, 149, 253, 229, 57, -196,
+    -395, -402, -167, 228, 580, 666, 370, -220, -818, -1065, -729, 133,
+    1135, 1713, 1403, 131, -1637, -3005, -2989, -967, 2965, 7918, 12474, 15198,
+];
+const TAPS: usize = 96;
+
+/// The filters between the averages and the samples.
+#[derive(Clone)]
+struct Filters {
+    low: i64,
+    high: i64,
+    /// Whether anything has come yet. The first value fills all filters, as if it had been there forever.
+    started: bool,
+    /// What the console's filters hold, times 65,536.
+    lowed: i64,
+    held: i64,
+    /// The last `TAPS` averages, twice, so that they lie in a row from `at` on.
+    recent: [i64; 192],
+    at: usize,
+    /// How many averages have come since the last sample.
+    fine: u64,
+}
+
+impl Filters {
+    fn new(circuit: Circuit) -> Filters {
+        let (low, high) = match circuit {
+            Circuit::Mix => (0, 0),
+            Circuit::Nes => (LOW_14_KHZ, HIGH_90_HZ),
+            Circuit::Famicom => (0, HIGH_37_HZ),
+        };
+        Filters { low, high, started: false, lowed: 0, held: 0, recent: [0; 192], at: 0, fine: 0 }
+    }
+
+    fn start(&mut self, value: i64) {
+        self.started = true;
+        self.lowed = value * 65_536;
+        self.held = value * 65_536;
+        self.recent = [value; 192];
+    }
+
+    /// Takes the next average, and gives a sample's value after every fourth.
+    fn take(&mut self, value: i64) -> Option<i64> {
+        if !self.started {
+            self.start(value);
+        }
+        let mut passed = value;
+        if self.low != 0 {
+            self.lowed += (value * 65_536 - self.lowed) / 65_536 * self.low;
+            passed = self.lowed / 65_536;
+        }
+        self.recent[self.at] = passed;
+        self.recent[self.at + TAPS] = passed;
+        self.at = if self.at + 1 == TAPS { 0 } else { self.at + 1 };
+        self.fine += 1;
+        if self.fine < FINE {
+            return None;
+        }
+        self.fine = 0;
+        let smooth = self.smooth();
+        self.held += (smooth * 65_536 - self.held) / 65_536 * self.high;
+        Some(smooth - self.held / 65_536)
+    }
+
+    fn smooth(&self) -> i64 {
+        let row = &self.recent[self.at..self.at + TAPS];
+        let mut sum = 0;
+        let mut i = 0;
+        while i < LOW_PASS.len() {
+            sum += (row[i] + row[TAPS - 1 - i]) * LOW_PASS[i];
+            i += 1;
+        }
+        sum / 65_536
+    }
+}
+
+/// Exact rational resampler that turns the mix of every CPU cycle into 48 kHz PCM.
 #[derive(Clone)]
 pub struct Resampler {
-    /// Numerator of `(SAMPLE_RATE / cpu_hz) = (SAMPLE_RATE * hz_den * cpu_div) / hz_num`.
+    circuit: Circuit,
+    filters: Filters,
+    /// Numerator of `(rate / cpu_hz) = (rate * hz_den * cpu_div) / hz_num`, where the rate is `SAMPLE_RATE`, or
+    /// `FINE` times that with filters.
     step: u64,
     /// Denominator (`hz_num`).
     period: u64,
@@ -58,9 +165,12 @@ pub struct Resampler {
 impl Resampler {
     /// Builds a resampler for a region with crystal `hz_num / hz_den` and
     /// CPU clock divider `cpu_div`.
-    pub fn new(hz_num: u64, hz_den: u64, cpu_div: u64) -> Resampler {
+    pub fn new(hz_num: u64, hz_den: u64, cpu_div: u64, circuit: Circuit) -> Resampler {
+        let fine = if circuit == Circuit::Mix { 1 } else { FINE };
         Resampler {
-            step: (SAMPLE_RATE as u64) * hz_den * cpu_div,
+            circuit,
+            filters: Filters::new(circuit),
+            step: (SAMPLE_RATE as u64) * fine * hz_den * cpu_div,
             period: hz_num,
             phase: 0,
             acc_sum: 0,
@@ -92,7 +202,37 @@ impl Resampler {
             self.mixed = mix_levels(levels[0], levels[1], levels[2], levels[3], levels[4]) as i64;
         }
         let value = self.mixed + beside;
-        let mut left = cycles as u64;
+        if self.circuit == Circuit::Mix {
+            self.average(value, cycles as u64);
+        } else {
+            self.filter(value, cycles as u64);
+        }
+    }
+
+    /// Takes the mix of `cycles` cycles in a row. A cycle that lies in two averages counts in each for its part.
+    fn filter(&mut self, value: i64, cycles: u64) {
+        let mut left = self.step * cycles;
+        while self.phase + left >= self.period {
+            let part = self.period - self.phase;
+            let average = if self.phase == 0 {
+                value
+            } else {
+                (self.acc_sum + value * part as i64) / self.period as i64
+            };
+            left -= part;
+            self.phase = 0;
+            self.acc_sum = 0;
+            if let Some(heard) = self.filters.take(average) {
+                self.put(heard);
+            }
+        }
+        self.phase += left;
+        self.acc_sum += value * left as i64;
+    }
+
+    /// Without filters, a cycle counts in the sample in which it ends.
+    fn average(&mut self, value: i64, cycles: u64) {
+        let mut left = cycles;
         while self.phase + self.step * left >= self.period {
             // Up to the cycle in which the sample is due.
             let n = (self.period - self.phase + self.step - 1) / self.step;
@@ -108,11 +248,14 @@ impl Resampler {
     }
 
     fn finish_sample(&mut self) {
-        let average = self.acc_sum / self.acc_count as i64;
-        let pcm = average * 32_767 / MIX_SCALE as i64;
-        self.samples.push(if pcm > 32_767 { 32_767 } else if pcm < -32_768 { -32_768 } else { pcm as i16 });
+        self.put(self.acc_sum / self.acc_count as i64);
         self.acc_sum = 0;
         self.acc_count = 0;
+    }
+
+    fn put(&mut self, value: i64) {
+        let pcm = value * 32_767 / MIX_SCALE as i64;
+        self.samples.push(if pcm > 32_767 { 32_767 } else if pcm < -32_768 { -32_768 } else { pcm as i16 });
     }
 }
 
