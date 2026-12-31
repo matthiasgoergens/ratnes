@@ -142,6 +142,7 @@ two_sided board =
         | Board.Mmc5 b ↦ eqb (bit_and b.split_mode 128) 0
         | Board.Mmc1Multi _ ↦ true
         | Board.Txsrom _ ↦ true
+        | Board.Mmc3x _ ↦ true
         | _ ↦ false
     ]
 
@@ -316,6 +317,7 @@ unheard board =
         | Board.Paged b ↦ Board.Paged (paged_unheard b)
         | Board.Mmc1Multi b ↦ Board.Mmc1Multi (record b { mmc1 = record b.mmc1 { ppu_a12 = false } })
         | Board.Txsrom b ↦ Board.Txsrom (record b { mmc3 = mmc3_unheard b.mmc3 })
+        | Board.Mmc3x b ↦ Board.Mmc3x (record b { mmc3 = mmc3_unheard b.mmc3 })
         | other ↦ other
     ]
 
@@ -613,6 +615,7 @@ write_is c a v t plain =
         | Board.Ntbank b ↦ λ _ _. twice (in_patterns a) (with_pattern (Board.Ntbank b) c a v)
         | Board.Mmc1Multi _ ↦ λ _ _. refl
         | Board.Txsrom _ ↦ λ _ _. refl
+        | Board.Mmc3x _ ↦ λ _ _. refl
         | Board.Mmc5 _ ↦ λ _ bad. absurd (cc only (bad))
         | _ ↦ λ s _. cc only (s)
     ] t plain
@@ -825,6 +828,8 @@ kept_addr c a t =
           | Board.Mmc3 b ↦ λ _. ap Board.Mmc3 (addr_unheard b a)
           | Board.Txsrom b ↦ λ _.
               ap (λ (m : Mmc3). Board.Txsrom (record b { mmc3 = m })) (addr_unheard b.mmc3 a)
+          | Board.Mmc3x b ↦ λ _.
+              ap (λ (m : Mmc3). Board.Mmc3x (record b { mmc3 = m })) (addr_unheard b.mmc3 a)
           | Board.Latch b ↦ λ s. ap Board.Latch (latch_deaf b a s)
           | Board.Paged b ↦ λ s. ap (λ (x : Paged). Board.Paged (paged_unheard x)) (paged_deaf b a s)
           | Board.Mmc5 _ ↦ λ _. refl
@@ -858,6 +863,8 @@ kept_read_state c a t =
           | Board.Mmc3 b ↦ λ _. ap Board.Mmc3 (addr_unheard b a)
           | Board.Txsrom b ↦ λ _.
               ap (λ (m : Mmc3). Board.Txsrom (record b { mmc3 = m })) (addr_unheard b.mmc3 a)
+          | Board.Mmc3x b ↦ λ _.
+              ap (λ (m : Mmc3). Board.Mmc3x (record b { mmc3 = m })) (addr_unheard b.mmc3 a)
           | Board.Mmc24 _ ↦ λ _. refl
           | Board.Latch b ↦ λ s. ap Board.Latch (latch_deaf b a s)
           | Board.Paged b ↦ λ s.
@@ -889,6 +896,8 @@ kept_beside c t =
           Board.Mmc3 b ↦ λ _. ap Board.Mmc3 (clock_unheard b)
           | Board.Txsrom b ↦ λ _.
               ap (λ (m : Mmc3). Board.Txsrom (record b { mmc3 = m })) (clock_unheard b.mmc3)
+          | Board.Mmc3x b ↦ λ _.
+              ap (λ (m : Mmc3). Board.Mmc3x (record b { mmc3 = m })) (clock_unheard b.mmc3)
           | Board.Paged b ↦ λ s. ap (λ (x : Paged). Board.Paged (paged_unheard x)) (paged_unwatching b 1 s)
           | Board.Mmc5 b ↦ λ _. ap Board.Mmc5 (tick_unheard b c.vram)
           | _ ↦ λ s. cc only (s)
@@ -1463,6 +1472,7 @@ mmc3_hosted board =
     elim board [
         Board.Mmc3 _ ↦ true
         | Board.Txsrom _ ↦ true
+        | Board.Mmc3x _ ↦ true
         | _ ↦ false
     ]
 
@@ -1471,6 +1481,7 @@ board_mmc3 board =
     elim board [
         Board.Mmc3 m ↦ m
         | Board.Txsrom b ↦ b.mmc3
+        | Board.Mmc3x b ↦ b.mmc3
         | _ ↦ mmc3_new
     ]
 
@@ -1479,6 +1490,7 @@ with_mmc3 board m =
     elim board [
         Board.Mmc3 _ ↦ Board.Mmc3 m
         | Board.Txsrom b ↦ Board.Txsrom (record b { mmc3 = m })
+        | Board.Mmc3x b ↦ Board.Mmc3x (record b { mmc3 = m })
         | other ↦ other
     ]
 
@@ -1487,6 +1499,7 @@ hosted_with b m h =
     elim b as (λ (k : Board). mmc3_hosted k ≡ true → mmc3_hosted (with_mmc3 k m) ≡ true) [
         Board.Mmc3 _ ↦ λ _. refl
         | Board.Txsrom _ ↦ λ _. refl
+        | Board.Mmc3x _ ↦ λ _. refl
         | _ ↦ λ bad. absurd (cc only (bad))
     ] h
 
@@ -1495,6 +1508,7 @@ hosted_self b h =
     elim b as (λ (k : Board). mmc3_hosted k ≡ true → with_mmc3 k (board_mmc3 k) ≡ k) [
         Board.Mmc3 _ ↦ λ _. refl
         | Board.Txsrom _ ↦ λ _. refl
+        | Board.Mmc3x _ ↦ λ _. refl
         | _ ↦ λ bad. absurd (cc only (bad))
     ] h
 
@@ -1503,6 +1517,7 @@ board_mmc3_with b m h =
     elim b as (λ (k : Board). mmc3_hosted k ≡ true → board_mmc3 (with_mmc3 k m) ≡ m) [
         Board.Mmc3 _ ↦ λ _. refl
         | Board.Txsrom _ ↦ λ _. refl
+        | Board.Mmc3x _ ↦ λ _. refl
         | _ ↦ λ bad. absurd (cc only (bad))
     ] h
 
@@ -1511,6 +1526,7 @@ with_mmc3_twice b m x =
     elim b as (λ (k : Board). with_mmc3 (with_mmc3 k m) x ≡ with_mmc3 k x) [
         Board.Mmc3 _ ↦ refl
         | Board.Txsrom _ ↦ refl
+        | Board.Mmc3x _ ↦ refl
         | _ ↦ refl
     ]
 
@@ -1519,6 +1535,7 @@ hosted_sided b h =
     elim b as (λ (k : Board). mmc3_hosted k ≡ true → two_sided k ≡ true) [
         Board.Mmc3 _ ↦ λ _. refl
         | Board.Txsrom _ ↦ λ _. refl
+        | Board.Mmc3x _ ↦ λ _. refl
         | _ ↦ λ bad. absurd (cc only (bad))
     ] h
 
@@ -1527,6 +1544,7 @@ hosted_uncounted b h =
     elim b as (λ (k : Board). mmc3_hosted k ≡ true → uncounted k ≡ true) [
         Board.Mmc3 _ ↦ λ _. refl
         | Board.Txsrom _ ↦ λ _. refl
+        | Board.Mmc3x _ ↦ λ _. refl
         | _ ↦ λ bad. absurd (cc only (bad))
     ] h
 
@@ -1539,6 +1557,7 @@ hosted_addr c m a h =
             ≡ record c { board = with_mmc3 k (mmc3_ppu_addr m a) }) [
         Board.Mmc3 _ ↦ λ _. refl
         | Board.Txsrom _ ↦ λ _. refl
+        | Board.Mmc3x _ ↦ λ _. refl
         | _ ↦ λ bad. absurd (cc only (bad))
     ] h
 
@@ -1551,6 +1570,7 @@ hosted_read_state c m a h =
             ≡ record c { board = with_mmc3 k (mmc3_ppu_addr m a) }) [
         Board.Mmc3 _ ↦ λ _. refl
         | Board.Txsrom _ ↦ λ _. refl
+        | Board.Mmc3x _ ↦ λ _. refl
         | _ ↦ λ bad. absurd (cc only (bad))
     ] h
 
@@ -1563,6 +1583,7 @@ hosted_beside n c m h =
             ≡ record c { board = with_mmc3 k (mmc3_clocks n m) }) [
         Board.Mmc3 _ ↦ λ _. refl
         | Board.Txsrom _ ↦ λ _. refl
+        | Board.Mmc3x _ ↦ λ _. refl
         | _ ↦ λ bad. absurd (cc only (bad))
     ] h
 
@@ -1573,6 +1594,7 @@ hosted_own c m h =
         → own_clock (record c { board = with_mmc3 k m }) ≡ record c { board = with_mmc3 k m }) [
         Board.Mmc3 _ ↦ λ _. refl
         | Board.Txsrom _ ↦ λ _. refl
+        | Board.Mmc3x _ ↦ λ _. refl
         | _ ↦ λ bad. absurd (cc only (bad))
     ] h
 
@@ -1582,5 +1604,6 @@ hosted_irq c h =
         → cart_irq (record c { board = k }) ≡ (board_mmc3 k).irq_pending) [
         Board.Mmc3 _ ↦ λ _. refl
         | Board.Txsrom _ ↦ λ _. refl
+        | Board.Mmc3x _ ↦ λ _. refl
         | _ ↦ λ bad. absurd (cc only (bad))
     ] h

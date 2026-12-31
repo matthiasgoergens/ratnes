@@ -71,6 +71,7 @@ sees_counted l c k m host same h sees =
     , λ a ciram low. alike a ciram (omega (low)) ∙ sees.2 a ciram low
     , sees.3
     , λ a ciram low high. alike a ciram high ∙ sees.4 a ciram low high
+    , sees.5
     ) in
   subst (Sees l) (sym h.1) made
 

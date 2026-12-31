@@ -75,6 +75,7 @@ beside-leaves j c two =
         × (cart_irq (cart_beside j (record c { board = k })) ≡ cart_irq (record c { board = k }))) [
     Board.Mmc3 b ↦ λ _. (refl, pending-beside j b)
     | Board.Txsrom b ↦ λ _. (refl, pending-beside j b.mmc3)
+    | Board.Mmc3x b ↦ λ _. (refl, pending-beside j b.mmc3)
     | _ ↦ λ s. (cc only (s), cc only (s))
   ] two
 

@@ -155,7 +155,8 @@ def noise(size, seed):
     return random.Random(seed).getrandbits(8 * size).to_bytes(size, "little")
 
 
-def board_rom(mapper, submapper, prg_kib, chr_kib, registers, ends=(), ram=7, first=(), program=loop_code, **other):
+def board_rom(mapper, submapper, prg_kib, chr_kib, registers, ends=(), ram=7, first=(), program=loop_code,
+              chr_ram=None, **other):
     """`registers` are up to 32 of (address, free bits of it, free bits of the value, others of the value). `ram`
     is the header's number for the program's RAM: 7 for 8 KiB, 9 for 32. `first` is for `start_code`, and the
     rest for `program`, which goes round and round."""
@@ -191,9 +192,10 @@ def board_rom(mapper, submapper, prg_kib, chr_kib, registers, ends=(), ram=7, fi
         prg[bank * 8192 + CODE:(bank + 1) * 8192] = code
     # NES 2.0, with 8 KiB of RAM for the patterns if they have no ROM.
     # https://www.nesdev.org/wiki/NES_2.0
+    chr_ram_shift = (0 if chr_kib else 7) if chr_ram is None else chr_ram
     header = bytes([
         0x4E, 0x45, 0x53, 0x1A, prg_kib // 16, chr_kib // 8, (mapper & 0x0F) << 4, (mapper & 0xF0) | 0x08,
-        submapper << 4 | mapper >> 8, 0, ram, 0 if chr_kib else 7, 0, 0, 0, 0,
+        submapper << 4 | mapper >> 8, 0, ram, chr_ram_shift, 0, 0, 0, 0,
     ])
     return header + bytes(prg) + noise(chr_kib * 1024, mapper + 1)
 
@@ -497,6 +499,59 @@ TXSROM_BOARDS = {
     "TxSROM with CHR RAM (mapper 118)": (118, 0, 256, 0, TXSROM, TXSROM_ENDS),
 }
 
+# Boards around an MMC3 (Board::Mmc3x): TQROM (mapper 119, 64 KiB CHR ROM + 8 KiB CHR RAM with bit 6
+# selecting CHR RAM per 1 KiB slot), mappers 37 and 47 (outer bank at $6000-$7FFF gated by $A001),
+# plus non-tabled MMC3x boards exercising PRG/WRAM/port edge cases (52, 115, 254).
+# https://www.nesdev.org/wiki/INES_Mapper_119
+# https://www.nesdev.org/wiki/INES_Mapper_037
+# https://www.nesdev.org/wiki/INES_Mapper_047
+# https://www.nesdev.org/wiki/INES_Mapper_052
+# https://www.nesdev.org/wiki/INES_Mapper_115
+# https://www.nesdev.org/wiki/INES_Mapper_254
+TQROM_REGS = (
+    [(0x8000, 0x00, 0xC7, 0x00), (0x8001, 0x00, 0x7F, 0x00)] * 6
+    + [(0x8000, 0x00, 0xC7, 0x00), (0x8001, 0x00, 0x3F, 0x00)] * 2
+    + [(0x8000, 0x00, 0xC7, 0x00), (0x8001, 0x00, 0xFF, 0x00)] * 2
+    + [(0xA000, 0x00, 0x01, 0x00)] * 2
+    + [(0xA001, 0x00, 0x40, 0x80)] * 2
+    + [(0xA001, 0x00, 0xC0, 0x00)]
+    + [(0xC000, 0x00, 0x1F, 0x04), (0xC001, 0x00, 0xFF, 0x00)] * 2
+    + [(0xE000, 0x00, 0xFF, 0x00), (0xE001, 0x00, 0xFF, 0x00)]
+    + [(0x8000, 0x00, 0x07, 0x00)]
+)
+# Map all 8 KiB of TQROM CHR RAM into $0000-$1FFF before start_code fills $0000-$2FFF with noise.
+TQROM_FIRST = (
+    store(0x00, 0x8000) + store(0x40, 0x8001)
+    + store(0x01, 0x8000) + store(0x42, 0x8001)
+    + store(0x02, 0x8000) + store(0x44, 0x8001)
+    + store(0x03, 0x8000) + store(0x45, 0x8001)
+    + store(0x04, 0x8000) + store(0x46, 0x8001)
+    + store(0x05, 0x8000) + store(0x47, 0x8001)
+    + TXSROM_FIRST
+)
+
+
+def mmc3x_regs(outer_addr, outer_mask):
+    return (
+        [(0x8000, 0x00, 0xC7, 0x00), (0x8001, 0x00, 0xFF, 0x00)] * 7
+        + [(outer_addr, 0x00, outer_mask, 0x00)] * 4
+        + [(0xA000, 0x00, 0x01, 0x00)] * 2
+        + [(0xA001, 0x00, 0x40, 0x80)] * 3
+        + [(0xA001, 0x00, 0xC0, 0x00)]
+        + [(0xC000, 0x00, 0x1F, 0x04), (0xC001, 0x00, 0xFF, 0x00)] * 2
+        + [(0xE000, 0x00, 0xFF, 0x00), (0xE001, 0x00, 0xFF, 0x00)] * 2
+    )
+
+
+MMC3X_BOARDS = {
+    "TQROM (mapper 119)": (119, 0, 256, 64, TQROM_REGS, TXSROM_ENDS, 7, TQROM_FIRST, 7),
+    "mapper 37 (outer bank at $6000)": (37, 0, 256, 256, mmc3x_regs(0x6000, 0x07), TXSROM_ENDS, 0, TXSROM_FIRST, None),
+    "mapper 47 (outer bank at $6000)": (47, 0, 256, 256, mmc3x_regs(0x6000, 0x01), TXSROM_ENDS, 0, TXSROM_FIRST, None),
+    "mapper 52 (locked outer bank + WRAM)": (52, 0, 256, 256, mmc3x_regs(0x6000, 0x7F), TXSROM_ENDS, 7, TXSROM_FIRST, None),
+    "mapper 115 (port at $6002)": (115, 0, 256, 256, mmc3x_regs(0x6000, 0xFF), TXSROM_ENDS, 0, TXSROM_FIRST, None),
+    "mapper 254 (masked WRAM)": (254, 0, 256, 128, mmc3x_regs(0xA001, 0xFF), TXSROM_ENDS, 7, TXSROM_FIRST, None),
+}
+
 
 class Compared(unittest.TestCase):
     """One image in blocks and cycle by cycle."""
@@ -587,6 +642,14 @@ class Boards(Compared):
             for region in ((), ("--region", "pal")):
                 with self.subTest(name=name, region=region):
                     self.both(board_rom(*board, first=TXSROM_FIRST), *region)
+
+    def test_mmc3x(self):
+        """Board::Mmc3x: TQROM (119, mixed CHR ROM/RAM), mappers 37/47, and PRG/WRAM/port variants."""
+        for name, (mapper, sub, prg, chr_, regs, ends, ram, first, chr_ram) in MMC3X_BOARDS.items():
+            for region in ((), ("--region", "pal")):
+                with self.subTest(name=name, region=region):
+                    self.both(board_rom(mapper, sub, prg, chr_, regs, ends, ram=ram, first=first, chr_ram=chr_ram),
+                              *region)
 
     def test_counters_on_pal(self):
         """There the picture goes on by 3.2 dots a cycle, so a block ends elsewhere."""

@@ -44,7 +44,7 @@ from std.Path use ap, subst, sym, ◌∙◌
 -- Whether the board counts the rises of an address line, which is more than one bit to remember.
 -- https://www.nesdev.org/wiki/MMC3#IRQ_Specifics
 abbrev pub counts : Board → Bool
-counts b = elim b [ Board.Mmc3 _ ↦ true | Board.Txsrom _ ↦ true | _ ↦ false ]
+counts b = elim b [ Board.Mmc3 _ ↦ true | Board.Txsrom _ ↦ true | Board.Mmc3x _ ↦ true | _ ↦ false ]
 
 -- A cartridge whose board has seen the nametables read last.
 abbrev pub heard : Cart → Cart
@@ -148,6 +148,7 @@ calm-board c (Board.Mmc1Multi b) _ _ =
   )
 calm-board _ (Board.Mmc3 _) _ h = absurd (true≢false h)
 calm-board _ (Board.Txsrom _) _ h = absurd (true≢false h)
+calm-board _ (Board.Mmc3x _) _ h = absurd (true≢false h)
 calm-board _ _ h _ = absurd (true≢false (sym h))
 
 pub quiet_is_calm : (c : Cart) → Quiet c → Calm c
@@ -298,6 +299,7 @@ calm-short-board c (Board.Mmc1Multi b) _ _ =
   )
 calm-short-board _ (Board.Mmc3 _) _ h = absurd (true≢false h)
 calm-short-board _ (Board.Txsrom _) _ h = absurd (true≢false h)
+calm-short-board _ (Board.Mmc3x _) _ h = absurd (true≢false h)
 calm-short-board _ _ h _ = absurd (true≢false (sym h))
 
 pub quiet_is_calm_short : (c : Cart) → Quiet c → CalmShort c

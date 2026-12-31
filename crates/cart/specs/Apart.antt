@@ -1023,6 +1023,7 @@ hush_here own beside line c addr byte t h =
             (cart_cpu_write (record c { board = k }) addr byte)) [
         Board.Mmc3 b ↦ λ s g. mmc3_hushed beside b addr byte s (refl, g.1)
         | Board.Txsrom _ ↦ λ bad _. absurd (cc only (bad))
+        | Board.Mmc3x _ ↦ λ bad _. absurd (cc only (bad))
         | Board.Mmc5 _ ↦ λ bad _. absurd (cc only (bad))
         | Board.Paged _ ↦ λ bad _. absurd (cc only (bad))
         | _ ↦ λ s g m few. cc only (s)

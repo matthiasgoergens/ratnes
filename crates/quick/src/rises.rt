@@ -56,7 +56,7 @@ fn is_counter(board: &Board) -> bool
     ensures sem { result ≡ specs.mmc3_hosted board.now }
 {
     match board {
-        Board::Mmc3(_) | Board::Txsrom(_) => true,
+        Board::Mmc3(_) | Board::Txsrom(_) | Board::Mmc3x(_) => true,
         _ => false,
     }
 }
@@ -282,6 +282,7 @@ pub fn expects(cart: &Cart) -> bool {
     match &cart.board {
         Board::Mmc3(b) => b.irq_enabled && !b.irq_pending && !b.is_mcacc(),
         Board::Txsrom(b) => b.mmc3.irq_enabled && !b.mmc3.irq_pending && !b.mmc3.is_mcacc(),
+        Board::Mmc3x(b) => b.mmc3.irq_enabled && !b.mmc3.irq_pending && !b.mmc3.is_mcacc(),
         Board::Mmc5(b) => {
             b.irq_enabled && !vram_flag(&cart.vram, VRAM_IRQ_PENDING) && reads::in_frame(b, &cart.vram)
         }
@@ -380,6 +381,7 @@ fn needed(board: &Board, high: bool) -> u32
     match board {
         Board::Mmc3(b) => clocks_to_go(b, high),
         Board::Txsrom(b) => clocks_to_go(&b.mmc3, high),
+        Board::Mmc3x(b) => clocks_to_go(&b.mmc3, high),
         _ => 0,
     }
 }
