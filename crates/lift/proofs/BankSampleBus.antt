@@ -4,8 +4,8 @@
 -- https://www.nesdev.org/wiki/APU_DMC
 -- https://www.nesdev.org/wiki/CPU_memory_map
 -- https://www.nesdev.org/wiki/DMA
-from Prim.Native.Nat use bit_and, ℕ, ◌-◌
-from Rattle.apu.specs.Apu use apu_write
+from Prim.Native.Nat use bit_and, bit_or, ℕ, ◌-◌
+from Rattle.apu.specs.Apu use apu_read_status, apu_write
 from Rattle.apu.specs.Dmc use dmc_set_enabled, dmc_supply, dmc_write
 from Rattle.apu.types use Apu, dmc-Dmc as Dmc
 from Rattle.lift.crate.proofs.R1Clock use cases-bit
@@ -15,6 +15,7 @@ from Rattle.nes.specs.Dma use dma_loads_early
 from Rattle.nes.specs.MemoryMap use PpuBusHooks, cpu_write_spec
 from Rattle.nes.specs.NesCycle use
     perform_bus_access_spec, ppu_bus_hooks, read_cpu_spec, read_dma_bus_spec, read_external_spec
+from Rattle.nes.specs.Ports use ports_read_port
 from Rattle.nes.types use Input, Nes, dma-BusOwner as Owner
 from RattleGenerated.Prelude use
     Bool, List, None, Option, Some, eqb, false, leb, ltb, not, true, ◌&&◌, ◌||◌, ◌≡◌, ◌⊎◌
@@ -125,14 +126,17 @@ fetch a x y i =
     let reg = bit_and x 31 in
     let ext = read_external_spec a x in
     let old = (external a x).4 in
-    let new = supplied ext.0.apu.dmc ext.1 (dma_loads_early ext.0.dma) in
-    let kept : Kept a.apu.dmc (dmc_supply ext.0.apu.dmc ext.1 (dma_loads_early ext.0.dma)) =
+    -- whatever the byte is that the chip takes for a sample
+    let kept : (v : ℕ) → Kept a.apu.dmc (dmc_supply ext.0.apu.dmc v (dma_loads_early ext.0.dma)) =
+        λ v. let new = supplied ext.0.apu.dmc v (dma_loads_early ext.0.dma) in
         (new.0 ∙ ap (λ d. d.timer_counter) old, new.1 ∙ ap (λ d. d.bits_remaining) old) in
+    let status-byte = bit_or (apu_read_status ext.0.apu).1 (bit_and ext.0.bus 32) in
+    let pad-byte = bit_or (bit_and ext.1 224) (ports_read_port ext.0.ports (reg - 22) i.pads).1 in
     elim (cases-bit (active && eqb reg 21)) [
-      inl status ↦ rw status kept
+      inl status ↦ rw status (kept status-byte)
     | inr s ↦ elim (cases-bit (active && (eqb reg 22 || eqb reg 23))) [
-        inl pad ↦ rw (s, pad) kept
-      | inr bus ↦ rw (s, bus) kept
+        inl pad ↦ rw (s, pad) (kept pad-byte)
+      | inr bus ↦ rw (s, bus) (kept ext.1)
       ]
     ]
 

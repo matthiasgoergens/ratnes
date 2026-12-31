@@ -98,7 +98,8 @@ fn add_span(spans: &mut Vec<Span>, value: &str) -> bool {
 /// would only wait for the other.
 /// https://www.nesdev.org/wiki/Vs._System
 pub fn power_on(image: &[u8], rom: Rom, config: PowerOn) -> Result<Nes, CartError> {
-    let board = cart::vs_board(image, rom.header.nes2);
+    let nes2 = rom.header.nes2;
+    let board = cart::vs_board(image, nes2);
     if let Some(b) = board {
         if b.hardware == 5 || b.hardware == 6 {
             return Err(CartError::UnsupportedMapper(rom.header.mapper));
@@ -115,7 +116,24 @@ pub fn power_on(image: &[u8], rom: Rom, config: PowerOn) -> Result<Nes, CartErro
         }
         None => nes.cart.fit_chip(0),
     }
+    if is_playchoice(image, nes2) {
+        nes.ppu.set_chip(nes::Chip::Rgb);
+    }
     Ok(nes)
+}
+
+/// Whether the header names the PlayChoice-10, the arcade machine that runs the NES's own games on a 2C03: "PlayChoice
+/// games are designed to look good with the 2C03 RGB PPU". The rest of the machine, its second screen and its
+/// timer, is not here. https://www.nesdev.org/wiki/INES#Flags_7 https://www.nesdev.org/wiki/NES_2.0#Console_Type
+pub fn is_playchoice(image: &[u8], nes2: bool) -> bool {
+    if image.len() < 16 {
+        return false;
+    }
+    if nes2 {
+        return image[7] & 0x03 == 2;
+    }
+    // Bytes 12 to 15 tell an old header that something wrote over, as for the Vs. System.
+    image[7] & 0x0F == 2 && image[12] == 0 && image[13] == 0 && image[14] == 0 && image[15] == 0
 }
 
 /// The console with the panel of the CPU that runs the game, and the hands at it.
@@ -181,12 +199,25 @@ impl Cabinet {
         self.next = frame + 1;
     }
 
-    /// One CPU cycle of the console, in `frame`.
-    pub fn cycle(&mut self, nes: &mut Nes, input: Input, frame: u64, out: &mut Output) {
+    /// Which PPU it is, as `rgb.rt` numbers them.
+    pub fn ppu(&self) -> u8 {
+        self.ppu
+    }
+
+    /// One CPU cycle of the console, in `frame`. A light gun's report stands in for the stick at $4016: "This
+    /// Zapper communicates with the same protocol as the standard controller". That it is at $4016 is how MAME has it
+    /// for the three games that it gives a gun (`vsnes_zapper`); the wiki doesn't say.
+    /// https://www.nesdev.org/wiki/Zapper#Output_($4016/$4017_read)
+    /// https://github.com/mamedev/mame/blob/master/src/mame/nintendo/vsnes.cpp
+    pub fn cycle(&mut self, nes: &mut Nes, input: Input, gun: Option<u8>, frame: u64, out: &mut Output) {
         if frame >= self.next {
             self.begin(frame);
         }
-        let input = Input { pads: sticks(input.pads, self.left_first), reset: input.reset || self.biting };
+        let mut pads = sticks(input.pads, self.left_first);
+        if let Some(report) = gun {
+            pads[0] = report;
+        }
+        let input = Input { pads, reset: input.reset || self.biting };
         self.biting = cycle(nes, &mut self.panel, self.service, self.ppu, input, out);
     }
 

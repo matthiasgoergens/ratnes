@@ -11,19 +11,21 @@ const BANK_SIZE: usize = 32768;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Axrom {
-    /// Bits 2..0 select the 32 KiB PRG bank.
+    /// Bits 3..0 select the 32 KiB PRG bank. Nintendo's boards have no more than 256 KiB, but there are
+    /// cartridges with 512, such as *Hot Dance 2000*, and those use bit 3.
+    /// https://www.nesdev.org/wiki/AxROM#Variants
     pub prg_bank: u8,
     /// Bit 4 selects the 1 KiB nametable page (false = lower, true = upper).
     pub nametable_high: bool,
     /// When true, writes to $8000-$FFFF are bitwise-ANDed with the PRG byte at
     /// that address (bus conflict).
     pub bus_conflicts: bool,
-    ghost prg_bank_ok: { prg_bank ≤ 7 },
+    ghost prg_bank_ok: { prg_bank ≤ 15 },
 }
 
 impl Axrom {
     /// Per NES 2.0 submappers, submapper 0 defaults to no bus conflicts for
-    /// mapper 7 (AOROM disables PRG /CE during writes); submapper 1 disables
+    /// mapper 7 (ANROM and AN1ROM disable PRG ROM during writes); submapper 1 disables
     /// them explicitly; submapper 2 enables AND-type bus conflicts.
     /// UNPINNED: submapper 0 default not yet verified against test ROMs.
     pub fn new(submapper: u8) -> Axrom
@@ -72,7 +74,7 @@ impl Axrom {
             } else {
                 data
             };
-            self.prg_bank = value & 0x07;
+            self.prg_bank = value & 0x0F;
             self.nametable_high = (value & 0x10) != 0;
         } else if addr >= 0x6000 {
             write_prg_ram(prg_ram, addr, data);

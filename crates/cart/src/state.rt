@@ -4172,7 +4172,7 @@ fn load_board(data: &[u8], pos: &mut usize, expected: &Board) -> Result<Board, C
             let prg_bank = get_u8(data, pos)?;
             let nametable_high = get_bool(data, pos)?;
             let bus_conflicts = get_bool(data, pos)?;
-            if prg_bank > 7 {
+            if prg_bank > 15 {
                 return Err(CartStateError::InvalidValue);
             }
             Board::Axrom(Axrom { prg_bank, nametable_high, bus_conflicts })
@@ -4258,12 +4258,43 @@ pub fn load(rom: Rom, data: &[u8]) -> Result<(Cart, usize), CartStateError>
         Ok(c) => c,
         Err(CartError::UnsupportedMapper(_)) => return Err(CartStateError::MapperMismatch),
     };
+    let (prg_ram, chr_ram, vram) = (template.prg_ram.len(), template.chr_ram.len(), template.vram.len());
+    load_like(template.rom, &template.board, prg_ram, chr_ram, vram, data)
+}
+
+/// Reads and validates the state of a cartridge with the ROM `rom`, a board of the kind of `like` and
+/// so much RAM. A cartridge that is there already gives its own board, for on some mappers the size of
+/// the ROM decides between two, and `rom` may be empty here.
+pub fn load_like(
+    rom: Rom,
+    like: &Board,
+    prg_len: usize,
+    chr_len: usize,
+    vram_len: usize,
+    data: &[u8],
+) -> Result<(Cart, usize), CartStateError>
+    ensures codec {
+        elim result [
+          Ok pair ↦
+            (pair.1 ≤ length «data».now)
+            × (specs.decode_cart_body pair.0.rom pair.0.board (length pair.0.prg_ram) (length pair.0.chr_ram) (length pair.0.vram) «data».now ≡ Ok (pair.0, drop pair.1 «data».now))
+        | Err _ ↦ ⊤
+        ]
+    }
+    ensures asked {
+        elim result [
+          Ok pair ↦
+            specs.decode_cart_body rom like.now prg_len chr_len vram_len «data».now ≡ Ok (pair.0, drop pair.1 «data».now)
+        | Err _ ↦ ⊤
+        ]
+    }
+{
     let mut pos = 0;
-    let board = load_board(data, &mut pos, &template.board)?;
-    let prg_ram = get_ram(data, &mut pos, template.prg_ram.len())?;
-    let chr_ram = get_ram(data, &mut pos, template.chr_ram.len())?;
-    let vram = get_ram(data, &mut pos, template.vram.len())?;
-    let cart = Cart { rom: template.rom, board, prg_ram, chr_ram, vram };
+    let board = load_board(data, &mut pos, like)?;
+    let prg_ram = get_ram(data, &mut pos, prg_len)?;
+    let chr_ram = get_ram(data, &mut pos, chr_len)?;
+    let vram = get_ram(data, &mut pos, vram_len)?;
+    let cart = Cart { rom, board, prg_ram, chr_ram, vram };
     Ok((cart, pos))
 }
 

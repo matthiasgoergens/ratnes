@@ -21,6 +21,8 @@ from Rattle.cart.specs.Iterate use
     iterate_one, iterate_step
 from Rattle.cart.specs.ManyCounters use mmc3_clocks, mmc3_clocks_is
 from Rattle.cart.specs.ManyParts use cart_beside
+from Rattle.cart.specs.Sides use
+    board_mmc3, hosted_addr, hosted_beside, hosted_read_state, hosted_self, mmc3_hosted, with_mmc3
 from Rattle.cart.types use Board, Cart, board-mmc3-Mmc3 as Mmc3
 from Rattle.ppu.specs.Carts use SameBanks, counted_banks, mmc3_is_plain
 from Rattle.ppu.specs.Choice use and_false, cond_holds, cond_off, cond_on, elim_bool, leb_no, leb_yes
@@ -80,14 +82,11 @@ mcacc_line_board from_zero tiles sprites m =
   mcacc_falls (mcacc_line_falls from_zero tiles sprites m) m
 
 abbrev pub cart_is_mcacc : Cart → Bool
-cart_is_mcacc c = elim c.board [ Board.Mmc3 m ↦ mmc3_is_mcacc m | _ ↦ false ]
+cart_is_mcacc c = mmc3_hosted c.board && mmc3_is_mcacc (board_mmc3 c.board)
 
 abbrev pub mcacc_cart : Bool → Bool → (ℕ → Bool) → Cart → Cart
 mcacc_cart from_zero tiles sprites c = record c {
-  board = elim c.board [
-    Board.Mmc3 m ↦ Board.Mmc3 (mcacc_line_board from_zero tiles sprites m)
-    | other ↦ other
-  ]
+  board = with_mmc3 c.board (mcacc_line_board from_zero tiles sprites (board_mmc3 c.board))
 }
 
 -- ============================================================================
@@ -304,12 +303,14 @@ mcacc_falls_formula (suc k) m _ =
 
 abbrev pub McAccCounts : Cart → Mmc3 → Cart → Type 0
 McAccCounts c b k =
-  (m : Mmc3) × (k ≡ record c { board = Board.Mmc3 m }) × (m.bank_select ≡ b.bank_select)
+  (m : Mmc3) × (k ≡ with-chip c m) × (m.bank_select ≡ b.bank_select)
   × (m.regs ≡ b.regs) × (m.mirror_horizontal ≡ b.mirror_horizontal) × (mmc3_is_mcacc m ≡ true)
 
 pub mcacc_counts :
-  (c : Cart) (b : Mmc3) → c.board ≡ Board.Mmc3 b → mmc3_is_mcacc b ≡ true → McAccCounts c b c
-mcacc_counts c b h is = (b, (λ i. record c { board = h i }), refl, refl, refl, is)
+  (c : Cart) (b : Mmc3) → mmc3_hosted c.board ≡ true → board_mmc3 c.board ≡ b → mmc3_is_mcacc b ≡ true
+  → McAccCounts c b c
+mcacc_counts c b host same is =
+  (b, (λ i. record c { board = (sym (hosted_self c.board host) ∙ ap (with_mmc3 c.board) same) i }), refl, refl, refl, is)
 
 same_mcacc : (m x : Mmc3) → SameBanks m x → mmc3_is_mcacc m ≡ true → mmc3_is_mcacc x ≡ true
 same_mcacc m x n h = (λ i. mmc3_is_mcacc (record m { revision = n.3 i })) ∙ h
@@ -327,12 +328,19 @@ mcacc_clocks_id n m h =
       (record m { a12_low_cycles = m.a12_low_cycles + 1 }) m in
   mmc3_clocks_is n m ∙ iterate_fixed mmc3_cpu_clock m one n
 
+pub mcacc_beside_chip :
+  (n : ℕ) (c : Cart) (m : Mmc3) → mmc3_hosted c.board ≡ true → mmc3_is_mcacc m ≡ true
+  → cart_beside n (with-chip c m) ≡ with-chip c m
+mcacc_beside_chip n c m host hm =
+  hosted_beside n c m host ∙ ap (with-chip c) (mcacc_clocks_id n m hm)
+
 pub mcacc_beside_id :
-  (n : ℕ) (c : Cart) (m : Mmc3) → c.board ≡ Board.Mmc3 m → mmc3_is_mcacc m ≡ true → cart_beside n c ≡ c
-mcacc_beside_id n c m hb hm =
-  ap (cart_beside n) (λ i. record c { board = hb i })
-  ∙ ap (with-chip c) (mcacc_clocks_id n m hm)
-  ∙ (λ i. record c { board = sym hb i })
+  (n : ℕ) (c : Cart) (m : Mmc3) → mmc3_hosted c.board ≡ true → board_mmc3 c.board ≡ m
+  → mmc3_is_mcacc m ≡ true → cart_beside n c ≡ c
+mcacc_beside_id n c m host same hm =
+  let c_eq : c ≡ with-chip c m =
+    λ i. record c { board = (sym (hosted_self c.board host) ∙ ap (with_mmc3 c.board) same) i } in
+  ap (cart_beside n) c_eq ∙ mcacc_beside_chip n c m host hm ∙ sym c_eq
 
 level_of : (high : Bool) → a12 (cond high 4096 0) ≡ high
 level_of true = refl
@@ -392,54 +400,70 @@ mcacc_seen_idem : (high : Bool) (m : Mmc3) → mmc3_is_mcacc m ≡ true → seen
 mcacc_seen_idem high m hm =
   mcacc_seen_still high (seen high m) (mcacc_seen_is high m hm) (mcacc_seen_a12 high m)
 
-pub mcacc_watches : (c : Cart) (b : Mmc3) (m : ℕ → ℕ) → Watches (McAccCounts c b) (clocked m)
-mcacc_watches c b m =
+pub mcacc_watches :
+  (c : Cart) (b : Mmc3) (m : ℕ → ℕ) → mmc3_hosted c.board ≡ true → Watches (McAccCounts c b) (clocked m)
+mcacc_watches c b m host =
   let made = with-chip c in
-  let plain = mmc3_is_plain OnBus c b in
+  let plain = mmc3_is_plain OnBus c b host in
   ( ( (λ k a _ h.
         mcacc_goes_on c b (mmc3_ppu_addr h.0 a) k (cart_ppu_addr k a) h
-          (ap (λ (y : Cart). cart_ppu_addr y a) h.1) (counted_banks h.0 a))
+          (ap (λ (y : Cart). cart_ppu_addr y a) h.1 ∙ hosted_addr c h.0 a host) (counted_banks h.0 a))
     , (λ k a _ h.
         mcacc_goes_on c b (mmc3_ppu_addr h.0 a) k (cart_ppu_read_state k a) h
-          (ap (λ (y : Cart). cart_ppu_read_state y a) h.1) (counted_banks h.0 a))
+          (ap (λ (y : Cart). cart_ppu_read_state y a) h.1 ∙ hosted_read_state c h.0 a host)
+          (counted_banks h.0 a))
     , (λ k1 k2 a ciram on_bus h1 h2.
         plain.2 k1 k2 a ciram on_bus (h1.0, h1.1, h1.2, h1.3, h1.4) (h2.0, h2.1, h2.2, h2.3, h2.4))
     )
   , (λ k a _ h.
-      ap (λ (y : Cart). cart_ppu_addr y a) h.1 ∙ ap made (by_level h.0 a) ∙ ap (see (a12 a)) (sym h.1))
+      ap (λ (y : Cart). cart_ppu_addr y a) h.1
+      ∙ hosted_addr c h.0 a host
+      ∙ ap made (by_level h.0 a)
+      ∙ sym (hosted_addr c h.0 (cond (a12 a) 4096 0) host)
+      ∙ ap (see (a12 a)) (sym h.1))
   , (λ k a _ h.
-      ap (λ (y : Cart). cart_ppu_read_state y a) h.1 ∙ ap made (by_level h.0 a) ∙ ap (see (a12 a)) (sym h.1))
+      ap (λ (y : Cart). cart_ppu_read_state y a) h.1
+      ∙ hosted_read_state c h.0 a host
+      ∙ ap made (by_level h.0 a)
+      ∙ sym (hosted_addr c h.0 (cond (a12 a) 4096 0) host)
+      ∙ ap (see (a12 a)) (sym h.1))
   , (λ k d h.
       let n = m (suc d) - m d in
       mcacc_goes_on c b (mmc3_clocks n h.0) k (cart_beside n k) h
-        (ap (cart_beside n) h.1) (clocks-keep n h.0).0)
+        (ap (cart_beside n) h.1 ∙ hosted_beside n c h.0 host) (clocks-keep n h.0).0)
   , (λ k high h.
       ap (λ (y : Cart). see high (see high y)) h.1
+      ∙ ap (see high) (hosted_addr c h.0 (cond high 4096 0) host)
+      ∙ hosted_addr c (seen high h.0) (cond high 4096 0) host
       ∙ ap made (mcacc_seen_idem high h.0 h.5)
+      ∙ sym (hosted_addr c h.0 (cond high 4096 0) host)
       ∙ ap (see high) (sym h.1))
   , (λ k high d h e.
       let n = m (suc d) - m d in
       let stay : cart_beside n k ≡ k =
-        mcacc_beside_id n k h.0 (ap (λ (x : Cart). x.board) h.1) h.5 in
+        ap (cart_beside n) h.1 ∙ mcacc_beside_chip n c h.0 host h.5 ∙ sym h.1 in
       ap (see high) stay ∙ e ∙ sym stay)
   )
 
 -- Whatever the MC-ACC has counted, its pages stay.
 pub sees_mcacc :
-  (l : Look) (c k : Cart) (m : Mmc3) → c.board ≡ Board.Mmc3 m → McAccCounts c m k → Sees l c → Sees l k
-sees_mcacc l c k m same h sees =
-  let there : Cart = record c { board = Board.Mmc3 h.0 } in
-  let here : c ≡ record c { board = Board.Mmc3 m } = λ i. record c { board = same i } in
+  (l : Look) (c k : Cart) (m : Mmc3) → mmc3_hosted c.board ≡ true → board_mmc3 c.board ≡ m
+  → McAccCounts c m k → Sees l c → Sees l k
+sees_mcacc l c k m host same h sees =
+  let there : Cart = with-chip c h.0 in
+  let here : c ≡ with-chip c m =
+    λ i. record c { board = (sym (hosted_self c.board host) ∙ ap (with_mmc3 c.board) same) i } in
   let alike : (a : ℕ) (ciram : List ℕ) → a < 16384 →
       cart_ppu_read_val there a ciram ≡ cart_ppu_read_val c a ciram =
     λ a ciram on_bus.
-      (mmc3_is_plain OnBus c m).2 there c a ciram on_bus (h.0, refl, h.2, h.3, h.4) (m, here, refl, refl, refl) in
+      (mmc3_is_plain OnBus c m host).2 there c a ciram on_bus (h.0, refl, h.2, h.3, h.4) (m, here, refl, refl, refl) in
   let made : Sees l there =
     ( sees.0
     , sees.1
     , λ a ciram low. alike a ciram (omega (low)) ∙ sees.2 a ciram low
     , sees.3
     , λ a ciram low high. alike a ciram high ∙ sees.4 a ciram low high
+    , sees.5
     ) in
   subst (Sees l) (sym h.1) made
 
@@ -472,37 +496,38 @@ mcacc_falls_a12 (suc k) m _ = ap (λ x. x.a12_last) (iterate_step mcacc_fall k m
 
 mcacc_dot_flat :
   (c : Cart) (step : ℕ → ℕ) (level : ℕ → Bool) (high : Bool) (n x : ℕ) (m : Mmc3)
-  → mmc3_is_mcacc m ≡ true → m.a12_last ≡ high
+  → mmc3_hosted c.board ≡ true → mmc3_is_mcacc m ≡ true → m.a12_last ≡ high
   → ((d : ℕ) → x ≤ d → d < x + n → level d ≡ high)
   → dot_levels (clocked step) level x n (with-chip c m) ≡ with-chip c m
 unfolding dot_levels
-mcacc_dot_flat _ _ _ _ zero _ _ _ _ _ = refl
-mcacc_dot_flat c step level high (suc n) x m hm ha same =
+mcacc_dot_flat _ _ _ _ zero _ _ _ _ _ _ = refl
+mcacc_dot_flat c step level high (suc n) x m host hm ha same =
   let own = clocked step in
   let keep : own x (with-chip c m) ≡ with-chip c m =
-    mcacc_beside_id (step (suc x) - step x) (with-chip c m) m refl hm in
+    mcacc_beside_chip (step (suc x) - step x) c m host hm in
   let one : see (level x) (own x (with-chip c m)) ≡ with-chip c m =
     (λ i. see (same x omega omega i) (keep i))
+    ∙ hosted_addr c m (cond high 4096 0) host
     ∙ ap (with-chip c) (mcacc_seen_still high m hm ha) in
   ap (dot_levels own level (suc x) n) one
-  ∙ mcacc_dot_flat c step level high n (suc x) m hm ha (λ d h1 h2. same d (omega (h1)) (omega (h2)))
+  ∙ mcacc_dot_flat c step level high n (suc x) m host hm ha (λ d h1 h2. same d (omega (h1)) (omega (h2)))
 
 pub mcacc_dot_const :
   (c : Cart) (step : ℕ → ℕ) (level : ℕ → Bool) (high : Bool) (n x : ℕ) (m : Mmc3)
-  → mmc3_is_mcacc m ≡ true → 0 < n
+  → mmc3_hosted c.board ≡ true → mmc3_is_mcacc m ≡ true → 0 < n
   → ((d : ℕ) → x ≤ d → d < x + n → level d ≡ high)
   → dot_levels (clocked step) level x n (with-chip c m) ≡ with-chip c (seen high m)
-mcacc_dot_const _ _ _ _ zero _ _ _ some _ = absurd (omega (some))
-mcacc_dot_const c step level high (suc n) x m hm _ same =
+mcacc_dot_const _ _ _ _ zero _ _ _ _ some _ = absurd (omega (some))
+mcacc_dot_const c step level high (suc n) x m host hm _ same =
   let own = clocked step in
   let keep : own x (with-chip c m) ≡ with-chip c m =
-    mcacc_beside_id (step (suc x) - step x) (with-chip c m) m refl hm in
+    mcacc_beside_chip (step (suc x) - step x) c m host hm in
   let m1 = seen high m in
   let one : see (level x) (own x (with-chip c m)) ≡ with-chip c m1 =
-    λ i. see (same x omega omega i) (keep i) in
+    (λ i. see (same x omega omega i) (keep i)) ∙ hosted_addr c m (cond high 4096 0) host in
   dot_levels_suc own level x n (with-chip c m)
   ∙ ap (dot_levels own level (suc x) n) one
-  ∙ mcacc_dot_flat c step level high n (suc x) m1 (mcacc_seen_is high m hm) (mcacc_seen_a12 high m)
+  ∙ mcacc_dot_flat c step level high n (suc x) m1 host (mcacc_seen_is high m hm) (mcacc_seen_a12 high m)
       (λ d h1 h2. same d (omega (h1)) (omega (h2)))
 
 mcacc_seen_pulse :
@@ -520,16 +545,16 @@ mcacc_seen_pulse false m hm ha =
 
 mcacc_pulse :
   (c : Cart) (step : ℕ → ℕ) (level : ℕ → Bool) (high : Bool) (x r : ℕ) (m : Mmc3)
-  → mmc3_is_mcacc m ≡ true → m.a12_last ≡ false → 0 < r
+  → mmc3_hosted c.board ≡ true → mmc3_is_mcacc m ≡ true → m.a12_last ≡ false → 0 < r
   → ((d : ℕ) → x ≤ d → d < x + 4 → level d ≡ high)
   → ((d : ℕ) → x + 4 ≤ d → d < x + 4 + r → level d ≡ false)
   → dot_levels (clocked step) level x (4 + r) (with-chip c m)
     ≡ with-chip c (mcacc_falls (cond high 1 0) m)
-mcacc_pulse c step level high x r m hm ha hr h1 h2 =
+mcacc_pulse c step level high x r m host hm ha hr h1 h2 =
   let own = clocked step in
   dot_levels_add own level x 4 r (with-chip c m)
-  ∙ ap (dot_levels own level (x + 4) r) (mcacc_dot_const c step level high 4 x m hm omega h1)
-  ∙ mcacc_dot_const c step level false r (x + 4) (seen high m) (mcacc_seen_is high m hm) hr h2
+  ∙ ap (dot_levels own level (x + 4) r) (mcacc_dot_const c step level high 4 x m host hm omega h1)
+  ∙ mcacc_dot_const c step level false r (x + 4) (seen high m) host (mcacc_seen_is high m hm) hr h2
   ∙ ap (with-chip c) (mcacc_seen_pulse high m hm ha)
 
 -- Levels of `line_level` on each 4-dot half of a tile or sprite fetch.
@@ -571,15 +596,15 @@ level_sprite tiles sprites i d hi h1 h2 =
 -- `n` background columns starting at column `k` (dots `8*k+5 .. 8*(k+n)+5`).
 pub mcacc_columns :
   (c : Cart) (step : ℕ → ℕ) (tiles : Bool) (sprites : ℕ → Bool) (n k : ℕ) (m : Mmc3)
-  → k + n ≤ 32 → mmc3_is_mcacc m ≡ true → m.a12_last ≡ false
+  → mmc3_hosted c.board ≡ true → k + n ≤ 32 → mmc3_is_mcacc m ≡ true → m.a12_last ≡ false
   → dot_levels (clocked step) (line_level tiles sprites) (8 * k + 5) (8 * n) (with-chip c m)
     ≡ with-chip c (mcacc_falls (n * cond tiles 1 0) m)
-mcacc_columns c step tiles sprites zero k m _ _ _ =
+mcacc_columns c step tiles sprites zero k m _ _ _ _ =
   let z1 : 0 ≡ 0 * cond tiles 1 0 =
     elim tiles as (λ b. 0 ≡ 0 * cond b 1 0) [ true ↦ refl | false ↦ refl ] in
   dot_levels_zero (clocked step) (line_level tiles sprites) (8 * k + 5) (with-chip c m)
   ∙ ap (with-chip c) (sym (iterate_none mcacc_fall m) ∙ ap (λ j. mcacc_falls j m) z1)
-mcacc_columns c step tiles sprites (suc n) k m hk hm ha =
+mcacc_columns c step tiles sprites (suc n) k m host hk hm ha =
   let own = clocked step in
   let level = line_level tiles sprites in
   let x = 8 * k + 5 in
@@ -587,12 +612,12 @@ mcacc_columns c step tiles sprites (suc n) k m hk hm ha =
   let next_x : x + 8 ≡ 8 * suc k + 5 = omega in
   let m1 = mcacc_falls (cond tiles 1 0) m in
   let one : dot_levels own level x 8 (with-chip c m) ≡ with-chip c m1 =
-    mcacc_pulse c step level tiles x 4 m hm ha omega
+    mcacc_pulse c step level tiles x 4 m host hm ha omega
       (λ d a b. level_tile tiles sprites k d a (omega (b)) (inl (omega (hk))))
       (λ d a b. level_low tiles sprites (suc k) d (omega (a)) (omega (b))) in
   let rest : dot_levels own level (8 * suc k + 5) (8 * n) (with-chip c m1)
       ≡ with-chip c (mcacc_falls (n * cond tiles 1 0) m1) =
-    mcacc_columns c step tiles sprites n (suc k) m1 (omega (hk))
+    mcacc_columns c step tiles sprites n (suc k) m1 host (omega (hk))
       (mcacc_falls_is (cond tiles 1 0) m hm) (mcacc_falls_a12 (cond tiles 1 0) m ha) in
   let sum : cond tiles 1 0 + n * cond tiles 1 0 ≡ suc n * cond tiles 1 0 =
     elim tiles as (λ b. cond b 1 0 + n * cond b 1 0 ≡ suc n * cond b 1 0) [
@@ -610,26 +635,26 @@ mcacc_columns c step tiles sprites (suc n) k m hk hm ha =
 -- One sprite fetch (dots `8*i+261 .. 8*i+269`).
 mcacc_one_sprite :
   (c : Cart) (step : ℕ → ℕ) (tiles : Bool) (sprites : ℕ → Bool) (i : ℕ) (m : Mmc3)
-  → i < 8 → mmc3_is_mcacc m ≡ true → m.a12_last ≡ false
+  → mmc3_hosted c.board ≡ true → i < 8 → mmc3_is_mcacc m ≡ true → m.a12_last ≡ false
   → dot_levels (clocked step) (line_level tiles sprites) (8 * i + 261) 8 (with-chip c m)
     ≡ with-chip c (mcacc_falls (cond (sprites i) 1 0) m)
-mcacc_one_sprite c step tiles sprites i m hi hm ha =
-  mcacc_pulse c step (line_level tiles sprites) (sprites i) (8 * i + 261) 4 m hm ha omega
+mcacc_one_sprite c step tiles sprites i m host hi hm ha =
+  mcacc_pulse c step (line_level tiles sprites) (sprites i) (8 * i + 261) 4 m host hm ha omega
     (λ d a b. level_sprite tiles sprites i d hi a (omega (b)))
     (λ d a b. level_low tiles sprites (i + 33) d (omega (a)) (omega (b)))
 
 -- All eight sprites (dots `261 .. 325`).
 mcacc_sprites :
   (c : Cart) (step : ℕ → ℕ) (tiles : Bool) (sprites : ℕ → Bool) (m : Mmc3)
-  → mmc3_is_mcacc m ≡ true → m.a12_last ≡ false
+  → mmc3_hosted c.board ≡ true → mmc3_is_mcacc m ≡ true → m.a12_last ≡ false
   → dot_levels (clocked step) (line_level tiles sprites) 261 64 (with-chip c m)
     ≡ with-chip c (mcacc_falls (sprite_falls sprites) m)
-mcacc_sprites c step tiles sprites m hm ha =
+mcacc_sprites c step tiles sprites m host hm ha =
   let own = clocked step in
   let level = line_level tiles sprites in
   let step_sp : (i : ℕ) (x : Mmc3) → i < 8 → mmc3_is_mcacc x ≡ true → x.a12_last ≡ false
       → dot_levels own level (8 * i + 261) 8 (with-chip c x) ≡ with-chip c (mcacc_falls (cond (sprites i) 1 0) x) =
-    λ i x hi hx hax. mcacc_one_sprite c step tiles sprites i x hi hx hax in
+    λ i x hi hx hax. mcacc_one_sprite c step tiles sprites i x host hi hx hax in
   let chain : (i n a : ℕ) → i < 8 → dot_levels own level (8 * i + 261) (8 + n) (with-chip c (mcacc_falls a m))
       ≡ dot_levels own level (8 * suc i + 261) n (with-chip c (mcacc_falls (a + cond (sprites i) 1 0) m)) =
     λ i n a hi.
@@ -662,10 +687,10 @@ mcacc_sprites c step tiles sprites m hm ha =
 -- The two prefetch columns (dots `325 .. 341`, or `325 .. 340` when `short = true`).
 mcacc_prefetch :
   (c : Cart) (step : ℕ → ℕ) (tiles : Bool) (sprites : ℕ → Bool) (short : Bool) (m : Mmc3)
-  → mmc3_is_mcacc m ≡ true → m.a12_last ≡ false
+  → mmc3_hosted c.board ≡ true → mmc3_is_mcacc m ≡ true → m.a12_last ≡ false
   → dot_levels (clocked step) (line_level tiles sprites) 325 (cond short 15 16) (with-chip c m)
     ≡ with-chip c (mcacc_falls (cond tiles 2 0) m)
-mcacc_prefetch c step tiles sprites short m hm ha =
+mcacc_prefetch c step tiles sprites short m host hm ha =
   let own = clocked step in
   let level = line_level tiles sprites in
   let r = cond short 3 4 in
@@ -674,12 +699,12 @@ mcacc_prefetch c step tiles sprites short m hm ha =
     elim short as (λ b. cond b 15 16 ≡ 8 + (4 + cond b 3 4)) [ true ↦ refl | false ↦ refl ] in
   let m1 = mcacc_falls (cond tiles 1 0) m in
   let one : dot_levels own level 325 8 (with-chip c m) ≡ with-chip c m1 =
-    mcacc_pulse c step level tiles 325 4 m hm ha omega
+    mcacc_pulse c step level tiles 325 4 m host hm ha omega
       (λ d a b. level_tile tiles sprites 40 d a b (inr omega))
       (λ d a b. level_low tiles sprites 41 d (omega (a)) (omega (b))) in
   let r_le : r ≤ 4 = cond_holds (λ n. n ≤ 4) short 3 4 omega omega in
   let two : dot_levels own level 333 (4 + r) (with-chip c m1) ≡ with-chip c (mcacc_falls (cond tiles 1 0) m1) =
-    mcacc_pulse c step level tiles 333 r m1
+    mcacc_pulse c step level tiles 333 r m1 host
       (mcacc_falls_is (cond tiles 1 0) m hm) (mcacc_falls_a12 (cond tiles 1 0) m ha) hr
       (λ d a b. level_tile tiles sprites 41 d a b (inr omega))
       (λ d a b. level_low tiles sprites 42 d (omega (a)) (omega (b, r_le))) in
@@ -696,10 +721,10 @@ mcacc_prefetch c step tiles sprites short m hm ha =
 -- From dot 5 to dot 340/341.
 mcacc_from_five :
   (c : Cart) (step : ℕ → ℕ) (tiles : Bool) (sprites : ℕ → Bool) (short : Bool) (m : Mmc3)
-  → mmc3_is_mcacc m ≡ true → m.a12_last ≡ false
+  → mmc3_hosted c.board ≡ true → mmc3_is_mcacc m ≡ true → m.a12_last ≡ false
   → dot_levels (clocked step) (line_level tiles sprites) 5 (cond short 340 341 - 5) (with-chip c m)
     ≡ with-chip c (mcacc_falls (cond tiles 34 0 + sprite_falls sprites) m)
-mcacc_from_five c step tiles sprites short m hm ha =
+mcacc_from_five c step tiles sprites short m host hm ha =
   let own = clocked step in
   let level = line_level tiles sprites in
   let tail = cond short 15 16 in
@@ -708,15 +733,15 @@ mcacc_from_five c step tiles sprites short m hm ha =
   let n1 = 32 * cond tiles 1 0 in
   let m1 = mcacc_falls n1 m in
   let p1 : dot_levels own level 5 256 (with-chip c m) ≡ with-chip c m1 =
-    mcacc_columns c step tiles sprites 32 0 m omega hm ha in
+    mcacc_columns c step tiles sprites 32 0 m host omega hm ha in
   let n2 = sprite_falls sprites in
   let m2 = mcacc_falls n2 m1 in
   let p2 : dot_levels own level 261 64 (with-chip c m1) ≡ with-chip c m2 =
-    mcacc_sprites c step tiles sprites m1 (mcacc_falls_is n1 m hm) (mcacc_falls_a12 n1 m ha) in
+    mcacc_sprites c step tiles sprites m1 host (mcacc_falls_is n1 m hm) (mcacc_falls_a12 n1 m ha) in
   let n3 = cond tiles 2 0 in
   let m3 = mcacc_falls n3 m2 in
   let p3 : dot_levels own level 325 tail (with-chip c m2) ≡ with-chip c m3 =
-    mcacc_prefetch c step tiles sprites short m2
+    mcacc_prefetch c step tiles sprites short m2 host
       (mcacc_falls_is n2 m1 (mcacc_falls_is n1 m hm)) (mcacc_falls_a12 n2 m1 (mcacc_falls_a12 n1 m ha)) in
   let sum : n1 + n2 + n3 ≡ cond tiles 34 0 + n2 =
     elim tiles as (λ b. 32 * cond b 1 0 + n2 + cond b 2 0 ≡ cond b 34 0 + n2) [
@@ -775,11 +800,11 @@ mcacc_seen_zero false m hm =
 -- A whole line from dot `first` (1..4) to dot 340 or 341.
 pub mcacc_dot_levels :
   (c : Cart) (step : ℕ → ℕ) (tiles : Bool) (f g : ℕ → Bool) (first : ℕ) (short : Bool) (m : Mmc3)
-  → mmc3_is_mcacc m ≡ true → 1 ≤ first → first ≤ 4
+  → mmc3_hosted c.board ≡ true → mmc3_is_mcacc m ≡ true → 1 ≤ first → first ≤ 4
   → ((i : ℕ) → i < 8 → f i ≡ g i)
   → dot_levels (clocked step) (line_level tiles f) first (cond short 340 341 - first) (with-chip c m)
     ≡ with-chip c (mcacc_line_board false tiles g m)
-mcacc_dot_levels c step tiles f g first short m hm h1 h4 same =
+mcacc_dot_levels c step tiles f g first short m host hm h1 h4 same =
   let own = clocked step in
   let level = line_level tiles f in
   let end = cond short 340 341 in
@@ -789,14 +814,14 @@ mcacc_dot_levels c step tiles f g first short m hm h1 h4 same =
   let entry = cond m.a12_last 1 0 in
   let m1 = mcacc_falls entry m in
   let p0 : dot_levels own level first (5 - first) (with-chip c m) ≡ with-chip c m1 =
-    mcacc_dot_const c step level false (5 - first) first m hm (omega (h4))
+    mcacc_dot_const c step level false (5 - first) first m host hm (omega (h4))
       (λ d a b. level_low tiles f 0 d (omega (h1, a)) (omega (b, h4)))
     ∙ ap (with-chip c) (mcacc_seen_entry m hm) in
   let ha1 : m1.a12_last ≡ false =
     ap (λ x. x.a12_last) (sym (mcacc_seen_entry m hm)) ∙ mcacc_seen_a12 false m in
   let p1 : dot_levels own level 5 (end - 5) (with-chip c m1)
       ≡ with-chip c (mcacc_falls (cond tiles 34 0 + sprite_falls f) m1) =
-    mcacc_from_five c step tiles f short m1 (mcacc_falls_is entry m hm) ha1 in
+    mcacc_from_five c step tiles f short m1 host (mcacc_falls_is entry m hm) ha1 in
   let fg : sprite_falls f ≡ sprite_falls g = sprite_falls_same f g same in
   let sum : entry + (cond tiles 34 0 + sprite_falls f) ≡ mcacc_line_falls false tiles g m =
     ap (λ x. entry + (cond tiles 34 0 + x)) fg ∙ omega in
@@ -811,31 +836,70 @@ mcacc_dot_levels c step tiles f g first short m hm h1 h4 same =
 -- A whole visible line from dot 0 on.
 pub mcacc_dot_levels_from_zero :
   (c : Cart) (step : ℕ → ℕ) (tiles : Bool) (f g : ℕ → Bool) (m : Mmc3)
-  → mmc3_is_mcacc m ≡ true
+  → mmc3_hosted c.board ≡ true → mmc3_is_mcacc m ≡ true
   → ((i : ℕ) → i < 8 → f i ≡ g i)
   → dot_levels (clocked step) (line_level tiles f) 1 340 (see tiles (clocked step 0 (with-chip c m)))
     ≡ with-chip c (mcacc_line_board true tiles g m)
-mcacc_dot_levels_from_zero c step tiles f g m hm same =
+mcacc_dot_levels_from_zero c step tiles f g m host hm same =
   let own = clocked step in
   let level = line_level tiles f in
   let keep0 : own 0 (with-chip c m) ≡ with-chip c m =
-    mcacc_beside_id (step 1 - step 0) (with-chip c m) m refl hm in
+    mcacc_beside_chip (step 1 - step 0) c m host hm in
   let m0 = seen tiles m in
+  let see0 : see tiles (own 0 (with-chip c m)) ≡ with-chip c m0 =
+    ap (see tiles) keep0 ∙ hosted_addr c m (cond tiles 4096 0) host in
   let entry = cond (m.a12_last || tiles) 1 0 in
   let m1 = mcacc_falls entry m in
   let p0 : dot_levels own level 1 4 (with-chip c m0) ≡ with-chip c m1 =
-    mcacc_dot_const c step level false 4 1 m0 (mcacc_seen_is tiles m hm) omega
+    mcacc_dot_const c step level false 4 1 m0 host (mcacc_seen_is tiles m hm) omega
       (λ d a b. level_low tiles f 0 d a b)
     ∙ ap (with-chip c) (mcacc_seen_zero tiles m hm) in
   let ha1 : m1.a12_last ≡ false =
     ap (λ x. x.a12_last) (sym (mcacc_seen_zero tiles m hm)) ∙ mcacc_seen_a12 false m0 in
   let p1 : dot_levels own level 5 336 (with-chip c m1)
       ≡ with-chip c (mcacc_falls (cond tiles 34 0 + sprite_falls f) m1) =
-    mcacc_from_five c step tiles f false m1 (mcacc_falls_is entry m hm) ha1 in
+    mcacc_from_five c step tiles f false m1 host (mcacc_falls_is entry m hm) ha1 in
   let fg : sprite_falls f ≡ sprite_falls g = sprite_falls_same f g same in
   let sum : entry + (cond tiles 34 0 + sprite_falls f) ≡ mcacc_line_falls true tiles g m =
     ap (λ x. entry + (cond tiles 34 0 + x)) fg ∙ omega in
-  ap (λ y. dot_levels own level 1 340 (see tiles y)) keep0
+  ap (dot_levels own level 1 340) see0
+  ∙ dot_levels_add own level 1 4 336 (with-chip c m0)
+  ∙ ap (dot_levels own level 5 336) p0
+  ∙ p1
+  ∙ ap (with-chip c)
+      (sym (iterate_append mcacc_fall entry (cond tiles 34 0 + sprite_falls f) m)
+       ∙ ap (λ j. mcacc_falls j m) sum)
+
+-- A whole deferred line 0 from dot 0 on (where dot 0 has A12 low).
+pub mcacc_dot_levels_low_zero :
+  (c : Cart) (step : ℕ → ℕ) (tiles : Bool) (f g : ℕ → Bool) (m : Mmc3)
+  → mmc3_hosted c.board ≡ true → mmc3_is_mcacc m ≡ true
+  → ((i : ℕ) → i < 8 → f i ≡ g i)
+  → dot_levels (clocked step) (line_level tiles f) 1 340 (see false (clocked step 0 (with-chip c m)))
+    ≡ with-chip c (mcacc_line_board false tiles g m)
+mcacc_dot_levels_low_zero c step tiles f g m host hm same =
+  let own = clocked step in
+  let level = line_level tiles f in
+  let keep0 : own 0 (with-chip c m) ≡ with-chip c m =
+    mcacc_beside_chip (step 1 - step 0) c m host hm in
+  let m0 = seen false m in
+  let see0 : see false (own 0 (with-chip c m)) ≡ with-chip c m0 =
+    ap (see false) keep0 ∙ hosted_addr c m 0 host in
+  let entry = cond m.a12_last 1 0 in
+  let m1 = mcacc_falls entry m in
+  let p0 : dot_levels own level 1 4 (with-chip c m0) ≡ with-chip c m1 =
+    mcacc_dot_const c step level false 4 1 m0 host (mcacc_seen_is false m hm) omega
+      (λ d a b. level_low tiles f 0 d a b)
+    ∙ ap (with-chip c) (mcacc_seen_idem false m hm ∙ mcacc_seen_entry m hm) in
+  let ha1 : m1.a12_last ≡ false =
+    ap (λ x. x.a12_last) (sym (mcacc_seen_entry m hm)) ∙ mcacc_seen_a12 false m in
+  let p1 : dot_levels own level 5 336 (with-chip c m1)
+      ≡ with-chip c (mcacc_falls (cond tiles 34 0 + sprite_falls f) m1) =
+    mcacc_from_five c step tiles f false m1 host (mcacc_falls_is entry m hm) ha1 in
+  let fg : sprite_falls f ≡ sprite_falls g = sprite_falls_same f g same in
+  let sum : entry + (cond tiles 34 0 + sprite_falls f) ≡ mcacc_line_falls false tiles g m =
+    ap (λ x. entry + (cond tiles 34 0 + x)) fg ∙ omega in
+  ap (dot_levels own level 1 340) see0
   ∙ dot_levels_add own level 1 4 336 (with-chip c m0)
   ∙ ap (dot_levels own level 5 336) p0
   ∙ p1

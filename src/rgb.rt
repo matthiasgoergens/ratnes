@@ -63,16 +63,26 @@ fn channel(digit: u16, emphasized: bool) -> u8 {
     if emphasized { 255 } else { ((digit as u32 * 255 + 3) / 7) as u8 }
 }
 
+/// Red, green and blue of one of the machine's pixels.
+pub fn colour(pixel: u16, ppu: u8) -> (u8, u8, u8) {
+    let digits = entry(pixel, ppu);
+    (
+        channel(digits >> 8, pixel & 0x040 != 0),
+        channel((digits >> 4) & 0x07, pixel & 0x080 != 0),
+        channel(digits & 0x07, pixel & 0x100 != 0),
+    )
+}
+
 /// The frame as an 8-bit RGB PNG image.
 pub fn encode(pixels: &[u16], ppu: u8) -> Vec<u8> {
     let mut rgb: Vec<u8> = Vec::with_capacity(HEIGHT * WIDTH * 3);
     let mut i = 0;
     while i < HEIGHT * WIDTH {
         let pixel = if i < pixels.len() { pixels[i] } else { 0 };
-        let colour = entry(pixel, ppu);
-        rgb.push(channel(colour >> 8, pixel & 0x040 != 0));
-        rgb.push(channel((colour >> 4) & 0x07, pixel & 0x080 != 0));
-        rgb.push(channel(colour & 0x07, pixel & 0x100 != 0));
+        let (r, g, b) = colour(pixel, ppu);
+        rgb.push(r);
+        rgb.push(g);
+        rgb.push(b);
         i += 1;
     }
     encode_rgb(&rgb)

@@ -23,8 +23,8 @@ pub struct Paddle {
 const LAST_POSITION: u64 = 511;
 
 /// Reads `SOCKET:[FRAME=]POSITION[+][,...]`: the socket is `1`, `2` or `expansion`, the position
-/// is 0 to 511, a `+` holds the button, and the frames ascend.
-pub fn parse(text: &str) -> Option<Paddle> {
+/// is 0 to 511, a `+` holds the button, and the frames ascend. `gated` as in `nes::Wires`.
+pub fn parse(text: &str, gated: bool) -> Option<Paddle> {
     let colon = text.find(':')?;
     let socket = match &text[..colon] {
         "1" => Socket::Port1,
@@ -43,7 +43,7 @@ pub fn parse(text: &str) -> Option<Paddle> {
         turns.push(turn);
     }
     let knob = Knob { position: 0, fire: false };
-    Some(Paddle { vaus: Vaus::power_on(socket, PERIOD), turns, next: 0, knob })
+    Some(Paddle { vaus: Vaus::power_on(socket, PERIOD, gated), turns, next: 0, knob })
 }
 
 fn parse_turn(part: &str) -> Option<Turn> {
@@ -74,6 +74,7 @@ impl Paddle {
 
     /// One CPU cycle, which the console has just run.
     pub fn clock(&mut self, nes: &Nes) {
-        self.vaus.clock(self.knob, nes.ports.out_strobe, nes.ports.oe);
+        let read = crate::plugged::ports_read(nes, self.vaus.gated);
+        self.vaus.clock(self.knob, nes.ports.out_strobe, read);
     }
 }

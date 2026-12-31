@@ -90,7 +90,7 @@ reply from the first token alone:
      `0x01FF` (bits 0–5 are the palette index, bits 6–8 are the PPUMASK emphasis bits). This is the
      exact byte sequence hashed by `ratnes run --hash`.
    - Audio bytes: little-endian signed `i16` mono samples at 48 kHz (`audio_len = 2 * N`), produced
-     by the same integer mixer and rational resampler as `ratnes run --wav`.
+     by the same integer mixer, resampler and filters as `ratnes run --wav`. Silence is 0.
    - Both `data` and `frame` end with the 4-byte literal trailer `end\n` immediately after the
      declared byte count (with no extra separator newline before `end\n`).
 

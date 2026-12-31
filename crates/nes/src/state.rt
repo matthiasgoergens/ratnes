@@ -12,8 +12,8 @@
 #![dialect(Rust)]
 
 use apu::state::{ApuStateError, key as apu_key, load as apu_load, save as apu_save};
-use cart::state::{CartStateError, key as cart_key, load as cart_load, save as cart_save};
-use cart::{Region, Rom};
+use cart::state::{CartStateError, key as cart_key, load as cart_load, load_like, save as cart_save};
+use cart::{Cart, Region, Rom};
 use cpu::state::{CpuStateError, key as cpu_key, load as cpu_load, save as cpu_save};
 use ppu::state::{PpuStateError, key as ppu_key, load as ppu_load, save as ppu_save};
 
@@ -486,6 +486,11 @@ pub fn key(nes: &Nes, out: &mut Vec<u8>) {
 
 /// Reads and validates a full canonical savestate for `rom`.
 pub fn load(rom: Rom, bytes: &[u8]) -> Result<Nes, StateError> {
+    load_into(rom, None, bytes)
+}
+
+/// The state in `bytes`, for a cartridge with the board and RAM of `like`, or without one those that `rom` has.
+fn load_into(rom: Rom, like: Option<&Cart>, bytes: &[u8]) -> Result<Nes, StateError> {
     if bytes.len() < 4 {
         return Err(StateError::BadMagic);
     }
@@ -538,7 +543,11 @@ pub fn load(rom: Rom, bytes: &[u8]) -> Result<Nes, StateError> {
     }
 
     let cart_slice = read_section(bytes, &mut pos, TAG_CART)?;
-    let (cart, cart_n) = match cart_load(rom, cart_slice) {
+    let read = match like {
+        Some(c) => load_like(rom, &c.board, c.prg_ram.len(), c.chr_ram.len(), c.vram.len(), cart_slice),
+        None => cart_load(rom, cart_slice),
+    };
+    let (cart, cart_n) = match read {
         Ok(ok) => ok,
         Err(e) => return Err(map_cart_err(e)),
     };
@@ -556,23 +565,14 @@ pub fn load(rom: Rom, bytes: &[u8]) -> Result<Nes, StateError> {
 /// Restores a canonical savestate into an existing `Nes` without copying its
 /// ROM image. If decoding or validation fails, `nes` is left unchanged.
 pub fn restore(nes: &mut Nes, bytes: &[u8]) -> Result<(), StateError> {
-    let mut header = nes.cart.rom.header;
-    header.prg_ram = nes.cart.prg_ram.len();
-    // A serial EEPROM is no part of PRG RAM, and on some boards its size says that it is there.
-    if !cart::board::microwire::has_microwire(header.mapper, header.prg_nvram) {
-        header.prg_nvram = 0;
-    }
-    header.chr_ram = nes.cart.chr_ram.len();
-    header.chr_nvram = 0;
-    let stub_rom = Rom {
-        header,
+    let no_rom = Rom {
+        header: nes.cart.rom.header,
         trainer: Vec::new(),
         prg: Vec::new(),
         chr: Vec::new(),
-        // What a program writes to the disks of a Famicom Disk System is as long as they are.
-        misc: vec![0; nes.cart.rom.misc.len()],
+        misc: Vec::new(),
     };
-    let parsed = load(stub_rom, bytes)?;
+    let parsed = load_into(no_rom, Some(&nes.cart), bytes)?;
     nes.region = parsed.region;
     nes.clock = parsed.clock;
     nes.counters = parsed.counters;

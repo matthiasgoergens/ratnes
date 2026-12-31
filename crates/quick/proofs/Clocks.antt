@@ -22,8 +22,8 @@ from Rattle.quick.crate.needs use
     clocks-flag_at-returns-clause-sem-goal, clocks-mcacc_apply_falls-loop-k-init-goal,
     clocks-mcacc_apply_falls-loop-k-preserved-goal, clocks-mcacc_apply_falls-returns-clause-sem-goal,
     clocks-mcacc_apply_falls-returns-then-falls-eq0-clause-sem-goal,
-    clocks-mcacc_cycles-mcacc_from_start-requires-clause-ready-goal,
-    clocks-mcacc_cycles-mcacc_mid_line-requires-clause-ready-goal,
+    clocks-mcacc_chip_cycles-mcacc_from_start-requires-clause-ready-goal,
+    clocks-mcacc_chip_cycles-mcacc_mid_line-requires-clause-ready-goal,
     clocks-mcacc_from_start-returns-clause-hushed-goal,
     clocks-mcacc_from_start-returns-then-rem-tail-clause-hushed-goal,
     clocks-mcacc_mid_line-returns-clause-hushed-goal,
@@ -245,13 +245,10 @@ clocks-mcacc_over_before-returns-clause-count known =
   cut32 ((w + known.args.dots * t.result.ppu_div - 1) / t.result.cpu_div) (due nes.region w known.args.dots)
     (λ i. (w + known.args.dots * step_is i - 1) / length_is i)
 
-pub clocks-mcacc_cycles-mcacc_from_start-requires-clause-ready {𝓁} :
-  clocks-mcacc_cycles-mcacc_from_start-requires-clause-ready-goal {𝓁}
-clocks-mcacc_cycles-mcacc_from_start-requires-clause-ready known =
-  let nes : Nes = known.args.nes.now in
-  let length_is : known.timing-timing.result.cpu_div ≡ (timing_spec nes.region).cpu_div =
-    λ i. (known.timing-timing.ensures.sem i).cpu_div in
-  ( (known.requires.board, omega (known.if-wait-eq0.is), omega (known.if-wait-cpu_div.is, length_is))
+pub clocks-mcacc_chip_cycles-mcacc_from_start-requires-clause-ready {𝓁} :
+  clocks-mcacc_chip_cycles-mcacc_from_start-requires-clause-ready-goal {𝓁}
+clocks-mcacc_chip_cycles-mcacc_from_start-requires-clause-ready known =
+  ( (known.requires.fits, known.requires.chip)
   , sym known.is_mcacc.ensures.sem ∙ known.if-not-is_mcacc.is
   , known.if-irq_pending.is
   , omega (known.mcacc_safe_falls-safe.ensures.sem, known.one-entry.ensures.sem, known.if-safe-entry.is, known.rem.is)
@@ -261,13 +258,10 @@ clocks-mcacc_cycles-mcacc_from_start-requires-clause-ready known =
   , known.if-not-sprite_overflow_pending.is
   )
 
-pub clocks-mcacc_cycles-mcacc_mid_line-requires-clause-ready {𝓁} :
-  clocks-mcacc_cycles-mcacc_mid_line-requires-clause-ready-goal {𝓁}
-clocks-mcacc_cycles-mcacc_mid_line-requires-clause-ready known =
-  let nes : Nes = known.args.nes.now in
-  let length_is : known.timing-timing.result.cpu_div ≡ (timing_spec nes.region).cpu_div =
-    λ i. (known.timing-timing.ensures.sem i).cpu_div in
-  ( (known.requires.board, omega (known.if-wait-eq0.is), omega (known.if-wait-cpu_div.is, length_is))
+pub clocks-mcacc_chip_cycles-mcacc_mid_line-requires-clause-ready {𝓁} :
+  clocks-mcacc_chip_cycles-mcacc_mid_line-requires-clause-ready-goal {𝓁}
+clocks-mcacc_chip_cycles-mcacc_mid_line-requires-clause-ready known =
+  ( (known.requires.fits, known.requires.chip)
   , sym known.is_mcacc.ensures.sem ∙ known.if-not-is_mcacc.is
   , known.if-irq_pending.is
   , omega (known.mcacc_safe_falls-safe.ensures.sem, known.one-entry.ensures.sem, known.if-safe-entry.is)
@@ -299,17 +293,16 @@ clocks-mcacc_from_start-returns-then-rem-tail-clause-hushed known = λ _.
         let t0 : known.mcacc_tail-tail.result ≡ 0 = tail_eq ∙ ap mcacc_tail_falls low in
         absurd (omega (known.if-rem-tail.is, t0))
     ] in
-  let chr : (i : ℕ) → get_or (pattern_memory c) i 0 < 256 = λ i.
-    cond_holds (λ (xs : List ℕ). get_or xs i 0 < 256) (eqb (length c.rom.chr) 0) c.chr_ram c.rom.chr
-      (bytes_in c.chr_ram r.nes-cart-chr_ram-facts.1 i)
-      (bytes_in c.rom.chr r.nes-cart-rom-chr-facts.1 i) in
   let few : known.mcacc_over_before.result ≤ due nes.region nes.clock.ppu_wait (8 * rem + 8) =
     subst (λ (n : ℕ). known.mcacc_over_before.result ≤ due nes.region nes.clock.ppu_wait n) known.early.is
       known.mcacc_over_before.ensures.count in
   mcacc_cols_hushed nes b rem known.mcacc_over_before.result
-    ready.0 ready.1 ready.2 r.b-irq_counter r.b-irq_latch r.b-invariant.a12_low_cycles_ok
+    ready.0.0 ready.0.1 ready.1 ready.2 r.b-irq_counter r.b-irq_latch r.b-invariant.a12_low_cycles_ok
     cols_ok.0 (omega (cols_ok.1, ready.3)) ready.4
-    (chr, bytes_in p.ciram r.nes-ppu-ciram-items, bytes_in c.vram r.nes-cart-vram-facts.1)
+    ( bytes_in c.rom.chr r.nes-cart-rom-chr-facts.1
+    , bytes_in c.chr_ram r.nes-cart-chr_ram-facts.1
+    , bytes_in p.ciram r.nes-ppu-ciram-items
+    , bytes_in c.vram r.nes-cart-vram-facts.1)
     ready.5 ready.6 ready.7
     (r.nes-ppu-bg-shift_pat_lo, r.nes-ppu-bg-shift_pat_hi, r.nes-ppu-bg-shift_at_lo, r.nes-ppu-bg-shift_at_hi)
     (r.nes-ppu-spr-secondary_oam-length, r.nes-ppu-pixel-out-length)
@@ -358,17 +351,16 @@ clocks-mcacc_from_start-returns-clause-hushed known = λ _.
           ap (λ z. mcacc_per_line z * whole + mcacc_tail_falls z) low in
         omega (lhs, t0, av, known.if-rem-tail.is, most.0)
     ] in
-  let chr : (i : ℕ) → get_or (pattern_memory c) i 0 < 256 = λ i.
-    cond_holds (λ (xs : List ℕ). get_or xs i 0 < 256) (eqb (length c.rom.chr) 0) c.chr_ram c.rom.chr
-      (bytes_in c.chr_ram r.nes-cart-chr_ram-facts.1 i)
-      (bytes_in c.rom.chr r.nes-cart-rom-chr-facts.1 i) in
   let few : known.mcacc_over_before-2.result ≤ due nes.region nes.clock.ppu_wait (341 * whole + 256) =
     subst (λ (n : ℕ). known.mcacc_over_before-2.result ≤ due nes.region nes.clock.ppu_wait n) known.dots.is
       known.mcacc_over_before-2.ensures.count in
   mcacc_lines_hushed nes b whole known.mcacc_over_before-2.result
-    ready.0 ready.1 ready.2 r.b-irq_counter r.b-irq_latch r.b-invariant.a12_low_cycles_ok
+    ready.0.0 ready.0.1 ready.1 ready.2 r.b-irq_counter r.b-irq_latch r.b-invariant.a12_low_cycles_ok
     (omega (fits_rem, ready.3)) ready.4
-    (chr, bytes_in p.ciram r.nes-ppu-ciram-items, bytes_in c.vram r.nes-cart-vram-facts.1)
+    ( bytes_in c.rom.chr r.nes-cart-rom-chr-facts.1
+    , bytes_in c.chr_ram r.nes-cart-chr_ram-facts.1
+    , bytes_in p.ciram r.nes-ppu-ciram-items
+    , bytes_in c.vram r.nes-cart-vram-facts.1)
     ready.5 ready.6 ready.7
     (r.nes-ppu-bg-shift_pat_lo, r.nes-ppu-bg-shift_pat_hi, r.nes-ppu-bg-shift_at_lo, r.nes-ppu-bg-shift_at_hi)
     (r.nes-ppu-spr-secondary_oam-length, r.nes-ppu-pixel-out-length)
@@ -387,18 +379,17 @@ clocks-mcacc_mid_line-returns-clause-hushed known = λ _.
   let c : Cart = nes.cart in
   let ready = known.requires.ready in
   let r = known.ranges in
-  let chr : (i : ℕ) → get_or (pattern_memory c) i 0 < 256 = λ i.
-    cond_holds (λ (xs : List ℕ). get_or xs i 0 < 256) (eqb (length c.rom.chr) 0) c.chr_ram c.rom.chr
-      (bytes_in c.chr_ram r.nes-cart-chr_ram-facts.1 i)
-      (bytes_in c.rom.chr r.nes-cart-rom-chr-facts.1 i) in
   let dots_eq : known.dots.result ≡ 257 - p.dot = omega (known.dots.is, r.nes-ppu-dot) in
   let few : known.mcacc_over_before.result ≤ due nes.region nes.clock.ppu_wait (257 - p.dot) =
     subst (λ (n : ℕ). known.mcacc_over_before.result ≤ due nes.region nes.clock.ppu_wait n) dots_eq
       known.mcacc_over_before.ensures.count in
   mcacc_mid_hushed nes b known.mcacc_over_before.result
-    ready.0 ready.1 ready.2 r.b-irq_counter r.b-irq_latch r.b-invariant.a12_low_cycles_ok
+    ready.0.0 ready.0.1 ready.1 ready.2 r.b-irq_counter r.b-irq_latch r.b-invariant.a12_low_cycles_ok
     ready.3 ready.4
-    (chr, bytes_in p.ciram r.nes-ppu-ciram-items, bytes_in c.vram r.nes-cart-vram-facts.1)
+    ( bytes_in c.rom.chr r.nes-cart-rom-chr-facts.1
+    , bytes_in c.chr_ram r.nes-cart-chr_ram-facts.1
+    , bytes_in p.ciram r.nes-ppu-ciram-items
+    , bytes_in c.vram r.nes-cart-vram-facts.1)
     ready.5 (omega (known.if-dot-lt2.is)) (omega (known.if-dot-gt256.is))
     known.if-not-rendering_active.is (sym known.settled.ensures.sem ∙ known.if-not-settled.is)
     (sym known.tiles.is ∙ known.if-tiles.is) r.nes-ppu-addr_latch r.nes-ppu-bg-latch_nt

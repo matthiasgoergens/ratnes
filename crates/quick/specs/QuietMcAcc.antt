@@ -23,8 +23,10 @@ from Rattle.cart.specs.Hush use Mmc3Needs, hush_line, hush_raised, mmc3_rises, n
 from Rattle.cart.specs.Iterate use either, iterate_append, iterate_first, iterate_none, iterate_one, iterate_step
 from Rattle.cart.specs.ManyParts use cart_beside
 from Rattle.cart.specs.Sides use
-    Kept, kept_none, kept_uncounted, uncounted, uncounted_sided, worked
-from Rattle.cart.specs.Tables use cart_chr_place, cart_name_place, names_in_vram, names_outside, pattern_memory
+    Kept, board_mmc3, board_mmc3_with, hosted_addr, hosted_irq, hosted_self, hosted_uncounted, hosted_with,
+    kept_none, kept_uncounted, mmc3_hosted, uncounted, uncounted_sided, with_mmc3, worked
+from Rattle.cart.specs.Tables use
+    cart_chr_place, cart_name_place, chr_uses_ram, names_in_vram, names_outside
 from Rattle.cart.types use Board, Cart, Dendy, Ntsc, Pal, Region, board-mmc3-Mmc3 as Mmc3
 from Rattle.nes.specs.Blocks use worked-aside
 from Rattle.nes.specs.Clock use ppu_div, timing_spec
@@ -60,9 +62,9 @@ from Rattle.ppu.specs.Woven use clocked, woven_dot, woven_dot_add, woven_dot_suc
 from Rattle.ppu.specs.WovenLine use answers-here, line-by
 from Rattle.ppu.types use Ppu, Video
 from Rattle.quick.specs.Line use Starts, answers_bytes
-from Rattle.quick.specs.Look use Paged, look_sees
+from Rattle.quick.specs.Look use Paged, chr_mixed, look_sees
 from Rattle.quick.specs.McAcc use
-    McAccCounts, level_low, level_tile, mcacc_beside_id, mcacc_columns, mcacc_counts, mcacc_dot_const,
+    McAccCounts, level_low, level_tile, mcacc_beside_chip, mcacc_columns, mcacc_counts, mcacc_dot_const,
     mcacc_dot_levels, mcacc_fall, mcacc_fall_eq, mcacc_falls, mcacc_falls_a12, mcacc_falls_is,
     mcacc_line_board, mcacc_line_falls, mcacc_seen_a12, mcacc_seen_entry, mcacc_seen_is, mcacc_seen_still,
     mcacc_seen_true, mcacc_watches, sprite_falls
@@ -98,7 +100,7 @@ mcacc_tail_falls tiles = cond tiles 31 0
 -- What `clocks::mcacc_from_start` and `clocks::mcacc_mid_line` require.
 abbrev pub McAccStart : Mmc3 → Nes → ℕ → Type 0
 McAccStart b nes rem =
-  FitsMmc3 b nes
+  (FitsMmc3 nes × (board_mmc3 nes.cart.board ≡ b))
   × (mmc3_is_mcacc b ≡ true)
   × (b.irq_pending ≡ false)
   × (cond b.a12_last 1 0 + rem ≤ mcacc_safe_falls b)
@@ -109,7 +111,7 @@ McAccStart b nes rem =
 
 abbrev pub McAccMid : Mmc3 → Nes → Type 0
 McAccMid b nes =
-  FitsMmc3 b nes
+  (FitsMmc3 nes × (board_mmc3 nes.cart.board ≡ b))
   × (mmc3_is_mcacc b ≡ true)
   × (b.irq_pending ≡ false)
   × (cond b.a12_last 1 0 ≤ mcacc_safe_falls b)
@@ -212,17 +214,17 @@ mcacc_seen_irq_low false m ha h = ap (λ x. x.irq_pending) (mcacc_seen_still fal
 -- First `8 * cols + 8` dots from dot 1 (`cols ≤ 31`; `cols = 31` gives all 256 dots 1..256).
 mcacc_dot_levels_cols :
   (c : Cart) (step : ℕ → ℕ) (tiles : Bool) (sprites : ℕ → Bool) (cols : ℕ) (m : Mmc3)
-  → cols ≤ 31 → mmc3_is_mcacc m ≡ true
+  → mmc3_hosted c.board ≡ true → cols ≤ 31 → mmc3_is_mcacc m ≡ true
   → dot_levels (clocked step) (line_level tiles sprites) 1 (8 * cols + 8) (with-chip c m)
     ≡ with-chip c (seen tiles (mcacc_falls (cond m.a12_last 1 0 + cols * cond tiles 1 0) m))
-mcacc_dot_levels_cols c step tiles sprites cols m hcols hm =
+mcacc_dot_levels_cols c step tiles sprites cols m host hcols hm =
   let own = clocked step in
   let level = line_level tiles sprites in
   let split1 : 8 * cols + 8 ≡ 4 + (8 * cols + 4) = omega in
   let entry = cond m.a12_last 1 0 in
   let m1 = mcacc_falls entry m in
   let p0 : dot_levels own level 1 4 (with-chip c m) ≡ with-chip c m1 =
-    mcacc_dot_const c step level false 4 1 m hm omega (λ d a b. level_low tiles sprites 0 d a b)
+    mcacc_dot_const c step level false 4 1 m host hm omega (λ d a b. level_low tiles sprites 0 d a b)
     ∙ ap (with-chip c) (mcacc_seen_entry m hm) in
   let ha1 : m1.a12_last ≡ false =
     ap (λ x. x.a12_last) (sym (mcacc_seen_entry m hm)) ∙ mcacc_seen_a12 false m in
@@ -230,11 +232,11 @@ mcacc_dot_levels_cols c step tiles sprites cols m hcols hm =
   let n2 = cols * cond tiles 1 0 in
   let m2 = mcacc_falls n2 m1 in
   let p1 : dot_levels own level 5 (8 * cols) (with-chip c m1) ≡ with-chip c m2 =
-    mcacc_columns c step tiles sprites cols 0 m1 (omega (hcols)) hm1 ha1 in
+    mcacc_columns c step tiles sprites cols 0 m1 host (omega (hcols)) hm1 ha1 in
   let hm2 : mmc3_is_mcacc m2 ≡ true = mcacc_falls_is n2 m1 hm1 in
   let at_end : 5 + 8 * cols ≡ 8 * cols + 5 = omega in
   let p2 : dot_levels own level (8 * cols + 5) 4 (with-chip c m2) ≡ with-chip c (seen tiles m2) =
-    mcacc_dot_const c step level tiles 4 (8 * cols + 5) m2 hm2 omega
+    mcacc_dot_const c step level tiles 4 (8 * cols + 5) m2 host hm2 omega
       (λ d a b. level_tile tiles sprites cols d a (omega (b)) (inl (omega (hcols)))) in
   ap (λ j. dot_levels own level 1 j (with-chip c m)) split1
   ∙ dot_levels_add own level 1 4 (8 * cols + 4) (with-chip c m)
@@ -253,11 +255,11 @@ level_false sprites d hd =
 
 mcacc_dot_levels_mid :
   (c : Cart) (step : ℕ → ℕ) (sprites : ℕ → Bool) (x : ℕ) (m : Mmc3)
-  → 1 ≤ x → x ≤ 256 → mmc3_is_mcacc m ≡ true
+  → mmc3_hosted c.board ≡ true → 1 ≤ x → x ≤ 256 → mmc3_is_mcacc m ≡ true
   → dot_levels (clocked step) (line_level false sprites) x (257 - x) (with-chip c m)
     ≡ with-chip c (mcacc_falls (cond m.a12_last 1 0) m)
-mcacc_dot_levels_mid c step sprites x m h1 h2 hm =
-  mcacc_dot_const c step (line_level false sprites) false (257 - x) x m hm (omega (h2))
+mcacc_dot_levels_mid c step sprites x m host h1 h2 hm =
+  mcacc_dot_const c step (line_level false sprites) false (257 - x) x m host hm (omega (h2))
     (λ d _ b. level_false sprites d (omega (b, h2)))
   ∙ ap (with-chip c) (mcacc_seen_entry m hm)
 
@@ -305,21 +307,27 @@ name-small p c vid going =
   let at = nt_addr l.1.v in
   subst (λ (r : List ℕ). cart_ppu_read_val c at r < 256) (sym ram) (bytes at (nt_addr_small l.1.v))
 
+chip_irq : (c : Cart) (x : Mmc3) → mmc3_hosted c.board ≡ true → cart_irq (with-chip c x) ≡ x.irq_pending
+chip_irq c x host =
+  hosted_irq (with-chip c x) (hosted_with c.board x host)
+  ∙ ap (λ y. y.irq_pending) (board_mmc3_with c.board x host)
+
 -- One whole visible line from dot 1 to dot 1 of the next line.
 mcacc-line-counts :
   (c : Cart) (b : Mmc3) (m : ℕ → ℕ)
   (p0 p : Ppu) (k d : Cart) (vid : Video) (rest : ℕ)
+  → mmc3_hosted c.board ≡ true
   → McAccCounts c b k → McAccCounts c b d → Going p k → p.ctrl_out ≡ p0.ctrl_out → p.scanline < 239
   → McAccAt c b (mcacc_per_line (tiles_high p0) + rest) d
   → let r = woven_dot (λ j. clocked m (1 + j)) 341 p d vid in
     let q = drawn_next p k vid in
     (r.0 ≡ q.0) × (r.2 ≡ q.1) × McAccCounts c b r.1 × McAccAt c b rest r.1
 unfolding drawn_next
-mcacc-line-counts c b m p0 p k d vid rest hk hd going hctrl hl at =
+mcacc-line-counts c b m p0 p k d vid rest host hk hd going hctrl hl at =
   let here = McAccCounts c b in
   let own = clocked m in
   let own1 : ℕ → Cart → Cart = λ j. own (1 + j) in
-  let ok : Watches here own = mcacc_watches c b m in
+  let ok : Watches here own = mcacc_watches c b m host in
   let high = tiles_high p in
   let same : high ≡ tiles_high p0 = ap (λ (x : ℕ). not (eqb (bit_and x 16) 0)) hctrl in
   let ready = going.0 in
@@ -365,11 +373,12 @@ mcacc-line-counts c b m p0 p k d vid rest hk hd going hctrl hl at =
   let m_end = mcacc_falls f md in
   let e_is : e ≡ with-chip c m_end =
     ap (dot_levels own level 1 340) d_eq
-    ∙ mcacc_dot_levels c m high sprites sprites 1 false md hsafe.0 omega omega (λ _ _. refl) in
+    ∙ mcacc_dot_levels c m high sprites sprites 1 false md host hsafe.0 omega omega (λ _ _. refl) in
   let e0_is : e0 ≡ with-chip c m_end =
     ap (own 341) e_is
-    ∙ mcacc_beside_id (m 342 - m 341) (with-chip c m_end) m_end refl (mcacc_falls_is f md hsafe.0) in
-  let e1_is : e1 ≡ with-chip c (seen high m_end) = ap (see high) e0_is in
+    ∙ mcacc_beside_chip (m 342 - m 341) c m_end host (mcacc_falls_is f md hsafe.0) in
+  let e1_is : e1 ≡ with-chip c (seen high m_end) =
+    ap (see high) e0_is ∙ hosted_addr c m_end (cond high 4096 0) host in
   let sp_le : sprite_falls sprites ≤ 8 = sprite_falls_le sprites in
   let fit : f + (cond high 1 0 + rest) ≤ cond md.a12_last 1 0 + (mcacc_per_line high + rest) =
     elim high as (λ t.
@@ -395,14 +404,14 @@ mcacc-line-counts c b m p0 p k d vid rest hk hd going hctrl hl at =
 -- First `8 * cols + 8` dots from dot 1 (`cols ≤ 31`).
 mcacc-line-begins-cols :
   (c : Cart) (b : Mmc3) (m : ℕ → ℕ)
-  (p : Ppu) (k d : Cart) (vid : Video) (cols : ℕ) → cols ≤ 31
+  (p : Ppu) (k d : Cart) (vid : Video) (cols : ℕ) → mmc3_hosted c.board ≡ true → cols ≤ 31
   → McAccCounts c b k → McAccCounts c b d → Going p k → p.scanline < 240
   → McAccAt c b (cols * cond (tiles_high p) 1 0) d
   → cart_irq (woven_dot (λ j. clocked m (1 + j)) (8 * cols + 8) p d vid).1 ≡ false
-mcacc-line-begins-cols c b m p k d vid cols hcols hk hd going hl at =
+mcacc-line-begins-cols c b m p k d vid cols host hcols hk hd going hl at =
   let here = McAccCounts c b in
   let own = clocked m in
-  let ok : Watches here own = mcacc_watches c b m in
+  let ok : Watches here own = mcacc_watches c b m host in
   let high = tiles_high p in
   let ready = going.0 in
   let answers = answers-here here ok.0 p k hk going.1.0 in
@@ -419,7 +428,7 @@ mcacc-line-begins-cols c b m p k d vid cols hcols hk hd going hl at =
   let m_end = mcacc_falls n_all md in
   let e_is : dot_levels own level 1 (8 * cols + 8) d ≡ with-chip c (seen high m_end) =
     ap (dot_levels own level 1 (8 * cols + 8)) at.1
-    ∙ mcacc_dot_levels_cols c m high sprites cols md hcols at.2.0 in
+    ∙ mcacc_dot_levels_cols c m high sprites cols md host hcols at.2.0 in
   let h_end : SafeMmc3 0 m_end =
     mcacc_falls_room n_all 0 md (safe_weaken (n_all + 0) n_all md omega at.2) in
   let ha_end : m_end.a12_last ≡ false =
@@ -431,17 +440,19 @@ mcacc-line-begins-cols c b m p k d vid cols hcols hk hd going hl at =
       (λ off. mcacc_falls_a12 n_all md off) in
   ap (λ (y : Ppu × Cart × Video). cart_irq y.1) a.0.0
   ∙ ap cart_irq e_is
+  ∙ chip_irq c (seen high m_end) host
   ∙ mcacc_seen_irq_low high m_end ha_end h_end
 
 -- `w` whole visible lines plus the first 256 dots of the next line.
 mcacc-quiet-lines :
   (c : Cart) (b : Mmc3) (m : ℕ → ℕ)
   (p0 : Ppu) (w o : ℕ) (p : Ppu) (k d : Cart) (vid : Video)
+  → mmc3_hosted c.board ≡ true
   → McAccCounts c b k → McAccCounts c b d → Going p k → p.ctrl_out ≡ p0.ctrl_out
   → p.scanline + w < 240
   → McAccAt c b (mcacc_per_line (tiles_high p0) * w + mcacc_tail_falls (tiles_high p0)) d
   → cart_irq (woven_dot (λ j. clocked m (o + j)) (341 * w + 256) p d vid).1 ≡ false
-mcacc-quiet-lines c b m p0 zero o p k d vid hk hd going hctrl hl at =
+mcacc-quiet-lines c b m p0 zero o p k d vid host hk hd going hctrl hl at =
   let none : 341 * 0 + 256 ≡ 256 = omega in
   let same : tiles_high p0 ≡ tiles_high p = ap (λ (x : ℕ). not (eqb (bit_and x 16) 0)) (sym hctrl) in
   let tail_eq : mcacc_per_line (tiles_high p0) * 0 + mcacc_tail_falls (tiles_high p0) ≡ 31 * cond (tiles_high p) 1 0 =
@@ -451,12 +462,12 @@ mcacc-quiet-lines c b m p0 zero o p k d vid hk hd going hctrl hl at =
         | false ↦ refl
       ] in
   let begins =
-    mcacc-line-begins-cols c b (by-line m o) p k d vid 31 omega hk hd going (omega (hl))
+    mcacc-line-begins-cols c b (by-line m o) p k d vid 31 host omega hk hd going (omega (hl))
       (subst (λ n. McAccAt c b n d) tail_eq at) in
   ap (λ (j : ℕ). cart_irq (woven_dot (λ i. clocked m (o + i)) j p d vid).1) none
   ∙ ap (λ (own : ℕ → Cart → Cart). cart_irq (woven_dot own 256 p d vid).1) (sym (line-own m o))
   ∙ begins
-mcacc-quiet-lines c b m p0 (suc w) o p k d vid hk hd going hctrl hl at =
+mcacc-quiet-lines c b m p0 (suc w) o p k d vid host hk hd going hctrl hl at =
   let own : ℕ → Cart → Cart = λ j. clocked m (o + j) in
   let next : Ppu × Video = drawn_next p k vid in
   let rest = 341 * w + 256 in
@@ -470,7 +481,7 @@ mcacc-quiet-lines c b m p0 (suc w) o p k d vid hk hd going hctrl hl at =
     ] in
   let rest_b = mcacc_per_line (tiles_high p0) * w + mcacc_tail_falls (tiles_high p0) in
   let one0 =
-    mcacc-line-counts c b (by-line m o) p0 p k d vid rest_b hk hd going hctrl (omega (hl))
+    mcacc-line-counts c b (by-line m o) p0 p k d vid rest_b host hk hd going hctrl (omega (hl))
       (subst (λ n. McAccAt c b n d) step_eq at) in
   let Done : (ℕ → Cart → Cart) → Type 0 = λ s.
     let r = woven_dot s 341 p d vid in
@@ -481,7 +492,7 @@ mcacc-quiet-lines c b m p0 (suc w) o p k d vid hk hd going hctrl hl at =
   let ctrl1 : next.0.ctrl_out ≡ p0.ctrl_out = ap (λ (x : Ppu). x.ctrl_out) keeps ∙ hctrl in
   let place : next.0.scanline ≡ p.scanline + 1 = (next_ready p k vid going.0.7).1 in
   let on =
-    mcacc-quiet-lines c b m p0 w (o + 341) next.0 k r.1 next.1 hk one.2 (next_going p k vid going) ctrl1
+    mcacc-quiet-lines c b m p0 w (o + 341) next.0 k r.1 next.1 host hk one.2 (next_going p k vid going) ctrl1
       (omega (place, hl)) one.3 in
   let turned : (j : ℕ) → o + (341 + j) ≡ o + 341 + j = λ j. omega in
   ap (λ (j : ℕ). cart_irq (woven_dot own j p d vid).1) all
@@ -503,6 +514,8 @@ beside-leaves j c two =
       → Sided (cart_beside j (record c { board = k }))
         × (cart_irq (cart_beside j (record c { board = k })) ≡ cart_irq (record c { board = k }))) [
     Board.Mmc3 b ↦ λ _. (refl, pending-beside j b)
+    | Board.Txsrom b ↦ λ _. (refl, pending-beside j b.mmc3)
+    | Board.Mmc3x b ↦ λ _. (refl, pending-beside j b.mmc3)
     | _ ↦ λ s. (cc only (s), cc only (s))
   ] two
 
@@ -610,18 +623,19 @@ picture-low (suc i) t nes out two now chip fits small few end =
 
 mcacc_hushed_from_dots :
   (t cycles : ℕ) (b : Mmc3) (nes : Nes)
-  → nes.cart.board ≡ Board.Mmc3 b → b.irq_pending ≡ false → settled nes.ppu ≡ true
+  → mmc3_hosted nes.cart.board ≡ true → board_mmc3 nes.cart.board ≡ b → b.irq_pending ≡ false
+  → settled nes.ppu ≡ true
   → Counts nes.ppu.frame nes.ppu.vblanks → Counts nes.counters.frames nes.counters.vblanks
   → nes.clock.ppu_wait ≤ (timing_spec nes.region).cpu_div → cycles ≤ due nes.region nes.clock.ppu_wait t
   → ((vid : Video) → cart_irq (woven_dot (between nes.region nes.clock.ppu_wait) t nes.ppu nes.cart vid).1 ≡ false)
   → Hushed cycles cycles (cart_irq nes.cart) nes
-mcacc_hushed_from_dots t cycles b nes board down hs chip fits small few line =
+mcacc_hushed_from_dots t cycles b nes host is_b down hs chip fits small few line =
   let c : Cart = nes.cart in
   let p : Ppu = nes.ppu in
   let r = nes.region in
   let wait = nes.clock.ppu_wait in
-  let two : Sided c = ap uncounted board in
-  let now : cart_irq c ≡ false = ap (λ (k : Board). cart_irq (record c { board = k })) board ∙ down in
+  let two : Sided c = hosted_uncounted c.board host in
+  let now : cart_irq c ≡ false = hosted_irq c host ∙ ap (λ (x : Mmc3). x.irq_pending) is_b ∙ down in
   let ticks : (vid : Video) → cart_irq (woven_tick (between r wait) t p c vid).1 ≡ false = λ vid.
     ap (λ (q : Ppu). cart_irq (woven_tick (between r wait) t q c vid).1) (sym (decay_dots_zero p))
     ∙ ap (λ (y : Ppu × Cart × Video). cart_irq y.1)
@@ -637,22 +651,30 @@ mcacc_hushed_from_dots t cycles b nes board down hs chip fits small few line =
 
 paged_bytes :
   (p : Ppu) (c : Cart) → Paged c
-  → ((i : ℕ) → get_or (pattern_memory c) i 0 < 256) → ((i : ℕ) → get_or p.ciram i 0 < 256)
+  → ((i : ℕ) → get_or c.rom.chr i 0 < 256)
+  → ((i : ℕ) → get_or c.chr_ram i 0 < 256)
+  → ((i : ℕ) → get_or p.ciram i 0 < 256)
   → ((i : ℕ) → get_or c.vram i 0 < 256)
   → Bytes p c
-paged_bytes p c paged chr names vram =
+paged_bytes p c paged rom ram names vram =
   let page : ℕ → ℕ = cart_chr_place c in
   let name : ℕ → ℕ = cart_name_place c in
   let far : ℕ → Bool = names_outside c.board in
+  let uses : ℕ → Bool = chr_uses_ram c in
   let l : Look = record {
     chr =
       page 0 ∷ page 1024 ∷ page 2048 ∷ page 3072 ∷ page 4096 ∷ page 5120 ∷ page 6144 ∷ page 7168 ∷ [];
-    names = name 8192 ∷ name 9216 ∷ name 10240 ∷ name 11264 ∷ [];
+    names =
+      name 8192 ∷ name 9216 ∷ name 10240 ∷ name 11264
+      ∷ name 12288 ∷ name 13312 ∷ name 14336 ∷ name 15360 ∷ [];
     outside = far 8192 ∷ far 9216 ∷ far 10240 ∷ far 11264 ∷ [];
+    chr_ram =
+      uses 0 ∷ uses 1024 ∷ uses 2048 ∷ uses 3072 ∷ uses 4096 ∷ uses 5120 ∷ uses 6144 ∷ uses 7168 ∷ [];
     ram = eqb (length c.rom.chr) 0;
+    mixed = chr_mixed c;
     vram = names_in_vram c;
   } in
-  answers_bytes l p c (look_sees c l paged (refl, refl, refl, refl, refl)) chr names vram
+  answers_bytes l p c (look_sees c l paged (refl, refl, refl, refl, refl, refl, refl)) rom ram names vram
 
 needs_one : (b : Mmc3) → b.irq_pending ≡ false → b.irq_counter < 256 → b.irq_latch < 256 → Mmc3Needs 1 b
 needs_one b down hc hl =
@@ -672,12 +694,14 @@ needs_one b down hc hl =
 -- Whole visible lines + first 256 dots of the last line (from dot 1).
 pub mcacc_lines_hushed :
   (nes : Nes) (b : Mmc3) (whole cycles : ℕ)
-  → FitsMmc3 b nes → mmc3_is_mcacc b ≡ true → b.irq_pending ≡ false
+  → FitsMmc3 nes → board_mmc3 nes.cart.board ≡ b → mmc3_is_mcacc b ≡ true → b.irq_pending ≡ false
   → b.irq_counter < 256 → b.irq_latch < 256 → b.a12_low_cycles ≤ 8
   → cond b.a12_last 1 0 + (mcacc_per_line (tiles_high nes.ppu) * whole + mcacc_tail_falls (tiles_high nes.ppu))
       ≤ mcacc_safe_falls b
   → Paged nes.cart
-  → ((i : ℕ) → get_or (pattern_memory nes.cart) i 0 < 256) × ((i : ℕ) → get_or nes.ppu.ciram i 0 < 256)
+  → ((i : ℕ) → get_or nes.cart.rom.chr i 0 < 256)
+    × ((i : ℕ) → get_or nes.cart.chr_ram i 0 < 256)
+    × ((i : ℕ) → get_or nes.ppu.ciram i 0 < 256)
     × ((i : ℕ) → get_or nes.cart.vram i 0 < 256)
   → Starts nes.ppu → nes.ppu.dot ≡ 1 → nes.ppu.sprite_overflow_pending ≡ false
   → Wide nes.ppu → (length nes.ppu.spr.secondary_oam ≡ 32) × (length nes.ppu.pixel.out ≡ 2)
@@ -685,36 +709,41 @@ pub mcacc_lines_hushed :
   → Counts nes.ppu.frame nes.ppu.vblanks → Counts nes.counters.frames nes.counters.vblanks
   → cycles ≤ due nes.region nes.clock.ppu_wait (341 * whole + 256)
   → Hushed cycles cycles (cart_irq nes.cart) nes
-mcacc_lines_hushed nes b whole cycles fits hm down hc hl hp room paged bytes starts dot no_ov wide sizes slots
+mcacc_lines_hushed nes b whole cycles fits is_b hm down hc hl hp room paged bytes starts dot no_ov wide sizes slots
     low chip clocks few =
   let c = nes.cart in
   let p = nes.ppu in
   let r = nes.region in
   let wait = nes.clock.ppu_wait in
-  let here : McAccCounts c b c = mcacc_counts c b fits.0 hm in
+  let host = fits.0 in
+  let here : McAccCounts c b c = mcacc_counts c b host is_b hm in
   let going : Going p c =
     ( start_is_ready p starts.5 starts.4 starts.2 sizes.0 sizes.1
-    , (paged_bytes p c paged bytes.0 bytes.1 bytes.2, wide, starts.3, settled_shows p starts.4)
+    , (paged_bytes p c paged bytes.0 bytes.1 bytes.2 bytes.3, wide, starts.3, settled_shows p starts.4)
     , slots
     , dot
     , no_ov
     ) in
+  let c_eq : c ≡ with-chip c b =
+    λ i. record c { board = (sym (hosted_self c.board host) ∙ ap (with_mmc3 c.board) is_b) i } in
   let at : McAccAt c b (mcacc_per_line (tiles_high p) * whole + mcacc_tail_falls (tiles_high p)) c =
-    (b, (λ i. record c { board = fits.0 i }), (hm, needs_one b down hc hl, hp, room)) in
+    (b, c_eq, (hm, needs_one b down hc hl, hp, room)) in
   let on : (j : ℕ) → j ≡ 0 + j = λ j. omega in
   let line : (vid : Video) → cart_irq (woven_dot (between r wait) (341 * whole + 256) p c vid).1 ≡ false = λ vid.
     (λ i. cart_irq (woven_dot (λ j. clocked (given r wait) (on j i)) (341 * whole + 256) p c vid).1)
-    ∙ mcacc-quiet-lines c b (given r wait) p whole 0 p c c vid here here going refl low at in
-  mcacc_hushed_from_dots (341 * whole + 256) cycles b nes fits.0 down starts.4 chip clocks fits.2 few line
+    ∙ mcacc-quiet-lines c b (given r wait) p whole 0 p c c vid host here here going refl low at in
+  mcacc_hushed_from_dots (341 * whole + 256) cycles b nes host is_b down starts.4 chip clocks fits.2 few line
 
 -- Prefix of `cols` columns + 8 dots from dot 1 (`cols ≤ 31`).
 pub mcacc_cols_hushed :
   (nes : Nes) (b : Mmc3) (cols cycles : ℕ)
-  → FitsMmc3 b nes → mmc3_is_mcacc b ≡ true → b.irq_pending ≡ false
+  → FitsMmc3 nes → board_mmc3 nes.cart.board ≡ b → mmc3_is_mcacc b ≡ true → b.irq_pending ≡ false
   → b.irq_counter < 256 → b.irq_latch < 256 → b.a12_low_cycles ≤ 8
   → cols ≤ 31 → cond b.a12_last 1 0 + cols * cond (tiles_high nes.ppu) 1 0 ≤ mcacc_safe_falls b
   → Paged nes.cart
-  → ((i : ℕ) → get_or (pattern_memory nes.cart) i 0 < 256) × ((i : ℕ) → get_or nes.ppu.ciram i 0 < 256)
+  → ((i : ℕ) → get_or nes.cart.rom.chr i 0 < 256)
+    × ((i : ℕ) → get_or nes.cart.chr_ram i 0 < 256)
+    × ((i : ℕ) → get_or nes.ppu.ciram i 0 < 256)
     × ((i : ℕ) → get_or nes.cart.vram i 0 < 256)
   → Starts nes.ppu → nes.ppu.dot ≡ 1 → nes.ppu.sprite_overflow_pending ≡ false
   → Wide nes.ppu → (length nes.ppu.spr.secondary_oam ≡ 32) × (length nes.ppu.pixel.out ≡ 2)
@@ -722,37 +751,42 @@ pub mcacc_cols_hushed :
   → Counts nes.ppu.frame nes.ppu.vblanks → Counts nes.counters.frames nes.counters.vblanks
   → cycles ≤ due nes.region nes.clock.ppu_wait (8 * cols + 8)
   → Hushed cycles cycles (cart_irq nes.cart) nes
-mcacc_cols_hushed nes b cols cycles fits hm down hc hl hp hcols room paged bytes starts dot no_ov wide sizes slots
+mcacc_cols_hushed nes b cols cycles fits is_b hm down hc hl hp hcols room paged bytes starts dot no_ov wide sizes slots
     chip clocks few =
   let c = nes.cart in
   let p = nes.ppu in
   let r = nes.region in
   let wait = nes.clock.ppu_wait in
-  let here : McAccCounts c b c = mcacc_counts c b fits.0 hm in
+  let host = fits.0 in
+  let here : McAccCounts c b c = mcacc_counts c b host is_b hm in
   let going : Going p c =
     ( start_is_ready p starts.5 starts.4 starts.2 sizes.0 sizes.1
-    , (paged_bytes p c paged bytes.0 bytes.1 bytes.2, wide, starts.3, settled_shows p starts.4)
+    , (paged_bytes p c paged bytes.0 bytes.1 bytes.2 bytes.3, wide, starts.3, settled_shows p starts.4)
     , slots
     , dot
     , no_ov
     ) in
+  let c_eq : c ≡ with-chip c b =
+    λ i. record c { board = (sym (hosted_self c.board host) ∙ ap (with_mmc3 c.board) is_b) i } in
   let at : McAccAt c b (cols * cond (tiles_high p) 1 0) c =
-    (b, (λ i. record c { board = fits.0 i }), (hm, needs_one b down hc hl, hp, room)) in
+    (b, c_eq, (hm, needs_one b down hc hl, hp, room)) in
   let on : (j : ℕ) → j ≡ 0 + j = λ j. omega in
   let line : (vid : Video) → cart_irq (woven_dot (between r wait) (8 * cols + 8) p c vid).1 ≡ false = λ vid.
     (λ i. cart_irq (woven_dot (λ j. clocked (given r wait) (on j i)) (8 * cols + 8) p c vid).1)
     ∙ ap (λ (own : ℕ → Cart → Cart). cart_irq (woven_dot own (8 * cols + 8) p c vid).1) (sym (line-own (given r wait) 0))
-    ∙ mcacc-line-begins-cols c b (by-line (given r wait) 0) p c c vid cols hcols here here going starts.1 at in
-  mcacc_hushed_from_dots (8 * cols + 8) cycles b nes fits.0 down starts.4 chip clocks fits.2 few line
+    ∙ mcacc-line-begins-cols c b (by-line (given r wait) 0) p c c vid cols host hcols here here going starts.1 at in
+  mcacc_hushed_from_dots (8 * cols + 8) cycles b nes host is_b down starts.4 chip clocks fits.2 few line
 
 -- Mid-line dots `p.dot..256` when background tiles are in `$0000`.
 pub mcacc_mid_hushed :
   (nes : Nes) (b : Mmc3) (cycles : ℕ)
-  → FitsMmc3 b nes → mmc3_is_mcacc b ≡ true → b.irq_pending ≡ false
+  → FitsMmc3 nes → board_mmc3 nes.cart.board ≡ b → mmc3_is_mcacc b ≡ true → b.irq_pending ≡ false
   → b.irq_counter < 256 → b.irq_latch < 256 → b.a12_low_cycles ≤ 8
   → cond b.a12_last 1 0 ≤ mcacc_safe_falls b
   → Paged nes.cart
-  → ((i : ℕ) → get_or (pattern_memory nes.cart) i 0 < 256) × ((i : ℕ) → get_or nes.ppu.ciram i 0 < 256)
+  → ((i : ℕ) → get_or nes.cart.rom.chr i 0 < 256)
+    × ((i : ℕ) → get_or nes.cart.chr_ram i 0 < 256)
+    × ((i : ℕ) → get_or nes.ppu.ciram i 0 < 256)
     × ((i : ℕ) → get_or nes.cart.vram i 0 < 256)
   → nes.ppu.scanline < 240 → 2 ≤ nes.ppu.dot → nes.ppu.dot ≤ 256
   → nes.ppu.rendering_active ≡ true → settled nes.ppu ≡ true → tiles_high nes.ppu ≡ false
@@ -760,34 +794,37 @@ pub mcacc_mid_hushed :
   → Counts nes.ppu.frame nes.ppu.vblanks → Counts nes.counters.frames nes.counters.vblanks
   → cycles ≤ due nes.region nes.clock.ppu_wait (257 - nes.ppu.dot)
   → Hushed cycles cycles (cart_irq nes.cart) nes
-mcacc_mid_hushed nes b cycles fits hm down hc hl hp room paged bytes scan d2 d256 on hs low_tiles haddr hnt
+mcacc_mid_hushed nes b cycles fits is_b hm down hc hl hp room paged bytes scan d2 d256 on hs low_tiles haddr hnt
     chip clocks few =
   let c = nes.cart in
   let p = nes.ppu in
   let r = nes.region in
   let wait = nes.clock.ppu_wait in
+  let host = fits.0 in
   let x = p.dot in
   let n = 257 - x in
   let step = by-dot (given r wait) x in
   let own = clocked step in
   let here = McAccCounts c b in
-  let ok = mcacc_watches c b step in
-  let hc0 : here c = mcacc_counts c b fits.0 hm in
-  let answers = answers-here here ok.0 p c hc0 (paged_bytes p c paged bytes.0 bytes.1 bytes.2) in
+  let ok = mcacc_watches c b step host in
+  let hc0 : here c = mcacc_counts c b host is_b hm in
+  let answers = answers-here here ok.0 p c hc0 (paged_bytes p c paged bytes.0 bytes.1 bytes.2 bytes.3) in
   let not1 : eqb x 1 ≡ false = eqb_no x 1 (λ e. omega (e, d2)) in
   let fetch : Fetching p x p = fetching_from p x hs on refl haddr hnt (λ i. not1 i && p.spr.counting_reset_pending) in
   let sprites = sprite_high (evaluated p) in
-  let c_eq : c ≡ with-chip c b = λ i. record c { board = fits.0 i } in
+  let c_eq : c ≡ with-chip c b =
+    λ i. record c { board = (sym (hosted_self c.board host) ∙ ap (with_mmc3 c.board) is_b) i } in
   let entry = cond b.a12_last 1 0 in
   let hsafe : SafeMmc3 (entry + 0) b = (hm, needs_one b down hc hl, hp, omega (room)) in
   let pend_end : (mcacc_falls entry b).irq_pending ≡ false = (mcacc_falls_room entry 0 b hsafe).1.0 in
   let e_is : dot_levels own (line_level (tiles_high p) sprites) x n c ≡ with-chip c (mcacc_falls entry b) =
     (λ i. dot_levels own (line_level (low_tiles i) sprites) x n (c_eq i))
-    ∙ mcacc_dot_levels_mid c step sprites x b (omega (d2)) d256 hm in
+    ∙ mcacc_dot_levels_mid c step sprites x b host (omega (d2)) d256 hm in
   let line : (vid : Video) → cart_irq (woven_dot (between r wait) n p c vid).1 ≡ false = λ vid.
     let w = seen_fetches here own ok sprites n x p c c vid hc0 hc0 answers scan (omega (d2)) (omega (d256)) fetch in
     ap (λ (s : ℕ → Cart → Cart). cart_irq (woven_dot s n p c vid).1) (sym (dot-own (given r wait) x))
     ∙ ap (λ (y : Ppu × Cart × Video). cart_irq y.1) w.0.0
     ∙ ap cart_irq e_is
+    ∙ chip_irq c (mcacc_falls entry b) host
     ∙ pend_end in
-  mcacc_hushed_from_dots n cycles b nes fits.0 down hs chip clocks fits.2 few line
+  mcacc_hushed_from_dots n cycles b nes host is_b down hs chip clocks fits.2 few line
