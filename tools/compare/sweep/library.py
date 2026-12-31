@@ -153,8 +153,9 @@ def on_builder(games, args):
     os.chmod(scratch, 0o755)
     manifest = os.path.join(scratch, "jobs.json")
     with open(manifest, "w", encoding="utf-8") as out:
-        json.dump([{"id": g["id"], "rom": g["builder_rom"], "frames": ratnes_frames(), "pads": PADS,
-                    "options": args.option} for g in games], out)
+        json.dump([{"id": g["id"], "rom": g["builder_rom"], "frames": ratnes_frames(),
+                    "pads": [[first + args.later, last + args.later, buttons] for first, last, buttons in PADS],
+                    "options": args.option, "power_on": args.power_on, "region": region(g)} for g in games], out)
     try:
         done = subprocess.run(
             [os.path.join(ROOT, "tools", "builder.sh"), "run", "python3",
@@ -320,6 +321,10 @@ def main():
             action.add_argument("--label", required=True, help="names this build and its options")
             action.add_argument("--bin", default="/work/build/ratnes-fast")
             action.add_argument("--option", action="append", default=[], help="one more argument for ratnes")
+            action.add_argument("--power-on", action="append", default=[], metavar="LINE",
+                                help="a state at power-on as in a movie's head, such as \"ram fill:ff\" or \"alignment 2\"")
+            action.add_argument("--later", type=int, default=0, metavar="FRAMES",
+                                help="press the buttons so many frames later: many games take their chance from that")
             action.add_argument("--chunk", type=int, default=60, help="games in one builder run")
             action.add_argument("--workers", type=int, default=3, help="processes on the builder")
             action.add_argument("--keep", action="store_true", help="keep ratnes's pictures too")

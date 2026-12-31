@@ -5,12 +5,13 @@ CRC-32 of the game. https://www.nesdev.org/wiki/NES_2.0_submappers
 """
 import os
 import re
+import subprocess
 import sys
 import tempfile
 import unittest
 import zlib
 
-from harness import ines, ratnes
+from harness import RATNES, ines, ratnes
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "tools", "boards"))
@@ -18,10 +19,9 @@ import headers  # noqa: E402
 
 HOLY_DIVER = 0xBA51AC6F
 COSMO_CARRIER = 0x3D1C3137
-
-
+FRIDAY_THE_13TH = 0xBEB15855
 # Games that read where their cartridge has no RAM. An old header promises 8 KiB.
-READ_OPEN_BUS = {0x2B4D80AE}  # Battle Formula
+READ_OPEN_BUS = {int(crc, 16) for crc in headers.seen_reading()}
 
 
 def table():
@@ -111,6 +111,21 @@ class KnownGames(unittest.TestCase):
             found = self.info(head + bytes(2 * 16384 + 8192))
             self.assertEqual((found["mirroring"], "named_by" in found), ("four-screen", False))
 
+    def test_a_game_without_ram_reads_the_bus(self):
+        """Friday the 13th reads $6D8C, where its cartridge has nothing. The last byte on the bus is the address's high one.
+        https://www.nesdev.org/wiki/Open_bus_behavior"""
+        # lda #$8C; sta $0D; lda #$6D; sta $0E; ldy #0; lda ($0D),y; sta $10; lda $7F01; sta $11; then for ever
+        code = bytes.fromhex("A98C850DA96D850EA000B10D8510AD017F8511") + bytes.fromhex("4C1380")
+        prg = (code.ljust(0x7FFA, b"\xEA") + bytes.fromhex("008000800080")).ljust(0x8000, b"\0")
+        for crc, want in ((FRIDAY_THE_13TH, "6D7F"), (FRIDAY_THE_13TH ^ 1, "0000")):
+            whole = ines(prg, bytes(8192), 3)
+            with tempfile.TemporaryDirectory() as folder:
+                path = os.path.join(folder, "game.nes")
+                with open(path, "wb") as out:
+                    out.write(whole[:16] + forged(whole[16:], crc))
+                said = subprocess.run([RATNES, "pipe", path], input=b"step_n 3 00 00\npeek 10 2\nquit\n", capture_output=True, timeout=60).stdout
+            self.assertIn(want.encode(), said.split(), said)
+
     def test_every_row(self):
         rows = table()
         self.assertGreater(len(rows), 200)
@@ -120,7 +135,7 @@ class KnownGames(unittest.TestCase):
                 self.assertEqual((head[1] & 0x0F, head[2] >> 4, head[0] & 4), (8, submapper, 0))
                 # Each is there because a plain header leaves something out.
                 ram = sum(64 << n for n in (head[3] & 15, head[3] >> 4) if n)
-                self.assertTrue(mapper > 255 or ram > 8192 or crc in READ_OPEN_BUS and not ram
+                self.assertTrue(mapper > 255 or ram > 8192 or crc in READ_OPEN_BUS and not ram or head[5] in (1, 3)
                                 or submapper and (mapper, submapper) not in headers.SAME)
 
     def test_a_board_from_each_mapper(self):

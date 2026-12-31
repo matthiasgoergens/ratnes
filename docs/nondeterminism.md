@@ -113,6 +113,11 @@ differences that ratnes currently fixes to the commonest NTSC console:
   first time during vblank lost sprites 6 and 7 to copies of sprites 0 and 1, in all four clock
   alignments, and one that had rendered a frame before loading OAM lost nothing. With 0 the copy
   changes nothing, so ratnes never shows it. `UNPINNED`: the value on a console is not known.
+- What the registers of a cartridge's chip hold at power-on. ratnes starts them at 0 unless the board's page says
+  something else, and few pages do. It can show: *Megami Tensei II* fills the letters of its opening with a tile from a bank
+  of the Namco 163 that it has never chosen. In bank 0 that tile has a zigzag pattern, and Mesen, which leaves the bank
+  unconnected, draws other dots there. [Its page](https://www.nesdev.org/wiki/INES_Mapper_019) says only that the
+  chip's sound RAM and its sound switch wake up at random. `UNPINNED`: the value on a cartridge is not known.
 - Palette entries that change when rendering is turned off or on in the middle of the picture. **Not
   modelled.** The palette's address changes at once with the end of rendering; if that falls into the second
   half of a dot, while an entry is being read, cells of the newly chosen entry can take bits of the old one
