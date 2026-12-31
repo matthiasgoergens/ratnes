@@ -1,0 +1,161 @@
+// Trace the unmodified movie on the console. Observations use the old
+// CPU and PPU latches, never a second read of a memory-mapped port.
+// https://www.nesdev.org/wiki/CPU_memory_map
+// https://www.nesdev.org/wiki/INES_Mapper_206
+#![dialect(Rust)]
+#![targets("x86_64-linux")]
+
+use std::process::ExitCode;
+use nes::{Input, Nes, Output, PowerOn};
+
+struct Watch {
+    pc: u16,
+    fight: bool,
+    stage: bool,
+    // Zero means absent, times count from one. See movie.py for the columns.
+    event: [u16; 16],
+}
+
+fn bank(n: &Nes) -> u8 {
+    match &n.cart.board {
+        cart::Board::Paged(b) => b.regs[7] & 15,
+        _ => 255,
+    }
+}
+
+fn mark(n: &Nes, w: &mut Watch, time: u16) -> bool {
+    let pc = n.cpu.pc;
+    w.pc = pc;
+    let e = &mut w.event;
+    match pc {
+        0xc1db => {
+            e[0] = time;
+            e[1] = e[1].wrapping_add(1);
+        }
+        0xdf61 => {
+            if e[2] == 0 {
+                e[2] = time;
+                e[3] = n.ppu.oam[0] as u16;
+            }
+        }
+        0xdf6d => e[4] = time,
+        0xc0d6 => e[5] = time,
+        0xa021 => {
+            if bank(n) == 12 {
+                e[6] = e[6].wrapping_add(1);
+            }
+        }
+        0xdb53 => {
+            e[7] = e[7].wrapping_add(1);
+            w.fight = true;
+            if n.ram[0xc4] >= 128 || n.ram[0x9f] < 144 || n.ram[0xa0] != 0 {
+                return false;
+            }
+        }
+        0xd9d2 => e[8] = e[8].wrapping_add(1),
+        0xa027 => {
+            if bank(n) == 12 {
+                e[9] = e[9].wrapping_add(1);
+            }
+        }
+        0xacaf => {
+            if bank(n) == 12 {
+                e[10] = e[10].wrapping_add(1);
+            }
+        }
+        0xdf0f => e[11] = time,
+        0xc1ff => e[12] = time,
+        0xc067 => {
+            if n.ram[8] == 0 && e[12] != 0 && e[13] == 0 {
+                e[13] = time;
+            }
+        }
+        _ => {}
+    }
+    true
+}
+
+// Observe changes even if the byte will be changed back before frame end.
+fn write_ok(n: &Nes, w: &mut Watch, addr: u16, data: u8) -> bool {
+    if addr >= 0x2000 {
+        return true;
+    }
+    let a = addr & 0x7ff;
+    let old = n.ram[a as usize];
+    if old == data {
+        return true;
+    }
+    let pc = w.pc;
+    if a == 0x10 && data >= 16 {
+        w.event[14] = w.event[14].wrapping_add(1);
+        return pc == 0xc1c7 && (data == 16 || data == 17);
+    }
+    if !w.stage {
+        return true;
+    }
+    if !w.fight && (a == 0x9f || a == 0xa0) {
+        let step = (data > old && data - old == 1) || (data < old && old - data == 1);
+        return step && bank(n) == 12 && (pc == 0xb913 || pc == 0xb916 || pc == 0xb919 || pc == 0xb91c);
+    }
+    if !w.fight && a == 0xc5 {
+        return (data == 0 && (pc == 0xd680 || pc == 0xdbe6 || pc == 0xb901))
+            || (pc == 0xb8e2 && data == old.wrapping_add(1));
+    }
+    if w.fight && a >= 0x6cf && a < 0x6f8 {
+        return (pc >= 0xa92d && pc <= 0xacb2 && bank(n) == 12)
+            || (pc >= 0xdb53 && pc <= 0xdb71) || (pc >= 0xceed && pc < 0xcf10);
+    }
+    true
+}
+
+fn frame(n: &mut Nes, out: &mut Output, input: Input, w: &mut Watch) -> bool {
+    let start = n.frames();
+    w.event = [0; 16];
+    let mut cycles = 0u16;
+    while n.frames() == start {
+        cycles = cycles.wrapping_add(1);
+        if cycles == 0 || (n.cpu.sync() && !mark(n, w, cycles)) {
+            return false;
+        }
+        let pins = n.cpu.pins();
+        if pins.write && !write_ok(n, w, pins.addr, pins.data) {
+            println!("write pc={:04X} addr={:04X} value={:02X}", w.pc, pins.addr, pins.data);
+            return false;
+        }
+        if !nes::watch::cycle(n, input, out) {
+            return false;
+        }
+    }
+    n.ports.polled = false;
+    w.event[15] = cycles;
+    w.stage = n.ram[0x10] == 11 && n.ram[0x61] == 8;
+    true
+}
+
+fn main() -> ExitCode {
+    let args: Vec<String> = std::env::args().collect();
+    let rom = cart::parse(&std::fs::read(&args[1]).unwrap()).unwrap();
+    let movie = movie::rnm::parse(&std::fs::read(&args[2]).unwrap()).unwrap();
+    if !movie.events.is_empty() || !movie.raw_ports.is_empty() {
+        return ExitCode::FAILURE;
+    }
+    let mut n = Nes::power_on(rom, PowerOn::default()).unwrap();
+    let mut out = Output::new();
+    let mut w = Watch { pc: 0, fight: false, stage: false, event: [0; 16] };
+    let mut trace = Vec::new();
+    for f in 0..movie.frames.len() {
+        let m = &movie.frames[f];
+        let input = Input { pads: m.pads, reset: false };
+        if m.command_bits() != 0 || !frame(&mut n, &mut out, input, &mut w) {
+            println!("rejected frame={} pc={:04X}", f, w.pc);
+            return ExitCode::FAILURE;
+        }
+        for i in 0..16 {
+            trace.extend_from_slice(&w.event[i].to_le_bytes());
+        }
+        trace.extend_from_slice(&n.ram);
+    }
+    std::fs::write(&args[3], &trace).unwrap();
+    println!("checked cycles={} frames={}", n.counters.cycles, n.frames());
+    ExitCode::SUCCESS
+}

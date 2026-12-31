@@ -73,7 +73,8 @@ against them. A result that has to be certain is replayed on `ratnes` or goes th
 
 7. **Keep what was found as a check**, with the profile in one folder, as [`games/example`](../games/example/) does.
    `python3 -m tools.kit check FOLDER game.nes` then runs all of it again. [games/README.md](../games/README.md) describes
-   the form.
+   the form. [`games/karnov`](../games/karnov/README.md) is one for a real game with banks: a bound for all inputs, one for
+   the ordinary way, and three runs.
 
 ## A lower bound in frames
 
