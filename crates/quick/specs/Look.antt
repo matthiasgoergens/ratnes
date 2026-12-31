@@ -34,7 +34,9 @@ Looked c l =
   let far : ℕ → Bool = names_outside c.board in
   (l.chr ≡
     page 0 ∷ page 1024 ∷ page 2048 ∷ page 3072 ∷ page 4096 ∷ page 5120 ∷ page 6144 ∷ page 7168 ∷ [])
-  × (l.names ≡ name 8192 ∷ name 9216 ∷ name 10240 ∷ name 11264 ∷ [])
+  × (l.names ≡
+    name 8192 ∷ name 9216 ∷ name 10240 ∷ name 11264
+    ∷ name 12288 ∷ name 13312 ∷ name 14336 ∷ name 15360 ∷ [])
   × (l.ram ≡ eqb (length c.rom.chr) 0)
   × (l.outside ≡ far 8192 ∷ far 9216 ∷ far 10240 ∷ far 11264 ∷ [])
 
@@ -44,7 +46,7 @@ abbrev pub pattern_place : Look → ℕ → ℕ
 pattern_place l a = get_or l.chr (a / 1024 % 8) 0 + a % 1024
 
 abbrev pub name_place : Look → ℕ → ℕ
-name_place l a = get_or l.names (a / 1024 % 4) 0 + a % 1024
+name_place l a = get_or l.names (a / 1024 % 8) 0 + a % 1024
 
 abbrev pub away : Look → ℕ → Bool
 away l a = get_or l.outside (a / 1024 % 4) false
@@ -76,6 +78,20 @@ eight p (suc (suc (suc (suc (suc (suc zero)))))) _ = refl
 eight p (suc (suc (suc (suc (suc (suc (suc zero))))))) _ = refl
 eight p (suc (suc (suc (suc (suc (suc (suc (suc n)))))))) h = absurd (omega (h))
 
+eight_names :
+  (p : ℕ → ℕ) (i : ℕ) → i < 8
+  → get_or (p 8192 ∷ p 9216 ∷ p 10240 ∷ p 11264 ∷ p 12288 ∷ p 13312 ∷ p 14336 ∷ p 15360 ∷ []) i 0
+    ≡ p (8192 + i * 1024)
+eight_names p zero _ = refl
+eight_names p (suc zero) _ = refl
+eight_names p (suc (suc zero)) _ = refl
+eight_names p (suc (suc (suc zero))) _ = refl
+eight_names p (suc (suc (suc (suc zero)))) _ = refl
+eight_names p (suc (suc (suc (suc (suc zero))))) _ = refl
+eight_names p (suc (suc (suc (suc (suc (suc zero)))))) _ = refl
+eight_names p (suc (suc (suc (suc (suc (suc (suc zero))))))) _ = refl
+eight_names p (suc (suc (suc (suc (suc (suc (suc (suc n)))))))) h = absurd (omega (h))
+
 four :
   {A : Type 0} (p : ℕ → A) (d : A) (i : ℕ) → i < 4
   → get_or (p 8192 ∷ p 9216 ∷ p 10240 ∷ p 11264 ∷ []) i d ≡ p (8192 + i * 1024)
@@ -98,8 +114,8 @@ look_sees c l hc hl =
   let whole : length m % 1024 ≡ 0 = hc.3 in
   let chr : (i : ℕ) → i < 8 → get_or l.chr i 0 ≡ page (i * 1024) = λ i h.
     ap (λ (s : List ℕ). get_or s i 0) hl.0 ∙ eight page i h in
-  let names : (i : ℕ) → i < 4 → get_or l.names i 0 ≡ name (8192 + i * 1024) = λ i h.
-    ap (λ (s : List ℕ). get_or s i 0) hl.1 ∙ four name 0 i h in
+  let names : (i : ℕ) → i < 8 → get_or l.names i 0 ≡ name (8192 + i * 1024) = λ i h.
+    ap (λ (s : List ℕ). get_or s i 0) hl.1 ∙ eight_names name i h in
   let far : ℕ → Bool = names_outside c.board in
   let aways : (i : ℕ) → i < 4 → get_or l.outside i false ≡ far (8192 + i * 1024) = λ i h.
     ap (λ (s : List Bool). get_or s i false) hl.3 ∙ four far false i h in
@@ -123,22 +139,31 @@ look_sees c l hc hl =
   , λ a ciram h.
       pattern_read c a ciram hc.0 h some ∙ ap (λ (x : ℕ). get_or m x 0) (there a h)
   , λ a ciram long.
-      let i : ℕ = a / 1024 % 4 in
-      let few : i < 4 = omega in
-      let out : Bool = far (8192 + i * 1024) in
+      let i : ℕ = a / 1024 % 8 in
+      let few : i < 8 = omega in
+      let j : ℕ = a / 1024 % 4 in
+      let small : j < 4 = omega in
+      let first : ℕ = 8192 + i * 1024 in
+      let slot : first / 1024 % 4 ≡ j = omega in
+      let out_eq : far first ≡ far (8192 + j * 1024) =
+        outside_page c.board first omega (omega (few))
+        ∙ ap (λ (k : ℕ). far (8192 + k * 1024)) slot in
+      let out : Bool = far first in
       let size : length (tables_in l c ciram a) ≡ cond out (length m) 2048 =
-        ap (λ (b : Bool). length (cond b m ciram)) (aways i few)
+        ap (λ (b : Bool). length (cond b m ciram)) (aways j small ∙ sym out_eq)
         ∙ length_if out m ciram
         ∙ ap (cond out (length m)) long in
       omega (names i few, size,
         names_page_inside c.board (length m) c.rom.header.mirroring (cart_arrangement c) i some whole)
   , λ a ciram low high.
-      let i : ℕ = a / 1024 % 4 in
-      let few : i < 4 = omega in
-      let side : far a ≡ away l a = outside_page c.board a low high ∙ sym (aways i few) in
+      let i : ℕ = a / 1024 % 8 in
+      let few : i < 8 = omega in
+      let j : ℕ = a / 1024 % 4 in
+      let small : j < 4 = omega in
+      let side : far a ≡ away l a = outside_page c.board a low high ∙ sym (aways j small) in
       let place : cart_name_place c a ≡ name_place l a =
         names_page c.board (length m) c.rom.header.mirroring (cart_arrangement c) a hc.0 some whole low high
         ∙ ap (λ (x : ℕ). x + a % 1024) (sym (names i few)) in
       names_read c a ciram hc.0 hc.1 some low high
-      ∙ (λ j. get_or (cond (side j) m ciram) (place j) 0)
+      ∙ (λ k. get_or (cond (side k) m ciram) (place k) 0)
   )

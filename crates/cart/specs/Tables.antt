@@ -25,7 +25,8 @@ from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌
 from Rattle.cart.specs.Addressing use bank_offset, ciram_index, read_chr
 from Rattle.cart.specs.Boards use
     latch_chr_184, latch_chr_bank, latch_chr_disabled, latch_open_chr, latch_ppu_read_chr, mmc3_chr_bank,
-    paged_chr_page, paged_chr_rambo, paged_ciram_index, paged_nametable, paged_ppu_read_chr, vrc24_chr_bank
+    paged_chr_page, paged_chr_rambo, paged_ciram_index, paged_nametable, paged_ppu_read_chr, txsrom_ciram_index,
+    vrc24_chr_bank
 from Rattle.cart.specs.Cart use cart_arrangement, cart_ppu_read_val
 from Rattle.cart.specs.Fcg use fcg_plain_chr, fcg_reg
 from Rattle.cart.specs.Iterate use either
@@ -37,7 +38,7 @@ from Rattle.cart.types use
     Board, Cart, Mirroring, board-Arrangement as Arrangement, board-fcg-Fcg as Fcg,
     board-latch-Latch as Latch, board-latch-LatchKind as LatchKind, board-mmc1-Mmc1 as Mmc1,
     board-ntbank-Ntbank as Ntbank, board-ntbank-NtbankKind as NtbankKind,
-    board-paged-Paged as Paged, board-paged-PagedKind as PagedKind,
+    board-paged-Paged as Paged, board-paged-PagedKind as PagedKind, board-txsrom-Txsrom as Txsrom,
     board-vrc24-Vrc24Variant as Vrc24Variant
 from RattleGenerated.Prelude use
     Bool, List, bit_and, bit_or, cond, eqb, false, leb, length, ltb, not, refl, true, ◌&&◌, ◌≡◌, ◌⊎◌
@@ -143,6 +144,7 @@ tabled b = elim b [
     | Board.Fme7 _ ↦ true
     | Board.Ntbank u ↦ ntbank_tabled u
     | Board.Mmc1Multi _ ↦ true
+    | Board.Txsrom _ ↦ true
     | _ ↦ false
 ]
 
@@ -179,6 +181,7 @@ chr_unit b = elim b [
     | Board.Fme7 _ ↦ 1024
     | Board.Ntbank _ ↦ 1024
     | Board.Mmc1Multi _ ↦ 4096
+    | Board.Txsrom _ ↦ 1024
     | _ ↦ 8192
 ]
 
@@ -205,6 +208,7 @@ chr_bank b addr = elim b [
     | Board.Fme7 u ↦ get_or u.chr_banks (bit_and (addr / 1024) 7) 0
     | Board.Ntbank u ↦ ntbank_page u (bit_and (addr / 1024) 7)
     | Board.Mmc1Multi u ↦ mmc1multi_chr_page u (bit_and (addr / 4096) 1)
+    | Board.Txsrom u ↦ bit_and (mmc3_chr_bank u.mmc3 addr) 127
     | _ ↦ 0
 ]
 
@@ -420,6 +424,8 @@ pattern_read c a ciram hb ha some =
                 ∙ read-place chr ram 1024 (ntbank_page b (bit_and (a / 1024) 7)) a some)
         | Board.Mmc1Multi b ↦ λ _.
             rw (here, low) (read-place chr ram 4096 (mmc1multi_chr_page b (bit_and (a / 4096) 1)) a some)
+        | Board.Txsrom b ↦ λ _.
+            rw (here, low) (read-place chr ram 1024 (bit_and (mmc3_chr_bank b.mmc3 a) 127) a some)
         | _ ↦ λ bad. absurd (cc only (bad))
     ] hb
 
@@ -515,6 +521,7 @@ units b = elim b as (λ k. Unit (chr_unit k)) [
     | Board.Fme7 _ ↦ inl refl
     | Board.Ntbank _ ↦ inl refl
     | Board.Mmc1Multi _ ↦ inr (inl refl)
+    | Board.Txsrom _ ↦ inl refl
     | _ ↦ inr (inr refl)
 ]
 
@@ -564,6 +571,7 @@ one-bank b a =
         | Board.Fme7 u ↦ ap (λ (s : ℕ). get_or u.chr_banks (bit_and s 7) 0) slot
         | Board.Ntbank u ↦ ap (λ (s : ℕ). ntbank_page u (bit_and s 7)) slot
         | Board.Mmc1Multi u ↦ ap (λ (s : ℕ). mmc1multi_chr_page u (bit_and s 1)) half_page
+        | Board.Txsrom u ↦ cc only (slot)
         | _ ↦ refl
     ]
 
@@ -592,12 +600,16 @@ joined : (high : Bool) (rest : ℕ) → rest < 1024 → bit_or (cond high 1024 0
 joined true rest small = bit_or-eq-add 1024 rest (bit_and-eq-zero 10 1024 rest omega (omega (small)))
 joined false rest small = bit_or-eq-add 0 rest (bit_and-eq-zero 10 0 rest omega (omega (small)))
 
+joined_low : (low : Bool) (rest : ℕ) → rest < 1024 → bit_or (cond low 0 1024) rest ≡ cond low 0 1024 + rest
+joined_low true rest small = joined false rest small
+joined_low false rest small = joined true rest small
+
 wired_page : (high : ℕ → Bool) (a : ℕ)
-    → let first = 8192 + a / 1024 % 4 * 1024 in
+    → let first = 8192 + a / 1024 % 8 * 1024 in
         bit_or (cond (high (bit_and (a / 1024) 3)) 1024 0) (bit_and a 1023)
             ≡ bit_or (cond (high (bit_and (first / 1024) 3)) 1024 0) (bit_and first 1023) + a % 1024
 wired_page high a =
-    let first : ℕ = 8192 + a / 1024 % 4 * 1024 in
+    let first : ℕ = 8192 + a / 1024 % 8 * 1024 in
     let up : Bool = high (bit_and (a / 1024) 3) in
     let slot : bit_and (a / 1024) 3 ≡ bit_and (first / 1024) 3 =
         omega (bit_and-two-pow-sub-one 2 (a / 1024), bit_and-two-pow-sub-one 2 (first / 1024)) in
@@ -612,14 +624,32 @@ wired_page high a =
 -- On all of these boards the page goes by the number of the nametable. (One other looks at A12 too.)
 -- https://www.nesdev.org/wiki/INES_Mapper_158
 paged_names_page : (b : Paged) (header : Mirroring) (a : ℕ) → paged_tabled b.kind ≡ true
-    → paged_ciram_index b header a ≡ paged_ciram_index b header (8192 + a / 1024 % 4 * 1024) + a % 1024
+    → paged_ciram_index b header a ≡ paged_ciram_index b header (8192 + a / 1024 % 8 * 1024) + a % 1024
 paged_names_page b header a h =
     elim b.kind as (λ (k : PagedKind). let u = record b { kind = k } in
         paged_tabled k ≡ true
-        → paged_ciram_index u header a ≡ paged_ciram_index u header (8192 + a / 1024 % 4 * 1024) + a % 1024) [
+        → paged_ciram_index u header a ≡ paged_ciram_index u header (8192 + a / 1024 % 8 * 1024) + a % 1024) [
         PagedKind.M158 ↦ λ bad. absurd (cc only (bad))
         | other ↦ λ _. wired_page (paged_nametable (record b { kind = other }) header) a
     ] h
+
+-- On TxSROM bit 7 of the selected MMC3 CHR bank drives CIRAM A10, which depends on bits 10..12.
+-- https://www.nesdev.org/wiki/INES_Mapper_118
+txsrom_names_page : (b : Txsrom) (a : ℕ)
+    → txsrom_ciram_index b a ≡ txsrom_ciram_index b (8192 + a / 1024 % 8 * 1024) + a % 1024
+txsrom_names_page b a =
+    let first : ℕ = 8192 + a / 1024 % 8 * 1024 in
+    let slot : bit_and (a / 1024) 7 ≡ bit_and (first / 1024) 7 =
+        omega (bit_and-two-pow-sub-one 3 (a / 1024), bit_and-two-pow-sub-one 3 (first / 1024)) in
+    let bank : mmc3_chr_bank b.mmc3 a ≡ mmc3_chr_bank b.mmc3 first = cc only (slot) in
+    let low : Bool = eqb (bit_and (mmc3_chr_bank b.mmc3 a) 128) 0 in
+    let start : 0 ≡ bit_and first 1023 = omega (bit_and-two-pow-sub-one 10 first) in
+    let rest : bit_and a 1023 ≡ a % 1024 = bit_and-two-pow-sub-one 10 a in
+    let page : cond low 0 1024 ≡ bit_or (cond low 0 1024) 0 = omega (joined_low low 0 omega) in
+    (λ i. bit_or (cond low 0 1024) (rest i))
+    ∙ joined_low low (a % 1024) omega
+    ∙ (λ i. page i + a % 1024)
+    ∙ (λ i. bit_or (cond (eqb (bit_and (bank i) 128) 0) 0 1024) (start i) + a % 1024)
 
 wired_inside : (high : Bool) (a : ℕ) → a % 1024 ≡ 0 → bit_or (cond high 1024 0) (bit_and a 1023) + 1023 < 2048
 wired_inside true a h =
@@ -628,6 +658,10 @@ wired_inside true a h =
 wired_inside false a h =
     let start : bit_and a 1023 ≡ 0 = omega (bit_and-two-pow-sub-one 10 a, h) in
     omega (joined false (bit_and a 1023) (omega (start)), start)
+
+wired_low_inside : (low : Bool) (a : ℕ) → a % 1024 ≡ 0 → bit_or (cond low 0 1024) (bit_and a 1023) + 1023 < 2048
+wired_low_inside true a h = wired_inside false a h
+wired_low_inside false a h = wired_inside true a h
 
 -- Whether the nametable of an address is a page of pattern memory. On most boards none is.
 abbrev pub names_outside : Board → (addr : ℕ) → Bool
@@ -646,6 +680,7 @@ abbrev pub board_name_place : Board → (len : ℕ) → Mirroring → Arrangemen
 board_name_place b len header way addr = elim b [
     Board.Ntbank u ↦ chosen_place u len addr
     | Board.Paged u ↦ paged_ciram_index u header addr
+    | Board.Txsrom u ↦ txsrom_ciram_index u addr
     | _ ↦ ciram_index way addr
 ]
 
@@ -761,16 +796,17 @@ names_read c a ciram hb four some ha hl =
         | Board.Fme7 _ ↦ λ _. rw (here, high, none) refl
         | Board.Ntbank b ↦ λ h. rw (here, high) (ntbank_names b c.rom.chr c.chr_ram ciram a h some)
         | Board.Mmc1Multi _ ↦ λ _. rw (here, high, none) refl
+        | Board.Txsrom _ ↦ λ _. rw (here, high, none) refl
         | _ ↦ λ bad. absurd (cc only (bad))
     ] hb
 
 -- The page of the console's memory that has the nametables' page of an address.
 arrangement_page :
     (way : Arrangement) (a : ℕ)
-    → ciram_index way a ≡ ciram_index way (8192 + a / 1024 % 4 * 1024) + a % 1024
+    → ciram_index way a ≡ ciram_index way (8192 + a / 1024 % 8 * 1024) + a % 1024
 arrangement_page way a =
     let n : ℕ = a / 1024 % 4 in
-    let first : ℕ = 8192 + n * 1024 in
+    let first : ℕ = 8192 + a / 1024 % 8 * 1024 in
     let slot : first / 1024 % 4 ≡ n = omega in
     let start : first % 1024 ≡ 0 = omega in
     let split : (s : Bool) → cond s (a % 1024) (1024 + a % 1024) ≡ cond s 0 1024 + a % 1024 =
@@ -803,9 +839,9 @@ arrangement_page_inside way n =
 
 ciram_page :
     (page a : ℕ)
-    → ntbank_ciram_at page a ≡ ntbank_ciram_at page (8192 + a / 1024 % 4 * 1024) + a % 1024
+    → ntbank_ciram_at page a ≡ ntbank_ciram_at page (8192 + a / 1024 % 8 * 1024) + a % 1024
 ciram_page page a =
-    let first : ℕ = 8192 + a / 1024 % 4 * 1024 in
+    let first : ℕ = 8192 + a / 1024 % 8 * 1024 in
     let m0 : bit_and a 1023 ≡ a % 1024 = bit_and-two-pow-sub-one 10 a in
     let m1 : bit_and first 1023 ≡ first % 1024 = bit_and-two-pow-sub-one 10 first in
     omega (m0, m1)
@@ -856,6 +892,12 @@ one_window a low high =
     let back : a / 1024 % 4 ≡ first / 1024 % 4 = omega in
     omega (high_window a low high, high_window first omega omega, back)
 
+one_window8 : (a : ℕ) → 8192 ≤ a → a < 16384 → ntbank_window a ≡ ntbank_window (8192 + a / 1024 % 8 * 1024)
+one_window8 a low high =
+    let first : ℕ = 8192 + a / 1024 % 8 * 1024 in
+    let back : a / 1024 % 4 ≡ first / 1024 % 4 = omega in
+    omega (high_window a low high, high_window first omega omega, back)
+
 pub outside_page :
     (b : Board) (a : ℕ) → 8192 ≤ a → a < 16384
     → names_outside b a ≡ names_outside b (8192 + a / 1024 % 4 * 1024)
@@ -869,9 +911,9 @@ pub names_page :
     (b : Board) (len : ℕ) (header : Mirroring) (way : Arrangement) (a : ℕ) → tabled b ≡ true → 0 < len
     → len % 1024 ≡ 0 → 8192 ≤ a → a < 16384
     → board_name_place b len header way a
-        ≡ board_name_place b len header way (8192 + a / 1024 % 4 * 1024) + a % 1024
+        ≡ board_name_place b len header way (8192 + a / 1024 % 8 * 1024) + a % 1024
 names_page b len header way a known some whole low high =
-    let first : ℕ = 8192 + a / 1024 % 4 * 1024 in
+    let first : ℕ = 8192 + a / 1024 % 8 * 1024 in
     elim b as (λ (k : Board). tabled k ≡ true
         → board_name_place k len header way a ≡ board_name_place k len header way first + a % 1024) [
         Board.Ntbank u ↦ λ _.
@@ -882,10 +924,11 @@ names_page b len header way a known some whole low high =
                 ∙ ap (λ (x : ℕ). x + a % 1024) (bank_begins len page (table_page a) first some whole omega omega) in
             ap (λ (s : ℕ). cond (ntbank_in_ciram u s)
                 (ntbank_ciram_at (ntbank_page u s) a)
-                (bank_offset len 1024 (ntbank_page u s) a)) (one_window a low high)
+                (bank_offset len 1024 (ntbank_page u s) a)) (one_window8 a low high)
             ∙ sum_if (ntbank_in_ciram u s) (ntbank_ciram_at page a) (bank_offset len 1024 page a)
                 (ntbank_ciram_at page first) (bank_offset len 1024 page first) (a % 1024) (ciram_page page a) far
         | Board.Paged u ↦ λ h. paged_names_page u header a h
+        | Board.Txsrom u ↦ λ _. txsrom_names_page u a
         | _ ↦ λ _. arrangement_page way a
     ] known
 
@@ -911,5 +954,7 @@ names_page_inside b len header way n some whole =
                 | _ ↦ paged_nametable u header (bit_and (first / 1024) 3)
             ] in
             wired_inside high first omega
+        | Board.Txsrom u ↦
+            wired_low_inside (eqb (bit_and (mmc3_chr_bank u.mmc3 first) 128) 0) first omega
         | _ ↦ arrangement_page_inside way n
     ]

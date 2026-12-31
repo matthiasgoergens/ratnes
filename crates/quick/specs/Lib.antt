@@ -88,7 +88,8 @@ pub from Rattle.cart.specs.Places use
     ntbank_ram_writes, paged_mute, paged_ram_open, paged_roomy, paged_whole, ram_open, ram_writes, rom_paged,
     snrom_seen, upper_fixed
 pub from Rattle.cart.specs.Sides use
-    LicensedFor, chr_seen, converting, cooldown, cooling, latch_sided, ntbank_sided, rom_top, two_sided
+    LicensedFor, chr_seen, converting, cooldown, cooling, latch_sided, mmc3_hosted, ntbank_sided, rom_top,
+    two_sided
 pub from Rattle.cart.specs.Tables use
     board_name_place, cart_chr_place, chosen_place, chr_bank, chr_unit, four_screens, latch_table_bank,
     latch_tables, latch_unit, mmc1_table_bank, n163_tables, names_outside, ntbank_tabled, paged_tabled,

@@ -120,7 +120,7 @@ pub names_beside :
   (l : Look) (v i : ℕ) → v % 32 + i < 32
   → name_place l (nt_addr (v + i)) ≡ name_place l (nt_addr v) + i
 names_beside l v i h =
-  let page : nt_addr (v + i) / 1024 % 4 ≡ nt_addr v / 1024 % 4 =
+  let page : nt_addr (v + i) / 1024 % 8 ≡ nt_addr v / 1024 % 8 =
     omega (name_sum (v + i), name_sum v, h) in
   let place : nt_addr (v + i) % 1024 ≡ nt_addr v % 1024 + i =
     omega (name_sum (v + i), name_sum v, h) in
@@ -136,7 +136,7 @@ attrs_beside l v i hv h =
   let from : at_addr (bit_and v 32736) ≡ at_addr (v / 32 * 32) = ap at_addr row in
   let s1 = attr_sum (v + i) in
   let s2 = attr_sum (v / 32 * 32) in
-  let page : at_addr (v + i) / 1024 % 4 ≡ at_addr (bit_and v 32736) / 1024 % 4 = omega (from, s1, s2, h) in
+  let page : at_addr (v + i) / 1024 % 8 ≡ at_addr (bit_and v 32736) / 1024 % 8 = omega (from, s1, s2, h) in
   let place : at_addr (v + i) % 1024 ≡ at_addr (bit_and v 32736) % 1024 + (bit_and v 31 + i) / 4 =
     omega (from, s1, s2, x, h) in
   (λ j. get_or l.names (page j) 0 + place j) ∙ omega

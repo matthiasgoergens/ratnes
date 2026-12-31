@@ -19,6 +19,7 @@ from Rattle.apu.types use Apu, Levels, held-Held as Held
 from Rattle.cart.specs.Boards use mmc3_is_mcacc
 from Rattle.cart.specs.Cart use cart_irq
 from Rattle.cart.specs.Hush use Mmc3Needs
+from Rattle.cart.specs.Sides use board_mmc3, hosted_irq, mmc3_hosted
 from Rattle.cart.specs.Tables use cart_chr_place, cart_name_place, names_outside, pattern_memory
 from Rattle.cart.types use Board, Cart, Region, board-mmc3-Mmc3 as Mmc3
 from Rattle.nes.specs.Beam use Far, blank_in, partway_near, picture_far, picture_sooner
@@ -57,7 +58,7 @@ abbrev pub NeedsClocks : (n : ℕ) → (high : Bool) → Mmc3 → Type 0
 NeedsClocks n high m = (mmc3_is_mcacc m ≡ false) × Mmc3Needs n m × (high ≡ true → Up m)
 
 abbrev pub CountsOn : (n : ℕ) → (high : Bool) → Board → Type 0
-CountsOn n high board = (m : Mmc3) × (board ≡ Board.Mmc3 m) × NeedsClocks n high m
+CountsOn n high board = (mmc3_hosted board ≡ true) × NeedsClocks n high (board_mmc3 board)
 
 -- What the board answers is a byte.
 paged_bytes :
@@ -71,7 +72,9 @@ paged_bytes p c paged chr names =
   let l : Look = record {
     chr =
       page 0 ∷ page 1024 ∷ page 2048 ∷ page 3072 ∷ page 4096 ∷ page 5120 ∷ page 6144 ∷ page 7168 ∷ [];
-    names = name 8192 ∷ name 9216 ∷ name 10240 ∷ name 11264 ∷ [];
+    names =
+      name 8192 ∷ name 9216 ∷ name 10240 ∷ name 11264
+      ∷ name 12288 ∷ name 13312 ∷ name 14336 ∷ name 15360 ∷ [];
     outside = far 8192 ∷ far 9216 ∷ far 10240 ∷ far 11264 ∷ [];
     ram = eqb (length c.rom.chr) 0;
   } in
@@ -100,11 +103,10 @@ rises_hushed nes n whole cycles high starts dot none paged bytes wide sizes slot
     fits small few =
   let p : Ppu = nes.ppu in
   let c : Cart = nes.cart in
-  let m = counts.0 in
-  let needs = counts.2.1 in
+  let m = board_mmc3 c.board in
+  let needs = counts.1.1 in
   let enough : Mmc3Needs (suc whole) m = (needs.0, needs.1, needs.2, omega (needs.3, some, most.0)) in
-  let down : cart_irq c ≡ false =
-    ap (λ (k : Board). cart_irq (record c { board = k })) counts.1 ∙ needs.0 in
+  let down : cart_irq c ≡ false = hosted_irq c counts.0 ∙ needs.0 in
   let going : Going p c =
     ( start_is_ready p starts.5 starts.4 starts.2 sizes.0 sizes.1
     , (paged_bytes p c paged bytes.0 bytes.1, wide, starts.3, settled_shows p starts.4)
@@ -114,7 +116,7 @@ rises_hushed nes n whole cycles high starts dot none paged bytes wide sizes slot
     ) in
   let low : p.scanline + whole < 240 = omega (starts.1, most.1) in
   subst (λ (line : Bool). Hushed cycles cycles line nes) (sym down)
-    (lines_hushed whole cycles m high nes counts.1 counts.2.0 enough counts.2.2 halved going low chip fits small few)
+    (lines_hushed whole cycles m high nes counts.0 refl counts.1.0 enough counts.1.2 halved going low chip fits small few)
 
 -- ============================================================================
 -- On the way to a line's start

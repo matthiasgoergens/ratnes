@@ -63,7 +63,7 @@ from Rattle.cart.types use
     board-mmc1multi-Mmc1Multi as Mmc1Multi, board-mmc1multi-Mmc1MultiKind as Mmc1MultiKind,
     board-mmc24-Mmc24 as Mmc24, board-mmc3-Mmc3 as Mmc3, board-mmc5-Mmc5 as Mmc5, board-ntbank-Ntbank as Ntbank,
     board-ntbank-NtbankKind as NtbankKind, board-paged-Paged as Paged, board-paged-PagedKind as PagedKind,
-    board-vrc24-Vrc24 as Vrc24
+    board-txsrom-Txsrom as Txsrom, board-vrc24-Vrc24 as Vrc24
 from RattleGenerated.Prelude use
     Bool, List, None, Option, Some, bit_and, bit_or, cond, eqb, false, leb, length, ltb, not, refl, true,
     ◌&&◌, ◌≡◌, ◌⊎◌, ◌||◌
@@ -111,6 +111,7 @@ rom_paged b = elim b [
     | Board.Ntbank u ↦ ntbank_sided u.kind
     | Board.Mmc5 u ↦ eqb (bit_and u.split_mode 128) 0
     | Board.Mmc1Multi _ ↦ true
+    | Board.Txsrom _ ↦ true
     | _ ↦ false
 ]
 
@@ -238,6 +239,7 @@ rom_place mmc1a b len addr = elim b [
     | Board.Ntbank u ↦ ntbank_place u len addr
     | Board.Mmc5 u ↦ mmc5_place u len addr
     | Board.Mmc1Multi u ↦ bank_offset len 16384 (mmc1multi_prg_page u (bit_and (addr / 16384) 1)) addr
+    | Board.Txsrom u ↦ bank_offset len 8192 (mmc3_prg_bank u.mmc3 len addr) addr
     | _ ↦ (addr - 32768) % len
 ]
 
@@ -392,6 +394,7 @@ rom_read c a hb here ha hl =
         | Board.Ntbank b ↦ λ s ans. ntbank_reads c b a s ans h0 h1
         | Board.Mmc5 b ↦ λ _ rom. mmc5_rom_reads c b a ha rom h0 h1
         | Board.Mmc1Multi _ ↦ λ _ _. rw (h0, h1) refl
+        | Board.Txsrom _ ↦ λ _ _. rw (h0, h1) refl
         | _ ↦ λ bad _. absurd (cc only (bad))
     ] hb here
 
@@ -535,6 +538,7 @@ low_read c b a hb hh hl =
         | Board.Fme7 _ ↦ λ _ _. rw (h0, h1) refl
         | Board.Ntbank u ↦ λ _ m. ntbank_low c u a m h0 h1
         | Board.Mmc1Multi _ ↦ λ _ _. rw (h0, h1) refl
+        | Board.Txsrom _ ↦ λ _ _. rw (h0, h1) refl
         | Board.Mmc5 _ ↦ λ _ bad. absurd (cc only (bad))
         | _ ↦ λ bad _. absurd (cc only (bad))
     ] hb hh
@@ -605,6 +609,7 @@ opened len snrom mmc1a board = elim board [
     | Board.Ntbank b ↦ ntbank_ram_readable b
     | Board.Mmc5 b ↦ mmc5_ram_answers len b.prg_ram_bank
     | Board.Mmc1Multi b ↦ mmc1multi_ram_enabled b
+    | Board.Txsrom b ↦ not (mmc3_is_mmc6 b.mmc3) && b.mmc3.prg_ram_enable
     | _ ↦ true
 ]
 
@@ -655,6 +660,7 @@ ram_writes board = elim board [
     | Board.Ntbank b ↦ ntbank_ram_writes b
     | Board.Mmc5 b ↦ mmc5_prg_ram_writable b
     | Board.Mmc1Multi b ↦ mmc1multi_ram_writes b.kind
+    | Board.Txsrom b ↦ not b.mmc3.prg_ram_write_protect
     | _ ↦ true
 ]
 
@@ -839,6 +845,10 @@ ram_read c a hb ho ha hl some =
         | Board.Ntbank b ↦ λ _ o. rw (h0, h1, o, h2) refl
         | Board.Mmc5 b ↦ λ _ o. mmc5_ram_read c b a o ha h0 h1
         | Board.Mmc1Multi _ ↦ λ _ o. rw (h0, h1, h2, o) refl
+        | Board.Txsrom b ↦ λ _ o.
+            let six : mmc3_is_mmc6 b.mmc3 ≡ false = grind only (o) in
+            let on : b.mmc3.prg_ram_enable ≡ true = grind only (o) in
+            rw (h0, h1, six, on, h2) refl
         | _ ↦ λ bad _. absurd (cc only (bad))
     ] hb ho
 
@@ -857,6 +867,23 @@ mmc3_writes c b a v o w h0 h1 h2 h4 =
     let six : mmc3_is_mmc6 b ≡ false = grind only (o) in
     let on : b.prg_ram_enable ≡ true = grind only (o) in
     let free : b.prg_ram_write_protect ≡ false = grind only (w) in
+    rw (h0, h1, h2, six, on, free, h4) refl
+
+txsrom_writes :
+    (c : Cart) (b : Txsrom) (a v : ℕ)
+    → ram_open (record c { board = Board.Txsrom b }) ≡ true
+    → ram_writes (Board.Txsrom b) ≡ true
+    → leb 32768 a ≡ false
+    → leb 24576 a ≡ true
+    → ltb a 32768 ≡ true
+    → eqb (length c.prg_ram) 0 ≡ false
+    → cart_cpu_write (record c { board = Board.Txsrom b }) a v
+        ≡ record c { board = Board.Txsrom b; prg_ram = set c.prg_ram ((a - 24576) % length c.prg_ram) v }
+unfolding mmc3_cpu_write_board
+txsrom_writes c b a v o w h0 h1 h2 h4 =
+    let six : mmc3_is_mmc6 b.mmc3 ≡ false = grind only (o) in
+    let on : b.mmc3.prg_ram_enable ≡ true = grind only (o) in
+    let free : b.mmc3.prg_ram_write_protect ≡ false = grind only (w) in
     rw (h0, h1, h2, six, on, free, h4) refl
 
 -- A latch is somewhere else than the RAM.
@@ -1269,6 +1296,7 @@ ram_write c a v hb ho hw ha hl some =
         | Board.Ntbank b ↦ λ s _ w. ntbank_writes c b a v s w ha hl h1 h2 h4
         | Board.Mmc5 b ↦ λ _ o w. mmc5_writes c b a v o w ha h0 h1
         | Board.Mmc1Multi b ↦ λ _ o w. mmc1multi_writes c b a v o w ha hl h0 h1 h2 h4
+        | Board.Txsrom b ↦ λ _ o w. txsrom_writes c b a v o w h0 h1 h2 h4
         | _ ↦ λ bad _ _. absurd (cc only (bad))
     ] hb ho hw
 
@@ -1629,6 +1657,7 @@ rom_place_page mmc1a b len a here ha hl hlen =
         | Board.Ntbank u ↦ λ ans. ntbank_place_page u len a ans hl hlen
         | Board.Mmc5 u ↦ λ rom. mmc5_page u len a rom ha hl hlen
         | Board.Mmc1Multi u ↦ λ _. mmc1multi_page u len a hl hlen
+        | Board.Txsrom u ↦ λ _. mmc3_page u.mmc3 len a ha hl hlen
         | _ ↦ λ _. flat
     ] here
 

@@ -63,7 +63,7 @@ fn counts(board: &Board) -> bool
     ensures sem { result ≡ specs.counts board.now }
 {
     match board {
-        Board::Mmc3(_) => true,
+        Board::Mmc3(_) | Board::Txsrom(_) => true,
         _ => false,
     }
 }

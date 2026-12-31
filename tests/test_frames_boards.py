@@ -478,6 +478,25 @@ MMC1_MULTI = {
 # Consecutive writes via RMW instructions exercise MMC1 write_cooldown both in WRAM blocks and at $8000.
 MMC1_RMW = one_in(4, [0xEE, 0x00, 0x60]) + one_in(4, [0xEE, 0x00, 0x80])
 
+# TxSROM / TKSROM / TLSROM (mapper 118): MMC3 where bit 7 of R0-R5 drives CIRAM A10,
+# $A000 is ignored, $A001 controls WRAM, and $C000/$C001/$E000/$E001 drive the scanline IRQ.
+# https://www.nesdev.org/wiki/INES_Mapper_118
+# https://www.nesdev.org/wiki/MMC3
+TXSROM = (
+    [(0x8000, 0x00, 0xC7, 0x00), (0x8001, 0x00, 0xFF, 0x00)] * 8
+    + [(0xA000, 0x00, 0xFF, 0x00)] * 2
+    + [(0xA001, 0x00, 0x40, 0x80)] * 3
+    + [(0xA001, 0x00, 0xC0, 0x00)]
+    + [(0xC000, 0x00, 0x1F, 0x04), (0xC001, 0x00, 0xFF, 0x00)] * 3
+    + [(0xE000, 0x00, 0xFF, 0x00), (0xE001, 0x00, 0xFF, 0x00)] * 2
+)
+TXSROM_FIRST = store(0x80, 0xA001) + store(0x0C, 0xC000) + store(0x00, 0xC001) + store(0x00, 0xE001)
+TXSROM_ENDS = [(0xE000, 0), (0xC000, 16), (0xC001, 0), (0xE001, 0)]
+TXSROM_BOARDS = {
+    "TxSROM with CHR ROM (mapper 118)": (118, 0, 256, 128, TXSROM, TXSROM_ENDS),
+    "TxSROM with CHR RAM (mapper 118)": (118, 0, 256, 0, TXSROM, TXSROM_ENDS),
+}
+
 
 class Compared(unittest.TestCase):
     """One image in blocks and cycle by cycle."""
@@ -561,6 +580,13 @@ class Boards(Compared):
             for region in ((), ("--region", "pal")):
                 with self.subTest(name=name, region=region):
                     self.both(board_rom(*board, more=MMC1_RMW), *region)
+
+    def test_txsrom(self):
+        """Board::Txsrom (mapper 118): MMC3 banking, per-slot CIRAM A10 nametables, and scanline IRQs."""
+        for name, board in TXSROM_BOARDS.items():
+            for region in ((), ("--region", "pal")):
+                with self.subTest(name=name, region=region):
+                    self.both(board_rom(*board, first=TXSROM_FIRST), *region)
 
     def test_counters_on_pal(self):
         """There the picture goes on by 3.2 dots a cycle, so a block ends elsewhere."""
