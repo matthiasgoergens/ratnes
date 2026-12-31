@@ -150,6 +150,8 @@ def load(lower, *, compact=False, unfinished=False):
     require(record.get("copy", False) is unfinished, "a record of the other statement")
     for key in ("manifest_sha256", "checker_sha256", "receipt_manifest_sha256"):
         require(re.fullmatch("[0-9a-f]{64}", record[key]), f"invalid {key}")
+    require(all(re.fullmatch("[0-9a-f]{64}", sha) for sha in checkers(record)),
+            "invalid also_checked_by")
     shape = (4, 5)
     if record["version"] == 1:
         require(type(record["threads"]) is int and record["threads"] > 0, "bad thread count")
@@ -206,8 +208,13 @@ def copy_of(image):
     return bytes(data)
 
 
+def checkers(record):
+    """The digests of the proved checkers that printed the lines of this record."""
+    return [record["checker_sha256"], *record.get("also_checked_by", [])]
+
+
 def replay(record, packet, checker, image, threads=1):
-    require(sha256(checker) == record["checker_sha256"], "checker digest mismatch")
+    require(sha256(checker) in checkers(record), "checker digest mismatch")
     if not record.get("copy"):
         return run_cases(record, packet, checker, lambda case: image, threads)
     with tempfile.TemporaryDirectory() as folder:

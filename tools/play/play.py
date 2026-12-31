@@ -22,8 +22,10 @@ class PipeError(RuntimeError):
 class RatnesPipe:
     """Thread-safe wrapper around a `ratnes pipe` subprocess."""
 
-    def __init__(self, ratnes_bin, rom, movie=None, force=False, record=None, state_file=None):
+    def __init__(self, ratnes_bin, rom, movie=None, force=False, record=None, state_file=None, region=None):
         cmd = [ratnes_bin, "pipe", rom]
+        if region:
+            cmd.extend(["--region", region])
         if movie:
             cmd.extend(["--movie", movie])
         if force:
@@ -524,6 +526,7 @@ def run_browser_player(args):
         force=args.force,
         record=args.record,
         state_file=state_file,
+        region=args.region,
     )
     host_arg = args.host if args.host is not None else "127.0.0.1"
     port_arg = args.port if args.port is not None else 8080
@@ -554,7 +557,7 @@ def main(argv=None):
     parser.add_argument("rom", help="Path to an iNES or NES 2.0 ROM image")
     parser.add_argument("--ratnes", default=default_ratnes_bin(), help="Path to ratnes executable")
     parser.add_argument("--tk", action="store_true", help="Use the tkinter front end (`ratnes serve`)")
-    parser.add_argument("--region", choices=("ntsc", "pal", "dendy"), help="Console region (serve mode)")
+    parser.add_argument("--region", choices=("ntsc", "pal", "dendy"), help="Console region")
     parser.add_argument("--movie-out", help="Record session to a native .rnm movie (serve mode)")
     parser.add_argument("--wav", help="Write captured 48 kHz mono PCM samples to a WAV file (serve mode)")
     parser.add_argument("--scale", type=int, default=2, help="Integer display zoom for tkinter mode (default: 2)")
