@@ -368,6 +368,11 @@ class MovieFormats(unittest.TestCase):
                     out[kind] = self.read(f"{kind}_{name}.rnm")
                 self.assertEqual(out["blank"], out["plain"])
 
+    def test_fm2_blank_lines_do_not_stop_a_replay(self):
+        path = self.write("blank.fm2", b"version 3\n\nport0 1\nport1 0\nport2 0\n\n|0|........|||\n\n|0|........|||\n")
+        info = parse_kv(ratnes("movie", "info", path).stdout)
+        self.assertEqual((info["frames"], info["replayable"]), ("1", "yes"))
+
     def test_fm2_crlf_accepted(self):
         data = valid_fm2().replace(b"\n", b"\r\n")
         path = self.write("crlf.fm2", data)

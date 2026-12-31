@@ -5,6 +5,7 @@ import unittest
 from pathlib import Path
 
 import harness
+from test_host import make_rnm
 
 PADS = "a button could be seen in the next cycle"
 GOAL = "the goal holds with every button released"
@@ -75,6 +76,21 @@ class OpeningTests(unittest.TestCase):
         cycles, frames, why = self.opening("ea 02")
         self.assertEqual((frames, why), (0, CLOCK))
         self.assertLess(cycles, RESET + 2 + 4)
+
+    def test_image_without_prg_whose_length_leaves_8_kib(self):
+        # `run` reads such a file as 8 KiB of PRG ROM: https://www.nesdev.org/wiki/NROM (Galaxian). So do the exact ones.
+        prg = bytearray(b"\xea" * 8192)
+        prg[:7] = bytes.fromhex("a95a 8510 4c04e0")
+        prg[-6:] = bytes.fromhex("00e0 00e0 00e0")
+        self.rom.write_bytes(bytes.fromhex("4e45531a 0001") + bytes(10) + prg + bytes(8192))
+        run = harness.ratnes("opening", str(self.rom), "--goal", "eq:0010:5A")
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertIn(GOAL.encode(), run.stdout)
+        movie = self.rom.with_suffix(".rnm")
+        movie.write_bytes(make_rnm(self.rom.read_bytes(), ["f . ........ -"]))
+        run = harness.ratnes("search", str(self.rom), "--start-movie", str(movie), "--start-frames", 0, "--buttons", "-",
+                             "--goal", "eq:0010:5A", "--max-depth", 1)
+        self.assertEqual(run.returncode, 0, run.stderr)
 
     def test_refuses_bad_arguments(self):
         self.image("4c0080")

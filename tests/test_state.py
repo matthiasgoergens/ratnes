@@ -224,7 +224,6 @@ class StateTests(unittest.TestCase):
     def test_run_writes_state_and_key(self):
         """`run --save-state` and `--save-key` write the documented containers,
         the same bytes for the same run and a different key one frame later."""
-        harness.need(harness.RATNES)
         def files(tag, frames):
             state = os.path.join(self.tmpdir.name, "s%s.rnst" % tag)
             key = os.path.join(self.tmpdir.name, "k%s.rnky" % tag)
@@ -244,8 +243,8 @@ class StateTests(unittest.TestCase):
         self.assertEqual(state_a, state_b)
         self.assertEqual(key_a, key_b)
         self.assertNotEqual(key_a, key_c)
-        # The key's one field without a fixed length is `dma.prev_read`, an address or nothing.
-        self.assertIn(len(key_c) - len(key_a), (-2, 0, 2))
+        # Only the length of `dma.last_access` can differ here: nothing, an address or a byte.
+        self.assertLessEqual(abs(len(key_c) - len(key_a)), 2)
 
     def test_roundtrip_into_dirty_machine(self):
         # 400 checkpoints * 300 cycles = 120,000 cycles (~4 NTSC frames, covering

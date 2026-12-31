@@ -32,7 +32,7 @@ class SentarVideoLift(unittest.TestCase):
                 game_lift.validate(dict(config, **{key: value}))
 
     def test_projection_preserves_every_other_bit_and_rejects_foreign_versions(self):
-        data = bytearray(b"RNST\x17\x00CONS" + bytes(2200))
+        data = bytearray(game_lift.MAGIC + bytes(2200))
         i = game_lift.RAM + 17
         data[i] = 3
         other = bytearray(data)
@@ -43,9 +43,28 @@ class SentarVideoLift(unittest.TestCase):
         self.assertNotEqual(game_lift.key(data, cells), game_lift.key(other, cells))
         with self.assertRaises(ValueError):
             game_lift.key(b"RKEY" + bytes(data[4:]), cells)
+        with self.assertRaises(ValueError):
+            game_lift.key(b"RNST\0\0" + bytes(data[6:]), cells)
         self.assertEqual(game_lift.carry((17,), data, other, data)[i], 7)
         with self.assertRaises(ValueError):
             game_lift.carry((17,), data, other, other)
+
+    def test_projection_fits_the_saves_that_ratnes_writes(self):
+        """VERSION and RAM fit a savestate that ratnes has just written. This needs no compiler."""
+        with tempfile.TemporaryDirectory() as folder:
+            rom, movie = Path(folder, "game.nes"), Path(folder, "start.rnm")
+            rom.write_bytes(sprite_rom())
+            movie.write_text("rnm 1\nregion ntsc\npower-on.ram fill:00\npower-on.alignment 0\n"
+                             "port0 gamepad\nport1 gamepad\nport2 none\n")
+            with Machine([RATNES], str(rom), movie, folder) as machine:
+                for _ in range(8):
+                    machine.play(0x85)
+                state, ram = machine.save(), machine.peek(0, 2048)
+        self.assertEqual(ram[0], 0x85)
+        self.assertEqual(state[game_lift.RAM:game_lift.RAM + 2048], ram)
+        expected = bytearray(state)
+        expected[game_lift.RAM] = 0x05
+        self.assertEqual(game_lift.key(state, [(0, 0x0f)]), bytes(expected))
 
     def test_explicit_membership_handles_adaptive_polling(self):
         # One path only needs A, the other asks for two more buttons.

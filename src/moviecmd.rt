@@ -255,7 +255,7 @@ pub(crate) fn find_replay_issue(m: &Movie, bytes: &[u8], is_fm2: bool, known: u8
                 } else {
                     frame_lines.push(line_no);
                 }
-            } else if !in_body {
+            } else if !in_body && !line.is_empty() {
                 let (key, value) = split_first_space(line);
                 if let Some(issue) = check_fm2_header_line(key, value, line_no, known, m.header.fourscore) {
                     return Some(issue);

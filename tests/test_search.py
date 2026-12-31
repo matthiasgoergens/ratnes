@@ -132,6 +132,7 @@ use exact::check::{certify, replay};
 use exact::audit::equal;
 use exact::inputs::{Sample, count, index, input, sample, started, track};
 use nes::{Input, Nes, Output, PowerOn};
+use nes::dma::LastAccess;
 
 fn rejects(q: &Query, rows: &[Row], v: Verdict) -> bool {
     match certify(&[0; 2048], q, rows, v) {
@@ -302,8 +303,14 @@ fn more_comparisons(n: &Nes) -> bool {
     x.dma.dmc_delay ^= 1;
     ok &= !equal(n, &x);
     x = n.clone();
-    x.dma.prev_read = Some(0x1234);
+    x.dma.last_access = LastAccess::Read(0x1234);
     ok &= !equal(n, &x);
+    let mut stored = x.clone();
+    stored.dma.last_access = LastAccess::Stored(0x34);
+    ok &= !equal(n, &stored) && !equal(&x, &stored);
+    x = stored.clone();
+    x.dma.last_access = LastAccess::Stored(0x35);
+    ok &= !equal(&x, &stored);
     x = n.clone();
     x.bus ^= 1;
     ok &= !equal(n, &x);

@@ -14,7 +14,9 @@ MMC1](#a-32-kb-image-on-an-mmc1), but only about images that never
 write to the mapper. It gives no bound for a real MMC1 game. A third
 covers [cartridges that switch program
 banks](#a-cartridge-that-switches-program-banks), so far UNROM, AxROM
-and MMC1. No program checks a certificate for it yet.
+and MMC1. For an MMC1 with 8 KB of RAM, `liftcheck places` checks
+[tables of places](#tables-of-places). No program checks a certificate
+for UNROM or AxROM yet.
 
 **Status.** The hosted prover checked the cycle induction in
 [`R1Step.r1`](../crates/lift/proofs/R1Step.antt) and the transfer through
