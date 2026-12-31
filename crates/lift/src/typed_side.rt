@@ -400,6 +400,48 @@ fn twin(n: &Row) -> Row
     Row { st: n.st, ones: copy_ones(&n.ones), twos: copy_twos(&n.twos), caps: copy_caps(&n.caps), g: n.g }
 }
 
+// Every successor of the machines of row n that m describes, without a split.
+// Row a is a twin of n for the work.
+fn unsplit(
+    prg: &[u8], t: &Table, o: &Own, lead: bool, ys: &[Term], p: &Pact, ns: &[Row], seen: &Trails,
+    n: &Row, fs: &[Vec<u32>], m: &AbsState, a: &mut Row, h: &mut Hints,
+) -> bool
+    requires non_empty { 0 < length prg.now }
+    requires twin { specs.typed_deep.Twin a.old n.now }
+    requires grounds { (s : specs.LState) → specs.typed.Meets t.now n.now s → specs.typed_deep.Grounds t.now n.now fs.now s }
+    ensures sem {
+        result ≡ true →
+        specs.typed_deep.Part prg.now t.now o.now lead ys.now p.now ns.now n.now m.now
+    }
+    ensures twin { specs.typed_deep.Twin a.new n.now }
+{
+    if typed_sum::ruled_out(t, n, fs, m) { return true; }
+    a.st = *m;
+    case_ok(prg, t, o, lead, ys, p, ns, seen, a, h)
+}
+
+// The same, if a try is worth it at depth k of the split. Many states of a
+// split go to one row whatever the cells hold that are left to split.
+fn tried(
+    prg: &[u8], t: &Table, o: &Own, lead: bool, ys: &[Term], p: &Pact, ns: &[Row], seen: &Trails,
+    n: &Row, fs: &[Vec<u32>], m: &AbsState, k: usize, a: &mut Row, h: &mut Hints,
+) -> bool
+    requires non_empty { 0 < length prg.now }
+    requires twin { specs.typed_deep.Twin a.old n.now }
+    requires grounds { (s : specs.LState) → specs.typed.Meets t.now n.now s → specs.typed_deep.Grounds t.now n.now fs.now s }
+    ensures sem {
+        result ≡ true →
+        specs.typed_deep.Part prg.now t.now o.now lead ys.now p.now ns.now n.now m.now
+    }
+    ensures twin { specs.typed_deep.Twin a.new n.now }
+{
+    let pc = m.regs.pc;
+    if !typed_hint::bold(h, pc, k) { return false; }
+    let good = unsplit(prg, t, o, lead, ys, p, ns, seen, n, fs, m, a, h);
+    typed_hint::told(h, pc, k, good);
+    good
+}
+
 // Every successor of the machines of row n that m describes, where the cells
 // cuts from k on are still to be split. Row a is a twin of n for the work.
 fn deep(
@@ -415,15 +457,12 @@ fn deep(
     }
     ensures twin { specs.typed_deep.Twin a.new n.now }
 {
-    if k >= cuts.len() {
-        if typed_sum::ruled_out(t, n, fs, m) { return true; }
-        a.st = *m;
-        return case_ok(prg, t, o, lead, ys, p, ns, seen, a, h);
-    }
+    if k >= cuts.len() { return unsplit(prg, t, o, lead, ys, p, ns, seen, n, fs, m, a, h); }
     let c = typed::aim(prg, m, cuts[k]);
     if typed::peek(m, c).mask == 0xFF {
         return deep(prg, t, o, lead, ys, p, ns, seen, n, fs, m, cuts, k + 1, a, h);
     }
+    if tried(prg, t, o, lead, ys, p, ns, seen, n, fs, m, k, a, h) { return true; }
     let vs = typed_sum::choice(t, &n.ones, &n.twos, m, c);
     fan(prg, t, o, lead, ys, p, ns, seen, n, fs, m, cuts, k, c, &vs, a, h)
 }

@@ -750,7 +750,7 @@ pub from Rattle.lift.crate.proofs.TypedDeepProofs use
     typed_side-holds-returns-then-fits-clause-sem,
     typed_side-facts_ok-loop-i-preserved,
     typed_side-facts_ok-loop-i-preserved-2,
-    typed_side-deep-returns-then-k-len-clause-sem,
+    typed_side-unsplit-returns-clause-sem,
     typed_side-deep-returns-clause-sem,
     typed_side-fan-loop-v-preserved
 pub mod TypedSwornProofs

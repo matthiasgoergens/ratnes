@@ -9,7 +9,7 @@ from Rattle.lift.crate.needs {𝓁} use
     typed_side-holds-returns-then-fits-clause-sem-goal,
     typed_side-facts_ok-loop-i-preserved-goal,
     typed_side-facts_ok-loop-i-preserved-2-goal,
-    typed_side-deep-returns-then-k-len-clause-sem-goal,
+    typed_side-unsplit-returns-clause-sem-goal,
     typed_side-deep-returns-clause-sem-goal,
     typed_side-fan-loop-v-preserved-goal
 from Rattle.lift.crate.proofs.TypedDeep use facts_next, facts_run, grounds_next, leaf, strip_all, strip_next
@@ -107,8 +107,8 @@ typed_side-facts_ok-loop-i-preserved-2 k =
     (omega only (k.i.is, k.loop-i-test.is, k.len.ensures.value),
      subst (FactsTo prg t a w d e how b us fs) (sym k.i.is) all)
 
-pub typed_side-deep-returns-then-k-len-clause-sem : typed_side-deep-returns-then-k-len-clause-sem-goal
-typed_side-deep-returns-then-k-len-clause-sem k ok =
+pub typed_side-unsplit-returns-clause-sem : typed_side-unsplit-returns-clause-sem-goal
+typed_side-unsplit-returns-clause-sem k ok =
     leaf k.args.prg.now k.args.t.now k.args.o.now k.args.lead k.args.ys.now k.args.p.now k.args.ns.now
         k.args.n.now k.args.a.old k.args.m.now k.requires.twin (k.case_ok.ensures.sem ok)
 
