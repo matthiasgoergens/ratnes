@@ -16,10 +16,13 @@ import unittest
 
 from harness import ines, ratnes
 
-# What the program does before it starts the sample: by it the loads of $4000 fall elsewhere against the fetches.
-PADS = ([], [0xEA], [0xA5, 0x00], [0xEA, 0xEA])
-# For each of them, whether the processor waited at $4000 when the byte at $C015, $C016 and $C017 came, on the chip.
-WAITED = ((False, True, False), (True, False, True), (False, False, False), (False, True, False))
+# What the program does before it starts the sample: 0, 2, 3 and 5 cycles, which are the four places that the loads of
+# $4000 can have against the fetches.
+PADS = ([], [0xEA], [0xA5, 0x00], [0xEA, 0xA5, 0x00])
+PLACES = (0, 2, 3, 1)
+# On the chip the processor waited at $4000 in the fetches of $C015 and $C017 in one of the four places, in that of $C016
+# in the place two cycles on, and in the other two at none.
+WAITS = {0: (True, False, True), 2: (False, True, False), 1: (False,) * 3, 3: (False,) * 3}
 DMC = 86        # where the sample channel begins in the state's part `APU` (docs/savestate-format.md)
 
 
@@ -45,7 +48,7 @@ class SampleFromRegisters(unittest.TestCase):
         self.assertEqual(res.returncode, 0, res.stderr)
         with open(state, "rb") as f:
             data = f.read()
-        dmc = data[data.index(b"APU\0") + 4 + DMC:]
+        dmc = data[data.index(b"APU\0") + 8 + DMC:]
         return int.from_bytes(dmc[12:14], "little"), dmc[17] if dmc[16] else None
 
     def fetched(self, rom, folder, first, address):
@@ -60,24 +63,26 @@ class SampleFromRegisters(unittest.TestCase):
         return self.channel(rom, folder, first, low)[1]
 
     def test_the_buffer_gets_what_the_registers_say(self):
-        wrong = {}
+        """Which place is the one of $C015 depends on where the sample's timer stood after the reset, which isn't
+        pinned (docs/pinning.md, "What a reset leaves of the APU")."""
         with tempfile.TemporaryDirectory() as folder:
             for first in (0, 1):
-                wrong[first] = []
-                for pad, waited in enumerate(WAITED):
-                    memory = (0xFF if pad & 1 else 0x20, 0xFF, 0x5A)
+                got = {}
+                for pad, place in enumerate(PLACES):
                     rom = os.path.join(folder, "%d.nes" % pad)
                     with open(rom, "wb") as f:
-                        f.write(image(pad, memory[0]))
-                    got = [self.fetched(rom, folder, first, 0xC015 + i) for i in range(3)]
-                    # A controller answers with its last bit in bit 0.
-                    answers = ((0x11,), (0xE0, 0xE1), (0x40, 0x41))
-                    for i in range(3):
-                        want = answers[i] if waited[i] else (memory[i],)
-                        if got[i] not in want:
-                            wrong[first].append((pad, "$%04X" % (0xC015 + i), "$%02X" % (got[i] or 0), want))
-        # The chip's halves of a cycle stood in one of the two ways after its reset.
-        self.assertTrue(not wrong[0] or not wrong[1], wrong)
+                        f.write(image(pad, 0xFF if pad & 1 else 0x20))
+                    got[place] = [self.fetched(rom, folder, first, 0xC015 + i) for i in range(3)]
+                with self.subTest(first=first, got=got):
+                    starts = [place for place in got if got[place][0] == 0x11]
+                    self.assertEqual(len(starts), 1)
+                    for turn, waits in WAITS.items():
+                        place = (starts[0] + turn) % 4
+                        memory = (0xFF if PLACES.index(place) & 1 else 0x20, 0xFF, 0x5A)
+                        # A controller answers with its last bit in bit 0.
+                        answers = ((0x11,), (0xE0, 0xE1), (0x40, 0x41))
+                        for i in range(3):
+                            self.assertIn(got[place][i], answers[i] if waits[i] else (memory[i],), (place, i))
 
 
 if __name__ == "__main__":

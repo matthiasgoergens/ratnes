@@ -120,7 +120,7 @@ ROWS = {
     # nothing of the program is switched: only pictures
     **dict.fromkeys((0, 3, 13, 87, 101, 145, 149, 172, 173, 184, 185), FIXED),
     # 32 KiB
-    7: whole(0, 7, conflicts=lambda sub: sub == 2), 11: whole(0, 3, conflicts=lambda sub: sub == 2),
+    7: whole(0, 15, conflicts=lambda sub: sub == 2), 11: whole(0, 3, conflicts=lambda sub: sub == 2),
     34: {1: whole(0, 255, (0xFFFF, 0x7FFD)), None: whole(0, 255, conflicts=True)}, 38: whole(0, 3, (0xF000, 0x7000)),
     66: whole(4, 3, conflicts=True), 77: whole(0, 15, conflicts=True), 79: whole(3, 1, LOW), 86: whole(4, 3, (0x7000, 0x6000)),
     96: whole(0, 3, conflicts=True), 107: whole(1, 127), 113: whole(3, 7, LOW), 133: whole(2, 1, LOW), 140: whole(4, 3, (0xE000, 0x6000)),
