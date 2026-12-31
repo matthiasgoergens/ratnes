@@ -166,6 +166,20 @@ class CoverageTest(unittest.TestCase):
         self.assertGreaterEqual(kv["int.irq"], 1)
         self.assertGreaterEqual(kv["reg.4015.read"], 1)
 
+    def test_the_race_with_the_flag_is_in_the_region_s_own_line(self):
+        # A Dendy's vertical blank starts 50 lines after a PAL console's: https://www.nesdev.org/wiki/Cycle_reference_chart
+        poll = rom_with_vectors(bytes([0xAD, 0x02, 0x20, 0x4C, 0x00, 0x80]))
+        for region, line in (("ntsc", 241), ("pal", 241), ("dendy", 291)):
+            with self.subTest(region):
+                _, _, kv = self.run_cov(poll, "--region", region, "--frames", 20)
+                near = sum(kv.get(f"ppu.r2002.s{line}.d{dot:03}", 0) for dot in range(7))
+                near += sum(kv.get(f"ppu.r2002.s{line - 1}.d{dot:03}", 0) for dot in range(338, 341))
+                self.assertGreater(near, 0)
+                self.assertEqual(kv["ppu.r2002.near_vbl_set"], near)
+        # With this phase some of a Dendy's reads fall in dot 1, and those keep the flag down.
+        _, _, kv = self.run_cov(poll, "--region", "dendy", "--power-on-dot-offset", 1, "--frames", 40)
+        self.assertGreater(kv["ppu.vbl_suppressed"], 0)
+
     def test_oam_dma_odd_even_and_dmc_dma(self):
         # Two $4014 writes separated by an odd number of cycles (7):
         # STA $4014 (4) + LDA $00 (3) = 7 cycles -> opposite apu.odd_cycle parity!

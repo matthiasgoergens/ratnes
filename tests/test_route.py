@@ -10,11 +10,13 @@ the fewest frames are known. A routine that only stirs memory of its own stands 
 The translated code in its form for a graphics card is compared with `ratnes` too, on the processor. The kernels around it have
 no test here: the hosted machines have no card.
 """
+import collections
 import contextlib
 import io
 import os
 import random
 import re
+import struct
 import subprocess
 import sys
 import tempfile
@@ -29,6 +31,7 @@ from test_clocked import FRAMES, asm, game, h, inputs, split_game
 
 ROUTE = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "tools", "route")
 sys.path.insert(0, ROUTE)
+import improve
 import lift
 import route
 import translate
@@ -217,11 +220,30 @@ def waiting_game(seed):
     return harness.ines(bytes(prg), bytes([255] * 0x2000))
 
 
-def walker(long=False, wind=False, gate=False):
+def odd_game():
+    """Code that is nearly what the tools look for. A stirred number whose jump goes on to another place, as far into its 8 KiB as
+    the loop would begin; a count that isn't what ends its loop, and goes past 0; a store with an index past $FFFF, into RAM;
+    and two whose first read, in the page before, is of $2002 or a pad."""
+    lda_sta = lambda v, reg: bytes([0xA9, v, 0x8D, reg & 0xFF, reg >> 8])
+    reset = asm(0xC000, [
+        h("78 D8 A2 FF 9A A9 00 8D 00 20 8D 01 20 AA"), ("ram",), h("95 00 CA"), (0xD0, "ram"), lda_sta(0x40, 0x4017),
+        ("w1",), h("2C 02 20"), (0x10, "w1"), ("w2",), h("2C 02 20"), (0x10, "w2"), lda_sta(0x80, 0x2000), h("4C 00 C1")])
+    idle = asm(0xC100, [h("A5 1A"), ("same",), h("C5 1A"), (0xF0, "same"), h("E6 36 A0 0A A2 02"), ("count",), h("CA A5 36"), (0xD0, "count"), h("86 37 84 38 4C 00 C8")])
+    nmi = asm(0xD000, [
+        h("48 8A 48 98 48 E6 1A A9 00 85 36 A2 12 9D F0 3F AD 02 20 85 40 A2 80 A5 1A 9D 80 FF"),
+        h("A2 01 8E 16 40 CA 8E 16 40 A2 26 9D F0 40 A0 08"), ("pad",), h("AD 16 40 4A 26 04 88"), (0xD0, "pad"), h("68 A8 68 AA 68 40")])
+    prg = bytearray(b"\xEA" * 0x4000)
+    for at, code in ((0xC000, reset), (0xC100, idle), (0xC800, h("A5 30 65 31 85 31 4C 00 E8")), (0xD000, nmi), (0xE800, h("E6 33 A5 33 85 30 4C 00 C1")), (0xFFFA, h("00 D0 00 C0 00 C0"))):
+        prg[at - 0xC000:at - 0xC000 + len(code)] = code
+    return harness.ines(bytes(prg), bytes(0x2000))
+
+
+def walker(long=False, wind=False, gate=False, rests=False):
     """`long`: in column 5 at full speed the program does so much that nobody needs that the frame doesn't end in time.
     `wind`: $14 changes in every frame by the place and the speed before it, whatever the input is, and helps in column 6.
     `gate`: a step takes TURNS[n] + $15 turns of a long loop, where n is the time - 6 * the place. For a run that is far
-    ahead TURNS has -1. The routine for the sound, which comes first, sets $15 to 2 for it, and to 1 for all others."""
+    ahead TURNS has -1. The routine for the sound, which comes first, sets $15 to 2 for it, and to 1 for all others.
+    `rests`: it does nothing in every second frame, and doesn't read the pads there."""
     lda_sta = lambda v, reg: bytes([0xA9, v, 0x8D, reg & 0xFF, reg >> 8])
     reset = asm(0xC000, [
         h("78 D8 A2 FF 9A A9 00 8D 00 20 8D 01 20 AA"), ("ram",), h("95 00 CA"), (0xD0, "ram"),
@@ -231,9 +253,9 @@ def walker(long=False, wind=False, gate=False):
     far = [n < 5 or n > 247 for n in range(256)]
     # $04 the pad, A in bit 7 and Right in bit 0; $10/$11 the place, $12 the speed, $13 frames left in the air, $20 dead
     nmi = asm(0xD000, [
-        h("48 8A 48 98 48 AD 02 20 E6 1A"), lda_sta(0, 0x2003), lda_sta(2, 0x4014),
+        h("48 8A 48 98 48 AD 02 20 E6 1A"), *rests * [h("A5 1A 4A"), (0xB0, "out")], lda_sta(0, 0x2003), lda_sta(2, 0x4014),
         h("A2 01 8E 16 40 CA 8E 16 40 A0 08"), ("pad",), h("AD 16 40 4A 26 04 88"), (0xD0, "pad"),
-        *wind * [(0x20, "wind")], *gate * [(0x20, "sound")], (0x20, "move"), (0x20, "slope"), *(not gate) * [(0x20, "sound")], h("68 A8 68 AA 68 40"),
+        *wind * [(0x20, "wind")], *gate * [(0x20, "sound")], (0x20, "move"), (0x20, "slope"), *(not gate) * [(0x20, "sound")], ("out",), h("68 A8 68 AA 68 40"),
         ("move",), *gate * [
             ahead, h("BD 00 D8 18 65 15 AA A5 18"), ("turn",), h("49 FF" * 58 + "18 69 01 CA"), (0xD0, "turn"), h("85 18")],
         h("A5 20"), (0xD0, "done"),
@@ -415,11 +437,34 @@ def frame(state, right, jump):
 
 def fewest():
     """The fewest frames to the end, by trying everything. That is before LATE."""
-    layer, n = {(0, 0, 0)}, 0
-    while not any(s[0] >> 8 >= END for s in layer):
-        layer = {t for s in layer for r in (0, 1) for j in (0, 1) for t in [frame(s, r, j)] if t}
+    n = 0
+    for layer in layers_of_all():
+        if any(places >> (END << 8) for places in layer.values()): return n
         n += 1
-    return n
+
+
+def layers_of_all():
+    """What `frame` makes of all inputs, layer by layer: for each speed and time in the air one number, whose bits are the places."""
+    layer, below = {(0, 0): 1}, lambda room: (1 << (room << 8)) - 1
+    while True:
+        yield layer
+        after = collections.defaultdict(int)
+        for (v, air), places in layer.items():
+            for w in (v + 3 if v < 0x40 else v, v - 1 if v else 0):
+                for jump in ((0, 1) if not air else (0,)):
+                    to, fly, speed = places << w, max(air - 1, 0), w
+                    if jump: fly, speed = AIR, w >> 1
+                    if not fly: to &= ~(below(PIT + 1) ^ below(PIT))
+                    if speed >= FAST: to = to & below(SLOPE) | to >> (SLOPE << 8) << (SLOPE << 8) + 0x40
+                    if to: after[speed, fly] |= to
+        layer = after
+
+
+class Fewest:
+    """The class's `best`, counted when somebody asks for it. A test may have another one."""
+    def __get__(self, test, its_class):
+        its_class.best = fewest()
+        return its_class.best
 
 
 QUESTION = """
@@ -459,11 +504,12 @@ class RouteSourceTests(unittest.TestCase):
 
 
 class RouteTests(unittest.TestCase):
+    best = Fewest()
+
     @classmethod
     def setUpClass(cls):
         harness.need_c()
         cls.dir = tempfile.TemporaryDirectory()
-        cls.best = fewest()
         cls.meets = [] # how many places to wait at the machines had
 
     @classmethod
@@ -485,8 +531,7 @@ class RouteTests(unittest.TestCase):
 
     def machine(self, image, seed, phase=(0, 0)):
         """replay.c for one image, with the interpreter and with translated code in both of its forms, against `ratnes`."""
-        d = self.path("m%d" % len(os.listdir(self.dir.name)))
-        os.mkdir(d)
+        d = tempfile.mkdtemp(prefix="machine", dir=self.dir.name)
         at = lambda n: os.path.join(d, n)
         with open(at("g.nes"), "wb") as f:
             f.write(image)
@@ -553,6 +598,10 @@ class RouteTests(unittest.TestCase):
     def test_loops_with_a_time_limit_are_those_of_ratnes(self):
         for seed in range(8):
             self.assertTrue(set(lift.COUNTED.values()) & set(self.machine(waiting_game(seed), seed, (seed % 3, seed // 2 % 2)).waits()))
+
+    def test_code_that_looks_like_something_else(self):
+        for seed in range(2):
+            self.machine(odd_game(), seed, (seed, seed))
 
     def test_the_board_s_interrupts_are_those_of_ratnes(self):
         for seed in range(16):
@@ -626,11 +675,11 @@ class RouteTests(unittest.TestCase):
 
     # -- searches
 
-    def write(self, more):
+    def write(self, more, start=START, **game):
         with open(self.path("walker.nes"), "wb") as f:
-            f.write(walker())
+            f.write(walker(**game))
         with open(self.path("start.pads"), "w") as f:
-            f.write("00 00\n" * START)
+            f.write("00 00\n" * start)
         with open(self.path("q.txt"), "w") as f:
             f.write(QUESTION + more)
         if os.path.exists(self.path("q.fm2")):
@@ -659,6 +708,13 @@ class RouteTests(unittest.TestCase):
         """What a search says of its layers, but for its speed."""
         return [re.sub(r", [\d]+ frames/s", "", l) for l in text.splitlines() if re.match(r" *\d+: \d+ states", l)]
 
+    def test_the_count_of_all_ways(self):
+        """In rows of places, as `fewest` counts, and one by one."""
+        one = {(0, 0, 0)}
+        for _, layer in zip(range(16), layers_of_all()):
+            self.assertEqual({(x, v, air) for (v, air), places in layer.items() for x in range(places.bit_length()) if places >> x & 1}, one)
+            one = {t for s in one for r in (0, 1) for j in (0, 1) for t in [frame(s, r, j)] if t}
+
     def test_nothing_left_out(self):
         text = self.search("width = 200000\nignore = 0x04 0x1A 0x70-0x7F 0x100-0x1FF\n")
         self.assertIn("no way with these inputs is shorter", text)
@@ -678,6 +734,38 @@ class RouteTests(unittest.TestCase):
         # the place, the speed, the air, the mark of death; the pad, whose old bits are shifted out; the counter; the sound's 16
         self.assertRegex(text, r"auto: 23 bytes")
         self.assertIn("no way with these inputs is shorter", text)
+
+    def test_a_score_of_memory_that_does_not_count(self):
+        """The routine for the sound can't go if the score looks at what it writes, even if two states with other sounds are equal."""
+        self.write("width = 300\nlift = plain\nreduce = safe\nignore = 0x04 0x1A 0x70-0x7F 0x100-0x1FF\nscore = x + ram[0x70] // 64\n")
+        status, text = self.says("search", self.path("q.txt"))
+        self.assertEqual(status, 0, text)
+        self.assertIn("reduced: 0 of 3 calls can be left out", text)
+
+    def test_held_inputs_and_what_is_seen_for_one_frame(self):
+        """An input counts for five frames. The goal is there in one of them only; then a place where it's over is passed in one."""
+        more = "width = 300\nhold = 5\nignore = 0x04 0x1A 0x70-0x7F 0x100-0x1FF\n"
+        self.write(more + "goal = x >= 0xC00 and x < 0xC43\n")
+        status, text = self.says("search", self.path("q.txt"))
+        self.assertEqual(status, 0, text)
+        ram = self.theirs(self.path("walker.nes"), route.read_pads(self.path("q.fm2")))
+        there = [f for f in range(len(ram) // 2048) if 0xC00 <= ram[f * 2048 + 0x10] + 256 * ram[f * 2048 + 0x11] < 0xC43]
+        self.assertEqual(there, [len(ram) // 2048 - 1])
+        self.write(more + "dead = x >= 0x300 and x < 0x343\nframes = 60\n")
+        status, text = self.says("search", self.path("q.txt"))
+        self.assertNotEqual(status, 0, text)
+        self.assertIn("no goal", text)
+
+    def test_nothing_shorter_is_possible(self):
+        """The start ends two frames before the goal, and an input counts for five."""
+        self.search("width = 300\nignore = 0x04 0x1A 0x70-0x7F 0x100-0x1FF\n")
+        near = route.read_pads(self.path("q.fm2"))[:-2]
+        self.write("width = 300\nhold = 5\nbudget = 1\nignore = auto\n")
+        with open(self.path("start.pads"), "w") as f:
+            f.write("".join("%02X %02X\n" % p for p in near))
+        status, text = self.says("search", self.path("q.txt"))
+        self.assertEqual(status, 0, text)
+        self.assertEqual(len(route.read_pads(self.path("q.fm2"))), len(near) + 2)
 
     def test_calls_left_out(self):
         text = self.search("width = 300\nlift = plain\nreduce = safe\nignore = 0x04 0x1A 0x70-0x7F 0x100-0x1FF\n")
@@ -775,6 +863,76 @@ class RouteTests(unittest.TestCase):
                 self.assertLessEqual({"0010", "0012", "0013"}, one)
                 self.assertLessEqual(one, {"0010", "0011", "0012", "0013", "001A", "0020"}) # $1A: the slope is there until LATE
 
+    def test_a_niche_that_is_learned(self):
+        """`niche = learn`, on a way that is long enough: of the bytes that `auto` finds, a few, from a narrow search. They and the layers
+        after them are the same on any number of threads."""
+        self.write("")
+        texts = []
+        for name, more, threads in (("one", "", "1"), ("five", "", "5"), ("lift", "lift = plain\n", "3")):
+            with open(self.path(name + ".txt"), "w") as f:
+                f.write(QUESTION.replace(">= 12", ">= 50") + "width = 60\nniche = learn\nignore = auto\n" + more)
+            r = subprocess.run([sys.executable, "-B", os.path.join(ROUTE, "route.py"), "search", self.path(name + ".txt"), "--every", "10", "--threads", threads],
+                               env=dict(os.environ, ROUTE_CACHE=self.path("cache-" + name)), capture_output=True, text=True, timeout=600) # no answer is kept from the one to the other
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            self.assertIn("checked on the whole game", r.stdout)
+            texts.append(r.stdout + r.stderr)
+        said = [[l for l in t.splitlines() if l.startswith("niche: ")] for t in texts]
+        for one in said:
+            self.assertEqual(len(one), 2, one) # what was found, and what was picked of it
+            self.assertIn("niche: learned: the score in steps of", one[1])
+            found, picked = set(one[0].split(": ")[2].split()), one[1].split(": ")[-1].split()
+            self.assertLess(set(picked), found)
+            self.assertFalse({"0010", "0011", "0012"} & set(picked), one) # the score reads the place and the speed
+            self.assertIn("0013", picked) # the air
+        self.assertEqual(said[0], said[1])
+        self.assertEqual(self.layers(texts[0]), self.layers(texts[1]))
+        self.assertGreater(len(self.layers(texts[0])), 10)
+
+    def test_the_bytes_that_a_score_reads(self):
+        lets = {}
+        for name, text in (("x", "word(0x10, 0x11)"), ("y", "s8(ram[0x12]) if x < 5 else wram[0x6003]")):
+            lets[name] = route.formula(text, lets)
+        self.assertEqual(route.read_by(route.formula("y * 2 + ram[7]", lets), lets), {7, 0x10, 0x11, 0x12, 0x6003})
+        self.assertEqual(route.read_by(route.formula("x", lets), lets), {0x10, 0x11})
+        self.assertEqual(route.read_by("0", lets), set())
+
+    def test_a_niche_from_a_search_that_tells_nothing(self):
+        """The usual way is too short to learn from: `niche = learn` does what `auto` does."""
+        auto, learn = (self.search("width = 60\nniche = %s\nignore = auto\n" % n, "--threads", "3") for n in ("auto", "learn"))
+        self.assertIn("niche: the narrow search tells nothing of it", learn)
+        self.assertEqual(self.layers(auto), self.layers(learn))
+
+    def test_what_a_search_tells_of_its_bytes(self):
+        """learn.c alone, on a search of its own making. A state's first byte says how its score goes on; the second is the number of the
+        layer, the third is chance. Nothing is to be had if the first is chance as well."""
+        exe = self.path("learn")
+        subprocess.run(["cc", "-O1", "-w", "-ffp-contract=off", "-o", exe, os.path.join(ROUTE, "learn.c"), "-lm"], check=True)
+        for tells in (True, False):
+            rnd, told, was = random.Random(5), [], [(0, 0)] * 100
+            for n in range(400):
+                # each state has one child, which gains 10, or 3 behind a first byte above 99; the worst third is dropped
+                gains = [10 if b < 100 or not tells else 3 for _, b in was]
+                score = [s + g for (s, _), g in zip(was, gains)]
+                order = sorted(range(100), key=lambda i: (-score[i], rnd.random()))[:66]
+                parent = (order + order)[:100]
+                now = [(score[i], rnd.randrange(256)) for i in parent]
+                told.append(struct.pack("<2I100i", 100, 100, *score) + b"".join(struct.pack("<2i3B", i, s, b, n & 255, rnd.randrange(256)) for i, (s, b) in zip(parent, now)))
+                was = now
+            with open(self.path("states.told"), "wb") as f:
+                f.write(b"".join(told))
+            r = subprocess.run([exe, self.path("states.told"), "3"], capture_output=True, text=True, check=True)
+            rows = [tuple(map(str, l.split())) for l in r.stdout.splitlines()]
+            self.assertEqual(rows[0][0], "usual")
+            self.assertEqual(rows[1][0], "holds")
+            if tells:
+                self.assertIn(int(rows[0][1]), (9, 10))
+                self.assertGreater(int(rows[1][1]), route.HOLDS)
+                self.assertEqual(rows[2][0], "0")
+                self.assertGreater(int(rows[2][1]), 750) # the rest goes to chance
+                self.assertLess(int(dict(rows[2:]).get("1", 0)), 150) # the same for a whole layer
+            else:
+                self.assertLess(int(rows[1][1]), route.HOLDS)
+
     def test_the_movie_plays_on_ratnes(self):
         """The file that a search writes, from a start in another phase of the console, as `ratnes run --movie` plays it."""
         self.write("")
@@ -811,6 +969,155 @@ class RouteTests(unittest.TestCase):
         text = self.search("width = 2\ntime = 60\nignore = 0x04 0x1A 0x70-0x7F 0x100-0x1FF\n", first=False)
         self.assertRegex(text, r"seconds are left: a search of width 8 for something shorter")
         self.assertRegex(text, r"no shorter way: nothing was left out|no way with these inputs is shorter")
+
+    # -- searches within a run
+
+    def slow_run(self, arrives=True):
+        """Right in two of three frames, and a jump just before the pit; or only the way to the pit."""
+        state, run = (0, 0, 0), []
+        while state[0] >> 8 < (END if arrives else PIT - 1):
+            right, jump = len(run) % 3 > 0, state[0] >= (PIT << 8) - 0x44
+            state = frame(state, right, jump)
+            self.assertIsNotNone(state)
+            run.append((0x80 * right | jump, 0))
+        return run
+
+    def improve(self, more, run, *args):
+        """What `improve` says, and the length of its run, which has to reach the goal in its last frame."""
+        self.write(more)
+        kit.write(self.path("slow.fm2"), kit.Movie([(0, 0)] * START + run))
+        r = subprocess.run([sys.executable, "-B", os.path.join(ROUTE, "route.py"), "improve", self.path("q.txt"), self.path("slow.fm2"), *args],
+                           env=dict(os.environ, ROUTE_CACHE=self.path("cache")), capture_output=True, text=True, timeout=600)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        pads = route.read_pads(self.path("q.fm2"))
+        ram = self.theirs(self.path("walker.nes"), pads)
+        self.assertEqual([f for f in range(len(pads)) if ram[f * 2048 + 0x11] >= END], [len(pads) - 1])
+        return r.stdout, len(pads) - START
+
+    def test_a_run_gets_shorter(self):
+        run = self.slow_run()
+        self.assertGreater(len(run), self.best + 5)
+        more = "budget = 1\nignore = 0x04 0x1A 0x70-0x7F 0x100-0x1FF\n"
+        one, n = self.improve(more, run, "--threads", "1")
+        self.assertEqual(n, self.best)
+        self.assertEqual(one, self.improve(more, run, "--threads", "5")[0])
+        self.assertEqual(self.improve(more + "lift = plain\nreduce = bold\nniche = auto\n", run)[1], self.best)
+
+    def test_a_run_that_does_not_arrive_goes_on(self):
+        text, n = self.improve("budget = 1\nlift = plain\nignore = auto\n", self.slow_run(arrives=False))
+        self.assertIn("which does not arrive yet", text)
+        self.assertEqual(n, self.best)
+
+    def test_a_run_that_goes_on_after_the_goal(self):
+        run = self.slow_run()
+        text, n = self.improve("budget = 1\nlift = plain\nignore = auto\n", run + [(0x80, 0)] * 9)
+        self.assertIn("within a run of %d inputs, which arrives" % len(run), text)
+        self.assertEqual(n, self.best)
+
+    def says(self, *args):
+        """The status of route.py with these arguments, and what it says."""
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out), unittest.mock.patch.dict(os.environ, ROUTE_CACHE=self.path("cache")), \
+                unittest.mock.patch.object(sys, "argv", ["route.py", *args]):
+            return route.main(), out.getvalue()
+
+    def test_a_run_that_cannot_be_taken(self):
+        self.write("")
+        kit.write(self.path("slow.fm2"), kit.Movie([(1, 0)] * START + self.slow_run()))
+        status, text = self.says("improve", self.path("q.txt"), self.path("slow.fm2"))
+        self.assertEqual(status, 2)
+        self.assertIn("does not begin with the inputs of the start", text)
+        status, text = self.says("improve", self.path("q.txt"), self.path("slow.fm2"), "-o", self.path("slow.fm2"))
+        self.assertEqual(status, 2)
+        self.assertIn("needs another name", text)
+        self.assertFalse(os.path.exists(self.path("q.fm2")))
+
+    def test_a_lift_that_is_wrong_from_some_place_on(self):
+        """It makes the player faster behind the middle. A run is only of use up to there, and what seems shorter is given up."""
+        image = walker()
+        call = image.index(h("20"), 16 + 0x1000 + 40)
+        own = OWN % tuple(image[at + 1] | image[at + 2] << 8 for at in (call, call + 3))
+        with open(self.path("own.h"), "w") as f:
+            f.write(own.replace("lift_step(", "right_step(") + "FN u32 lift_step(Ctx *c) { const u32 e = right_step(c); if (c->s->ram[0x11] >= 6u) c->s->ram[0x10] |= 0x3Fu; return e; }\n")
+        self.write("budget = 1\nlift = own.h\nignore = 0x04 0x1A 0x70-0x7F 0x100-0x1FF\n")
+        kit.write(self.path("slow.fm2"), kit.Movie([(0, 0)] * START + self.slow_run()))
+        status, text = self.says("improve", self.path("q.txt"), self.path("slow.fm2"))
+        self.assertEqual(status, 0, text)
+        self.assertIn("this run is another one in the whole game", text)
+        self.assertIn("nothing shorter was found", text)
+        self.assertFalse(os.path.exists(self.path("q.fm2")))
+
+    def test_a_search_with_a_budget(self):
+        """Counted in frames, so it says the same on any number of threads."""
+        more = "width = 20\nbudget = 3\nlift = plain\nignore = auto\n"
+        text = [re.sub(r"in [\d.]+ s: .*|, \d+ frames/s", "", self.search(more, "--threads", n, first=False)) for n in ("1", "5")]
+        self.assertEqual(text[0], text[1])
+        self.assertRegex(text[0], r"million frames are left: a search of width \d+ for something shorter")
+
+    def test_a_search_that_begins_with_no_run(self):
+        """If the first search finds nothing, the searches within a run find a way from nothing."""
+        self.write("width = 20\nbudget = 1\nlift = plain\nignore = auto\n")
+        with unittest.mock.patch.object(route, "scout", lambda *a: None):
+            status, text = self.says("search", self.path("q.txt"))
+        self.assertEqual(status, 0, text)
+        self.assertIn("within a run of 0 inputs, which does not arrive yet", text)
+        self.assertEqual(len(route.read_pads(self.path("q.fm2"))) - START, self.best)
+
+    def test_a_kept_input_that_is_not_read_at_once(self):
+        """The first of the frames for which a state keeps an input may be one that doesn't read the pads. There is still a choice."""
+        for start in START, START + 1:
+            self.write("width = 300\nbudget = 1\nframes = 400\nignore = auto\n", start, rests=True)
+            status, text = self.says("search", self.path("q.txt"))
+            self.assertEqual(status, 0, text)
+            first = text[text.index("a narrow search"):text.index("searches within a run")]
+            self.assertIn("goal after", first)
+            self.assertIn("which arrives", text)
+
+    def test_searches_from_saved_states(self):
+        """Each search within a run begins at a state that was kept when the run was played. It finds what it finds without that."""
+        there, seen = improve.Mender.call, []
+        said = lambda r: ([l for l in r[0].splitlines() if not re.match(r"\d+ layers|run:|top:", l)], r[1])
+
+        def both(mender, name, way, *more, run=None):
+            mine = there(mender, name, way, *more, run=run)
+            if name != "play":
+                i = more.index("--marks")
+                full = there(mender, name + "a", way, *more[:i], *more[i + 2:], run=run)
+                seen.append((said(mine) == said(full), mine[2] < full[2], more, said(mine), said(full)))
+            return mine
+        self.write("budget = 1\nlift = plain\nignore = auto\nniche = auto\n")
+        kit.write(self.path("slow.fm2"), kit.Movie([(0, 0)] * START + self.slow_run()))
+        with unittest.mock.patch.object(improve.Mender, "call", both):
+            status, text = self.says("improve", self.path("q.txt"), self.path("slow.fm2"))
+        self.assertEqual(status, 0, text)
+        self.assertGreater(len(seen), 50)
+        self.assertEqual([x[2:] for x in seen if not x[0]], [])
+        self.assertGreater(sum(x[1] for x in seen), len(seen) // 2)
+
+    def test_a_goal_within_a_window_of_held_inputs(self):
+        """beam.c writes such a way frame by frame, but a run has one input for each layer."""
+        class Told(improve.Mender):
+            def call(self, name, way, *more, run=None):
+                if name == "play": return "run: 9 inputs, score 9, arrives\ntop: " + " ".join(map(str, range(10))), [], 9
+                return "goal after 3 inputs", ([(1, 0)] * 2 + [(2, 0)] * 2 + [(3, 0)], None, None), 50
+        m = Told([], self.path("told"), [(9, 0)] * 9, [], 1, hold=2)
+        found, leads, frames = m.window((1, None, 4, 32, 10, "", 0, 1))
+        self.assertEqual(found, ((0, 7, 0), [(9, 0)] * 4 + [(1, 0), (2, 0), (3, 0)]))
+        self.assertEqual((leads, frames, m.frames), ([], 50, 9))
+
+    def test_a_budget_with_inputs_that_are_held(self):
+        """The goal may be reached before the last input was held for long enough."""
+        self.write("hold = 5\nwidth = 20\nbudget = 2\nlift = plain\nignore = auto\n")
+        r = subprocess.run([sys.executable, "-B", os.path.join(ROUTE, "route.py"), "search", self.path("q.txt")],
+                           env=dict(os.environ, ROUTE_CACHE=self.path("cache")), capture_output=True, text=True, timeout=600)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        pads = route.read_pads(self.path("q.fm2"))[START:]
+        self.assertEqual(pads, [p for p in pads[::5] for _ in range(5)][:len(pads)])
+        self.assertLessEqual(self.best, len(pads))
+        ram = self.theirs(self.path("walker.nes"), [(0, 0)] * START + pads)
+        self.assertGreaterEqual(ram[-2048 + 0x11], END)
+        self.assertLess(ram[-2 * 2048 + 0x11], END)
+        self.assertIn("a search of width", r.stdout)
 
     def test_a_start_that_cannot_be_kept(self):
         self.write("")

@@ -63,12 +63,14 @@ replay. The simulator and `ratnes` had the same RAM in every frame up to the jum
 - The capture of the run on `ratnes` and the one on Mesen 2.1.1, started with `ratnes`'s clocks, agree from Start to the
   ending in all of RAM outside the stack page.
 - Of 14 candidates from the simulator that were tried on Mesen in that way, five reached the ending and nine didn't.
+- On `ratnes` the program stops in frame 3,175, after the last text in frame 2,989. The picture stays the same, checked up to
+  frame 3,290. The ordinary run goes on for at least 1,500 frames after its end.
 - With Mesen's own start none of them did. FCEUmm and QuickNES don't get there with this run either.
 
 ## Open
 
 - A shorter run. A search for one that jumps about 1,000 frames earlier has found nothing that works yet.
-- A jump that works at every power-on phase, or from Mesen's own start.
+- A jump that works at every power-on phase, or from Mesen's own start, and one after which the program doesn't stop.
 - The jump without the stage select, and any test on a console.
 - A bound for all inputs above 222, and a proof of any of the bounds. No proof was run for this folder, and no proved crate was
   changed.

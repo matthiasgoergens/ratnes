@@ -217,6 +217,8 @@ struct RunState {
     lag_frames: u64,
     total_cycles: u64,
     total_master: u64,
+    /// Cycles in which the movie waited for `--reset-hold`: the numbers of its `e` lines leave them out.
+    held_cycles: u64,
     recorded: Vec<Frame>,
     recorded_events: Vec<CycleEvent>,
     recorded_flat: Vec<CycleEvent>,
@@ -353,6 +355,8 @@ fn against_recording(
         Some("--board-revision")
     } else if options.reset_hold != 0 {
         Some("--reset-hold")
+    } else if options.pc.is_some() {
+        Some("--pc")
     } else {
         not_in_a_movie(reset, ppu_warmup, chip, oam_addr_copies, slow_rise)
     }
@@ -984,12 +988,14 @@ fn validate_options(options: &Options) -> bool {
     validate_disk(options) && validate_vaus(options) && validate_zappers(options) && validate_panel(options)
 }
 
+/// Those for the disk drive, if this game has one.
+pub(crate) fn disk_commands(rom: &Rom) -> u8 {
+    if crate::fds::has_drive(rom) { movie::CMD_FDS_INSERT | movie::CMD_FDS_SELECT } else { 0 }
+}
+
 /// The commands in a movie's frames that this game's console has a use for.
 fn known_commands(image: &[u8], rom: &Rom) -> u8 {
-    let mut known = 0;
-    if crate::fds::has_drive(rom) {
-        known |= movie::CMD_FDS_INSERT | movie::CMD_FDS_SELECT;
-    }
+    let mut known = disk_commands(rom);
     if cart::vs_board(image, rom.header.nes2).is_some() {
         known |= movie::CMD_VS_COIN;
     }
@@ -1141,7 +1147,8 @@ fn validate_panel(options: &Options) -> bool {
     true
 }
 
-pub(crate) fn load_movie_path(path: &str, force: bool, image: &[u8], rom: &Rom) -> Result<Movie, ()> {
+/// A movie as it is written, and what `find_replay_issue` looks at besides it: the file, and whether it is an FM2.
+fn read_movie(path: &str) -> Result<(Movie, Vec<u8>, bool), ()> {
     let is_fm2 = path.ends_with(".fm2");
     let is_rnm = path.ends_with(".rnm");
     if !is_fm2 && !is_rnm {
@@ -1160,13 +1167,34 @@ pub(crate) fn load_movie_path(path: &str, force: bool, image: &[u8], rom: &Rom) 
     } else {
         movie::rnm::parse(&bytes)
     };
-    let m = match m {
-        Ok(m) => m,
+    match m {
+        Ok(m) => Ok((m, bytes, is_fm2)),
         Err(err) => {
             crate::say(&format!("ratnes: {}\n", err.describe()));
-            return Err(());
+            Err(())
         }
-    };
+    }
+}
+
+/// A movie of this image. The caller has to find out whether it can replay it.
+pub(crate) fn load_movie_path(path: &str, force: bool, image: &[u8], rom: &Rom) -> Result<Movie, ()> {
+    let (m, _, _) = read_movie(path)?;
+    if !force && !verify_rom_hashes(&m, image, rom) {
+        return Err(());
+    }
+    Ok(m)
+}
+
+/// A movie of this image that can be replayed. `known` has the commands in its frames that the host carries out.
+pub(crate) fn load_replayable(path: &str, force: bool, known: u8, image: &[u8], rom: &Rom) -> Result<Movie, ()> {
+    let (m, bytes, is_fm2) = read_movie(path)?;
+    if let Some(issue) = crate::moviecmd::find_replay_issue(&m, &bytes, is_fm2, known) {
+        crate::say(&format!(
+            "ratnes: movie line {}: cannot replay {}\n",
+            issue.line, issue.reason
+        ));
+        return Err(());
+    }
     if !force && !verify_rom_hashes(&m, image, rom) {
         return Err(());
     }
@@ -1182,39 +1210,10 @@ fn load_movie(options: &Options, image: &[u8], rom: &Rom) -> Result<Option<Movie
         Some(p) => p,
         None => return Ok(None),
     };
-    let is_fm2 = path.ends_with(".fm2");
-    let is_rnm = path.ends_with(".rnm");
-    if !is_fm2 && !is_rnm {
-        crate::say("ratnes: unknown movie extension (expected .fm2 or .rnm)\n");
-        return Err(());
-    }
-    let bytes = match std::fs::read(path) {
-        Ok(b) => b,
-        Err(_) => {
-            crate::say("ratnes: cannot read movie file\n");
-            return Err(());
-        }
-    };
-    let m = if is_fm2 {
-        movie::fm2::parse(&bytes)
-    } else {
-        movie::rnm::parse(&bytes)
-    };
-    let m = match m {
-        Ok(m) => m,
-        Err(err) => {
-            crate::say(&format!("ratnes: {}\n", err.describe()));
-            return Err(());
-        }
-    };
-    if let Some(issue) = crate::moviecmd::find_replay_issue(&m, &bytes, is_fm2, known_commands(image, rom)) {
-        crate::say(&format!(
-            "ratnes: movie line {}: cannot replay {}\n",
-            issue.line, issue.reason
-        ));
-        return Err(());
-    }
-    if !options.force && !verify_rom_hashes(&m, image, rom) {
+    let m = load_replayable(path, options.force, known_commands(image, rom), image, rom)?;
+    // It writes `e` lines, which have no commands.
+    if options.record.is_some() && options.cycles != 0 && m.frames.iter().any(|f| f.extra_commands != 0) {
+        crate::say("ratnes: --record with --cycles can't keep the movie's coins\n");
         return Err(());
     }
     Ok(Some(m))
@@ -1357,6 +1356,11 @@ fn should_stop(
     false
 }
 
+/// The cycle that an `e` line would name now.
+fn movie_cycle(state: &RunState) -> u64 {
+    state.total_cycles - state.held_cycles
+}
+
 fn apply_cycle_events(
     events: &[CycleEvent],
     event_idx: &mut usize,
@@ -1371,7 +1375,7 @@ fn apply_cycle_events(
     state: &mut RunState,
     options: &Options,
 ) -> bool {
-    while *event_idx < events.len() && events[*event_idx].cycle == state.total_cycles {
+    while *event_idx < events.len() && events[*event_idx].cycle == movie_cycle(state) {
         let ev = events[*event_idx];
         if ev.power {
             if !power_cycle(nes, out, image, power_on, region, overrides, options.wav.is_some(), options.save_ram.is_some()) {
@@ -1461,6 +1465,7 @@ fn new_run_state(
         lag_frames: 0,
         total_cycles: 0,
         total_master: 0,
+        held_cycles: 0,
         recorded: Vec::new(),
         recorded_events: Vec::new(),
         recorded_flat: Vec::new(),
@@ -1506,15 +1511,15 @@ fn clock_console(nes: &mut Nes, out: &mut Output, state: &mut RunState, input: I
 fn can_use_fast_path(
     events: &[CycleEvent],
     event_idx: usize,
-    total_cycles: u64,
+    movie_cycle: u64,
     frame_cycle_bound: u64,
     pure_event_movie: bool,
     state: &RunState,
     options: &Options,
 ) -> bool {
     let next_event_far = event_idx >= events.len()
-        || (events[event_idx].cycle > total_cycles
-            && events[event_idx].cycle - total_cycles > frame_cycle_bound);
+        || (events[event_idx].cycle > movie_cycle
+            && events[event_idx].cycle - movie_cycle > frame_cycle_bound);
     next_event_far
         && options.cycles == 0
         && !options.trace
@@ -1619,7 +1624,7 @@ fn run_normal(
                 hold_button(nes, out, &mut state, active_input, options.reset_hold);
             }
             in_frame = true;
-            if can_use_fast_path(events, event_idx, state.total_cycles, frame_cycle_bound, pure_event_movie, &state, options) {
+            if can_use_fast_path(events, event_idx, movie_cycle(&state), frame_cycle_bound, pure_event_movie, &state, options) {
                 if !step_fast_frame(nes, out, &mut state, active_input, pending_power, frame_start_master, frame_start_lag, cur_frame, options) {
                     return ExitCode::FAILURE;
                 }
@@ -1667,6 +1672,7 @@ fn hold_button(nes: &mut Nes, out: &mut Output, state: &mut RunState, input: Inp
         crate::cartsound::hear(nes, out, r);
     }
     state.total_cycles += count + 1;
+    state.held_cycles += count + 1;
     state.total_master += nes.counters.master - master_before;
 }
 

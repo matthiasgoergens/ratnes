@@ -452,6 +452,8 @@ class PipeTests(unittest.TestCase):
                 "0",
                 "--state",
                 state_path,
+                "--region",
+                "pal",
             ],
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
@@ -473,6 +475,7 @@ class PipeTests(unittest.TestCase):
 
             with urllib.request.urlopen(base + "/api/info", timeout=10) as resp:
                 info = json.loads(resp.read().decode("utf-8"))
+                self.assertEqual(info["region"], "pal")
                 self.assertEqual(info["width"], WIDTH)
                 self.assertEqual(info["height"], HEIGHT)
                 self.assertEqual(len(info["palette"]), PALETTE_BYTES)

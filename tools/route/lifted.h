@@ -94,6 +94,8 @@ LIFTED void lifted_write(Ctx *c, u32 ad, u32 m, u32 cyc) {
 /* Memory that isn't known when the block is made. */
 /* An index may make the processor read twice: the interpreter knows how. */
 #define TWICE(ad) ((ad) - 0x2000u < 0x4000u && (((ad) & 0xE007u) == 0x2002u || ((ad) & 0xE007u) == 0x2007u || (ad) - 0x4015u < 3u))
+/* ... and where the first read is: without the carry into the high byte. */
+#define FIRST(ad) ((by & 0xFF00u) | ((ad) & 0xFFu))
 /* The cartridge's RAM, if it is there and switched on. */
 #if RT_WRAM
 #define WRAM_READ(ad) ((ad) - 0x6000u < 0x2000u && rt_wram_on(c))
@@ -134,7 +136,7 @@ FN u32 lifted_pad(RtState *s, u32 ad) {
 #endif
 #define WRITE_REG(pc, next, n, act) STORE(pc, next, n, act)
 #define WRITE_BOARD(pc, next, n, act) STORE(pc, next, n, act)
-#define WRITE_ANY(pc, next, n, act) { if (ad >= 0x2000u && !WRAM_WRITE(ad)) { if (TWICE(ad)) LEAVE(pc); STORE(pc, next, n, act) } INSTR; act T(n); \
+#define WRITE_ANY(pc, next, n, act) { if (ad >= 0x2000u && !WRAM_WRITE(ad)) { if (TWICE(FIRST(ad))) LEAVE(pc); STORE(pc, next, n, act) } INSTR; act T(n); \
     if (ad >= 0x2000u) WRAM(ad) = (u8)m; else { WROTE(ad) ram[ad & 0x7FFu] = (u8)m; } }
 #else
 /* After a register was used, `lim` may be another. */
@@ -144,7 +146,7 @@ FN u32 lifted_pad(RtState *s, u32 ad) {
     else { m = lifted_read(c, ad, t - 1u); lim = rt_limit(c); } act }
 #define WRITE_REG(pc, next, n, act) { INSTR; act T(n); lifted_write(c, ad, m, t - 1u); if (ad < 0x6000u) lim = rt_limit(c); }
 #define WRITE_BOARD(pc, next, n, act) { INSTR; act T(n); lifted_write(c, ad, m, t - 1u); lim = rt_limit(c); GO(next); }
-#define WRITE_ANY(pc, next, n, act) { if (UNLIKELY(ad >= 0x8000u || TWICE(ad))) LEAVE(pc); INSTR; act T(n); \
+#define WRITE_ANY(pc, next, n, act) { if (UNLIKELY(ad >= 0x8000u || TWICE(FIRST(ad)))) LEAVE(pc); INSTR; act T(n); \
     if (ad < 0x2000u) ram[ad & 0x7FFu] = (u8)m; else if (WRAM_WRITE(ad)) WRAM(ad) = (u8)m; else { lifted_write(c, ad, m, t - 1u); lim = rt_limit(c); } }
 #endif
 /* The address is known when this is compiled, so one of the branches stays. (No DO_ macro may have a comma outside of brackets.) */
