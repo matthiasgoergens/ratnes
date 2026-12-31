@@ -25,6 +25,8 @@ pub mod QuietMmc5
 pub mod WithinMmc5
 pub mod QuietFalls
 pub mod QuietCounter
+pub mod QuietOff
+pub mod QuietMmc3
 pub mod RestsMmc5
 pub mod TilesMmc5
 pub mod TilesLatched
@@ -57,7 +59,9 @@ pub from Look use Looked, Paged, Sees, away, name_place, pattern_place, tables_i
 pub from Pages use Covered, Table, ram_length, ram_page
 pub from QuietCounter use FitsMmc3, HasMmc3
 pub from QuietFalls use Fits48, HasFile
+pub from QuietMmc3 use Dot0Entry, Dot1Entry, HighEntry, ModeHolds, Monotone, low_before_high, mode_cost, mode_tail
 pub from QuietMmc5 use Fits5, Has5
+pub from QuietOff use Asked5, Off
 pub from Reads use Asked, Drawn, Known, brought
 pub from RestsMmc5 use OnMmc5
 pub from TilesLatched use
@@ -73,9 +77,9 @@ pub from WithinMmc5 use Begins5, Free5, Quiet5, Rests5
 pub from Rattle.apu.specs.Held use expand, levels_each
 pub from Rattle.apu.specs.Many use apu_clocks
 pub from Rattle.cart.specs.Boards use
-    latch_has_ram, mmc1_prg_ram_offset, mmc2_prg_bank, mmc3_is_mmc6, mmc3_prg_bank, mmc5_vram_flag
+    latch_has_ram, mmc1_prg_ram_offset, mmc2_prg_bank, mmc3_is_mcacc, mmc3_is_mmc6, mmc3_prg_bank, mmc5_vram_flag
 pub from Rattle.cart.specs.Cart use cart_irq, cart_ppu_read_val
-pub from Rattle.cart.specs.Hush use cart_hush, hush_fits, mmc3_quiet, paged_rests
+pub from Rattle.cart.specs.Hush use Mmc3Needs, cart_hush, hush_fits, mmc3_quiet, paged_rests
 pub from Rattle.cart.specs.LineMmc5 use Framed
 pub from Rattle.cart.specs.Many use cart_clocks
 pub from Rattle.cart.specs.ManyParts use cart_mixes
@@ -110,15 +114,18 @@ pub from Rattle.ppu.specs.Events use dots_to_event
 pub from Rattle.ppu.specs.Falls use drop
 pub from Rattle.ppu.specs.Finds use ListedOn, at_line
 pub from Rattle.ppu.specs.HearsWithin use Clearing
-pub from Rattle.ppu.specs.Many use iter_tick
+pub from Rattle.ppu.specs.Loads use SpriteAt
+pub from Rattle.ppu.specs.Many use iter_tick, settled as ppu_settled
 pub from Rattle.ppu.specs.ManyLines use TakesMany, meets_on
 pub from Rattle.ppu.specs.Plain use column_read
+pub from Rattle.ppu.specs.Rests use bus_settled
 pub from Rattle.ppu.specs.Rises use Halved
 pub from Rattle.ppu.specs.Scroll use row_start
 pub from Rattle.ppu.specs.Tiles use Bytes, line_value, right_of, row_tile, sprites_on, tile_at
 pub from Rattle.ppu.specs.Timing use finish_frame_video, lines_for, region_timing
+pub from Rattle.ppu.specs.Units use Fetches
 pub from Rattle.ppu.specs.Varied use
     BringsPicture, Real, column_from, columns_cart, given_tile, sight, sprite_fetch
-pub from Rattle.ppu.specs.Watch use tiles_high
+pub from Rattle.ppu.specs.Watch use sprite_high, tiles_high
 pub from Rattle.ppu.specs.ZeroHit use shape_of
 pub from RattleGenerated.Prelude use cond
