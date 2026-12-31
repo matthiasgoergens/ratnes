@@ -235,11 +235,22 @@ If you want to use `ratnes` for speedrun research on *Super Mario Bros.* or anot
 
 ### Searching for a faster route
 
-[`tools/route`](docs/route.md) is a beam search for the inputs that reach a goal in the fewest frames, on all cores or on a graphics card. It translates the game's program and plays 49 million frames of *Super Mario Bros.* a second on a GeForce RTX 5090 with every cycle, and up to 201 million with the parts left out that the goal doesn't need. Every run it writes is first played from power-on on the whole machine.
+[`tools/route`](docs/route.md) is a beam search for the inputs that reach a goal in the fewest frames, on all cores or on a graphics card. It translates the game's program first. Every run it writes is played from power-on on the whole machine before it counts. It also makes a run shorter that you already have.
 
 ```sh
 python3 tools/route/route.py search question.txt -o run.fm2
+python3 tools/route/route.py improve question.txt run.fm2 -o shorter.fm2
 ```
+
+Frames per second in a search of *Super Mario Bros.* 1-1 with ten inputs, on a GeForce RTX 5090 and a Ryzen 7 9850X3D (30 December 2026):
+
+| What is played | Graphics card | Processor |
+|---|---:|---:|
+| the whole machine, every cycle | 49.2 million | 5.2 million |
+| the program without the picture and the clock | 120 million | 9.3 million |
+| also without the calls that the goal doesn't need | 201 million | 18.0 million |
+
+On the card, *Batman* plays 64.0 million frames per second, *Ninja Gaiden* 36.1, *Super Mario Bros. 3* 25.7, *Mega Man 2* 18.1, *Castlevania* 15.5 and *Contra* 6.9.
 
 ## sentar
 
