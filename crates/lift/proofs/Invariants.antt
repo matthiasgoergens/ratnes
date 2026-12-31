@@ -29,7 +29,7 @@ from Rattle.lift.crate.given use
     typed_law-kinds_in-given, typed_law-ties_in-given, typed_law-whole-given,
     typed_effect-wide-given, typed_effect-blends-given, typed_effect-put_in-given, typed_effect-puts_in-given,
     typed_effect-settles-given, typed_side-facts_ok-given, typed_side-standing-given,
-    typed_side-block_in-given, typed_side-covers-given, typed_side-among-given, typed_side-hunt-given,
+    typed_side-block_in-given, typed_side-covers-given, typed_side-hunt-given,
     typed_side-astray-given, typed_side-each_ok-given, typed_side-first_bad-given, typed_side-call_ok-given,
     typed_side-rows_ok-given, typed_side-blame-given, typed_side-fan-given, typed_side-fan-size-type, typed_side-deep-size-type,
     typed_hint-trail-given, typed_hint-likely-given, typed_hint-bonded-given, typed_hint-skip-given, typed_hint-find-given,
@@ -1954,12 +1954,6 @@ abbrev pub typed_side-covers {𝓁} : typed_side-covers-given {𝓁, _}
 typed_side-covers = record {
     loop-i = λ now. (now.i ≤ 2048) × (now.i % 32 ≡ 0) × Covers now.d.now now.r.now 0 now.i;
     loop-i-measure = λ now. 2048 - now.i;
-}
-
-abbrev pub typed_side-among {𝓁} : typed_side-among-given {𝓁, _}
-typed_side-among = record {
-    loop-i = λ now. now.i ≤ length now.rs.now;
-    loop-i-measure = λ now. length now.rs - now.i;
 }
 
 abbrev pub typed_side-hunt {𝓁} : typed_side-hunt-given {𝓁, _}
