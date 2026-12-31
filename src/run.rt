@@ -236,6 +236,8 @@ struct RunState {
     intervals: Vec<crate::events::IntervalSpec>,
     plugged: crate::plugged::Plugged,
     cabinet: Option<crate::vs::Cabinet>,
+    /// Whether the picture has the colours of a PlayChoice-10 (`vs::is_playchoice`).
+    playchoice: bool,
     disks: crate::fds::Changes,
 }
 
@@ -382,11 +384,7 @@ fn resolve_overrides(options: &Options, image: &[u8], loaded_movie: Option<&Movi
         image, options.console.as_deref(), has_microphone(loaded_movie), options.reset_wiring.as_deref(),
         options.reset_dot_offset.as_deref())?;
     let ppu_warmup = warmup_of(named_warmup, reset);
-    if options.vaus.is_some() && reset.pads.wired {
-        crate::say("ratnes: --vaus cannot be used with --console famicom\n");
-        return Err(());
-    }
-    if !devices_fit(options, loaded_movie, reset.pads.wired) {
+    if !devices_fit(options, loaded_movie, reset.pads.wired) || !fits_a_cabinet(options, image, loaded_movie) {
         return Err(());
     }
     if options.record.is_some() && !may_record(against_recording(options, reset, ppu_warmup, chip, oam_addr_copies, slow_rise)) {
@@ -1021,12 +1019,16 @@ fn png_bytes(nes: &Nes, out: &Output, state: &RunState, options: &Options) -> Op
         None => {
             return match state.cabinet {
                 Some(ref cabinet) => Some(cabinet.picture(&out.video.pixels)),
-                None => Some(crate::png::encode(&out.video.pixels, nes.region)),
+                None => Some(if state.playchoice {
+                    crate::rgb::encode(&out.video.pixels, 0)
+                } else {
+                    crate::png::encode(&out.video.pixels, nes.region)
+                }),
             };
         }
     };
-    if state.cabinet.is_some() {
-        crate::say("ratnes: --ntsc is not for the Vs. System, whose PPU makes no composite signal\n");
+    if state.cabinet.is_some() || state.playchoice {
+        crate::say("ratnes: --ntsc is not for the Vs. System and the PlayChoice-10, whose PPUs make no composite signal\n");
         return None;
     }
     if nes.region != Region::Ntsc {
@@ -1063,7 +1065,7 @@ fn validate_vaus(options: &Options) -> bool {
         Some(ref text) => text,
         None => return true,
     };
-    if crate::vaus::parse(text).is_none() {
+    if crate::vaus::parse(text, false).is_none() {
         crate::say("ratnes: --vaus expects 1|2|expansion:[FRAME=]POSITION[+][,...], frames ascending, positions 0-511\n");
         return false;
     }
@@ -1088,8 +1090,8 @@ fn validate_zappers(options: &Options) -> bool {
             return false;
         }
     }
-    if !options.zappers.is_empty() && (options.blargg || options.panel.is_some()) {
-        crate::say("ratnes: --zapper cannot be used with --blargg or --panel\n");
+    if !options.zappers.is_empty() && options.blargg {
+        crate::say("ratnes: --zapper cannot be used with --blargg\n");
         return false;
     }
     true
@@ -1122,6 +1124,10 @@ fn devices_fit(options: &Options, movie: Option<&Movie>, wired: bool) -> bool {
         crate::say("ratnes: --console famicom has no ports for a Four Score\n");
         return false;
     }
+    if wired && plugs_into_a_port(&options.vaus) {
+        crate::say("ratnes: --console famicom takes an Arkanoid controller only as --vaus expansion:...\n");
+        return false;
+    }
     if wired && (asked && !four || options.zappers.iter().any(|z| !z.starts_with("expansion:"))) {
         crate::say("ratnes: --console famicom takes a light gun only as --zapper expansion:...\n");
         return false;
@@ -1130,6 +1136,34 @@ fn devices_fit(options: &Options, movie: Option<&Movie>, wired: bool) -> bool {
         && (options.save_state.is_some() || options.save_key.is_some() || options.record.is_some())
     {
         crate::say("ratnes: --save-state, --save-key and --record cannot hold a light gun or a four-player adapter\n");
+        return false;
+    }
+    true
+}
+
+fn plugs_into_a_port(vaus: &Option<String>) -> bool {
+    match *vaus {
+        Some(ref text) => !text.starts_with("expansion:"),
+        None => false,
+    }
+}
+
+/// A Vs. System has two sticks, and some have a light gun in place of the right one (`vs::Cabinet::cycle`).
+fn fits_a_cabinet(options: &Options, image: &[u8], movie: Option<&Movie>) -> bool {
+    let nes2 = image.len() > 7 && image[7] & 0x0C == 0x08;
+    if options.panel.is_none() && cart::vs_board(image, nes2).is_none() {
+        return true;
+    }
+    if options.vaus.is_some() {
+        crate::say("ratnes: a Vs. System has no port for an Arkanoid controller\n");
+        return false;
+    }
+    let strange = match movie {
+        Some(m) => m.header.fourscore || m.header.ports[1] == PortDevice::Zapper,
+        None => false,
+    };
+    if strange || options.zappers.len() > 1 || options.zappers.iter().any(|z| !z.starts_with("1:")) {
+        crate::say("ratnes: a Vs. System takes two sticks, or one light gun as --zapper 1:... or on a movie's port0\n");
         return false;
     }
     true
@@ -1145,8 +1179,8 @@ fn validate_panel(options: &Options) -> bool {
         crate::say("ratnes: --panel expects on, or dip=HEX, coin=FRAME, coin2=FRAME, service=FIRST-LAST, left, right, main with commas between\n");
         return false;
     }
-    if options.blargg || options.save_state.is_some() || options.save_key.is_some() || options.record.is_some() || options.vaus.is_some() {
-        crate::say("ratnes: --panel cannot be used with --blargg, --save-state, --save-key, --record or --vaus\n");
+    if options.blargg || options.save_state.is_some() || options.save_key.is_some() || options.record.is_some() {
+        crate::say("ratnes: --panel cannot be used with --blargg, --save-state, --save-key or --record\n");
         return false;
     }
     true
@@ -1465,6 +1499,12 @@ fn new_run_state(
     } else {
         None
     };
+    let cabinet = crate::vs::cabinet(image, nes.cart.rom.header.nes2, &options.panel);
+    let mut plugged = crate::plugged::Plugged::new(
+        &options.vaus, &options.zappers, adapter_for(options, pads.wired), loaded_movie, pads.wired, nes.region);
+    if let Some(ref arcade) = cabinet {
+        plugged.watch_rgb(arcade.ppu());
+    }
     RunState {
         completed_frames: 0,
         lag_frames: 0,
@@ -1483,9 +1523,9 @@ fn new_run_state(
         coverage: if options.coverage.is_some() { Some(crate::coverage::Coverage::new()) } else { None },
         tracker: crate::events::SplitTracker::new(split_specs),
         intervals,
-        plugged: crate::plugged::Plugged::new(
-            &options.vaus, &options.zappers, adapter_for(options, pads.wired), loaded_movie, pads.wired, nes.region),
-        cabinet: crate::vs::cabinet(image, nes.cart.rom.header.nes2, &options.panel),
+        plugged,
+        cabinet,
+        playchoice: crate::vs::is_playchoice(image, nes.cart.rom.header.nes2),
         disks: match options.disk {
             Some(ref text) => crate::fds::Changes::parse(text).unwrap_or(crate::fds::Changes::none()),
             None => crate::fds::Changes::none(),
@@ -1505,7 +1545,9 @@ fn frame_commands(nes: &mut Nes, state: &mut RunState, bits: u8) {
 /// One cycle of the console, with an arcade's panel or what is plugged into the ports if there is any.
 fn clock_console(nes: &mut Nes, out: &mut Output, state: &mut RunState, input: Input) {
     if let Some(ref mut cabinet) = state.cabinet {
-        cabinet.cycle(nes, input, state.completed_frames, out);
+        let from = (nes.ppu.scanline, nes.ppu.dot);
+        cabinet.cycle(nes, input, state.plugged.report(), state.completed_frames, out);
+        state.plugged.clock_guns(nes, from, state.completed_frames, out);
     } else if !state.plugged.is_empty() {
         state.plugged.cycle(nes, &state.fast, input, state.completed_frames, out);
     } else {
@@ -1743,6 +1785,10 @@ fn nvram_lengths(nes: &Nes) -> (usize, usize, usize) {
         return (0, 0, if h.mapper == 16 { 256 } else { 128 });
     } else if cart::board::microwire::has_microwire(h.mapper, h.prg_nvram) {
         return (0, 0, cart::board::microwire::microwire_len(h.mapper));
+    } else if h.mapper == 168 && nes.cart.chr_ram.len() == 65536 {
+        // One of its two chips of CHR RAM, and no PRG RAM. An old header doesn't say so.
+        // https://www.nesdev.org/wiki/INES_Mapper_168
+        return (0, 32768, 0);
     } else if h.mapper == 5 && h.battery && !h.nes2 {
         // Such a header cannot say how much RAM there is, so the board has all it could have, and any
         // of it may be what the game saves. https://www.nesdev.org/wiki/MMC5#PRG-RAM_configurations
@@ -1753,9 +1799,7 @@ fn nvram_lengths(nes: &Nes) -> (usize, usize, usize) {
     } else {
         nes.cart.prg_ram.len()
     };
-    let chr_len = if h.mapper == 168 && nes.cart.chr_ram.len() == 65536 {
-        32768 // An old header doesn't say so. https://www.nesdev.org/wiki/INES_Mapper_168
-    } else if h.chr_nvram < nes.cart.chr_ram.len() {
+    let chr_len = if h.chr_nvram < nes.cart.chr_ram.len() {
         h.chr_nvram
     } else {
         nes.cart.chr_ram.len()

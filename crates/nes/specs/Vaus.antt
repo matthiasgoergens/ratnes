@@ -7,10 +7,11 @@ from RattleGenerated.Prelude use
     Bool, List, bit_and, bit_or, cond, eqb, false, leb, ltb, not, true, ◌&&◌, ◌*◌, ◌/◌
 from std.List use [], ◌∷◌
 
-abbrev pub vaus_power_on : Socket → (period : ℕ) → Vaus
-vaus_power_on socket period = record {
+abbrev pub vaus_power_on : Socket → (period : ℕ) → (gated : Bool) → Vaus
+vaus_power_on socket period gated = record {
   socket = socket;
   period = period;
+  gated = gated;
   shift = 0;
   count = 0;
   converting = false;
@@ -42,12 +43,13 @@ vaus_selected v oe =
     | _ ↦ not (eqb (bit_and oe 2) 0)
   ]
 
--- The end of a read shifts the register, and the counter's lowest bit comes in behind.
+-- The end of a read shifts the register, and the counter's lowest bit comes in behind. Where M2 gates
+-- /OE each cycle that reads is a read of its own.
 abbrev pub vaus_select : Vaus → (oe : ℕ) → Vaus
 vaus_select v oe =
   let now = vaus_selected v oe in
   record v {
-    shift = cond (v.selected && not now)
+    shift = cond (cond v.gated now (v.selected && not now))
       (bit_or (bit_and v.shift 127 * 2) (bit_and v.count 1 % 256))
       v.shift;
     selected = now;

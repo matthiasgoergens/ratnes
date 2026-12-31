@@ -67,6 +67,18 @@ class Vaus(unittest.TestCase):
                     got = self.converted(socket, position, port)
                     self.assertEqual(self.value(got, line), position)
 
+    def test_the_expansion_port_of_a_famicom(self):
+        """M2 gates /OE there, so the console's line to the port is up again by the end of each cycle that reads.
+        https://www.nesdev.org/wiki/DMA#Register_conflicts"""
+        for position in (0, 1, 0xC4, 0x155, 511):
+            with self.subTest(position=position):
+                body = strobe() + wait(12) + read(1, 10, 0x300)
+                spec = "expansion:%d+" % position
+                got = self.run_program(body, "--vaus", spec, "--console", "famicom")
+                self.assertEqual(self.value(got, 1), position)
+                pressed = self.run_program(strobe() + read(0, 1, 0x300), "--vaus", spec, "--console", "famicom", count=1)
+                self.assertEqual(pressed[0] & 0x02, 0x02)
+
     def test_bits_past_the_ninth_repeat_it(self):
         for position in (0x154, 0x155):
             got = self.converted("2", position, 1, reads=20)
