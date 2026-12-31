@@ -1,8 +1,12 @@
 //! `--console`: which model of the console it is, for what a program can tell them apart by: what the reset
 //! button reaches, whether the PPU is ready for the program's first writes, and what hangs on the pads' ports.
+//! Without it the console is an NES-001, or a Famicom for a game that starts on nothing else.
 //! https://www.nesdev.org/wiki/PPU_power_up_state
 //! https://www.nesdev.org/wiki/Controller_reading
 #![dialect(Rust)]
+
+/// The length of an iNES header.
+const HEADER: usize = 16;
 
 /// What hangs on the lines of the two pads' ports besides two standard controllers.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -66,13 +70,21 @@ pub fn parse(name: &str) -> Option<Model> {
     }
 }
 
-/// The model that the command line names, or else the one that the movie needs: only a Famicom has a
-/// microphone. `Ok(None)` if neither says anything.
-pub fn choose(name: Option<&str>, microphone: bool) -> Result<Option<Model>, ()> {
+/// Whether the game in this file starts on a Famicom only (`known::needs_famicom`).
+pub fn needed_by(image: &[u8]) -> bool {
+    if image.len() < HEADER || image[0] != 0x4E || image[1] != 0x45 || image[2] != 0x53 || image[3] != 0x1A {
+        return false;
+    }
+    crate::known::needs_famicom(crate::known::crc32(&image[HEADER..]))
+}
+
+/// The model that the command line names, or else the one that the movie or the game needs: only a Famicom
+/// has a microphone, and some games start on nothing else (`needed_by`). `Ok(None)` if nothing asks for one.
+pub fn choose(name: Option<&str>, microphone: bool, game: bool) -> Result<Option<Model>, ()> {
     let model = match name {
         Some(name) => parse(name).ok_or(())?,
         None => {
-            if !microphone {
+            if !microphone && !game {
                 return Ok(None);
             }
             parse("famicom").ok_or(())?

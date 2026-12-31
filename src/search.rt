@@ -577,6 +577,11 @@ pub fn command(args: &[String]) -> ExitCode {
         crate::say("ratnes: search: images for the Vs. System are not supported\n");
         return ExitCode::FAILURE;
     }
+    // Nor one of these, which start on a Famicom only.
+    if crate::console::needed_by(&image) {
+        crate::say("ratnes: search: games that need a Famicom are not supported\n");
+        return ExitCode::FAILURE;
+    }
     // Nor one of these, whose registers are at other addresses (`nes::vt`).
     if cart::board::exp_onebus::exp_onebus_kind(rom.header.mapper, rom.header.submapper).is_some() {
         crate::say("ratnes: search: images for a console with one bus are not supported\n");

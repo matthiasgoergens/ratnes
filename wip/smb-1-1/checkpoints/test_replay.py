@@ -151,6 +151,31 @@ class Checkpoints(unittest.TestCase):
                     with self.assertRaises(ValueError):
                         replay.load(lower)
 
+    def test_threads_change_nothing_else(self):
+        for record in self.chain_records():
+            for case in replay.CASES:
+                with self.subTest(lower=record["lower"], case=case):
+                    args = replay.run_arguments(record, case, 5)
+                    at = args.index("--threads")
+                    self.assertEqual(args[at + 1], "5")
+                    self.assertEqual(args[:at] + args[at + 2:], replay.arguments(record, case))
+        old = replay.load(431)
+        self.assertEqual(replay.run_arguments(old, "claim", 5), replay.arguments(old, "claim"))
+
+    @patch("replay.subprocess.run")
+    def test_a_chain_is_replayed_with_the_threads(self, run):
+        record = replay.load(self.chain_records()[-1]["lower"])
+        run.side_effect = [
+            subprocess.CompletedProcess([], int(case != "claim"),
+                                        (record["checks"][case]["result"] + "\n").encode())
+            for case in replay.CASES]
+        with patch("replay.sha256", return_value=record["checker_sha256"]), patch("builtins.print"):
+            replay.replay(record, Path("."), Path("liftcheck"), Path("image"), 7)
+        self.assertEqual(run.call_count, 3)
+        for call in run.call_args_list:
+            command = call.args[0]
+            self.assertEqual(command[command.index("--threads") + 1], "7")
+
     @patch("replay.subprocess.run")
     def test_replay_requires_exact_controls(self, run):
         record = replay.load(431)
@@ -180,6 +205,145 @@ class Checkpoints(unittest.TestCase):
                 else:
                     replay.replay(record, root, binary, image)
                     self.assertEqual(run.call_count, 3)
+
+    def test_all_unfinished_records(self):
+        found = sorted((replay.HERE / "unfinished").glob("[0-9]*.json"))
+        self.assertTrue(found)
+        for path in found:
+            with self.subTest(name=path.name):
+                record = replay.load(int(path.stem), unfinished=True)
+                claim = replay.arguments(record, "claim")
+                for case, changes in [("more", 2), ("fact", 1)]:
+                    other = replay.arguments(record, case)
+                    self.assertEqual(len(claim), len(other))
+                    self.assertEqual(sum(x != y for x, y in zip(claim, other)), changes)
+                with self.assertRaises((ValueError, FileNotFoundError)):
+                    replay.load(int(path.stem))
+
+    REFUSED = ("rejected: abstract successor not covered by witness targets (condition 2) "
+               "[successor without a row table=0 book=0 row=4195 pc=$%s node=24 target=0] "
+               "[book-%d.rltj]")
+
+    def unfinished_record(self):
+        """A record of the other statement, made from a chain on file."""
+        record = copy.deepcopy(self.chain_records()[-1])
+        lower, checks = record["lower"], record["checks"]
+        checks["real"] = copy.deepcopy(checks["claim"])
+        checks["real"]["result"] = self.REFUSED % ("B2FD", 41)
+        for case in replay.CASES:
+            checks[case]["args"][-1] = replay.COPY_PRG
+            checks[case]["result"] = checks[case]["result"].replace(replay.PRG, replay.COPY_PRG)
+        for check in checks.values():
+            check["args_sha256"] = hashlib.sha256("\0".join(check["args"]).encode()).hexdigest()
+        return dict(record, copy=True), lower
+
+    def test_unfinished_records_are_kept_apart(self):
+        record, lower = self.unfinished_record()
+        with patch.object(Path, "read_text", return_value=json.dumps(record)):
+            self.assertEqual(replay.load(lower, unfinished=True)["lower"], lower)
+            with self.assertRaisesRegex(ValueError, "other statement"):
+                replay.load(lower)
+        plain = json.dumps(self.chain_records()[-1])
+        with patch.object(Path, "read_text", return_value=plain):
+            with self.assertRaisesRegex(ValueError, "other statement"):
+                replay.load(lower, unfinished=True)
+
+    def test_unfinished_record_names_the_right_games(self):
+        """Only the control with the real game may name it, and it must fail at the one place."""
+        record, lower = self.unfinished_record()
+        for case, prg in [("claim", replay.PRG), ("more", replay.PRG), ("fact", replay.PRG),
+                          ("real", replay.COPY_PRG)]:
+            changed = copy.deepcopy(record)
+            check = changed["checks"][case]
+            check["args"][-1] = prg
+            check["args_sha256"] = hashlib.sha256("\0".join(check["args"]).encode()).hexdigest()
+            with self.subTest(case=case):
+                with patch.object(Path, "read_text", return_value=json.dumps(changed)):
+                    with self.assertRaisesRegex(ValueError, "another game"):
+                        replay.load(lower, unfinished=True)
+        def swap(old, new):
+            return lambda args: [new if arg == old else arg for arg in args]
+        for change in [lambda args: args[:-1] + ["--jobs"] + args[-1:],
+                       swap(str(lower - 152), str(lower - 153)),
+                       swap("book-0.rltj", "book-1.rltj")]:
+            changed = copy.deepcopy(record)
+            check = changed["checks"]["real"]
+            check["args"] = change(check["args"])
+            check["args_sha256"] = hashlib.sha256("\0".join(check["args"]).encode()).hexdigest()
+            with patch.object(Path, "read_text", return_value=json.dumps(changed)):
+                with self.assertRaises(ValueError):
+                    replay.load(lower, unfinished=True)
+        for line in [self.REFUSED % ("B2F0", 41), record["checks"]["claim"]["result"],
+                     record["checks"]["more"]["result"]]:
+            changed = copy.deepcopy(record)
+            changed["checks"]["real"]["result"] = line
+            with patch.object(Path, "read_text", return_value=json.dumps(changed)):
+                with self.assertRaisesRegex(ValueError, "changed instruction"):
+                    replay.load(lower, unfinished=True)
+
+    def image(self):
+        """A made-up game: its digests stand in for the real ones."""
+        program = bytes(range(256)) * 128
+        at = replay.COPY_AT - 0x8000
+        changed = program[:at] + replay.COPY_CODE + program[at + len(replay.COPY_CODE):]
+        digests = [hashlib.sha256(x).hexdigest() for x in (program, changed)]
+        return b"NES\x1a\x02\x01" + bytes(10) + program + bytes(8192), digests
+
+    def test_copy_changes_one_instruction(self):
+        image, (real, changed) = self.image()
+        with patch.object(replay, "PRG", real), patch.object(replay, "COPY_PRG", changed):
+            made = replay.copy_of(image)
+            self.assertEqual(len(made), len(image))
+            self.assertEqual([i for i in range(len(image)) if made[i] != image[i]],
+                             [16 + replay.COPY_AT - 0x8000 + i for i in range(3)])
+            for bad in [image[:40] + b"?" + image[41:], b"NES?" + image[4:], image[:100]]:
+                with self.assertRaises((ValueError, IndexError)):
+                    replay.copy_of(bad)
+
+    @patch("replay.subprocess.run")
+    def test_unfinished_replay_uses_the_copy(self, run):
+        """Three runs with the copy and one with the untouched file, which stays as it is."""
+        record, _ = self.unfinished_record()
+        image, (real, changed) = self.image()
+        seen = []
+
+        def answer(cmd, **_):
+            case = replay.cases(record)[len(seen)]
+            seen.append(Path(cmd[1]).read_bytes())
+            line = record["checks"][case]["result"] + "\n"
+            return subprocess.CompletedProcess([], int(case != "claim"), line.encode())
+        run.side_effect = answer
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "game.nes"
+            path.write_bytes(image)
+            with patch.object(replay, "PRG", real), patch.object(replay, "COPY_PRG", changed):
+                made = replay.copy_of(image)
+                with patch("replay.sha256", return_value=record["checker_sha256"]), \
+                        patch("replay.run_arguments", return_value=[]), patch("builtins.print"):
+                    replay.replay(record, Path(folder), Path("liftcheck"), path)
+            self.assertEqual(seen, [made, made, made, image])
+            self.assertEqual(path.read_bytes(), image)
+
+    @patch("replay.subprocess.run")
+    def test_real_game_may_fail_in_any_book_but_only_there(self, run):
+        record, _ = self.unfinished_record()
+        for line, code, good in [
+                (self.REFUSED % ("B2FD", 41) + "\n", 1, True),
+                (self.REFUSED % ("B2FD", 46) + "\n", 1, True),
+                (self.REFUSED % ("B2FD", 46) + "\n", 0, False),
+                (self.REFUSED % ("B2F0", 41) + "\n", 1, False),
+                (self.REFUSED % ("B2FD", 41) + "\nmore\n", 1, False),
+                ("", 1, False), ("killed\n", 1, False)]:
+            run.return_value = subprocess.CompletedProcess([], code, line.encode())
+            with self.subTest(line=line, code=code), patch("builtins.print"), \
+                    patch("replay.run_arguments", return_value=[]), \
+                    patch("replay.cases", return_value=("real",)):
+                if good:
+                    replay.run_cases(record, Path("."), Path("liftcheck"), lambda case: "game", 1)
+                else:
+                    with self.assertRaisesRegex(ValueError, "real returned"):
+                        replay.run_cases(record, Path("."), Path("liftcheck"),
+                                         lambda case: "game", 1)
 
 
 if __name__ == "__main__":

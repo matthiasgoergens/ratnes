@@ -51,6 +51,13 @@ inputs and native `.rnm` for sub-frame timing or a specific power-on clock phase
       <a href="runs/contra-4598.rnm"><code>runs/contra-4598.rnm</code></a>
     </td>
   </tr>
+  <tr>
+    <td align="center" width="25%">
+      <a href="runs/README.md#5-karnov"><img src="runs/media/karnov-2855.gif" alt="Karnov, from stage 3 to the ending in 2,855 frames" width="210"></a><br>
+      <b>Karnov</b> — <code>2,855</code>f (<code>0:47.505</code>)<br>
+      <a href="runs/karnov-2855.rnm"><code>runs/karnov-2855.rnm</code></a>
+    </td>
+  </tr>
 </table>
 
 | Game | Best run | Time (NTSC) | Verified on | Notes |
@@ -59,6 +66,7 @@ inputs and native `.rnm` for sub-frame timing or a specific power-on clock phase
 | **The Legend of Zelda** | [`runs/zelda-162.rnm`](runs/zelda-162.rnm) · [`181`](runs/zelda-181.rnm) · [`191`](runs/zelda-191.rnm) | `2.70` / `3.01` / `3.18 s` | `ratnes`, Mesen 2.1.1 | Sub-frame `.rnm`: staff credits (`162`), whole ending (`181`), main-loop whole ending (`191`) |
 | **Battletoads** | [`runs/battletoads-3349.rnm`](runs/battletoads-3349.rnm) | `0:55.708` (`3,348f`) | proof-checked `ratnes`, `tools/clocked` | Requires `dot-offset 1` (set in `.rnm`); builds on [MESHUGGAH, feos and Koh1fds’ route](https://tasvideos.org/3528M) |
 | **Contra** | [`runs/contra-4598.rnm`](runs/contra-4598.rnm) | `1:16.51` (`4,598f`) | `ratnes`, `tools/clocked`, Mesen 2.1.1 with matching clocks | Two players warp from Stage 1 to the full credits. **Requires a specific power-on phase.** |
+| **Karnov** | [`runs/karnov-2855.rnm`](runs/karnov-2855.rnm) | `0:47.505` (`2,855f`) | `ratnes`, Mesen 2.1.1 with matching clocks | Stage select to stage 3, then a jump to the real ending. **Depends on the power-on phase.** [Bounds](games/karnov/README.md): at least 222 frames for any input (tested, not proved) |
 
 **[Contra replay settings](runs/README.md#4-contra)** · The warp requires NTSC with
 `dot-offset 0` and `get-first 0`. The movie applies both automatically in `ratnes`.
@@ -98,6 +106,8 @@ encoders, console verifiers and archivists at [TASVideos](https://tasvideos.org/
   reported a Famicom playback. We haven’t matched those reports to either timed file.
 - **Battletoads** builds on [MESHUGGAH, feos and Koh1fds’ movie](https://tasvideos.org/3528M)
   through the Level 3 restart. The new search covers the final 30 frames.
+- **Karnov** uses no published movie. We don’t know whether its jump to the ending was
+  known before. If you do, [please tell us](https://github.com/mikolalysenko/ratnes/issues/new).
 
 See the [publication credits](runs/README.md#publication-credits) for all 50 *Super Mario Bros.*
 movies in our catalog, plus the *Zelda*, *Battletoads* and *Contra* authors. The
@@ -142,6 +152,7 @@ who made these measurements possible. CI checks the recorded [test-ROM verdicts]
 | **[`nes-test-roms`](https://github.com/christopherpow/nes-test-roms)** | **199 / 201** judged + **5 / 5** audio | `112` using blargg’s protocol · `72` onscreen · `15` picture · `5` audio ([one unreadable, 83 unjudged](docs/test-roms.md#overall-summary)) |
 | **[External hardware suites](docs/test-roms.md#test-programs-of-many-authors)** | **111 / 111** judged | Expansion audio, submappers, VRC2/4/6/7, MMC1A, MMC3B reload, MMC5, N163, `INC $2007` across all 4 clock phases ([suites.txt](tests/expected/suites.txt), [suites_audio.txt](tests/expected/suites_audio.txt), [suites_dma.txt](tests/expected/suites_dma.txt)) |
 | **Netlist clock-edge suite** | **201 / 201** × 4 phases | 2A03/2C02 switch-level register & OAM timing programs ([test_clock_edges.py](tests/test_clock_edges.py), [test_ppu_eval_stop.py](tests/test_ppu_eval_stop.py)) |
+| **[Our own test ROMs](docs/test-roms.md#test-roms-from-the-chips-themselves)** | **4,041 / 4,043** × 4 phases | Five ROMs whose expected values come from the simulated chips, with every AccuracyCoin subject in them; the `2` failures are [known](docs/semantics-ppu.md#known-differences) and come in one phase ([test_hwtests.py](tests/test_hwtests.py), [other emulators](docs/test-roms.md#other-emulators)) |
 | **[`holy-mapperel`](https://github.com/pinobatch/holy-mapperel) + [`saxtest`](https://github.com/HeeminTV/Famicom-Tests) + [`full_nes_palette`](https://forums.nesdev.org/viewtopic.php?t=1209)** | **40 / 40** + **1 / 1** + **1 / 1** | Plus `6` [Tengen RAMBO-1 ROMs](https://github.com/teaguecl/nes_tengen_rambo1_research). `49` board modules cover `607` mapper numbers (`472` documented, `135` experimental; [docs/boards.md](docs/boards.md)) |
 
 Cartridge and system support includes MMC5 (with PPU reads and vertical split), the [Famicom Disk System](docs/disk-system.md) (`.fds`), the [Vs. System](docs/vs-system.md), selectable PPU revisions (`--ppu 2C02G|2C02E|2C03`), selectable MMC3 revisions (`sharp-b`, `alt`, `mmc6`, `nec-a`, `nec-b`), and five expansion sound chips (Namco 163, VRC6, VRC7, Sunsoft 5B, and MMC5). In a 600-frame boot sweep across 132 mappers, **2,181 of 2,182** commercial ROMs booted cleanly with zero crashes — including **1,702 of 1,702** on the earlier 16-mapper set after fixing all five round-2 failures, with one remaining mapper-206 ROM stuck ([docs/compare-sweep.md](docs/compare-sweep.md#011-all-games-boot-sweep-2026-12-29-2182-roms-across-132-mappers)).
@@ -150,7 +161,7 @@ Cartridge and system support includes MMC5 (with PPU reads and vertical split), 
 
 Real consoles differ by revision and power-on state, so every known hardware chance variable is exposed as a parameter ([docs/nondeterminism.md](docs/nondeterminism.md)) and every unpinned timing constant stays marked `UNPINNED` in the source ([docs/pinning.md](docs/pinning.md)). Known limits compared with full gate-level simulators (Visual 2A03/2C02, BreakNES) or broader multi-peripheral emulators:
 
-- **Remaining sub-dot edges ([#14](https://github.com/mikolalysenko/ratnes/issues/14)):** `55` bytes that still differ from the netlists across the 22 stress suites (coarse-X carry race, the PPU's I/O latch after `$2004`, a few `$2006`/`$2007` cases; [listed here](docs/semantics-ppu.md#known-differences)), and APU/cartridge half-cycle edges are still being closed.
+- **Remaining sub-dot edges ([#14](https://github.com/mikolalysenko/ratnes/issues/14)):** `44` bytes that still differ from the netlists across the 22 stress suites, most of them a race on the carry of coarse X when rendering is switched in mid-line ([listed here](docs/semantics-ppu.md#known-differences)), and `2` of the 4,043 tests of our own ROMs: a write to `$2004` with another access right behind it at the start of the pre-render line. APU and cartridge half-cycle edges are still being closed.
 - **PAL, Dendy & analog:** PAL and Dendy sub-dot edges have no published transistor netlist and remain `UNPINNED`; analog effects (beyond optional `--ntsc` composite decoding and expansion audio mixing) sit outside the digital core semantics.
 - **Breadth caveats:** `135` of the `607` mappers are marked experimental (derived from other emulators, not verified on hardware); FDS and Vs. System are covered by synthetic hardware tests rather than commercial disk/arcade dumps (and Vs. dual-CPU is not implemented yet); peripherals beyond standard pads, four-player adapters, the light gun, Arkanoid Vaus, and the Vs. control panel are not modelled.
 
@@ -160,17 +171,18 @@ Our first major attempt at a complete speedrun proof is *Super Mario Bros.* (Wor
 
 Brute-force search on the full console explodes within a handful of frames, so the proof splits into two pieces: a one-time proved reduction from the NTSC console to a smaller lifted machine (keeping only what game logic can observe across frames), and a proved certificate checker (`liftcheck`) that checks lower-bound proofs against it. Earlier in the project, two unproved C checkers were caught accepting false bounds during review and withdrawn ([#32](https://github.com/mikolalysenko/ratnes/issues/32)) — a concrete demonstration of why the checker itself has to be formally verified.
 
-![Super Mario Bros. from Start, 1,803 frames proved and 3,389 replayed by Elián, with a gap of 1,586 frames](docs/media/smb-lower-bound.svg)
+![Super Mario Bros. from Start, 2,020 frames proved and 3,389 replayed by Elián, with a gap of 1,369 frames](docs/media/smb-lower-bound.svg)
 
 Where the *Super Mario Bros.* effort stands:
 
 - **Upper bound for any finish** — [Elián’s 3,389-frame replay](docs/optimality.md#the-3389-frame-replay) (`0:56.390`) reaches the ending from World 1-2. Ratnes, QuickNES and FCEUmm agree on the timing at default power-on.
 - **Axe finish** — [HappyLee’s TASVideos #1715](https://tasvideos.org/1715M) takes `17,826` frames (`17,809` L-steps, `0:04:56.611` on the master clock), matching Mesen 2.1.1 bit-for-bit across all 36,593,664 RAM bytes ([docs/timing.md](docs/timing.md)), with its `1-1, 1-2, 4-1, 4-2, 8-1..8-4` route verified via `witness --visits`. All 15 full SMB TASVideos publications finish (`13` match Mesen at default start; the `2` warpless runs `#1962` and `#3728` finish at power-on phase `get-first 0`, `dot-offset 2`), and 21 of 22 NTSC NROM `UNPINNED` constants were insensitive across 74 full-run replays ([docs/pinning.md](docs/pinning.md)).
-- **The checked lower bound is [1,803 frames from Start](docs/optimality.md#the-1803-frame-check).** It holds for arbitrary input on both controllers and all 65,536 initial shift-register pairs under the stated console model. The first 152 frames come from enumeration. The other 1,651 come from 58 books of contracts that cover all of World 1-1 and the way from its flagpole until the player controls Mario in 1-2, with the pipe, the bonus room, lost lives, restarts and the game clock. That leaves **1,586 frames** to Elián’s 3,389-frame finish. The certificate is held privately.
+- **The checked lower bound is [2,020 frames from Start](docs/optimality.md#the-2020-frame-check).** It holds for arbitrary input on both controllers and all 65,536 initial shift-register pairs under the stated console model. The first 152 frames come from enumeration. The other 1,868 come from 78 books of contracts that cover all of World 1-1, the way from its flagpole into World 1-2 and the first two sections there, with the pipe, the bonus room, lost lives, restarts and the game clock. That leaves **1,369 frames** to Elián’s 3,389-frame finish. All proof files are in the [release](https://github.com/mikolalysenko/ratnes/releases/tag/smb-proof-2020), so anyone with a copy of the game can repeat the check.
+- **No shortcut out of World 1-1 can beat the fastest known finish.** As long as the game hasn’t counted 1-1 as finished, its ending can’t come in the first [5,839 frames](docs/optimality.md#no-ending-before-world-1-1-is-finished-for-5839-frames), whatever is pressed. This isn’t a bound for the whole game: the fastest known run finishes 1-1 and ends in 1-2. It was checked on a copy of the game with one changed instruction, and a short argument carries it over to the real game. The proof files are in a [release of their own](https://github.com/mikolalysenko/ratnes/releases/tag/smb-proof-1-1-5839).
 - **Local lower bound (proved on the console):** `6` frames to move one pixel right from frame 195 of World 1-1 over 8 single-frame moves on controller 1 (`15,902` states checked exhaustively via `crates/exact`, with no CPU premise).
 - **Potential & attack campaign (measured, not proved):** an executable potential worth `16,398` L-steps (`92.1%` of the record) survived `1.0 × 10⁹` transitions without dropping faster than one per step, but **inputs saved since then break it in real play**, mostly after a death, so that figure is withdrawn until a repaired version exists ([docs/lift-gap.md](docs/lift-gap.md#what-has-broken-s5-since)). Across `3.99 × 10⁹` adversarial steps, no faster run and no R1 violation was found, while 6 real console-confirmed SMB anomalies turned up (springboard scroll leaks, loopback and object-scan overflows, display-buffer overflows, vine L+R jumps, and wrong warps; [docs/lift-attack.md](docs/lift-attack.md)).
-- **The next step is Mario’s position.** Outdoors the proof counts how far the game has drawn the level, 4 pixels a frame at most; Mario runs 2.5. The same way with his position as part of the price comes to about 2,000 to 2,200 frames by calculation. After that comes [World 1-2](wip/smb-1-2/). The [gate checker](docs/semantics-lift.md#gates) checks how the sections fit together.
-- **Unfinished, open for anyone:** the way from there to a finish. How the proof is put together, what is open and what would help most is in [`wip/smb-1-1`](wip/smb-1-1/). Books from an earlier state are in the [release of 25 December](https://github.com/mikolalysenko/ratnes/releases/tag/smb-1-1-wip-2026-12-25).
+- **The next step is Mario’s position in the rest of 1-1.** Until column 76 the price follows Mario himself, at most 2.5 pixels a frame. Behind it the proof still counts how far the game has drawn the level, 4 pixels a frame at most. With his position all the way to the flagpole it comes to about 2,200 frames by calculation. After that comes the rest of [World 1-2](wip/smb-1-2/). The [gate checker](docs/semantics-lift.md#gates) checks how the sections fit together.
+- **Unfinished, open for anyone:** the way from there to a finish. How the proof is put together, what is open and what would help most is in [`wip/smb-1-1`](wip/smb-1-1/). The complete proof files are in the [release of 30 December](https://github.com/mikolalysenko/ratnes/releases/tag/smb-proof-2020).
 
 Full statement, trusted base, and milestone logs: [docs/optimality.md](docs/optimality.md) · [docs/mario-proofs.md](docs/mario-proofs.md).
 
@@ -339,7 +351,7 @@ To verify the independent Lean 4 CPU model locally: `python3 tools/lean/export.p
 ## Documentation
 
 - **Model & hardware:** [design.md](docs/design.md) · [properties.md](docs/properties.md) · [nondeterminism.md](docs/nondeterminism.md) · [boards.md](docs/boards.md) · [disk-system.md](docs/disk-system.md) · [vs-system.md](docs/vs-system.md) · [game-analysis.md](docs/game-analysis.md) · [toolkit.md](docs/toolkit.md)
-- **Speedrun research & tools:** [runs/](runs/README.md) · [timing.md](docs/timing.md) · [speedrun.md](docs/speedrun.md) · [search.md](docs/search.md) · [route.md](docs/route.md) · [video.md](docs/video.md) · [movie-format.md](docs/movie-format.md) · [savestate-format.md](docs/savestate-format.md) · [serve.md](docs/serve.md) · [tools/play](tools/play/README.md) · [tools/video](tools/video/README.md)
+- **Speedrun research & tools:** [runs/](runs/README.md) · [games/](games/README.md) · [timing.md](docs/timing.md) · [speedrun.md](docs/speedrun.md) · [search.md](docs/search.md) · [route.md](docs/route.md) · [video.md](docs/video.md) · [movie-format.md](docs/movie-format.md) · [savestate-format.md](docs/savestate-format.md) · [serve.md](docs/serve.md) · [tools/play](tools/play/README.md) · [tools/video](tools/video/README.md)
 - ***Super Mario Bros.*:** [optimality.md](docs/optimality.md) · [mario-proofs.md](docs/mario-proofs.md) · [lift-gap.md](docs/lift-gap.md) · [lift-attack.md](docs/lift-attack.md) · [mario-coverage.md](docs/mario-coverage.md)
 - **Accuracy & benchmarks:** [comparison.md](docs/comparison.md) · [compare-sweep.md](docs/compare-sweep.md) · [test-roms.md](docs/test-roms.md) · [game-bugs.md](docs/game-bugs.md) · [pinning.md](docs/pinning.md) · [corpus.md](docs/corpus.md)
 - **Proofs & specs:** [proving.md](docs/proving.md) · [semantics.md](docs/semantics.md) · [semantics-r1.md](docs/semantics-r1.md) · [semantics-lift.md](docs/semantics-lift.md) · [semantics-search.md](docs/semantics-search.md) · [lean.md](docs/lean.md)
@@ -352,6 +364,6 @@ The `ratnes` code is licensed under the [MIT License](LICENSE). Contributions ar
 
 ---
 
-*Note on formal verification: every function across all ten machine crates (`5,090` functions, `0 #[partial]`, `0` axioms, `0 unsafe`) is proved total in CI — `Nes::cycle` never panics and `Nes::run_frame` always terminates — and tied to `333,211` lines of AnTT specifications and proofs covering the chips (all `256 / 256` 6502 opcodes and `607` cartridge mapper numbers), console, movie formats, exact BFS checker, lifted console reduction (`R1`), and certificate/contract-book checker (`R3`), alongside a standalone zero-Mathlib Lean 4 export of all `256 / 256` 6502 opcodes (`51,200 / 51,200` SingleStepTests cases passing). See [docs/properties.md](docs/properties.md) and [docs/lean.md](docs/lean.md) for the crate-by-crate breakdown, what is proved versus only tested, and what remains open.*
+*Note on formal verification: every function across all ten machine crates (`5,125` functions, `0 #[partial]`, `0` axioms, `0 unsafe`) is proved total in CI — `Nes::cycle` never panics and `Nes::run_frame` always terminates — and tied to `336,791` lines of AnTT specifications and proofs covering the chips (all `256 / 256` 6502 opcodes and `607` cartridge mapper numbers), console, movie formats, exact BFS checker, lifted console reduction (`R1`), and certificate/contract-book checker (`R3`), alongside a standalone zero-Mathlib Lean 4 export of all `256 / 256` 6502 opcodes (`51,200 / 51,200` SingleStepTests cases passing). See [docs/properties.md](docs/properties.md) and [docs/lean.md](docs/lean.md) for the crate-by-crate breakdown, what is proved versus only tested, and what remains open.*
 
 *The logo was drawn by an image model. Nintendo and NES are trademarks of Nintendo, which has nothing to do with this project.*

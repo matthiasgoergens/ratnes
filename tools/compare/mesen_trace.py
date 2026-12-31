@@ -118,8 +118,10 @@ def _mesen_ram_state(ram_spec: str) -> str:
     )
 
 
-def build_mesen_settings(region: str, ram_spec: str, reset_wiring: str = "front-loader") -> Dict[str, str]:
-    """Explicit --nes.* settings passed to Mesen 2.1.1 --testrunner."""
+def build_mesen_settings(region: str, ram_spec: str, reset_wiring: str = "front-loader",
+                         warmup: bool = True) -> Dict[str, str]:
+    """Explicit --nes.* settings passed to Mesen 2.1.1 --testrunner. `warmup`: whether the PPU ignores the
+    program's first writes, as after power-on in an NES-001 and not in a Famicom."""
     if reset_wiring not in RESET_WIRINGS:
         raise ValueError(f"reset wiring must be one of {sorted(RESET_WIRINGS)}, got {reset_wiring!r}")
     mesen_region = REGION_MAP[region.lower()]
@@ -131,7 +133,7 @@ def build_mesen_settings(region: str, ram_spec: str, reset_wiring: str = "front-
         "nes.randomizeMapperPowerOnState": "false",
         "nes.consoleType": "Nes001",
         "nes.disablePpuReset": RESET_WIRINGS[reset_wiring],
-        "nes.restrictPpuAccessOnFirstFrame": "true",
+        "nes.restrictPpuAccessOnFirstFrame": "true" if warmup else "false",
         "nes.ppuExtraScanlinesBeforeNmi": "0",
         "nes.ppuExtraScanlinesAfterNmi": "0",
         "nes.enableOamDecay": "false",

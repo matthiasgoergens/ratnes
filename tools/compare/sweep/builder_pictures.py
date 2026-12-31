@@ -2,10 +2,12 @@
 """Runs in the builder's sandbox: the pictures of chosen frames of each ROM in a job list.
 
 Usage: builder_pictures.py JOBS.json [RATNES_BIN [WORKERS]]. A job holds Start in the frame ranges
-of `start`, or the buttons of each [FIRST, LAST, BYTE] in `pads`. Writes one tar stream to stdout holding,
+of `start`, or the buttons of each [FIRST, LAST, BYTE] in `pads`, and `power_on` can set lines of a movie's head, such as
+"ram fill:ff" (docs/movie-format.md). Writes one tar stream to stdout holding,
 for each job, ID.pic (zlib: 61440 little-endian u16 a frame, in order) or ID.err (text).
 """
 import concurrent.futures
+import hashlib
 import io
 import json
 import subprocess
@@ -36,6 +38,20 @@ def rom_file(spec, folder):
     return path
 
 
+def movie_file(rom, region, lines, folder):
+    """A movie without a frame that puts the console into this state at power-on."""
+    with open(rom, "rb") as source:
+        digest = hashlib.sha256(source.read()).hexdigest()
+    state = {"ram": "fill:00", "alignment": "0"}     # a movie has to name both
+    state.update(line.split(" ", 1) for line in lines)
+    head = ["rnm 1", "rom-sha256 " + digest, "region " + region]
+    head += ["power-on.%s %s" % pair for pair in state.items()] + ["port0 gamepad", "port1 none", "port2 none"]
+    path = os.path.join(folder, "power-on.rnm")
+    with open(path, "w", encoding="ascii") as out:
+        out.write("\n".join(head) + "\nf . ........ -\n")
+    return path
+
+
 def pictures(job, ratnes):
     """The wanted frames, asking for a picture only where one is wanted."""
     wanted = set(job["frames"])
@@ -48,7 +64,11 @@ def pictures(job, ratnes):
                 pad |= buttons
         commands.append(("step %02X 00\n" if frame in wanted else "step_n 1 %02X 00\n") % pad)
     with tempfile.TemporaryDirectory() as folder:
-        done = subprocess.run([ratnes, "pipe", rom_file(job["rom"], folder)] + job.get("options", []),
+        rom = rom_file(job["rom"], folder)
+        options = list(job.get("options", []))
+        if job.get("power_on"):
+            options += ["--movie", movie_file(rom, job["region"], job["power_on"], folder)]
+        done = subprocess.run([ratnes, "pipe", rom] + options,
                               input=("".join(commands) + "quit\n").encode(), capture_output=True, timeout=300)
     reply = io.BytesIO(done.stdout)
     reply.readline()

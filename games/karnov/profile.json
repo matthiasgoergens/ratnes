@@ -1,0 +1,11 @@
+{"title": "Karnov (USA)",
+ "sha256": "226ab55b61cfa56beb9e707e9aeebf7f8306bcd4f5466e194240a2917bbc015e",
+ "movie": "win.rnm", "frame": 273,
+ "bytes": {"mode": "0010", "awake": "0008", "stage": "0043", "level": "0061", "scene": "005E", "tile_x": "009F",
+           "tile_y": "00A0", "scroll": "00C4", "tick": "00C5", "boss": "06CF", "head": "06D0", "dead_heads": "06D1",
+           "hits": "06D2", "timer": "06D5"},
+ "goals": {"ending": ["ge:mode:10"], "last text": ["eq:mode:11"]},
+ "same": ["mode", "level", "scene", "tile_x", "tile_y", "tick"],
+ "score": "tile_x",
+ "places": {"0E:C067": "waits for the next frame", "0E:C0D6": "reads the controllers", "0E:C1C7": "sets the mode",
+            "0E:C2C7": "puts a command into the display queue", "0F:E061": "carries out one of them", "0F:DF61": "waits for sprite zero"}}

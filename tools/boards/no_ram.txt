@@ -1,0 +1,100 @@
+# Games that read at $6000-$7FFF within their first 30 seconds although their cartridge has no RAM there.
+#
+# An iNES 1.0 header can't say that, and ratnes would give such a game 8 KiB of zeros where a console gives what is left on
+# the bus (https://www.nesdev.org/wiki/Open_bus_behavior). So `headers.py table` puts each of them into src/known.rt.
+# That they have no RAM is from NewRisingSun's NES 2.0 database, https://forums.nesdev.org/viewtopic.php?t=19940.
+# That they read there was seen by tools/compare/sweep/no_ram.py, which wrote this list on 2026-12-30.
+#
+# A few have something else there that answers, such as a microphone or an EEPROM. What the game does later, nobody has looked at.
+#
+# CRC-32, frame, program counter and address of the first read, how many reads, title
+ACEC652E   750 $F6DA $7FF2     14  (Konami Collector's Series) Castlevania
+2735FB3F   216 $D4A0 $7FF4     24  (The Oliver Twins Collection) Dreamworld Pogie
+4BF80AF8  1741 $FA67 $6C05      4  (聖謙 TC-SC3) Super Cartridge Ver. 3 - 8-in-1
+3AC0830A     5 $C65C $7F3B   4151  Action in New York
+240863B9     2 $C26D $7FFD      2  Airball (Prototype 2)
+7D55CF29     2 $DEBE $7F00     10  Attack Animal 学園
+7C6F615F     5 $D641 $7F44     30  Attack of the Killer Tomatoes
+484A60DB   391 $802C $721B    958  Ballblazer
+18B249E5   562 $D35C $7F14     15  Barbie (rev1)
+2B4D80AE    13 $D13D $6920     29  Battle Formula
+4686C5DD   203 $0320 $6035      2  Caltron 6-in-1
+BD018F0F   529 $DAFA $6C4C    239  Dancing Blocks
+178DBA78   201 $6006 $6006   1048  Datel Pro Action Replay (v1.0)
+0C5F3973   290 $6006 $6006    917  Datel Pro Action Replay (v1.2)[wrong reset vector]
+73620901   379 $C850 $6000   8192  Dr. Chaos
+19E81461     7 $BEF8 $6000   6109  Dragon Ball Z: 激闘天下一武道会
+63D38B86   216 $D4A0 $7FF4     39  Dreamworld Pogie (1993-10-19)
+A9630578   216 $D4A0 $7FF4     24  Dreamworld Pogie (2016 download)
+EF57FD09     2 $FE17 $7FEF    161  F-15 City War - 城市大作戰
+5F14DC48     2 $C657 $7D00    768  FC 原人: Freakthoropus Computerus
+3719A26D     2 $EBF0 $7F0F     32  Family Jockey
+4F2F1846  1128 $B545 $77E2     44  Famista '89: 開幕版!!
+D5941AA9   452 $C605 $7F01   3621  Final Mission
+BEB15855   381 $E0E3 $6D8C      6  Friday the 13th
+9369A2F8   417 $E9A8 $7846    266  Ghosts'n Goblins
+0D65E7C7   381 $8FBA $7BE1   5845  Gimmick!
+63C4E122     2 $C06C $6000   1024  Guevara
+BE06853F   232 $ACDC $6000   1021  J.League Super Top Players
+F6898A59  1278 $D809 $79A9      1  James Bond Jr.
+250DC104  1278 $D8A8 $79A9      1  John Smith: Special Agent
+ADFAD6B6     2 $ED50 $6000 1954653  Karaoke Studio
+4B6EF399     2 $ED50 $6000 1953842  Karaoke Studio 専用 Cassette: Top Hit 20 Vol. 1
+50F3E338     2 $ED50 $6000 1953846  Karaoke Studio 専用 Cassette: Top Hit 20 Vol. 2
+AA6BB985   111 $A3B3 $74A5   1586  Kid Kool and the Quest for the Seven Wonder Herbs
+8A96E00D     3 $C8E4 $6000     96  Konami ワイワイ World
+7002FE8D   672 $D58B $7F01  15630  Life Force - Salamander
+15454CB2   317 $8FDA $60A9      2  Magic Mathematic
+9768AE75    11 $CD6B $7F40   2916  Mike Ditka's Big Play Football (NintendoAge)
+F8C358D7   469 $BC0F $6C4C      2  Millionaire
+9F8336DB   473 $FA86 $6FB2     52  Miracle Ropit's Adventure in 2100
+CD883CDC   204 $CB0D $6000      6  NTF2 Joystick Test
+03D56CF7   750 $EC87 $7F4D     64  Olympusの戦い
+AE321339   943 $B573 $77E2     44  Pro 野球: Family Stadium '88
+AD56C447     2 $E736 $7FD0    314  Puzzle - 魔境拚盤 (Idea-Tek)
+3FEA656A    11 $CD56 $7F40   2920  Quarterback Scramble
+0BE0A328    15 $A6BA $6000   4493  SD Gundam Wars
+709C9399  1041 $F58F $7FED     24  Shadow Warriors
+015D4555    63 $DC47 $7FBC   8918  Sunman
+47F7F860     4 $D50D $7F7C  10473  Superman (Sunsoft)
+A1FF4E1D   471 $D936 $7F06     15  Swamp Thing
+93B49582    12 $9456 $7AC6     60  Target: Renegade
+C5657C12   835 $CF04 $7F0B   2858  Teenage Mutant Hero Turtles II: The Arcade Game
+D27B9D50    13 $8C07 $703D      8  Terminator 2: Judgment Day
+EA27B477    13 $8C07 $703D      8  Terminator 2: Judgment Day
+F85E264D     2 $A125 $6000   2048  Tetrastar: The Fighter
+343C7BB0     5 $A7D5 $6004   7160  Tetris: The Soviet Mind Game
+5248CAF3  1192 $D538 $7F2E     15  The Simpsons: Bart vs. the Space Mutants (rev1)
+A8B1D1D1     9 $D12D $6DA9    245  The Tale: Elrondの英雄
+E305202E  1254 $B2D7 $7FF0      5  Time Zone
+6800C5B3     3 $A0CE $7F09     50  Tom Sawyerの冒険
+CF6D0D7A     8 $8016 $7FFF   1775  Top Gun (rev1)
+7980C4F7   170 $D946 $7F00     58  Ultraman Club 2: 帰ってきた Ultraman Club
+5B457641     7 $B8D8 $6000   4958  Ultraman Club: スポ根 Fight!
+9ADFC8F0    12 $DE9A $7F0F    210  Ultraman Club: 怪獣大決戦!!
+26535EF5     7 $D06F $6DA9     33  Wizards & Warriors (rev1)
+D8578BFD   396 $CF4A $7FC3   1869  Zen: Intergalactic Ninja
+0CC9FFEC     3 $CC2C $6000     40  がんばれゴエモン 2
+D568563F   477 $F19B $7F02   2630  わんぱくコックンのGourmet World
+8324A464   111 $A3B3 $74A5   1586  カケフくんのJump天国: Speed地獄
+8B03F74D  1568 $9352 $6CA9     90  ワイワイ World 2: S.O.S.!! Parsley城
+A72FDE03    11 $D14D $6DA9    245  伝説の騎士 Elrond
+78211EBF   289 $EBD9 $7C11      4  大工の源さん
+974B0552   224 $F3B9 $7F10     48  小瑪琍 (Idea-Tek) [PRG doubled to 16 KiB]
+9C3A26CB   224 $F3D9 $7F10     48  小瑪琍 (内湖) [PRG doubled to 16 KiB]
+F51A7F46   232 $ACAD $6000   2461  幽☆遊☆白書: 爆闘暗黒武術会
+D7CB398F  1063 $F4E0 $7FED     54  忍者龍剣伝
+2C4421B2     5 $C3D6 $7F07  40508  悪魔くん: 魔界の罠
+A0F99BB8   839 $F745 $7FF2     14  悪魔城 Dracula
+A9154BBD     3 $B795 $7FEF    399  戰國四川省 (Idea-Tek)
+C372399B  1232 $A206 $6F8E    288  源平討魔伝: Computer Boardgame
+4C049CFE     3 $61C0 $61C0  34732  炎の闘球児: Dodge 弾平
+88C94739     6 $CFB3 $7F00     16  盜帥 - Master Chu
+A851CAE9   388 $E284 $6000    152  西村京太郎 Mystery: Blue Train 殺人事件
+75B3EB37   399 $C996 $7FFF      6  西遊記 World 2: 天上界の魔神
+A923E441     0 $FFEF $7F00  18040  迷魂車 - Jovial Race
+4233B70E     2 $81E8 $7F00    180  野球拳 - Wild Ball [CHR-ROM on CHR-RAM game]
+4BB6B430    11 $CE35 $77A4   1767  鉄道王: Famicom Boardgame
+EC0517C4   930 $99C1 $77A9     16  頭脳戦艦 Galg
+4536FE1C    27 $D152 $7FAF   2613  魔城伝説 II: 大魔司教 Galious
+BF3635CF   417 $E9A8 $7846    266  魔界村

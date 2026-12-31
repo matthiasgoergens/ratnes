@@ -966,6 +966,9 @@ Summary: **2,182 / 2,182** exited cleanly after 600 frames (`0` refused, `0` cra
   ignores that ([`PPU_power_up_state`](https://www.nesdev.org/wiki/PPU_power_up_state)), so it waits for a value that
   never got there. A Famicom's PPU starts before its CPU and takes the write: with `--console famicom` the game's
   picture comes and moves. The sweep ran with the default console, and its counts stay as they were.
+- **"Static in both" was not "booted" (found on 2026-12-30).** All `13` static ROMs are games of the same
+  kind: they stood on a grey screen in ratnes and in Mesen alike, because the harness gave both the start of an
+  NES-001. Agreement hid it. They start on a Famicom, which ratnes now takes for them: Section 0.12.
 
 ### 0.7 Boot sweep: the mappers left out before, and the earlier boot leads
 

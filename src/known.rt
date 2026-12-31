@@ -11,23 +11,48 @@
 //! https://forums.nesdev.org/viewtopic.php?t=19940; `tools/boards/headers.py table` wrote the rows.
 //! They are the licensed games, and some others that were tried, whose submapper gives another
 //! board here than none does, whose mapper number is above 255, or that have more than 8 KiB of RAM.
+//! Then those that were seen reading at $6000-$7FFF though they have no RAM there
+//! (`tools/boards/no_ram.txt`), a few for PAL or Dendy whose header doesn't say so, and one whose old header
+//! names another board's mapper.
+//! - https://www.nesdev.org/wiki/Open_bus_behavior
+//!
+//! No header says that a game is for the Famicom rather than the NES either, so the few that need one are
+//! told by their checksum too (`FAMICOM`). https://www.nesdev.org/wiki/NES_2.0
 #![dialect(Rust)]
 
 /// Three numbers a game: the CRC-32 of PRG and CHR ROM, bytes 6, 7, 8 and 10 of its NES 2.0
 /// header, and bytes 11 and 12. Behind each: mapper, submapper and title.
-const GAMES: [u32; 744] = [
+const GAMES: [u32; 999] = [
+    0x178DBA78, 0x01080000, 0x0001, // 0.0 Datel Pro Action Replay (v1.0)
+    0x0C5F3973, 0x00080000, 0x0001, // 0.0 Datel Pro Action Replay (v1.2)[wrong reset vector]
+    0xCD883CDC, 0x01080000, 0x0000, // 0.0 NTF2 Joystick Test
+    0x4233B70E, 0x01080000, 0x0700, // 0.0 野球拳 - Wild Ball [CHR-ROM on CHR-RAM game]
+    0xEC0517C4, 0x00080000, 0x0000, // 0.0 頭脳戦艦 Galg
+    0x3AC0830A, 0x10080000, 0x0001, // 1.0 Action in New York
+    0x7C6F615F, 0x10080000, 0x0000, // 1.0 Attack of the Killer Tomatoes
     0x6377CB75, 0x12080077, 0x0000, // 1.0 A列車で行こう
+    0x18B249E5, 0x10080000, 0x0000, // 1.0 Barbie (rev1)
     0xB8747ABF, 0x12080090, 0x0700, // 1.0 Best Play Pro 野球 Special (rev0)
     0xC3DE7C69, 0x12080090, 0x0700, // 1.0 Best Play Pro 野球 Special (rev1)
     0xC9556B36, 0x12080090, 0x0700, // 1.0 Final Fantasy I & II
+    0xD5941AA9, 0x10080000, 0x0000, // 1.0 Final Mission
     0xD1E50064, 0x12080090, 0x0700, // 1.0 Game Designer 養成 Soft: 絵描衛門
     0x2225C20F, 0x12080077, 0x0700, // 1.0 Genghis Khan
+    0x63C4E122, 0x10080000, 0x0000, // 1.0 Guevara
+    0x9768AE75, 0x10080000, 0x0000, // 1.0 Mike Ditka's Big Play Football (NintendoAge)
     0x4642DDA6, 0x12080077, 0x0700, // 1.0 Nobunaga's Ambition
+    0x03D56CF7, 0x10080000, 0x0700, // 1.0 Olympusの戦い
+    0x3FEA656A, 0x10080000, 0x0000, // 1.0 Quarterback Scramble
     0xC6182024, 0x12080077, 0x0700, // 1.0 Romance of the Three Kingdoms
+    0x709C9399, 0x10080000, 0x0001, // 1.0 Shadow Warriors
+    0xA1FF4E1D, 0x10080000, 0x0000, // 1.0 Swamp Thing
+    0x93B49582, 0x10080000, 0x0000, // 1.0 Target: Renegade
+    0x5248CAF3, 0x10080000, 0x0000, // 1.0 The Simpsons: Bart vs. the Space Mutants (rev1)
     0xABBF7217, 0x12080077, 0x0700, // 1.0 三國志 (rev0)
     0xCCF35C02, 0x12080077, 0x0700, // 1.0 三國志 (rev1)
     0x3F7AD415, 0x12080077, 0x0700, // 1.0 信長の野望: 全国版 (rev0)
     0x2B11E0B0, 0x12080077, 0x0700, // 1.0 信長の野望: 全国版 (rev1)
+    0xD7CB398F, 0x10080000, 0x0000, // 1.0 忍者龍剣伝
     0xFB69743A, 0x12080077, 0x0700, // 1.0 蒼き狼と白き牝鹿: Genghis Khan
     0x2AE77B9B, 0x10085000, 0x0000, // 1.5 Adventures of Lolo
     0x71BF075F, 0x10085000, 0x0000, // 1.5 Adventures of Lolo
@@ -62,8 +87,40 @@ const GAMES: [u32; 744] = [
     0x64BD6CDB, 0x10085000, 0x0000, // 1.5 ひらけ! ポンキッキ
     0x6AB09C68, 0x10088000, 0x0000, // 1.8 Bases Loaded (rev0, patched)
     0x86BE4746, 0x21081000, 0x0700, // 2.1 Dooly Bravo Land
+    0xACEC652E, 0x21082000, 0x0700, // 2.2 (Konami Collector's Series) Castlevania
+    0x240863B9, 0x21082000, 0x0700, // 2.2 Airball (Prototype 2)
+    0x7D55CF29, 0x21082000, 0x0700, // 2.2 Attack Animal 学園
+    0x484A60DB, 0x21082000, 0x0700, // 2.2 Ballblazer
+    0x73620901, 0x21082000, 0x0700, // 2.2 Dr. Chaos
+    0x9369A2F8, 0x21082000, 0x0701, // 2.2 Ghosts'n Goblins
+    0xAA6BB985, 0x21082000, 0x0700, // 2.2 Kid Kool and the Quest for the Seven Wonder Herbs
+    0x7002FE8D, 0x21082000, 0x0701, // 2.2 Life Force - Salamander
+    0x9F8336DB, 0x21082000, 0x0700, // 2.2 Miracle Ropit's Adventure in 2100
+    0xCF6D0D7A, 0x20082000, 0x0700, // 2.2 Top Gun (rev1)
+    0x8324A464, 0x21082000, 0x0700, // 2.2 カケフくんのJump天国: Speed地獄
+    0xA0F99BB8, 0x21082000, 0x0700, // 2.2 悪魔城 Dracula
+    0x4536FE1C, 0x21082000, 0x0700, // 2.2 魔城伝説 II: 大魔司教 Galious
+    0xBF3635CF, 0x21082000, 0x0700, // 2.2 魔界村
     0x2915FAF0, 0x30081000, 0x0000, // 3.1 蝶變 - Incantation [m003.1]
+    0xBEB15855, 0x31082000, 0x0000, // 3.2 Friday the 13th
+    0x4BB6B430, 0x31082000, 0x0000, // 3.2 鉄道王: Famicom Boardgame
     0x2B4D80AE, 0x40080000, 0x0000, // 4.0 Battle Formula
+    0x5F14DC48, 0x40080000, 0x0000, // 4.0 FC 原人: Freakthoropus Computerus
+    0xF6898A59, 0x40080000, 0x0000, // 4.0 James Bond Jr.
+    0x250DC104, 0x40080000, 0x0000, // 4.0 John Smith: Special Agent
+    0x015D4555, 0x40080000, 0x0001, // 4.0 Sunman
+    0x47F7F860, 0x40080000, 0x0000, // 4.0 Superman (Sunsoft)
+    0xC5657C12, 0x40080000, 0x0001, // 4.0 Teenage Mutant Hero Turtles II: The Arcade Game
+    0xD27B9D50, 0x40080000, 0x0000, // 4.0 Terminator 2: Judgment Day
+    0xF85E264D, 0x40080000, 0x0000, // 4.0 Tetrastar: The Fighter
+    0xE305202E, 0x40080000, 0x0000, // 4.0 Time Zone
+    0x6800C5B3, 0x40080000, 0x0000, // 4.0 Tom Sawyerの冒険
+    0x7980C4F7, 0x40080000, 0x0000, // 4.0 Ultraman Club 2: 帰ってきた Ultraman Club
+    0x9ADFC8F0, 0x40080000, 0x0000, // 4.0 Ultraman Club: 怪獣大決戦!!
+    0xD8578BFD, 0x40080000, 0x0000, // 4.0 Zen: Intergalactic Ninja
+    0xBC7364BB, 0x40080000, 0x0003, // 4.0 Ну, погоди!
+    0xD568563F, 0x40080000, 0x0000, // 4.0 わんぱくコックンのGourmet World
+    0x78211EBF, 0x40080000, 0x0000, // 4.0 大工の源さん
     0x889129CB, 0x42081040, 0x0000, // 4.1 StarTropics
     0x998422FC, 0x42081040, 0x0001, // 4.1 StarTropics
     0xE7B34C02, 0x42081040, 0x0000, // 4.1 StarTropics
@@ -101,6 +158,8 @@ const GAMES: [u32; 744] = [
     0x39F2CE4B, 0x52080077, 0x0000, // 5.0 水滸伝: 天命の誓い
     0x1CED086F, 0x52080077, 0x0000, // 5.0 維新の嵐
     0x6F4E4312, 0x52080090, 0x0000, // 5.0 蒼き狼と白き牝鹿: 元朝秘史
+    0xA8B1D1D1, 0x70081000, 0x0700, // 7.1 The Tale: Elrondの英雄
+    0x26535EF5, 0x70081000, 0x0700, // 7.1 Wizards & Warriors (rev1)
     0xDA2CB59A, 0x70082000, 0x0700, // 7.2 A Nightmare on Elm Street
     0xC740EB46, 0x70082000, 0x0700, // 7.2 Arch Rivals: A Basketbrawl!
     0xDB9C072D, 0x70082000, 0x0701, // 7.2 Arch Rivals: A Basketbrawl!
@@ -150,6 +209,7 @@ const GAMES: [u32; 744] = [
     0xB049A8C4, 0x02185020, 0x0000, // 16.5 SD Gundam 外伝 - Knight Gundam 物語 2: 光の騎士
     0xC2840372, 0x02185020, 0x0000, // 16.5 SD Gundam 外伝 - Knight Gundam 物語 3: 伝説の騎士団
     0xA262A81F, 0x02185020, 0x0000, // 16.5 ろくでなし Blues
+    0x75B3EB37, 0x20180000, 0x0000, // 18.0 西遊記 World 2: 天上界の魔神
     0xB5FF71AB, 0x32182000, 0x0000, // 19.2 Battle Fleet
     0x2A7D3ADF, 0x30182000, 0x0000, // 19.2 Dragon Ninja (rev0)
     0x2AE535CA, 0x30182000, 0x0000, // 19.2 Dragon Ninja (rev1)
@@ -210,16 +270,42 @@ const GAMES: [u32; 744] = [
     0x68546B2F, 0x21282000, 0x0702, // 34.2 Lizard (English)
     0x81ECDA0D, 0x21282000, 0x0700, // 34.2 Wally Bear & the No Gang
     0xA21E675C, 0x20282000, 0x0700, // 34.2 魔鐘
+    0x4686C5DD, 0x90280000, 0x0000, // 41.0 Caltron 6-in-1
     0x1500E835, 0x00381000, 0x0000, // 48.1 The Jetsons: Cogswell's Caper!
     0xA2623BC1, 0x42481070, 0x0000, // 68.1 なんてったって!! Baseball
     0x6C039D11, 0x42481070, 0x0000, // 68.1 なんてったって!! Baseball ('91 開幕版)
     0xA5275B36, 0x42481070, 0x0000, // 68.1 なんてったって!! Baseball (OB Allstar 編)
+    0x0D65E7C7, 0x50480000, 0x0000, // 69.0 Gimmick!
+    0x4C049CFE, 0x50480000, 0x0000, // 69.0 炎の闘球児: Dodge 弾平
+    0x2735FB3F, 0x71480000, 0x0702, // 71.0 (The Oliver Twins Collection) Dreamworld Pogie
+    0x4F74E236, 0x71480000, 0x0701, // 71.0 (The Oliver Twins Collection) Wonderland Dizzy
+    0x63D38B86, 0x71480000, 0x0702, // 71.0 Dreamworld Pogie (1993-10-19)
+    0xA9630578, 0x71480000, 0x0702, // 71.0 Dreamworld Pogie (2016 download)
+    0x2C7440EF, 0x71480000, 0x0701, // 71.0 Wonderland Dizzy
     0x1BC686A8, 0x70481000, 0x0702, // 71.1 Fire Hawk
     0x3D1C3137, 0xE0481000, 0x0000, // 78.1 宇宙船 - Cosmo Carrier
     0xBA51AC6F, 0xE0483000, 0x0000, // 78.3 Holy Diver
+    0xF8C358D7, 0xF1480000, 0x0002, // 79.0 Millionaire
     0xE4362167, 0x50581000, 0x0000, // 85.1 Tiny Toon Adventures 2: Montana Landへようこそ
     0x743387FF, 0x52582070, 0x0700, // 85.2 Lagrange Point
     0x2C4C9356, 0x40782000, 0x0000, // 116.2 A.V. 究極麻將 II (哥德)
+    0x88C94739, 0x51880000, 0x0000, // 133.0 盜帥 - Master Chu
+    0xA923E441, 0x50880000, 0x0000, // 133.0 迷魂車 - Jovial Race
+    0x4BF80AF8, 0xD0880000, 0x0000, // 141.0 (聖謙 TC-SC3) Super Cartridge Ver. 3 - 8-in-1
+    0xBD018F0F, 0xF1880000, 0x0002, // 143.0 Dancing Blocks
+    0x15454CB2, 0xF1880000, 0x0000, // 143.0 Magic Mathematic
+    0x343C7BB0, 0x41980000, 0x0000, // 148.0 Tetris: The Soviet Mind Game
+    0x19E81461, 0xD0980000, 0x0700, // 157.0 Dragon Ball Z: 激闘天下一武道会
+    0xBE06853F, 0xD0980000, 0x0700, // 157.0 J.League Super Top Players
+    0x0BE0A328, 0xD0980000, 0x0700, // 157.0 SD Gundam Wars
+    0x5B457641, 0xD0980000, 0x0700, // 157.0 Ultraman Club: スポ根 Fight!
+    0xF51A7F46, 0xD0980000, 0x0700, // 157.0 幽☆遊☆白書: 爆闘暗黒武術会
+    0xBD4C827A, 0xC1A80000, 0x0000, // 172.0 Venice Beach Volley (Super Mega)
+    0xEF57FD09, 0xD0A80000, 0x0000, // 173.0 F-15 City War - 城市大作戰
+    0xAD56C447, 0xD0A80000, 0x0000, // 173.0 Puzzle - 魔境拚盤 (Idea-Tek)
+    0x974B0552, 0xD0A80000, 0x0000, // 173.0 小瑪琍 (Idea-Tek) [PRG doubled to 16 KiB]
+    0x9C3A26CB, 0xD0A80000, 0x0000, // 173.0 小瑪琍 (内湖) [PRG doubled to 16 KiB]
+    0xA9154BBD, 0xD1A80000, 0x0000, // 173.0 戰國四川省 (Idea-Tek)
     0x0F05FF0A, 0x91B84000, 0x0000, // 185.4 Seicross
     0x9C521240, 0x90B85000, 0x0000, // 185.5 Mighty Bomb Jack (rev0)
     0xD40FA953, 0x90B85000, 0x0000, // 185.5 Mighty Bomb Jack (rev1)
@@ -231,6 +317,12 @@ const GAMES: [u32; 744] = [
     0x87DA4BD0, 0x91B86000, 0x0000, // 185.6 算数 3年 けいさん Game
     0x74F0A89F, 0x90B87000, 0x0000, // 185.7 B-Wings
     0xA8A9B982, 0x91B87000, 0x0000, // 185.7 Bird Week
+    0xADFAD6B6, 0xC0B80000, 0x0700, // 188.0 Karaoke Studio
+    0x4B6EF399, 0xC0B80000, 0x0700, // 188.0 Karaoke Studio 専用 Cassette: Top Hit 20 Vol. 1
+    0x50F3E338, 0xC0B80000, 0x0700, // 188.0 Karaoke Studio 専用 Cassette: Top Hit 20 Vol. 2
+    0x4F2F1846, 0xE1C80000, 0x0000, // 206.0 Famista '89: 開幕版!!
+    0xAE321339, 0xE1C80000, 0x0000, // 206.0 Pro 野球: Family Stadium '88
+    0xC372399B, 0xE0C80000, 0x0000, // 206.0 源平討魔伝: Computer Boardgame
     0x3719A26D, 0xE0C81000, 0x0000, // 206.1 Family Jockey
     0xE40B4973, 0xE1C81000, 0x0000, // 206.1 Metro-Cross
     0xCA6A7BF1, 0xE1C81000, 0x0000, // 206.1 Sky Kid
@@ -290,4 +382,47 @@ pub fn crc32(data: &[u8]) -> u32 {
         i += 1;
     }
     c ^ 0xFFFF_FFFF
+}
+
+/// The CRC-32 of PRG and CHR ROM of games that start on a Famicom and not on an NES, or run differently on the
+/// two: they write to the PPU at once, and an NES-001's ignores that for its first frame. *Magic John* and *The Lord
+/// of King* are named for it on https://www.nesdev.org/wiki/PPU_power_up_state#Famicom; the others were found by
+/// playing the library on both (`tools/compare/sweep/consoles.py`, which wrote these rows from
+/// `tools/boards/famicom.txt`).
+const FAMICOM: [u32; 23] = [
+    0x656FA3B5, // Argus
+    0xE44001D8, // Casino Derby
+    0xDC75732F, // Cosmic Epsilon
+    0xA5E6BAF9, // Dragon Slayer 4: Drasle Family
+    0x240C6DE8, // Elysion
+    0x0F3B89E3, // F1 Race
+    0xE0604F76, // F1 Race
+    0xA49253C6, // Family Tennis
+    0x3E170708, // Final Combat
+    0x79698B98, // God Slayer: はるか天空のSonata
+    0x8DCD9486, // Jumbo 尾崎のHole-in-One Professional
+    0xD8748E0A, // Magic John
+    0x8F154A0D, // Poker 精靈
+    0x1300A8B7, // Pro 野球: Family Stadium '87
+    0xCA69751B, // Star Wars: A New Hope (Namco)
+    0xF57C84D7, // Star Wars: A New Hope (Namco){Gil Galad}
+    0xD0EB749F, // The Lord of King
+    0x2A1919FE, // 仮面 Rider SD: Grand Shockerの野望
+    0x6776A977, // 所さんのまもるもせめるも
+    0x8E62D229, // 算数 1年 けいさん Game
+    0x892CBBC2, // 算数 2年 けいさん Game
+    0x87DA4BD0, // 算数 3年 けいさん Game
+    0x8B4A2866, // 算数 4年 けいさん Game
+];
+
+/// Whether the game with this checksum needs a Famicom.
+pub fn needs_famicom(crc: u32) -> bool {
+    let mut i = 0;
+    while i < FAMICOM.len() {
+        if FAMICOM[i] == crc {
+            return true;
+        }
+        i += 1;
+    }
+    false
 }

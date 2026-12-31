@@ -115,6 +115,11 @@ pub fn command(args: &[String]) -> ExitCode {
         crate::say("ratnes: opening: images for the Vs. System are not supported\n");
         return ExitCode::FAILURE;
     }
+    // Nor one of these, which start on a Famicom only.
+    if crate::console::needed_by(&image) {
+        crate::say("ratnes: opening: games that need a Famicom are not supported\n");
+        return ExitCode::FAILURE;
+    }
     let phase = match crate::run::parse_phase_overrides(o.get_first.as_deref(), o.dot_offset.as_deref()) {
         Ok(p) => p,
         Err(()) => return ExitCode::FAILURE,

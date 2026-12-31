@@ -224,3 +224,41 @@ from 5 to 6. The ending then runs for 5,900 frames without further input.
 
 This replay gives an upper bound for the recorded settings. Proving optimality remains
 open, including how to handle bank switching and nested interrupt handlers.
+
+### Karnov: a jump to the ending
+
+Karnov (NTSC, US cartridge, [mapper 206](https://www.nesdev.org/wiki/INES_Mapper_206)) is the fourth game.
+The [movie](../runs/karnov-2855.rnm) goes from stage 3 to the ending, 2,855 frames after Start
+(`0:47.505`). The [replay instructions](../runs/README.md#5-karnov) say where it works and where it doesn't.
+
+The interrupt handler switches the bank at `$A000` and doesn't switch it back. That does no harm as long as a
+frame's work is done before the next interrupt. In frame 2,917 it isn't:
+
+- The player has been hit once already and is touched again, which would normally cost a life. The game moves
+  the figure up by 32 pixels. That starts an upward scroll and the upload of a large picture.
+- Two large creatures and three shots are on the screen.
+- Shots that hit one of the creatures have left palette uploads in the display queue. Each takes 440 cycles
+  more than the entry that is usually there.
+
+The work reaches a table jump at `$C835` 29,779 cycles after the interrupt before it, and the next interrupt
+arrives at `$C837`, in the middle of it. The jump then reads its target from the wrong bank. The program goes
+on in the stack page, which holds zeros there, and from it into the sprite table at `$0200`: 200 instructions
+in RAM in all, some of them unofficial. The three shots do the work:
+
+| Bytes | Where they come from | Instruction | Effect |
+|---|---|---|---|
+| `CB F0` | horizontal position of the first shot, and a sprite that is off the screen | `SBX #$F0` | X becomes `$10` |
+| `77 00` | tile and colours of the second shot | `RRA $00,X` | the mode at `$0010` goes from `$0B` to `$05` |
+| `17 00` | tile and colours of a sprite that is off the screen | `SLO $00,X` | the mode goes to `$0A` |
+| `77 00` | tile and colours of the third shot | `RRA $00,X` | the mode goes to `$05`, and A becomes `$10` |
+| `81 F0` | horizontal position of the third shot, and a sprite that is off the screen | `STA ($F0,X)` | the mode becomes `$10`, the ending |
+
+An `RTS` among the later sprites then leads back to the main loop, and the ending runs as it always does.
+
+For the method this is a warning. A [bound of 3,639 frames](../games/karnov/README.md) for the ordinary way through
+the last stage stood before this run was found, and the run is 784 frames below it. The bound isn't wrong: it says
+that it only covers that way, and this run never enters the last stage. But a bound for all inputs has to show of
+every frame that its work ends before the next interrupt, or follow the interrupt wherever it comes. The bound of
+222 frames does the first, and refuses a state whose work could last too long. To get past the frames in which a jump
+like this one is possible, it would have to do the second. Both bounds come from tested tools. Nothing about Karnov is
+proved by machine yet.

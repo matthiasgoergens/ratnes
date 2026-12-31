@@ -18,6 +18,7 @@ link each reference movie to its authors.
 | **The Legend of Zelda** (USA, Collector's Edition, MMC1) | [`zelda-191.rnm`](zelda-191.rnm) | **191** | `0:03.178` | Whole ending, returns cleanly to game main loop | Sub-frame `.rnm` (`12,361` `e` events), `0/0/0` clock phase, no open-bus execution after last input. Verified on `ratnes` and Mesen 2.1.1. |
 | **Battletoads** (USA, AxROM) | [`battletoads-3349.rnm`](battletoads-3349.rnm) | **3,348** | `0:55.708` | Power-on to closing scene & text | Native `.rnm` recording required `power-on.dot-offset 1` (`get-first 0`). Verified on proof-checked `ratnes` (`run 51672481983`) and `tools/clocked`. |
 | **Contra** (USA, UNROM) | [`contra-4598.rnm`](contra-4598.rnm) | **4,598** | `1:16.51` | Two-player Stage 1 warp to the full ending | [Requires a specific power-on phase](#4-contra). Verified in `ratnes`, `tools/clocked` and Mesen 2.1.1 with matching clocks. |
+| **Karnov** (USA, mapper 206) | [`karnov-2855.rnm`](karnov-2855.rnm) | **2,855** | `0:47.505` | Stage select to stage 3, then a jump to the ending (first Start to ending) | [Depends on the power-on phase](#5-karnov). Verified in `ratnes` and Mesen 2.1.1 with matching clocks. |
 
 ---
 
@@ -44,6 +45,13 @@ link each reference movie to its authors.
       <img src="media/contra-4598.gif" alt="Contra 4,598 frames Stage 1 credits warp" width="210"><br>
       <b><a href="contra-4598.rnm">contra-4598.rnm</a></b><br>
       Contra — 4,598f (<code>1:16.51</code>)
+    </td>
+  </tr>
+  <tr>
+    <td align="center" width="25%">
+      <img src="media/karnov-2855.gif" alt="Karnov from stage 3 to the ending in 2,855 frames" width="210"><br>
+      <b><a href="karnov-2855.rnm">karnov-2855.rnm</a></b><br>
+      Karnov — 2,855f (<code>0:47.505</code>)
     </td>
   </tr>
 </table>
@@ -187,11 +195,65 @@ ratnes run contra.nes --movie runs/contra-4598.rnm --frames 10650 --record contr
 
 </details>
 
+---
+
+### 5. Karnov
+
+[**Download `karnov-2855.rnm`**](karnov-2855.rnm) · USA, NTSC · Start to ending in **2,855** frames (`0:47.505`)
+
+The run selects stage 3 on the title screen with both controllers, plays for 2,645 frames, and
+[jumps from there to the real ending](../docs/second-game.md#karnov-a-jump-to-the-ending),
+`CONGRATULATIONS!! THE END`. The rest of the game is skipped.
+
+```sh
+ratnes run karnov.nes --movie runs/karnov-2855.rnm --frames 3000 \
+  --split start=press-any:T --split end=ram:eq:0010:10 \
+  --split text=ram:eq:0010:11 --interval start..end --time
+```
+
+This should report the start in frame 64, the ending in frame 2,918 and its text in frame 2,989.
+
+**Clock.** Frame 0 is power-on. The count runs from the first frame that holds Start to the first
+one that ends with `$10` in the byte `$0010`, both included. The last button is pressed in frame 2,917.
+
+**Power-on phase.** The jump needs an interrupt to come within about six CPU cycles, so it depends on
+how the clocks stand at power-on. The movie sets `alignment 0`, `get-first 0` and `dot-offset 0`.
+
+We tried all 24 NTSC [clock combinations](../docs/nondeterminism.md) in `ratnes` with zero-filled RAM.
+**Ten reach the ending:** all eight with dot offset 0, and dot offset 2 with get-first 0 and alignment 0
+or 1. The other 14 miss the jump. Other contents of RAM at power-on haven't been tried.
+
+**Verification: replayed, not proved.** From Start to the ending, `ratnes` and Mesen 2.1.1 with
+[`--mesen-start ratnes`](../tools/compare/mesen_trace.py) agreed in every frame on all of RAM outside
+the stack page. Four things don't work or are open:
+
+- Mesen's own startup timing misses the jump.
+- FCEUmm and QuickNES don't reach the ending with these inputs.
+- It hasn't been tried on a console.
+- It uses the stage select. A version that plays stages 1 and 2 first hasn't been tried.
+
+**Without the jump** the fastest run we have plays stage 9 to its end in 4,889 frames (`1:21.349`):
+[`ordinary.rnm`](../games/karnov/ordinary.rnm). FCEUmm and QuickNES reach the ending with it too, in the
+same frame as `ratnes`. [games/karnov](../games/karnov/README.md) has the lower bounds and the checks.
+
+The inputs of both runs were found by search. We used no published movie, and we don't know whether this
+fault of the game was known before. If you do, [please tell us](https://github.com/mikolalysenko/ratnes/issues/new).
+
+**ROM:** `Karnov (USA).nes` (whole-file SHA-256 `226ab55b61cfa56beb9e707e9aeebf7f8306bcd4f5466e194240a2917bbc015e`).
+
+<details>
+<summary>Keyframe contact sheet (<code>karnov-2855-sheet.png</code>)</summary>
+
+![Karnov 2,855 frames contact sheet](media/karnov-2855-sheet.png)
+
+</details>
+
 ## Publication credits
 
 Thank you to everyone who published a movie, documented a route or preserved an
 earlier run. These are the author credits in our [Mario](../tools/compare/corpus/smb_runs.json)
-and [NES](../tools/compare/corpus/nes_runs.json) catalogs for the four games above.
+and [NES](../tools/compare/corpus/nes_runs.json) catalogs for the first four games above;
+there is no Karnov movie in them.
 Each number links to the original TASVideos publication. We include earlier movies
 even when a later run improved the time. The per-game notes above identify which
 parts we used directly. [Comparison results](../docs/compare-sweep.md) record which
