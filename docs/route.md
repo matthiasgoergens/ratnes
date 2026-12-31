@@ -93,12 +93,16 @@ with some speed. Inputs to the goal; a dash means that the search got stuck befo
 | Game | Board | No niche, width 3,000 | No niche, 100,000 | `niche = auto`, 3,000 | `niche = auto`, 100,000 |
 |---|---|---:|---:|---:|---:|
 | *Super Mario Bros.* | NROM | 1,322 | 1,262 | 1,262 | 1,262 |
-| *Super Mario Bros. 3* | MMC3 | – | – | 1,039 | 968 |
+| *Super Mario Bros. 3* | MMC3 | – | – | refused | 968 |
 | *Batman* | MMC3 | – | – | 701 | 707 |
 | *Mega Man 2* | MMC1 | – | – | 653 | 654 |
 | *Ninja Gaiden* | MMC1 | – | – | – | 796 |
 | *Castlevania* | UxROM | 650 | 650 | 650 | 650 |
 | *Contra* | UxROM | 1,369 | not measured | 1,369 | not measured |
+
+*Refused*: the planner found 1,039 inputs with `lift = plain`, but the whole machine goes another way with them. There the place jumps to
+8,192 for a moment, and as the goal was only `x >= 2600`, this passed for an arrival at first. A goal should say how far is too far
+as well: `goal = x >= 2600 and x < 4096`. The 968 were found and checked with that goal.
 
 So a niche is worth more than 30 times the width where there is something in the way. A wider beam isn't always better: with a niche it
 keeps other states, not only more of them. The searches at 100,000 took 1 to 5 minutes on a GeForce RTX 5090, with everything around them.
@@ -151,7 +155,7 @@ and a dash means that it wasn't reached. A beam of width 300 plays 3 to 9 millio
 plays 7 to 18 million. The states of these beams choose an input in every frame. The last three columns are one search with
 `budget = 12`, after 2, 6 and 12 million frames: the median of five seeds, and the best and the worst.
 
-| Level | Width 300 | Width 1,000 | Best of all beams | 2 million | 6 million | 12 million |
+| Level | Width 300 | Width 1,000 | Best up to width 3,000 | 2 million | 6 million | 12 million |
 |---|---:|---:|---:|---:|---:|---:|
 | *Super Mario Bros.* | 1,324 | 1,262 | 1,262 | 1,263 | 1,263 | 1,263 (1,262 to 1,263) |
 | *Super Mario Bros. 3* | 1,458 | 1,458 | 927 | 934 | 826 | 804 (796 to 825) |
@@ -161,7 +165,8 @@ plays 7 to 18 million. The states of these beams choose an input in every frame.
 | *Castlevania* | 650 | 650 | 650 | 650 | 650 | 650 |
 | *Ninja Gaiden* | - | - | - | - | - | - (824 with two of five seeds) |
 
-The best beams were 500 wide for *Super Mario Bros.* (11 million frames), 2,000 for *Super Mario Bros. 3* (18 million) and 3,000 for *Batman* and
+Much wider beams find a way on *Ninja Gaiden* too: [796 inputs at width 100,000](#what-makes-a-search-good), with several hundred million frames.
+The best beams up to width 3,000 were 500 wide for *Super Mario Bros.* (11 million frames), 2,000 for *Super Mario Bros. 3* (18 million) and 3,000 for *Batman* and
 *Mega Man 2* (17 million each).
 
 `improve` with `budget = 4`, from runs that beams had found, with seeds 1 and 2:
