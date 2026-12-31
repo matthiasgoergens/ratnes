@@ -465,6 +465,25 @@ class TestMovieUtil(unittest.TestCase):
             refused = subprocess.run([RATNES, "movie", "convert", fm2, rnm], capture_output=True, text=True)
             self.assertNotEqual(refused.returncode, 0)
 
+    @unittest.skipUnless(RATNES and os.path.exists(RATNES), "needs a built ratnes")
+    def test_region_and_raw_ports_are_those_of_the_emulator(self):
+        """A Dendy's `.fm2`, and the `fraw` lines that `ratnes` writes for four controllers and for a light gun."""
+        four = "|0|........|........|........|........||\n|1|R...T...|......BA|.......A|........||\n|2|.......A|........|........|........||\n"
+        gun = "|0|........|0 0 0 0 0||\n|0|...U...A|12 34 1 0 0||\n"
+        cases = (("palFlag 0\ndendy 1\nport0 1\nport1 1\nport2 0\n|0|........|........||\n|0|....T...|........||\n", "dendy", [(0x08, 0)], 0, 0),
+                 ("fourscore 1\nport0 1\nport1 1\nport2 0\n" + four, "ntsc", [(0x88, 0x03), (0x01, 0)], 1, 1),
+                 ("port0 1\nport1 2\nport2 0\n" + gun, "ntsc", [(0x11, 0)], 0, 0))
+        with tempfile.TemporaryDirectory() as d:
+            fm2, rnm = os.path.join(d, "run.fm2"), os.path.join(d, "run.rnm")
+            for text, region, pads, resets, power_cycles in cases:
+                with open(fm2, "w", encoding="utf-8") as f:
+                    f.write("version 3\n" + text)
+                done = subprocess.run([RATNES, "movie", "convert", fm2, rnm], capture_output=True, text=True)
+                self.assertEqual(done.returncode, 0, done.stderr)
+                info = movie_util.inspect_movie(rnm)
+                self.assertEqual((info.region, info.pads, info.resets, info.power_cycles), (region, pads, resets, power_cycles))
+                self.assertEqual(movie_util.inspect_movie(fm2).region, region)
+
     def test_parse_position_and_resolve_range(self):
         fps = presets.region_fps("ntsc")
         self.assertEqual(movie_util.parse_position("180", fps), 180)
@@ -760,6 +779,7 @@ class TestEndToEndMockFfmpeg(unittest.TestCase):
                 ratnes_cmd=self.ratnes_cmd,
                 save_movie=saved_rnm,
                 port=8765,
+                console=pipe_client.ConsoleOptions(region="ntsc"),
                 preset_name="discord",
                 last="12f",
                 hud=hud.HudConfig(title="REPLAY", items=("frame", "pad1")),
@@ -775,6 +795,8 @@ class TestEndToEndMockFfmpeg(unittest.TestCase):
             play_argv = json.load(f)
         self.assertIn("--record", play_argv)
         self.assertIn("8765", play_argv)
+        # What is exported in a region has to be played in it.
+        self.assertEqual(play_argv[play_argv.index("--region") + 1], "ntsc")
         meta = _ffprobe_json(out_clip)
         streams = {s["codec_type"]: s for s in meta["streams"]}
         self.assertEqual(streams["video"]["codec_name"], "h264")
