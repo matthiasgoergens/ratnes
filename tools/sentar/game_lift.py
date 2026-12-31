@@ -47,10 +47,12 @@ def validate(config):
         seen.add(address)
 
 
-# docs/savestate-format.md, canonical full save v21 only. CONS starts
+# docs/savestate-format.md, canonical full save of VERSION only. CONS starts
 # after the header + section tag/length. Region, PPU wait and counters
 # precede the 2 KiB RAM. Never project another format or the search key.
-RAM = 6 + 8 + 1 + 8 + 4 * 8
+VERSION = 24  # nes::FORMAT_VERSION
+MAGIC = b"RNST" + VERSION.to_bytes(2, "little") + b"CONS"
+RAM = 6 + 8 + 1 + 8 + 4 * 8  # header, section tag and length, region, PPU wait, four counters
 
 
 def carry(retained, origin, other, state):
@@ -67,8 +69,8 @@ def carry(retained, origin, other, state):
 
 
 def key(state, cells):
-    if not state.startswith(b"RNST\x17\x00CONS") or len(state) < RAM + 2048:
-        raise ValueError("game lift requires a version 21 ratnes savestate")
+    if not state.startswith(MAGIC) or len(state) < RAM + 2048:
+        raise ValueError(f"game lift requires a version {VERSION} ratnes savestate")
     data = bytearray(state)
     for index, keep in cells:
         data[RAM + index] &= keep

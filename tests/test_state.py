@@ -244,8 +244,8 @@ class StateTests(unittest.TestCase):
         self.assertEqual(state_a, state_b)
         self.assertEqual(key_a, key_b)
         self.assertNotEqual(key_a, key_c)
-        # The key's one field without a fixed length is `dma.prev_read`, an address or nothing.
-        self.assertIn(len(key_c) - len(key_a), (-2, 0, 2))
+        # Only the length of `dma.last_access` can differ here: nothing, an address or a byte.
+        self.assertLessEqual(abs(len(key_c) - len(key_a)), 2)
 
     def test_roundtrip_into_dirty_machine(self):
         # 400 checkpoints * 300 cycles = 120,000 cycles (~4 NTSC frames, covering
