@@ -31,7 +31,6 @@ pub fn alone(nes: &mut Nes, quick: &mut Quick, input: Input, listens: bool) -> b
     } else {
         silent(nes, quick, pins, input);
     }
-    quick.until = quick.until.saturating_sub(1);
     if on_board {
         look_again(&nes.cart, quick);
     }

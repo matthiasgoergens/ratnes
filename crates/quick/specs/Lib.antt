@@ -30,6 +30,7 @@ pub mod TilesMmc5
 pub mod TilesLatched
 pub mod Gather
 pub mod Reads
+pub mod Status
 
 pub from Apart use Again, AloneGoes, Passed, Undisturbed, on_board
 pub from Behind use Ahead, Blocked, Moved, Reached, Went, real, settled, to_blank, to_go, told
@@ -56,6 +57,7 @@ pub from QuietFalls use Fits48, HasFile
 pub from QuietMmc5 use Fits5, Has5
 pub from Reads use Asked, Drawn, Known, brought
 pub from RestsMmc5 use OnMmc5
+pub from Status use DotsSteady, FlagsSteady, LowStays, NoOverflow, SteadyResult, Unhit, status_byte
 pub from TilesLatched use
     Banked4, LatchedRow, LatchedTile, OnMmc24, Unturned, latched_answers, latched_byte, latched_bytes, name24
 pub from TilesMmc5 use
@@ -109,6 +111,7 @@ pub from Rattle.ppu.specs.ManyLines use TakesMany, meets_on
 pub from Rattle.ppu.specs.Plain use column_read
 pub from Rattle.ppu.specs.Rises use Halved
 pub from Rattle.ppu.specs.Scroll use row_start
+pub from Rattle.ppu.specs.Sprites use sprite_height_nat
 pub from Rattle.ppu.specs.Tiles use Bytes, line_value, right_of, row_tile, sprites_on, tile_at
 pub from Rattle.ppu.specs.Timing use lines_for, region_timing
 pub from Rattle.ppu.specs.Varied use
