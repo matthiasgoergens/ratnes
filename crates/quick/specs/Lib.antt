@@ -49,13 +49,15 @@ pub from Blank use Rests, caught
 pub from BlankAccess use
     BlankWaitSem, BlankWaitWaits, access_ready, blank_finish_dot, blank_wait_to, wait_dots
 pub from Clocks use
-    Regular, before, flags, line_over, line_over_low, mmc3_line_over, mmc3_line_over_low, past, turn_if
+    LateBeat, Regular, before, early_over, flags, late_over, line_over, line_over_low, mmc3_early_over,
+    mmc3_late_over, mmc3_line_over, mmc3_line_over_low, past, turn_if
 pub from McAcc use
-    cart_is_mcacc, mcacc_cart, mcacc_clocks, mcacc_falls, mcacc_line_board, mcacc_next_p, sprite_falls
+    cart_is_mcacc, mcacc_cart, mcacc_clocks, mcacc_early_board, mcacc_early_cart, mcacc_falls,
+    mcacc_late_board, mcacc_late_cart, mcacc_line_board, mcacc_next_p, sprite_falls
 pub from Copy use
     Fits, Halts, ReadsNext, Room, StaysBlank, Unread, byte_of, copied, dots_in, filled, handed,
     replaced, seen_all
-pub from Counting use Counted, Halves, after_line
+pub from Counting use Counted, Halves, after_early, after_late, after_line
 pub from Lag use Unheard, byte_or_zero, flip, followed, ports_run
 pub from Columns use Continued, Tiled, bytes_of, half
 pub from Draw use

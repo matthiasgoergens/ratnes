@@ -26,7 +26,8 @@ from Rattle.ppu.types use Ppu, Video
 from Rattle.quick.crate.needs use
     line-after-loop-i-preserved-goal, line-after-name-name-requires-clause-above-goal,
     line-after-returns-clause-bytes-goal, line-after-returns-clause-sem-goal,
-    line-counted-returns-clause-sem-goal, line-early-returns-clause-sem-goal,
+    line-counted-returns-clause-sem-goal, line-counted_early-returns-clause-sem-goal,
+    line-counted_late-returns-clause-sem-goal, line-early-returns-clause-sem-goal,
     line-early-returns-then-counts-clause-sem-goal,
     line-early-returns-then-left-need-clause-sem-goal, line-front-returns-clause-sem-goal,
     line-get_pixel-returns-clause-sem-goal, line-halves-loop-i-preserved-goal,
@@ -41,9 +42,11 @@ from Rattle.quick.crate.needs use
     line-to_end-returns-clause-bytes-goal, line-to_end-returns-clause-screen-goal,
     line-to_end-returns-clause-sem-goal, line-whole-returns-clause-sem-goal
 from Rattle.quick.crate.proofs.Look use bytes_in, element
-from Rattle.quick.specs.Clocks use flags, line_over
+from Rattle.quick.specs.Clocks use LateBeat, Regular, early_over, flags, late_over, line_over
 from Rattle.quick.specs.Columns use bytes_of, name_sum
-from Rattle.quick.specs.Counting use Counted, Halves, after_line, halves_more, line_counted
+from Rattle.quick.specs.Counting use
+    Counted, Halves, after_early, after_late, after_line, early_counted, halves_more, late_counted,
+    line_counted
 from Rattle.quick.specs.Draw use Painted, Part
 from Rattle.quick.specs.Heard use Quiet, heard, heard_level, quiet_heard, sees_heard
 from Rattle.quick.specs.Line use
@@ -519,3 +522,74 @@ line-late-returns-clause-sem known =
   finish-late p known.args.ppu.new c known.args.cart.new known.args.video.old known.args.video.new
     quiet starts known.to_end.ensures.bytes wide known.ranges.ppu-pixel-out-length
     known.to_end.ensures.sem known.to_end.ensures.screen known.heard.ensures.sem known.decay.ensures.sem
+
+finish-counted-early :
+  {q : Ppu} (b : Beat) → Regular b → (l : Look) (p faded : Ppu) (c c_new : Cart) (v v_new : Video)
+  (over : ℕ) (tiles : Bool)
+  → Counted c → Sees l c → Starts p → b.from ≡ p.dot → p.bg.latch_nt < 256 → Takes p c
+  → Pictured p c q → Part p.scanline 252 (line_value p c) v v_new
+  → length v.pixels ≡ 61440 → length v_new.pixels ≡ 61440
+  → tiles ≡ tiles_high p → c_new ≡ early_over b tiles over c → faded ≡ decay_dots (257 - b.from) q
+  → ((faded, c_new, v_new) ≡ after_early b over (p, c, v)) × Counted c_new × Sees l c_new
+finish-counted-early {q = q} b reg l p faded c c_new v v_new over tiles host sees starts from latched takes
+    made part h1 h2 htiles hc hdec =
+  let all =
+    early_counted b reg l p c v v_new q faded over made.0 made.1 made.2 made.3 host sees starts from latched
+      takes made.4 made.5 part h1 h2 hdec in
+  let board : early_over b (tiles_high p) over c ≡ c_new =
+    (λ i. early_over b (sym htiles i) over c) ∙ sym hc in
+  subst (λ (k : Cart). ((faded, k, v_new) ≡ after_early b over (p, c, v)) × Counted k × Sees l k) board all
+
+pub line-counted_early-returns-clause-sem {𝓁} : line-counted_early-returns-clause-sem-goal {𝓁}
+line-counted_early-returns-clause-sem known =
+  let p : Ppu = known.args.ppu.old in
+  let c : Cart = known.args.cart.old in
+  let starts : Starts p = known.requires.starts in
+  let takes : Takes p c =
+    takes_here p c starts known.to_257.ensures.bytes
+      ( ( known.ranges.ppu-bg-shift_pat_lo, known.ranges.ppu-bg-shift_pat_hi
+        , known.ranges.ppu-bg-shift_at_lo, known.ranges.ppu-bg-shift_at_hi
+        )
+      , known.ranges.ppu-spr-secondary_oam-length, known.ranges.ppu-pixel-out-length
+      , ( known.ranges.ppu-spr-x-length, known.ranges.ppu-spr-active-length
+        , known.ranges.ppu-spr-pat_lo-length, known.ranges.ppu-spr-pat_hi-length
+        )
+      ) in
+  finish-counted-early known.args.beat.now known.requires.regular known.args.look.now p known.args.ppu.new
+    c known.args.cart.new known.args.video.old known.args.video.new known.args.over known.tiles.result
+    known.requires.board known.requires.sees starts known.requires.from known.ranges.ppu-bg-latch_nt takes
+    known.to_257.ensures.sem known.to_257.ensures.screen known.ranges.video-pixels-length
+    known.to_257.ensures.len known.tiles.is known.line_early.ensures.sem known.decay.ensures.sem
+
+finish-counted-late :
+  {q : Ppu} (b : Beat) → LateBeat b → (l : Look) (p faded : Ppu) (c c_new : Cart) (v v_new : Video)
+  (over : ℕ) (tiles : Bool) (sprites : List Bool)
+  → Counted c → Sees l c → LateStarts p → Bytes p c → Wide p → length p.pixel.out ≡ 2
+  → Fetched p c q → v_new ≡ (last_pixels p v).1 → Halves 8 sprites p
+  → tiles ≡ tiles_high p → c_new ≡ late_over b tiles (flags sprites) over c → faded ≡ decay_dots 84 q
+  → ((faded, c_new, v_new) ≡ after_late b over (p, c, v)) × Counted c_new × Sees l c_new
+finish-counted-late {q = q} b hb l p faded c c_new v v_new over tiles sprites host sees starts bytes wide two
+    fetched hv halves htiles hc hdec =
+  let bits : ℕ → Bool = flags sprites in
+  let all =
+    late_counted b hb l p c v q faded over bits host sees starts bytes wide two fetched halves hdec in
+  let board : late_over b (tiles_high p) bits over c ≡ c_new =
+    (λ i. late_over b (sym htiles i) bits over c) ∙ sym hc in
+  let after =
+    subst (λ (k : Cart). ((faded, k, (last_pixels p v).1) ≡ after_late b over (p, c, v)) × Counted k × Sees l k)
+      board all in
+  ((λ i. (faded, c_new, hv i)) ∙ after.0, after.1, after.2)
+
+pub line-counted_late-returns-clause-sem {𝓁} : line-counted_late-returns-clause-sem-goal {𝓁}
+line-counted_late-returns-clause-sem known =
+  let p : Ppu = known.args.ppu.old in
+  let wide : Wide p =
+    ( known.ranges.ppu-bg-shift_pat_lo, known.ranges.ppu-bg-shift_pat_hi
+    , known.ranges.ppu-bg-shift_at_lo, known.ranges.ppu-bg-shift_at_hi
+    ) in
+  finish-counted-late known.args.beat.now known.requires.beat known.args.look.now p known.args.ppu.new
+    known.args.cart.old known.args.cart.new known.args.video.old known.args.video.new known.args.over
+    known.tiles.result known.halves-sprites.result known.requires.board known.requires.sees known.requires.starts
+    known.to_end.ensures.bytes wide known.ranges.ppu-pixel-out-length known.to_end.ensures.sem
+    known.to_end.ensures.screen known.halves-sprites.ensures.sem known.tiles.is known.line_late.ensures.sem
+    known.decay.ensures.sem
