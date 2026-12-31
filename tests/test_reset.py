@@ -293,6 +293,21 @@ class ResetTests(unittest.TestCase):
                                      f"save {piped}"], "--reset-wiring", wiring, "--movie", movie, "--force")
                     self.assertEqual(sections(ran), sections(piped))
 
+    def test_the_lines_of_a_movie_wait_while_the_button_is_down(self):
+        # Again and again it latches the pads, reads A, and counts in $10 when it is down.
+        path = self.rom(ines(bytes.fromhex("a9018d1640 a9008d1640 ad1640 2901 f002 e610 4c00c0").ljust(16378, b"\xea")
+                             + bytes.fromhex("00c0 00c0 00c0")))
+        movie = os.path.join(self.dir.name, "press.rnm")
+        with open(movie, "w", encoding="ascii") as out:
+            out.write("rnm 1\nregion ntsc\npower-on.ram fill:00\npower-on.alignment 0\nport0 gamepad\nport1 gamepad\n"
+                      "port2 none\nf . ........ ........\nf r ........ ........\n" + "f . ........ ........\n" * 4
+                      + "e 60000 . .......A ........\n")
+        # The number of an `e` line counts the movie's own cycles, and here the last ones come before its button.
+        counts = [ratnes("run", path, "--movie", movie, "--force", "--reset-hold", str(cycles), "--peek", "10").stdout
+                  for cycles in (0, 1000, 20000, 100000)]
+        self.assertEqual(len(set(counts)), 1, counts)
+        self.assertNotIn(b"=00", counts[0])
+
     def test_the_pipe_holds_only_a_line_that_is_low(self):
         path = self.rom(nmi_count_rom())
         out = self.pipe(path, ["step_n 1 00 00", "hold_reset 5", "hold_reset", "hold_reset x"])

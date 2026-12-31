@@ -330,7 +330,8 @@ fn load_optional_movie(options: &Options, image: &[u8], rom: &Rom) -> Result<Opt
         Some(p) => p,
         None => return Ok(None),
     };
-    let m = crate::run::load_movie_path(path, options.force, image, rom)?;
+    // There is no panel for the coins of a Vs. System here.
+    let m = crate::run::load_replayable(path, options.force, crate::run::disk_commands(rom), image, rom)?;
     if crate::plugged::asked_by(&m) {
         crate::say("ratnes: pipe has two standard controllers, and this movie has a light gun or four controllers; use ratnes run --movie\n");
         return Err(());
