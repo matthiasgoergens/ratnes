@@ -184,7 +184,8 @@ class ConsoleModelTests(unittest.TestCase):
         both = (("--ppu-warmup", "off"), ("--ppu", "2c02e"), ("--oam-addr-copies", "on"), ("--slow-rise", "on"),
                 ("--reset-wiring", "ignored"), ("--reset-dot-offset", "1"), ("--console", "nes-101"), ("--console", "av-famicom"),
                 ("--console", "famicom", "--reset-wiring", "front-loader"), ("--console", "famicom", "--ppu-warmup", "on"))
-        cases = [(("run", path, "--frames", "1"), options) for options in (*both, ("--reset-hold", "9"), ("--board-revision", "alt"))]
+        cases = [(("run", path, "--frames", "1"), options) for options in (*both, ("--reset-hold", "9"), ("--board-revision", "alt"),
+                                                                    ("--pc", "8000"))]
         cases += [(("pipe", path), options) for options in both]
         for command, options in cases:
             done = ratnes(*command, *options, *record)

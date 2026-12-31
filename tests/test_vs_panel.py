@@ -222,6 +222,21 @@ class VsPanelTests(unittest.TestCase):
         self.assertNotEqual(done.returncode, 0)
         self.assertIn(b"VS coin", done.stderr)
 
+    def test_a_recording_has_the_coins_or_is_refused(self):
+        image = vs_image(count_coins)
+        path, out = self.write("t.nes", image), os.path.join(self.dir.name, "out.rnm")
+        lines = ["version 3", "port0 1", "port1 1", "port2 0"]
+        lines += [f"|{16 if frame == 10 else 0}|........|........||" for frame in range(40)]
+        movie = self.write("coin.fm2", "\n".join(lines).encode() + b"\n")
+        peek = lambda *args: ratnes("run", path, "--force", "--peek", "10,11", *args)
+        want = peek("--movie", movie)
+        self.assertEqual(peek("--movie", movie, "--record", out).stdout, want.stdout)
+        self.assertEqual(peek("--movie", out).stdout, want.stdout)
+        # With --cycles it has `e` lines, which can't say it.
+        done = peek("--movie", movie, "--record", out, "--cycles", "1000000")
+        self.assertNotEqual(done.returncode, 0)
+        self.assertIn(b"coins", done.stderr)
+
     def test_watchdog(self):
         """Without a read of $4017 the board resets after 1.23 to 1.33 s: twice in 200 frames."""
         starts = lambda watch, frames, *args: self.peek(vs_image(count_starts(watch)), frames, (0x300,), *args)[0]

@@ -182,6 +182,29 @@ class Events(Case):
         self.assertIn(b"e lines", done.stderr)
 
 
+class Refusals(Case):
+    def test_pipe_plays_no_movie_that_run_refuses(self):
+        data = pad_color_rom()
+        rom = self.write("color.nes", data)
+        plain = make_rnm(data, ["f . ........ -"])
+        cases = {
+            "savestate": make_rnm(data, ["f . ........ -"], extra_headers=["savestate abcdef"]),
+            "RAMInitOption": make_rnm(data, ["f . ........ -"], extra_headers=["extra RAMInitOption 1"]),
+            "fds": make_rnm(data, ["f . ........ -"], extra_headers=["fds 1"]),
+            "FDS disk insert": make_rnm(data, ["f +04 ........ -"]),
+            "VS coin": make_rnm(data, ["f +10 ........ -"]),
+            "powerpad": plain.replace(b"port0 gamepad", b"port0 powerpad").replace(b"f . ........ -", b"fraw 0 - - -"),
+        }
+        for what, movie in cases.items():
+            with self.subTest(what):
+                path = self.write("m.rnm", movie)
+                run, pipe = (ratnes(command, rom, "--movie", path) for command in ("run", "pipe"))
+                self.assertNotEqual(run.returncode, 0)
+                self.assertNotEqual(pipe.returncode, 0, pipe.stdout)
+                self.assertIn(what.encode(), run.stderr)
+                self.assertEqual(run.stderr, pipe.stderr)
+
+
 class Skipping(Case):
     def test_the_frame_after_a_skip_is_the_one_after_as_many_steps(self):
         data = pad_color_rom()
