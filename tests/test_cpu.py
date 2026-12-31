@@ -207,7 +207,10 @@ fn check(mode: u8, op: u8, step: u8, phase: u8, mask: u8) -> bool {
 
 // Real instruction streams. Check the actual data and address pins,
 // including the page-cross address on the four unstable store families.
+// A stall in the dummy read takes `& (H + 1)` out of the byte (here $5A for
+// $5A & $21 = 0), but not out of the high byte of a page-cross address.
 // https://www.nesdev.org/wiki/CPU_unofficial_opcodes
+// https://www.nesdev.org/wiki/Programming_with_unofficial_opcodes
 fn store(opcode: u8, cross: bool, stall: bool) -> bool {
     let mut c = Cpu::power_on();
     let go = lines(true, false);
@@ -237,7 +240,7 @@ fn store(opcode: u8, cross: bool, stall: bool) -> bool {
     let pin = c.pins();
     let sta = opcode == 0x91 || opcode == 0x99 || opcode == 0x9D;
     let value: u8 = if sta { 0xFF } else if stall { 0x5A } else { 0 };
-    let address: u16 = if !cross { 0x2062 } else if sta || stall { 0x2156 } else { 0x0056 };
+    let address: u16 = if !cross { 0x2062 } else if sta { 0x2156 } else { 0x0056 };
     if !pin.write || pin.addr != address || pin.data != value || bytes(&c)[27] != 0 {
         return false;
     }
