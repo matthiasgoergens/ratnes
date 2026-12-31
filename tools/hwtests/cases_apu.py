@@ -269,6 +269,18 @@ def dma_and_cpu():
                 yield Case("DMC DMA, LOADS", "%s, HALF %d +%d" % (what, half, k), load(k), 4)
 
 
+def conflicts():
+    """The refill of a sample's 22nd byte, at $C015, while the CPU waits to read $4000: the sound chip then answers that
+    address as its $4015 too, which clears the frame counter's interrupt flag. The fetches before have held the CPU for 82
+    cycles in all. Four distances earlier the fetch holds the look at $4015 itself, which clears the flag anywhere.
+    https://www.nesdev.org/wiki/DMA#Register_conflicts"""
+    for at in (0x4000, 0x0310):
+        for k in range(-5, 4):
+            s = Script().put(0, 0x4017).put(2, 0x4013).put(0, 0x4012).put(0x0F, 0x4010).until(TURN + 49 * PERIOD + 60).put(0x10, 0x4015)
+            s.until(TURN + 70 * PERIOD + k - 4 - 82).do("lda $%04X\n" % at).look(0x4015, 0).look(0x4015, 1).put(0, 0x4015)
+            yield Case("DMC DMA, REFILLS", "CONFLICT AT $%04X %+d" % (at, k), s.text, 2, timed=False)
+
+
 def sprite_dma():
     """$4014 from both halves of the APU's cycle, alone and with a fetch in each part of it.
     https://www.nesdev.org/wiki/DMA#OAM_DMA"""
@@ -335,5 +347,5 @@ def interrupts():
 
 def cases():
     for make in (length_switches, lengths, length_edges, frame_counter, mode_changes, sample_rates, sample_flags, sample_stops, looks,
-                 dma_and_cpu, sprite_dma, interrupts):
+                 dma_and_cpu, conflicts, sprite_dma, interrupts):
         yield from make()

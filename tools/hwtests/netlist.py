@@ -11,6 +11,10 @@ import sys
 PINS = "clk_in res irq nmi so rw sync phi2".split()
 # The clock and the two sides of the latch of the pulse that reports a fetched sample byte.
 LATCH = (11434, 13947, 13907)
+# The published netlist lacks one switch. The decoder of a read of $4015 (node 10975) has inputs for A0, A2, A3 and A4, but
+# none for A1, so that a read of $4017 gives the sound chip's status, and clears the frame interrupt. On a console that
+# read gives the second controller. All other decoders have an input for each of the five lines.
+MISSING = ("_ab1", 10975)
 
 
 def read(folder):
@@ -22,6 +26,7 @@ def read(folder):
         pulled.setdefault(int(m[1]), m[2] == "+")
     switches = [tuple(map(int, m.groups())) for m in re.finditer(
         r"^\s*\[\s*'[^']+'\s*,\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)\s*,", text("transdefs.js"), re.M)]
+    switches.append((names[MISSING[0]], MISSING[1], names["gnd"]))
     return names, pulled, switches
 
 

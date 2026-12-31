@@ -3,14 +3,16 @@
 Each JSON file records a completed check of a lower bound **in frames from Start**.
 The [proof notes](../../../docs/optimality.md) describe the machine model, the
 goal and the limits of this result. The bound applies to the full game.
-The records for 1,803, 1,421 and 769 are new certificates. The ones for 1,803 and
-1,421 cover all of World 1-1 until the player controls Mario in 1-2, the first of
-them with the game clock. The one for 769 covers the level up to its flagpole.
+The records for 1,965, 1,803, 1,421 and 769 are new certificates. The one for
+1,965 covers all of World 1-1 and the first two sections of 1-2. The ones for
+1,803 and 1,421 end where the player controls Mario in 1-2, and the one for 769 at
+the flagpole of 1-1.
 The [parent directory](../README.md) explains how they are put
 together. The records from 424 to 435 belong to an older series of certificates.
 
 | Frames | Split | Inputs including controls | Bytes | Claim time |
 | ---: | ---: | ---: | ---: | ---: |
+| [1,965](1965.json) | 152 + 1,813 | 82 | 5,003,629,912 | 1,634.1 s |
 | [1,803](1803.json) | 152 + 1,651 | 64 | 3,875,279,386 | 739.1 s |
 | [1,421](1421.json) | 152 + 1,269 | 66 | 3,496,707,011 | 689.9 s |
 | [769](769.json) | 152 + 617 | 36 | 2,132,915,749 | 6,178.4 s |
@@ -28,7 +30,8 @@ together. The records from 424 to 435 belong to an older series of certificates.
 | [425](425.json) | 152 + 273 | 67 | 5,307,945,465 | 2,078.54 s |
 | [424](424.json) | 152 + 272 | 65 | 5,184,871,380 | 2,022.58 s |
 
-The certificate inputs and original logs are archived privately. These
+The certificate inputs for 1,965 are in the [release](https://github.com/mikolalysenko/ratnes/releases/tag/smb-proof-1965).
+The others and the original logs are archived privately. These
 checkpoints contain the file names, sizes, SHA-256 digests, joint book order,
 checker identity and results for the claim and both controls. A digest can
 identify a recovered file. It cannot reconstruct a missing file or establish
@@ -97,16 +100,17 @@ allow the changed byte. **more** fails only after all books have been read, so
 it takes about as long as the claim. The run needs less than 7 GB of memory
 with three threads.
 
-1,803 and 1,421 work the same way, but with a newer checker: the
+1,965, 1,803 and 1,421 work the same way, but with a newer checker: the
 [checked Linux binary of 30 December](https://github.com/mikolalysenko/ratnes/actions/runs/52809867561).
 The tool compares its SHA-256 with the one in the record and refuses any
 other. With 14 threads the claim for 1,421 took 690 seconds and **more** 696,
-each with less than 8 GB of memory. For 1,803 it was 739.1 and 1,110.3 seconds, on a
-machine that had other work as well, and less than 9 GB.
+each with less than 8 GB of memory. For 1,803 it was 739.1 and 1,110.3 seconds and
+less than 9 GB, for 1,965 1,634.1 and 2,223.8 seconds and less than 14 GB, on a
+machine that had other work as well.
 
 ## Record format
 
-This describes version 1, used from 424 to 435. Version 2, used for 769, 1,421 and 1,803, is at the end.
+This describes version 1, used from 424 to 435. Version 2, used from 769 on, is at the end.
 
 The checkpoint number is the lower bound. Each row of `files` holds
 `[name, bytes, sha256]` in the order of the original input manifest.

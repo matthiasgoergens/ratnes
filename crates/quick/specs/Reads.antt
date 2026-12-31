@@ -96,7 +96,7 @@ pub laid_more :
   (p : Ppu) (c : Cart) (ks us : Brought) (n : ℕ) (k : Column) (colors : ℕ) (old new : List ℕ) →
   Laid (given_tile p ks) n old → ((i : ℕ) → i < n → ks i ≡ us i) → us n ≡ k →
   colors ≡ column_colors k.1 (right_of p.v n) (right_of p.v n) →
-  Each new (over (8 * n + 16) (column_code k.2 k.3 colors) (at old)) →
+  Each new (over (8 * (n + 2)) (column_code k.2 k.3 colors) (at old)) →
   Laid (given_tile p us) (suc n) new
 laid_more p c ks us n k colors old new laid same last palette put =
   let w = right_of p.v n in

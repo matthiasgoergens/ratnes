@@ -25,10 +25,11 @@ import font
 import cases_apu
 import cases_cpu
 import cases_random
+import cases_twice
 from case import Case
 
 EXPECTED = os.path.join(HERE, "expected.txt")
-MODULES = (cases_cpu, cases_apu, cases_random)
+MODULES = (cases_cpu, cases_apu, cases_twice, cases_random)
 BANK, TESTS = 0x4000, 0x8000
 RECORD = 12
 # Cycles from the fetch at `launch` to the moment when $4015 first shows the frame counter's flag, less what
@@ -39,6 +40,8 @@ FLAG_AT = 29798
 class Rom:
     MOST = 3072                     # there is room for 3 * 256 bytes of results
     FILL = 0xC000                   # where the pages of fixed numbers begin
+    TAIL = ""                       # for the two bytes before the vectors
+    WAKE = "reset"                  # where a console starts
 
     def __init__(self, cases, expected):
         self.cases, self.expected, self.chip = cases, expected, None
@@ -51,6 +54,10 @@ class Rom:
     def source(self):
         return open(os.path.join(HERE, "runner.s")).read()
 
+    def last(self):
+        """Code behind everything that a test can depend on."""
+        return ""
+
     def runner(self, banks, single, start=0):
         text = self.source()
         text = text.replace("        .include screen\n", open(os.path.join(HERE, "screen.s")).read())
@@ -58,7 +65,7 @@ class Rom:
         text += "\n".join(["numbers: .byte " + ",".join(map(str, range(64))), "banks: .byte %d" % banks,
                            "groups: .byte %d" % len(self.groups),
                            "group_at: .word " + ",".join("group%d" % i for i in range(len(self.groups)))] + names)
-        text += "\n.org $FFF0\nsingle: .byte %d,%d\nalone_at: .word 0,0,numbers\n.org $FFFA\n.word nmi,reset,irq\n" % (single, start)
+        text += "\n" + self.last() + "\n.org $FFF0\nsingle: .byte %d,%d\nalone_at: .word 0,0,numbers\n%s.org $FFFA\n.word nmi,%s,irq\n" % (single, start, self.TAIL, self.WAKE)
         code, names = asm.assemble(text, 0xC000)
         assert len(code) == BANK, len(code)
         out, r = bytearray(code), random.Random(2)
@@ -79,20 +86,23 @@ class Rom:
 
     def banks(self):
         """[(tests, bytes)]: each bank has a table first, then names and expected bytes, then the tests. None of them
-        crosses from one page into another unless it is longer than a page, and then it begins with one."""
-        rest, made = list(self.cases), []
+        crosses from one page into another unless it is longer than a page, and then it begins with one. If the next test
+        would leave the rest of a page empty, the first of the later ones that fits there goes before it."""
+        rest, made = [(c, len(self.code(c, TESTS))) for c in self.cases], []
         while rest:
             take, size, used = [], 2, 0
             while rest:
-                case = rest[0]
-                at, long = place(used, len(self.code(case, TESTS)))
+                gap = place(used, rest[0][1])[0] - used
+                turn = next((i for i, (_, n) in enumerate(rest) if gap and place(used, n)[0] == used), 0)
+                case, long = rest[turn]
+                at, long = place(used, long)
                 more = RECORD + len(case.name) + 1 + len(self.asked(case, b"")[2])
                 if (size + more + 255) // 256 * 256 + at + long > BANK:
                     break
                 take.append((case, at))
                 size, used = size + more, at + long
-                rest.pop(0)
-            assert take, "a test too long for a bank: " + rest[0].name
+                rest.pop(turn)
+            assert take, "a test too long for a bank: " + rest[0][0].name
             made.append(self.bank(take, size))
         return made
 
@@ -156,7 +166,7 @@ class Rom:
 
 def place(used, long):
     """Where in the bank the next test goes, and its length: short tests share a page."""
-    long = (long + 127) // 128 * 128
+    long = (long + 63) // 64 * 64
     if used % 256 + long > 256:
         used = (used + 255) // 256 * 256
     return used, long
@@ -239,6 +249,13 @@ def calibrate(netlist, jobs):
     print("FLAG_AT = %d" % (low + 1 + own))
 
 
+# Where consoles decide against the simulation. ASL $4015 writes $20 at the end, which stops the sample channel, and here that comes
+# one or two cycles before the output unit takes the buffer. The simulation still makes the whole fetch. Consoles give up after its
+# first cycle, three cycles sooner (AccuracyCoin, "Explicit DMA Abort"), and so does the second 2A03 (second.txt).
+# https://www.nesdev.org/wiki/DMA#Bugs
+CONSOLES = {"TWO WRITES/ASL $4015 AT A FETCH %d" % k: (931, bytes.fromhex("000010")) for k in (-2, -1)}
+
+
 def fill(netlist, jobs, everything, groups=()):
     cases, table = all_cases(ready=False), read_expected()
     rom = Rom(cases, None)
@@ -246,6 +263,7 @@ def fill(netlist, jobs, everything, groups=()):
     wanted = {c.key for c in cases if c.source.startswith("chip") and (everything or c.group in groups or table.get(c.key, ("",))[0] != checks[c.key])}
     with tempfile.TemporaryDirectory() as folder:
         found = run_chip(rom, wanted, netlist, jobs, folder) if wanted else {}
+    found.update((key, row) for key, row in CONSOLES.items() if key in wanted)
     lines = ["# What each test must leave behind: its name, a checksum of its code, the cycles that it takes, its bytes."]
     failed = []
     for case in cases:
