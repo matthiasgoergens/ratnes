@@ -1090,19 +1090,17 @@ impl Nes {
         let apu_active = !pal && cpu_addr >= 0x4000 && cpu_addr <= 0x401F;
         let reg = dma_addr & 0x1F;
         if apu_active && reg == 0x15 {
-            let apu_val = self.apu.read_status();
-            if is_dmc {
-                // DMC bus conflict clears the frame IRQ flag without driving
-                // the external bus or sample byte with APU status. The status keeps the sample
-                // byte off the internal data bus: AccuracyCoin, "Internal Data Bus", test 2.
-                // https://github.com/100thCoin/AccuracyCoin
-                self.bus = ext;
-                self.apu.dmc_supply(ext, self.dma.loads_early());
-                return (ext, 0, 0x4015);
-            }
             // Nothing drives bit 5: it is still that of the byte before, and not `ext`'s, as the Visual
             // 2A03 shows. https://www.nesdev.org/wiki/APU#Status_($4015)
-            let val = apu_val | (self.bus & 0x20);
+            let val = self.apu.read_status() | (self.bus & 0x20);
+            if is_dmc {
+                // The chip takes the status for a sample and leaves the byte on its pins alone
+                // (tests/test_dma_registers.py). Bit 5 on the internal data bus stays as it was:
+                // AccuracyCoin, "Internal Data Bus", test 2. https://github.com/100thCoin/AccuracyCoin
+                self.bus = ext;
+                self.apu.dmc_supply(val, self.dma.loads_early());
+                return (ext, 0, 0x4015);
+            }
             self.bus = val;
             return (val, 0, 0x4015);
         }
@@ -1112,8 +1110,10 @@ impl Nes {
             let val = (ext & 0xE0) | bit;
             self.bus = val;
             if is_dmc {
+                // The sample is the byte on the pins, with the pad's bits in it.
+                // https://www.nesdev.org/wiki/DMA#Register_conflicts
                 self.internal_bus = val;
-                self.apu.dmc_supply(ext, self.dma.loads_early());
+                self.apu.dmc_supply(val, self.dma.loads_early());
             }
             return (val, 1u8 << port, 0x4000 | reg);
         }

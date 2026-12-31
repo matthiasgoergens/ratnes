@@ -24,8 +24,9 @@ ratnes run GAME.nes --movie IN.fm2 --force                  # command 16 of a fr
 | `on` | None of these: a panel for an image whose header doesn't ask for one |
 
 **The light gun** is `--zapper 1:...`, as on a home console. It hangs on `$4016` in place of the first stick there and answers through the same shift
-register: eight bits, of which the gun drives the last two, [the light and the trigger](https://www.nesdev.org/wiki/Zapper#Vs._System). Which of the panel's levels the other
-bits have is [MAME's](https://github.com/mamedev/mame/blob/master/src/mame/nintendo/vsnes.cpp) (UNPINNED). It sees the RGB PPU's colours, not a 2C02's.
+register, [with the protocol of a standard controller](https://www.nesdev.org/wiki/Zapper#Output_($4016/$4017_read)): eight bits, of which the last two are the light and the
+trigger. That it hangs on `$4016` is how [MAME](https://github.com/mamedev/mame/blob/master/src/mame/nintendo/vsnes.cpp) has it for the three games with a gun; the wiki doesn't say (UNPINNED).
+It sees the RGB PPU's colours, not a 2C02's.
 
 It is a device beside the console, like the Arkanoid controller, so a savestate and a recording don't hold it, and `--panel` can't be used
 with them. `ratnes pipe` and `serve` have no panel yet: there the ports are a home console's. `search` refuses these images.

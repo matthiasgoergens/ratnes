@@ -3,8 +3,9 @@
 -- Separate this from the bits required by arbitration and timing.
 -- https://www.nesdev.org/wiki/DMA
 -- https://www.nesdev.org/wiki/CPU_memory_map
-from Prim.Native.Nat use ℕ, bit_and
+from Prim.Native.Nat use ℕ, bit_and, bit_or, ◌-◌
 from Rattle.apu.specs.Apu use apu_dmc_supply, apu_read_status
+from Rattle.apu.specs.Dmc use dmc_supply
 from Rattle.apu.types use Apu
 from Rattle.lift.crate.proofs.R1LateStore use ppu-read-from, ppu-write-from
 from Rattle.lift.crate.proofs.R1Clock use cases-bit
@@ -20,6 +21,7 @@ from Rattle.nes.specs.Dma use dma_loads_early
 from Rattle.nes.specs.MemoryMap use ppu_moment, read_cart_val
 from Rattle.nes.specs.NesCycle use
     perform_bus_access_spec, read_cpu_spec, read_dma_bus_spec, read_external_spec, write_spec
+from Rattle.nes.specs.Ports use ports_read_port
 from Rattle.nes.types use Input, Nes, dma-BusOwner as Owner
 from Rattle.ppu.specs.Theorems use PpuNmiSemantics
 from RattleGenerated.Prelude use
@@ -131,12 +133,17 @@ sample a x y i =
     let reg = bit_and x 31 in
     let ext = read_external_spec a x in
     let old = external a x in
-    let kept = supply ext.0.apu.dmc ext.1 (dma_loads_early ext.0.dma) ∙ ap (λ m. m.bits_remaining) old.4 in
+    -- whatever the byte is that the chip takes for a sample
+    let kept : (v : ℕ) → (dmc_supply ext.0.apu.dmc v (dma_loads_early ext.0.dma)).bits_remaining
+        ≡ a.apu.dmc.bits_remaining =
+      λ v. supply ext.0.apu.dmc v (dma_loads_early ext.0.dma) ∙ ap (λ m. m.bits_remaining) old.4 in
+    let status-byte = bit_or (apu_read_status ext.0.apu).1 (bit_and ext.0.bus 32) in
+    let pad-byte = bit_or (bit_and ext.1 224) (ports_read_port ext.0.ports (reg - 22) i.pads).1 in
     elim (cases-bit (active && eqb reg 21)) [
-      inl status ↦ rw status (old.0, old.1, old.2, old.3, kept)
+      inl status ↦ rw status (old.0, old.1, old.2, old.3, kept status-byte)
     | inr s ↦ elim (cases-bit (active && (eqb reg 22 || eqb reg 23))) [
-        inl pad ↦ rw (s, pad) (old.0, old.1, old.2, old.3, kept)
-      | inr bus ↦ rw (s, bus) (old.0, old.1, old.2, old.3, kept)
+        inl pad ↦ rw (s, pad) (old.0, old.1, old.2, old.3, kept pad-byte)
+      | inr bus ↦ rw (s, bus) (old.0, old.1, old.2, old.3, kept ext.1)
       ]
     ]
 

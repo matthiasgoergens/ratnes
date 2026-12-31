@@ -164,15 +164,15 @@ read_dma_bus_spec nes dma_addr cpu_addr input is_dmc =
   let reg = bit_and dma_addr 31 in
   cond (apu_active && eqb reg 21)
     (let ra = apu_read_status n1.apu in
+     let val = bit_or ra.1 (bit_and n1.bus 32) in
      cond is_dmc
-       (record n1 { apu = apu_dmc_supply ra.0 ext (dma_loads_early n1.dma); bus = ext }, ext, 0, 16405)
-       (let val = bit_or ra.1 (bit_and n1.bus 32) in
-        (record n1 { apu = ra.0; bus = val }, val, 0, 16405)))
+       (record n1 { apu = apu_dmc_supply ra.0 val (dma_loads_early n1.dma); bus = ext }, ext, 0, 16405)
+       (record n1 { apu = ra.0; bus = val }, val, 0, 16405))
     (cond (apu_active && (eqb reg 22 || eqb reg 23))
       (let port = reg - 22 in
        let rp = ports_read_port n1.ports port input.pads in
        let val = bit_or (bit_and ext 224) rp.1 in
-       let next_apu = cond is_dmc (apu_dmc_supply n1.apu ext (dma_loads_early n1.dma)) n1.apu in
+       let next_apu = cond is_dmc (apu_dmc_supply n1.apu val (dma_loads_early n1.dma)) n1.apu in
        let ibus = cond is_dmc val n1.internal_bus in
        (record n1 { ports = rp.0; apu = next_apu; bus = val; internal_bus = ibus }, val,
         cond (eqb port 0) 1 2, bit_or 16384 reg))
