@@ -114,10 +114,11 @@ pub(crate) struct Hints {
     pub(crate) exits: Hint,
     wait: [u8; 4096],
     miss: [u8; 4096],
+    pub(crate) tally: u32,
 }
 
 pub(crate) fn fresh() -> Hints {
-    Hints { rows: none(), exits: none(), wait: [0; 4096], miss: [0; 4096] }
+    Hints { rows: none(), exits: none(), wait: [0; 4096], miss: [0; 4096], tally: 0 }
 }
 
 fn slot(pc: u16, k: usize) -> usize
@@ -131,6 +132,28 @@ fn slot(pc: u16, k: usize) -> usize
 pub(crate) fn hurry(h: &mut Hints, on: bool) {
     h.rows.brisk = on;
     h.exits.brisk = on;
+}
+
+/// Another state of a split is checked.
+pub(crate) fn count(h: &mut Hints) { h.tally = h.tally.wrapping_add(1); }
+
+fn crowd(vs: &[u8; 256]) -> u32 {
+    let mut n: u32 = 0;
+    let mut i: usize = 0;
+    while i < 256 {
+        n = n.wrapping_add(vs[i] as u32);
+        i += 1;
+    }
+    n
+}
+
+/// Whether a try can save much after the first of the values vs of a cell. The
+/// tally was old before it. A state with open cells takes as long as several
+/// others, since each sum that has them goes through all their values.
+pub(crate) fn worth(h: &Hints, first: bool, old: u32, vs: &[u8; 256]) -> bool {
+    if !first { return false; }
+    let each = h.tally.wrapping_sub(old);
+    each.wrapping_mul(crowd(vs).wrapping_sub(1)) >= 16
 }
 
 /// Whether to try a state at pc whose cell k would be split next as it is.
