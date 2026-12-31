@@ -43,7 +43,7 @@ Verified:
 - [ ] Equal state keys give equal futures, as a theorem and not only as a test.
 - [x] `cycle` computes the specification needed for R1 and exact search (#11): `CPU7/8`
       (`cpu_clock_eq_fn`, `Cpu::sync`, `monitor.rt`, plus all 105 unofficial opcodes via
-      `unoff`/`batch3` and a standalone Lean 4 export covering all `256/256` opcodes), `NES9`
+      `unoff`/`batch3`, for cycles with RDY high and no reset or interrupt asked for or pending, and a standalone Lean 4 export covering all `256/256` opcodes), `NES9`
       (`cycle_sem`, `exec_sem`, `ok_state`), `93` specified PPU functions (machine + savestate
       codec), and `R1Console.lower`/`.exact` discharge all chip premises on `main`.
 
