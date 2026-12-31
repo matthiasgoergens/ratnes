@@ -5,7 +5,7 @@
 -- - https://www.nesdev.org/wiki/Open_bus_behavior
 -- - https://www.nesdev.org/wiki/Standard_controller
 
-from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌<◌, ◌^◌
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌<◌, ◌≤◌, ◌^◌
 from Rattle.apu.specs.Many use apu_clocks, clocks-odd
 from Rattle.apu.types use Apu
 from Rattle.cart.specs.Sides use cart_after
