@@ -1,6 +1,7 @@
 """Pure-Python `.rnm`, `.fm2`, and `.bk2` movie inspection, trimming, and range parsing."""
 from __future__ import annotations
 
+import base64
 import dataclasses
 from fractions import Fraction
 import os
@@ -75,6 +76,14 @@ def format_pad_str(mask: int) -> str:
     return "".join(chars)
 
 
+def _raw_pad(field: str, headers: Dict[str, str], port: int) -> int:
+    """The buttons in a port field of an `fraw` line, which is base64; none for a device without them."""
+    raw = "" if field == "-" else base64.b64decode(field, validate=True).decode("utf-8", "replace")
+    if headers.get("fourscore") != "1" and headers.get(f"port{port}", "gamepad") != "gamepad":
+        return 0
+    return parse_pad_str(raw)
+
+
 def _parse_rnm_text(text: str, path: str, fmt: str = "rnm") -> MovieInfo:
     lines = text.splitlines()
     if not lines or lines[0].strip() != "rnm 1":
@@ -108,16 +117,16 @@ def _parse_rnm_text(text: str, path: str, fmt: str = "rnm") -> MovieInfo:
         elif tag == "fraw":
             if len(parts) < 4:
                 raise MovieUtilError(f"{path}:{lineno}: malformed fraw line {line!r}")
-            flags = parts[1]
-            if "r" in flags:
-                resets += 1
-            if "p" in flags:
-                power_cycles += 1
-            p0 = int(parts[2], 16) if parts[2] != "-" else 0
-            p1 = int(parts[3], 16) if parts[3] != "-" else 0
+            try:
+                cmd = int(parts[1])
+                p0, p1 = (_raw_pad(field, headers, port) for port, field in enumerate(parts[2:4]))
+            except ValueError as exc:
+                raise MovieUtilError(f"{path}:{lineno}: malformed fraw line {line!r}") from exc
+            resets += cmd & 1
+            power_cycles += cmd >> 1 & 1
             if first_start is None and ((p0 & BTN_START) or (p1 & BTN_START)):
                 first_start = len(pads)
-            pads.append((p0 & 0xFF, p1 & 0xFF))
+            pads.append((p0, p1))
         elif tag == "e":
             # Cycle-stamped event; doesn't advance frame count.
             continue
@@ -189,8 +198,11 @@ def _parse_fm2_text(text: str, path: str) -> MovieInfo:
             val = parts[1].strip() if len(parts) > 1 else ""
             headers[key] = val
 
-    pal_flag = headers.get("palFlag", "0").strip()
-    region = "pal" if pal_flag == "1" else "ntsc"
+    region = "ntsc"
+    if headers.get("palFlag") == "1":
+        region = "pal"
+    elif headers.get("dendy") == "1":
+        region = "dendy"
     return MovieInfo(
         path=path,
         fmt="fm2",

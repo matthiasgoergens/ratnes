@@ -482,8 +482,6 @@ def record_and_export(
         play_cmd = [sys.executable, PLAY_SCRIPT, rom, "--ratnes", ratnes_bin]
         if use_tk:
             play_cmd.extend(["--tk", "--movie-out", movie_path, "--scale", str(tk_scale)])
-            if console and console.region:
-                play_cmd.extend(["--region", console.region])
             print(
                 "Recording in tkinter window — close the window when done to export clip.",
                 file=sys.stderr,
@@ -496,6 +494,9 @@ def record_and_export(
                 file=sys.stderr,
                 flush=True,
             )
+
+        if console and console.region:
+            play_cmd.extend(["--region", console.region])
 
         proc = subprocess.Popen(play_cmd)
         try:
