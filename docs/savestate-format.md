@@ -52,6 +52,13 @@ Changelog:
 > `ppu.power_on_palette`, `ppu.power_on_vblank`, or
 > `ppu.power_on_sprite_overflow`.
 
+Part of this is proved. `Nes::save` and `Nes::key` append exactly the bytes that
+[`crates/nes/specs/StateCodec.antt`](../crates/nes/specs/StateCodec.antt) writes down, and two
+machines with the same ROM and equal keys are equal in every field but the ones named above; with
+equal savestates they are equal in every field. The theorems assume that each of the cartridge's
+memories is under 4 GiB and that the two bits of the CPU's status byte that no flag owns stand as
+the CPU keeps them. That the fields left out change nothing later on is tested, not proved.
+
 Every state struct (`Nes`, `Cpu`, `Ppu`, `Apu`, `Cart` and everything inside
 them) derives `Clone`, `PartialEq`, and `Eq`. Forking a state is `nes.clone()`.
 
