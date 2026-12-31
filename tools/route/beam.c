@@ -88,7 +88,9 @@ typedef struct {
 } Layer;
 typedef struct { u64 frames, errors, goals, goal_at, twins, old, lost; i32 top; } Facts; /* about a layer's children */
 
-enum { CHUNK = 256 };
+enum { CHUNK = 256, FINE = 16 };
+/* So many states a thread takes at a time: few in a narrow layer, or most threads would have nothing to do. */
+static size_t chunk_of(size_t n) { return n < CHUNK * 16 ? FINE : CHUNK; }
 /* --hold: a frame that doesn't read the pads gives one child for all inputs. If states keep the input that they choose here, a later
  * frame may read it, so there is a child for each, and they count as different. phase: how far the children are within the hold, 0 if
  * they choose again. States that keep different inputs and become equal later are still taken for one: keeping them all apart
@@ -103,7 +105,8 @@ static void tell_held_apart(Child *out, int chosen, u32 phase) {
 static void cpu_expand_part(size_t k, void *arg) {
     Layer *l = arg;
     static _Thread_local RtState mid, s;
-    for (size_t i = k * CHUNK; i < l->n && i < (k + 1) * CHUNK; i++) {
+    const size_t some = chunk_of(l->n);
+    for (size_t i = k * some; i < l->n && i < (k + 1) * some; i++) {
         Child *out = &l->child[i * inputs];
         const u32 one = l->held ? l->held[i].input : 0;
         if (l->held) no_children(inputs, out);
@@ -119,7 +122,8 @@ static void cpu_expand_part(size_t k, void *arg) {
 }
 static void cpu_follow_part(size_t k, void *arg) {
     Layer *l = arg;
-    for (size_t i = k * CHUNK; i < l->picked && i < (k + 1) * CHUNK; i++) {
+    const size_t some = chunk_of(l->picked);
+    for (size_t i = k * some; i < l->picked && i < (k + 1) * some; i++) {
         const Pick p = l->pick[i];
         if (l->known && l->known[i]) continue;
         if (l->held && l->kept) { l->next[i] = l->kept[p.parent]; continue; }
@@ -459,7 +463,7 @@ static void sample(FILE *f, size_t n) {
 }
 #include "mend.h"
 /* Plays the winners of a layer: `next` is then their machines. */
-static void go_on(Layer *l, Gpu *g) { if (g) gpu_again(g, l); else each((l->picked + CHUNK - 1) / CHUNK, cpu_follow_part, l); }
+static void go_on(Layer *l, Gpu *g) { if (g) gpu_again(g, l); else each((l->picked + chunk_of(l->picked) - 1) / chunk_of(l->picked), cpu_follow_part, l); }
 
 /* Children that came out otherwise when the whole program played them, for reduce.c to learn from: a few of each layer, and
  * of those what is shown after the last input only. */
@@ -742,7 +746,7 @@ int main(int argc, char **argv) {
         double t = now();
         l.held = depth % road.hold ? past[depth - 1].p : 0;
         l.hold = (u32)road.hold; l.phase = (u32)((depth + 1) % road.hold);
-        if (g) gpu_expand(g, &l); else each((l.n + CHUNK - 1) / CHUNK, cpu_expand_part, &l);
+        if (g) gpu_expand(g, &l); else each((l.n + chunk_of(l.n) - 1) / chunk_of(l.n), cpu_expand_part, &l);
         t_expand += now() - t; t = now();
         Facts facts;
         if (g) gpu_choose(g, &l, width, &facts);
