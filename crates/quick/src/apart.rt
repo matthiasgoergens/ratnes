@@ -53,6 +53,7 @@ fn silent(nes: &mut Nes, quick: &mut Quick, pins: Pins, input: Input)
     quick.owed += 1;
     quick.behind += 1;
     quick.left -= 1;
+    quick.map.status_until = 0;
 }
 
 /// The cycle, for which the sound chip catches up first.
@@ -72,6 +73,7 @@ fn sounding(nes: &mut Nes, quick: &mut Quick, pins: Pins, input: Input, listens:
     quick.owed += 1;
     quick.left = undisturbed(nes, quick.left - 1);
     quick.map.irq = nes.apu.irq() || nes.cart.irq();
+    quick.map.status_until = 0;
 }
 
 /// For how many of `left` cycles the sound chip still leaves the others alone. The access may have changed

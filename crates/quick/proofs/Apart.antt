@@ -86,7 +86,7 @@ apart-sounding-returns-clause-sem known =
     grind only (known.irq.ensures.sem, known.after-if-irq.branch) in
   let made : Quick = record q {
       heard = known.if-listens.quick-heard;
-      map = record q.map { irq = known.after-if-irq.value };
+      map = record q.map { irq = known.after-if-irq.value; status_until = 0 };
       owed = q.owed + 1;
       behind = 0;
       left = known.undisturbed-left.result;
@@ -94,7 +94,7 @@ apart-sounding-returns-clause-sem known =
   let goes : Passed q nes pins input listens made nes1 =
     sounding_goes q made nes nes1 input pins listens need.ahead need.some need.waits need.driven cycle
       (refl, refl, known.undisturbed-left.ensures.within) more known.undisturbed-left.ensures.sem
-      (λ i. record q.map { irq = line i }) in
+      (λ i. record q.map { irq = line i; status_until = 0 }) in
   subst (λ (x : Quick × Nes). Passed q nes pins input listens x.0 x.1)
     (λ i. (sym known.end-quick i, sym known.end-nes i)) goes
 

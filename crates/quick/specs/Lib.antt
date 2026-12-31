@@ -31,9 +31,11 @@ pub mod TilesLatched
 pub mod Gather
 pub mod Reads
 pub mod Status
+pub mod StatusDot
+pub mod StatusBlock
 
 pub from Apart use Again, AloneGoes, Passed, Undisturbed, on_board
-pub from Behind use Ahead, Blocked, Moved, Reached, Went, real, settled, to_blank, to_go, told
+pub from Behind use Ahead, BlockTail, Blocked, Moved, Reached, StatusCache, Went, real, settled, to_blank, to_go, told
 pub from Blank use Rests, caught
 pub from Clocks use Regular, before, flags, line_over, past, turn_if
 pub from Copy use
@@ -58,6 +60,7 @@ pub from QuietMmc5 use Fits5, Has5
 pub from Reads use Asked, Drawn, Known, brought
 pub from RestsMmc5 use OnMmc5
 pub from Status use DotsSteady, FlagsSteady, LowStays, NoOverflow, SteadyResult, Unhit, status_byte
+pub from StatusBlock use asked, refresh_sprites_ppu
 pub from TilesLatched use
     Banked4, LatchedRow, LatchedTile, OnMmc24, Unturned, latched_answers, latched_byte, latched_bytes, name24
 pub from TilesMmc5 use
