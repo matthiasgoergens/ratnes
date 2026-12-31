@@ -7,6 +7,7 @@ later build of ratnes is compared without running Mesen again:
 
     library.py mesen  --store DIR [--jobs 3]                      Mesen's pictures; resumes
     library.py ratnes --store DIR --label NAME [--bin PATH] ...   ratnes on the builder; resumes
+    library.py colours --store DIR --label NAME                   Mesen's colours, by the votes of a whole pass
     library.py report --store DIR NAME [NAME ...]                 what each game came to
 
 DIR lies outside the repository: its files are pictures of commercial games. For every sample the
@@ -41,11 +42,13 @@ COMPARE = os.path.dirname(SWEEP)
 ROOT = os.path.dirname(os.path.dirname(COMPARE))
 sys.path[:0] = [COMPARE, SWEEP]
 
+sys.path.append(ROOT)
 import commercial  # noqa: E402
 import common  # noqa: E402
 import mesen_home  # noqa: E402
 import mesen_trace  # noqa: E402
 import pictures  # noqa: E402
+from tools.kit import image as kit  # noqa: E402
 
 PIXELS = pictures.PIXELS
 WINDOW = 3
@@ -60,6 +63,8 @@ PADS = ([[f, f + 3, START] for f in range(200, 900, 90)]
 CLOSE = PIXELS // 1000
 # ratnes's own start in Mesen's terms (docs/compare-sweep.md, Section 0.9).
 MESEN_START = "24/8/8/1016"
+# There the two clocks of a PAL console stand against each other as in this state of ratnes, which isn't its default.
+MESEN_PAL = ["alignment 3"]
 CLASSES = ["same", "late", "parts", "differs", "blank", "error"]
 
 
@@ -68,8 +73,23 @@ def library(args):
     return [g for g in games if args.only in g["id"]]
 
 
+def image_of(game):
+    """The game's image. An old header that hides that it is for PAL or Dendy is replaced by the one that ratnes takes (src/known.rt),
+    or Mesen would play it as NTSC."""
+    data = common.load_rom_spec(game["local_rom"])[0]
+    row = kit.known().get(zlib.crc32(data[16:])) if data[7] & 0x0C != 8 else None
+    return data[:6] + row + bytes(3) + data[16:] if row and row[6] in (1, 3) else data
+
+
+def on_a_famicom(game):
+    """Whether ratnes takes a Famicom for it (tools/boards/famicom.txt)."""
+    with open(os.path.join(ROOT, "tools", "boards", "famicom.txt"), encoding="utf-8") as listed:
+        need = {line.split()[0] for line in listed if line.strip() and line[0] != "#"}
+    return "%08X" % zlib.crc32(common.load_rom_spec(game["local_rom"])[0][16:]) in need
+
+
 def region(game):
-    return common.rom_header_region(common.load_rom_spec(game["local_rom"])[0])
+    return common.rom_header_region(image_of(game))
 
 
 # Mesen's side.
@@ -79,8 +99,8 @@ def mesen_path(store, game):
 
 
 def play_mesen(game, store, binary_path):
-    data, _, _ = common.load_rom_spec(game["local_rom"])
-    settings = mesen_trace.build_mesen_settings(common.rom_header_region(data), "fill:00", "front-loader")
+    data = image_of(game)
+    settings = mesen_trace.build_mesen_settings(common.rom_header_region(data), "fill:00", "front-loader", not on_a_famicom(game))
     with tempfile.TemporaryDirectory() as folder, mesen_home.isolated_mesen(binary_path) as binary:
         rom, out = os.path.join(folder, "game.nes"), os.path.join(folder, "pictures")
         with open(rom, "wb") as image:
@@ -153,8 +173,9 @@ def on_builder(games, args):
     os.chmod(scratch, 0o755)
     manifest = os.path.join(scratch, "jobs.json")
     with open(manifest, "w", encoding="utf-8") as out:
-        json.dump([{"id": g["id"], "rom": g["builder_rom"], "frames": ratnes_frames(), "pads": PADS,
-                    "options": args.option} for g in games], out)
+        json.dump([{"id": g["id"], "rom": g["builder_rom"], "frames": ratnes_frames(),
+                    "pads": [[first + args.later, last + args.later, buttons] for first, last, buttons in PADS],
+                    "options": args.option, "power_on": args.power_on or (MESEN_PAL if region(g) == "pal" else []), "region": region(g)} for g in games], out)
     try:
         done = subprocess.run(
             [os.path.join(ROOT, "tools", "builder.sh"), "run", "python3",
@@ -169,18 +190,24 @@ def on_builder(games, args):
         return {entry.name: tar.extractfile(entry).read() for entry in tar}
 
 
-def score(ours, theirs):
-    """Pixels off the usual colour of their ratnes index, and that usual colour for each index."""
+def score(ours, theirs, usual):
+    """Pixels off the usual colour of their ratnes index, and that usual colour for each index.
+
+    `usual` has the colours that the whole library agrees on (`colours`). Without them a flat picture of
+    Mesen's would match whatever ratnes shows, since every index would find its one colour."""
     pairs = Counter(zip(ours, theirs))
     best, colour = {}, {}
     for (index, shown), count in pairs.items():
-        if count > best.get(index, 0):
+        plain = usual.get(index & 63) if index >= 0 else None     # -1 marks the border
+        if index < 64 and plain is not None and shown != plain or index >= 64 and plain and not shown:
+            best.setdefault(index, 0)
+        elif count > best.get(index, 0):
             best[index], colour[index] = count, shown
     return PIXELS - sum(best.values()), {i: colour[i] for i in best if best[i] >= 256}
 
 
 def compare(job):
-    game, reply, store, bordered = job
+    game, reply, store, bordered, usual = job
     entry = {"id": game["id"], "mapper": game["mapper"]}
     if isinstance(reply, str):
         entry["error"] = reply
@@ -196,7 +223,7 @@ def compare(job):
             ours = raw[at[frame + d] * PIXELS:(at[frame + d] + 1) * PIXELS]
             if bordered:
                 ours = pictures.without_border(ours)
-            wrong, colours = score(ours, picture)
+            wrong, colours = score(ours, picture, usual)
             if best is None or wrong < best[0]:
                 best = (wrong, d, colours, len(set(ours)))
             if wrong == 0:
@@ -220,6 +247,7 @@ def ratnes(args):
     todo = [g for g in wanted if not os.path.exists(os.path.join(folder, g["id"] + ".json"))
             and os.path.exists(mesen_path(args.store, g))]
     print("%d games to play in ratnes" % len(todo), flush=True)
+    usual = colours_of(args.store)
     with concurrent.futures.ProcessPoolExecutor(args.jobs) as pool:
         for at in range(0, len(todo), args.chunk):
             chunk = todo[at:at + args.chunk]
@@ -232,7 +260,7 @@ def ratnes(args):
                 elif args.keep:
                     with open(os.path.join(folder, game["id"] + ".pic"), "wb") as out:
                         out.write(reply)
-                jobs.append((game, reply, args.store, region(game) in ("pal", "dendy")))
+                jobs.append((game, reply, args.store, region(game) in ("pal", "dendy"), usual))
             for entry in pool.map(compare, jobs):
                 with open(os.path.join(folder, entry["id"] + ".json"), "w", encoding="utf-8") as out:
                     json.dump(entry, out)
@@ -267,6 +295,28 @@ def results(store, label):
 
 def classes(store, label):
     return {name: verdict(entry) for name, entry in results(store, label).items()}
+
+
+def colours_of(store):
+    """What `colours` wrote: {ratnes index below 64: Mesen's colour}."""
+    path = os.path.join(store, "colours.json")
+    if not os.path.exists(path):
+        sys.exit("no %s: run `library.py colours` over any label first" % path)
+    with open(path, encoding="utf-8") as kept:
+        return {int(index): colour for index, colour in json.load(kept).items()}
+
+
+def colours(args):
+    """Mesen's colour for each index, by the votes of all the games of a label."""
+    votes = defaultdict(Counter)
+    for entry in results(args.store, args.label).values():
+        for index, colour in entry.get("palette", {}).items():
+            votes[int(index)][colour] += 1
+    usual = {index: count.most_common(1)[0] + (sum(count.values()),) for index, count in votes.items() if 0 <= index < 64}
+    for index, (colour, agreed, asked) in sorted(usual.items()):
+        print("%02X %06X %d of %d games" % (index, colour, agreed, asked))
+    with open(os.path.join(args.store, "colours.json"), "w", encoding="utf-8") as out:
+        json.dump({index: colour for index, (colour, _, _) in sorted(usual.items())}, out)
 
 
 def odd_colours(entries):
@@ -306,7 +356,7 @@ def report(args):
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     actions = parser.add_subparsers(dest="action", required=True)
-    for name, run in (("mesen", mesen), ("ratnes", ratnes), ("report", report)):
+    for name, run in (("mesen", mesen), ("ratnes", ratnes), ("colours", colours), ("report", report)):
         action = actions.add_parser(name)
         action.set_defaults(run=run)
         action.add_argument("--store", required=True, help="folder outside the repository")
@@ -320,11 +370,17 @@ def main():
             action.add_argument("--label", required=True, help="names this build and its options")
             action.add_argument("--bin", default="/work/build/ratnes-fast")
             action.add_argument("--option", action="append", default=[], help="one more argument for ratnes")
+            action.add_argument("--power-on", action="append", default=[], metavar="LINE",
+                                help="a state at power-on as in a movie's head, such as \"ram fill:ff\" or \"alignment 2\"")
+            action.add_argument("--later", type=int, default=0, metavar="FRAMES",
+                                help="press the buttons so many frames later: many games take their chance from that")
             action.add_argument("--chunk", type=int, default=60, help="games in one builder run")
             action.add_argument("--workers", type=int, default=3, help="processes on the builder")
             action.add_argument("--keep", action="store_true", help="keep ratnes's pictures too")
             action.add_argument("--of", default="", help="only games of these --classes under another label")
             action.add_argument("--classes", default="late,parts,differs,error")
+        elif name == "colours":
+            action.add_argument("--label", required=True, help="whose results vote")
         else:
             action.add_argument("labels", nargs="+")
     args = parser.parse_args()

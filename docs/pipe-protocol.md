@@ -22,7 +22,8 @@ ratnes pipe ROM [--movie FILE] [--force] [--record FILE.rnm] [--reset-wiring fro
   writes the resulting `.rnm` movie on `quit` or end-of-input.
 - `--reset-wiring ignored` makes a console whose reset does not reach the PPU (Famicom, NES-101);
   the default is the front loader. A `.rnm` movie cannot express it, so `--record` refuses it.
-- `--console NAME` names the console instead: its reset wiring, unless `--reset-wiring` says otherwise, and how its
+- `--console NAME` names the console instead (without it an NES-001, or a Famicom for the few games that need one:
+  `docs/nondeterminism.md`): its reset wiring, unless `--reset-wiring` says otherwise, and how its
   pads are clocked (`Wires::gated` in [docs/nondeterminism.md](nondeterminism.md)). With `famicom` the second pad has
   no Select, and its Start stands for noise at its microphone. `--record` refuses `nes-101` and `av-famicom`, which a movie
   cannot name.

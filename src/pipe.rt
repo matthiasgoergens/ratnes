@@ -209,7 +209,7 @@ fn init_session(options: &Options) -> Option<Session> {
         Ok(p) => p,
         Err(()) => return None,
     };
-    let Changes { ppu_warmup, chip, slow_bits, reset } = match console_options(options, loaded_movie.as_ref()) {
+    let Changes { ppu_warmup, chip, slow_bits, reset } = match console_options(options, &image, loaded_movie.as_ref()) {
         Ok(c) => c,
         Err(()) => return None,
     };
@@ -302,13 +302,13 @@ fn apply_slow_bits(nes: &mut Nes, bits: SlowBits) {
 }
 
 /// What the options change in the console, and whether a recording can hold it.
-fn console_options(options: &Options, movie: Option<&Movie>) -> Result<Changes, ()> {
+fn console_options(options: &Options, image: &[u8], movie: Option<&Movie>) -> Result<Changes, ()> {
     let named_warmup = crate::run::parse_ppu_warmup(options.ppu_warmup.as_deref())?;
     let chip = crate::run::parse_ppu_chip(options.ppu.as_deref())?;
     let copies = crate::run::parse_oam_addr_copies(options.oam_addr_copies.as_deref())?;
     let rise = crate::run::parse_slow_rise(options.slow_rise.as_deref())?;
     let reset = crate::run::parse_reset_overrides(
-        options.console.as_deref(), crate::run::has_microphone(movie), options.reset_wiring.as_deref(),
+        image, options.console.as_deref(), crate::run::has_microphone(movie), options.reset_wiring.as_deref(),
         options.reset_dot_offset.as_deref())?;
     let ppu_warmup = crate::run::warmup_of(named_warmup, reset);
     let against = crate::run::not_in_a_movie(reset, ppu_warmup, chip, copies, rise);

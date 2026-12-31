@@ -358,7 +358,7 @@ fn against_recording(
     }
 }
 
-fn resolve_overrides(options: &Options, loaded_movie: Option<&Movie>) -> Result<HardwareOverrides, ()> {
+fn resolve_overrides(options: &Options, image: &[u8], loaded_movie: Option<&Movie>) -> Result<HardwareOverrides, ()> {
     let revision = parse_board_revision(options.board_revision.as_deref())?;
     let palette_cli = parse_power_on_palette(options.power_on_palette.as_deref())?;
     let movie_palette = match loaded_movie {
@@ -375,7 +375,7 @@ fn resolve_overrides(options: &Options, loaded_movie: Option<&Movie>) -> Result<
     let oam_addr_copies = parse_oam_addr_copies(options.oam_addr_copies.as_deref())?;
     let slow_rise = parse_slow_rise(options.slow_rise.as_deref())?;
     let reset = parse_reset_overrides(
-        options.console.as_deref(), has_microphone(loaded_movie), options.reset_wiring.as_deref(),
+        image, options.console.as_deref(), has_microphone(loaded_movie), options.reset_wiring.as_deref(),
         options.reset_dot_offset.as_deref())?;
     let ppu_warmup = warmup_of(named_warmup, reset);
     if options.vaus.is_some() && reset.pads.wired {
@@ -445,7 +445,7 @@ pub fn run(options: &Options) -> ExitCode {
         Ok(r) => r,
         Err(()) => return ExitCode::FAILURE,
     };
-    let overrides = match resolve_overrides(options, loaded_movie.as_ref()) {
+    let overrides = match resolve_overrides(options, &image, loaded_movie.as_ref()) {
         Ok(o) => o,
         Err(()) => return ExitCode::FAILURE,
     };
@@ -791,7 +791,7 @@ pub(crate) fn apply_slow_rise(nes: &mut Nes, slow: Option<bool>) {
 }
 
 /// What the command line says of the console's model and its reset: `--console`, `--reset-wiring` and
-/// `--reset-dot-offset`. `microphone` is what the movie says, if there is one.
+/// `--reset-dot-offset`, or the game itself. `microphone` is what the movie says, if there is one.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) struct ResetOverrides {
     /// Whether it reaches the PPU (`Ppu::reset_wired`).
@@ -801,6 +801,8 @@ pub(crate) struct ResetOverrides {
     /// What the model says of the PPU's warm-up, if it is another than the NES-001's (`console::Model::warmup`).
     pub warmup: Option<bool>,
     pub pads: crate::console::Pads,
+    /// Whether the game starts on a Famicom only (`console::needed_by`), so that a movie of it is played on one.
+    pub famicom_game: bool,
 }
 
 /// The PPU's warm-up: what `--ppu-warmup` says, or else the console's model.
@@ -809,6 +811,7 @@ pub(crate) fn warmup_of(named: Option<bool>, reset: ResetOverrides) -> Option<bo
 }
 
 pub(crate) fn parse_reset_overrides(
+    image: &[u8],
     console: Option<&str>,
     microphone: bool,
     wiring: Option<&str>,
@@ -817,7 +820,8 @@ pub(crate) fn parse_reset_overrides(
     let mut wired = parse_reset_wiring(wiring)?;
     let mut pads = crate::console::standard_pads();
     let mut warmup = None;
-    if let Some(model) = crate::console::choose(console, microphone)? {
+    let famicom_game = crate::console::needed_by(image);
+    if let Some(model) = crate::console::choose(console, microphone, famicom_game)? {
         pads = model.pads;
         if !model.warmup {
             warmup = Some(false);
@@ -827,11 +831,11 @@ pub(crate) fn parse_reset_overrides(
         }
     }
     let dot_offset = parse_dot_offset("--reset-dot-offset", dot)?;
-    Ok(ResetOverrides { wired, dot_offset, warmup, pads })
+    Ok(ResetOverrides { wired, dot_offset, warmup, pads, famicom_game })
 }
 
 /// Why a recording would not replay as it was, or `None`: a movie has no field for these. It can name a Famicom
-/// by its microphone (`console::choose`), but no other console.
+/// by its microphone (`console::choose`), but no other console, and a game that needs one gets it anyway.
 pub(crate) fn not_in_a_movie(
     reset: ResetOverrides,
     ppu_warmup: Option<bool>,
@@ -857,6 +861,8 @@ pub(crate) fn not_in_a_movie(
         } else {
             None
         }
+    } else if reset.famicom_game {
+        Some("another --console than famicom for a game that starts on nothing else")
     } else if reset.pads != crate::console::standard_pads() {
         Some("a --console other than nes-001 and famicom")
     } else if reset.wired == Some(false) {

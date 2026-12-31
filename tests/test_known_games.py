@@ -3,25 +3,28 @@
 No image of a game is needed: the last four bytes of a synthetic one are chosen so that it has the
 CRC-32 of the game. https://www.nesdev.org/wiki/NES_2.0_submappers
 """
+import hashlib
 import os
 import re
+import subprocess
 import sys
 import tempfile
 import unittest
 import zlib
 
-from harness import ines, ratnes
+from harness import RATNES, ines, ratnes
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-sys.path.insert(0, os.path.join(ROOT, "tools", "boards"))
+sys.path[:0] = [os.path.join(ROOT, "tools", "boards"), os.path.join(ROOT, "tools", "play")]
 import headers  # noqa: E402
+import serve_client  # noqa: E402
 
 HOLY_DIVER = 0xBA51AC6F
 COSMO_CARRIER = 0x3D1C3137
-
-
+FRIDAY_THE_13TH = 0xBEB15855
+MAGIC_JOHN = 0xD8748E0A
 # Games that read where their cartridge has no RAM. An old header promises 8 KiB.
-READ_OPEN_BUS = {0x2B4D80AE}  # Battle Formula
+READ_OPEN_BUS = {int(crc, 16) for crc in headers.seen_reading()}
 
 
 def table():
@@ -111,6 +114,85 @@ class KnownGames(unittest.TestCase):
             found = self.info(head + bytes(2 * 16384 + 8192))
             self.assertEqual((found["mirroring"], "named_by" in found), ("four-screen", False))
 
+    def test_a_game_without_ram_reads_the_bus(self):
+        """Friday the 13th reads $6D8C, where its cartridge has nothing. The last byte on the bus is the address's high one.
+        https://www.nesdev.org/wiki/Open_bus_behavior"""
+        # lda #$8C; sta $0D; lda #$6D; sta $0E; ldy #0; lda ($0D),y; sta $10; lda $7F01; sta $11; then for ever
+        code = bytes.fromhex("A98C850DA96D850EA000B10D8510AD017F8511") + bytes.fromhex("4C1380")
+        prg = (code.ljust(0x7FFA, b"\xEA") + bytes.fromhex("008000800080")).ljust(0x8000, b"\0")
+        for crc, want in ((FRIDAY_THE_13TH, "6D7F"), (FRIDAY_THE_13TH ^ 1, "0000")):
+            whole = ines(prg, bytes(8192), 3)
+            with tempfile.TemporaryDirectory() as folder:
+                path = os.path.join(folder, "game.nes")
+                with open(path, "wb") as out:
+                    out.write(whole[:16] + forged(whole[16:], crc))
+                said = subprocess.run([RATNES, "pipe", path], input=b"step_n 3 00 00\npeek 10 2\nquit\n", capture_output=True, timeout=60).stdout
+            self.assertIn(want.encode(), said.split(), said)
+
+    def early(self, folder, crc):
+        """A program that sets the backdrop's colour at once after power-on, reads it back into $10 and takes the PPU's
+        address away from the palette, whose entry would show otherwise."""
+        to_3f00 = bytes.fromhex("A93F8D0620A9008D0620")
+        code = b"\x78" + to_3f00 + bytes.fromhex("A92A8D0720") + to_3f00 + bytes.fromhex("AD07208510") + bytes.fromhex("A9008D06208D0620" "4C2780")
+        self.assertEqual(code[-3:], bytes([0x4C, len(code) - 3, 0x80]))
+        prg = (code.ljust(0x7FFA, b"\xEA") + bytes.fromhex("008000800080")).ljust(0x8000, b"\0")
+        whole = ines(prg, bytes(8192), 3)
+        path = os.path.join(folder, "%08X.nes" % crc)
+        with open(path, "wb") as out:
+            out.write(whole[:16] + forged(whole[16:], crc))
+        return path
+
+    def test_a_game_that_needs_a_famicom_gets_one(self):
+        """Magic John writes to the PPU after 9,217 cycles. An NES ignores that, "so the game will not boot on that system".
+        https://www.nesdev.org/wiki/PPU_power_up_state#Famicom"""
+        with tempfile.TemporaryDirectory() as folder:
+            game, other = self.early(folder, MAGIC_JOHN), self.early(folder, MAGIC_JOHN ^ 1)
+            movie = os.path.join(folder, "early.rnm")
+            for path, options, want in ((game, (), b"2A"), (game, ("--console", "nes-001"), b"00"), (other, (), b"00"),
+                                        (game, ("--ppu-warmup", "on"), b"00"), (other, ("--console", "famicom"), b"2A")):
+                done = ratnes("run", path, "--frames", "2", "--peek", "0010", *options)
+                self.assertIn(b"0010=" + want, done.stdout, (path, options, done.stderr))
+                done = subprocess.run([RATNES, "pipe", path, *options], input=b"step_n 2 00 00\npeek 10 1\nquit\n", capture_output=True, timeout=60)
+                self.assertIn(want, done.stdout.split(), (path, options, done.stderr))
+            for path, shown in ((game, True), (other, False)):
+                client = serve_client.ServeClient(RATNES, path, movie_out=movie)
+                self.addCleanup(client.close)
+                pictures = [client.step(0, 0).video, client.step(0, 0, power=True).video, client.step(0, 0).video]
+                client.quit()
+                self.assertEqual(client.wait(), 0)
+                self.assertEqual(any(pictures[2]), shown, "a picture of colour 0 has only zeros")
+                run = ratnes("run", path, "--movie", movie, "--hash-every", 1)
+                self.assertEqual(re.findall(rb"sha256=(\w+)", run.stdout), [hashlib.sha256(p).hexdigest().encode() for p in pictures], run.stderr)
+
+    def test_what_else_the_need_for_a_famicom_changes(self):
+        with tempfile.TemporaryDirectory() as folder:
+            game, movie = self.early(folder, MAGIC_JOHN), os.path.join(folder, "early.rnm")
+            self.assertEqual(self.info(open(game, "rb").read())["console"], "famicom")
+            self.assertNotIn("console", self.info(open(self.early(folder, MAGIC_JOHN ^ 1), "rb").read()))
+            # A recording plays on a Famicom again, so that one of another console would not be what was played.
+            for command in (("run", game, "--frames", "2"), ("pipe", game)):
+                for options, allowed in (((), True), (("--console", "nes-001"), False), (("--console", "nes-101"), False)):
+                    done = subprocess.run([RATNES, *command, "--record", movie, *options], input=b"step_n 2 00 00\nquit\n",
+                                          capture_output=True, timeout=60)
+                    self.assertEqual(done.returncode == 0, allowed, (command[0], options, done.stderr))
+                again = ratnes("run", game, "--movie", movie, "--peek", "0010")
+                self.assertIn(b"0010=2A", again.stdout, again.stderr)
+            for command in (("search", game, "--start-movie", movie, "--buttons", "-", "--max-depth", 0, "--goal", "eq:0010:2A"),
+                            ("opening", game, "--goal", "eq:0010:2A")):
+                done = ratnes(*command)
+                self.assertNotEqual(done.returncode, 0)
+                self.assertIn(b"games that need a Famicom are not supported", done.stderr)
+
+    def test_the_games_that_need_a_famicom(self):
+        """The list in the source is that of tools/boards/famicom.txt."""
+        with open(os.path.join(ROOT, "src", "known.rt"), encoding="utf-8") as source:
+            text = source.read()
+        rows = re.findall(r"^    0x(\w{8}), // (.*)$", text[text.index("const FAMICOM"):], re.M)
+        with open(os.path.join(ROOT, "tools", "boards", "famicom.txt"), encoding="utf-8") as listed:
+            want = [tuple(line.rstrip("\n").split(" ", 1)) for line in listed if line.strip() and line[0] != "#"]
+        self.assertEqual(rows, want)
+        self.assertIn("%08X" % MAGIC_JOHN, dict(want))
+
     def test_every_row(self):
         rows = table()
         self.assertGreater(len(rows), 200)
@@ -120,7 +202,8 @@ class KnownGames(unittest.TestCase):
                 self.assertEqual((head[1] & 0x0F, head[2] >> 4, head[0] & 4), (8, submapper, 0))
                 # Each is there because a plain header leaves something out.
                 ram = sum(64 << n for n in (head[3] & 15, head[3] >> 4) if n)
-                self.assertTrue(mapper > 255 or ram > 8192 or crc in READ_OPEN_BUS and not ram
+                self.assertTrue(mapper > 255 or ram > 8192 or crc in READ_OPEN_BUS and not ram or head[5] in (1, 3)
+                                or "%08X" % crc in headers.WRONG_MAPPER
                                 or submapper and (mapper, submapper) not in headers.SAME)
 
     def test_a_board_from_each_mapper(self):
