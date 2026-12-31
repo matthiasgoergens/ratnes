@@ -851,7 +851,7 @@ lag-settle_ports-loop-n-preserved known =
   let odd = known.args.odd in
   let pads = known.args.pads in
   let p0 = known.args.ports.old in
-  let more : n < known.if-cycles-lt2.value = known.loop-n-test.is in
+  let more : n < known.if-cycles-lt2.few = known.loop-n-test.is in
   let same : suc n ≡ known.n.result = omega (known.n.is) in
   let turn : not known.loop-n.turn ≡ flip (suc n) odd =
     ap not inv.1 ∙ sym (flip_next n odd) in
@@ -869,13 +869,13 @@ lag-settle_ports-returns-clause-sem known =
   let odd = known.args.odd in
   let pads = known.args.pads in
   let p0 = known.args.ports.old in
-  let few : ℕ = known.if-cycles-lt2.value in
+  let few : ℕ = known.if-cycles-lt2.few in
   let all : known.loop-n.n ≡ few = omega (inv.0, known.loop-n-test.is) in
   let enough : ports_run few p0 odd pads ≡ ports_run n p0 odd pads =
     elim known.if-cycles-lt2.branch [
-      inl way ↦ ap (λ (k : ℕ). ports_run k p0 odd pads) way.value-is
+      inl way ↦ ap (λ (k : ℕ). ports_run k p0 odd pads) way.few-is
       | inr way ↦
-        ap (λ (k : ℕ). ports_run k p0 odd pads) way.value-is
+        ap (λ (k : ℕ). ports_run k p0 odd pads) way.few-is
         ∙ ports_after_two n p0 odd pads (omega (way.if-cycles-lt2.is)) known.ranges.ports-shift-length
             known.ranges.pads-length
     ] in
