@@ -107,6 +107,7 @@ static void play_known(const Layer *l, RtState *s, const u16 *way) {
         if ((i + 1) % MARK == 0) state[(i + 1) / MARK] = t;
         if (r & CAME_GOAL) { road.arrives = 1; road.n = i + 1; road.ends = v; }
     }
+    if (road.from == road.n && !way) *s = t;
     road.length = road.n;
     if (road.marks) write_marks(state);
     if (way) for (size_t i = 0; i < road.from; i++) if (play_on(l, s, way[i]) & (CAME_STOPPED | CAME_DEAD)) die("the --way stops");

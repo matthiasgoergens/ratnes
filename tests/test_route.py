@@ -10,6 +10,7 @@ the fewest frames are known. A routine that only stirs memory of its own stands 
 The translated code in its form for a graphics card is compared with `ratnes` too, on the processor. The kernels around it have
 no test here: the hosted machines have no card.
 """
+import collections
 import contextlib
 import io
 import os
@@ -435,11 +436,34 @@ def frame(state, right, jump):
 
 def fewest():
     """The fewest frames to the end, by trying everything. That is before LATE."""
-    layer, n = {(0, 0, 0)}, 0
-    while not any(s[0] >> 8 >= END for s in layer):
-        layer = {t for s in layer for r in (0, 1) for j in (0, 1) for t in [frame(s, r, j)] if t}
+    n = 0
+    for layer in layers_of_all():
+        if any(places >> (END << 8) for places in layer.values()): return n
         n += 1
-    return n
+
+
+def layers_of_all():
+    """What `frame` makes of all inputs, layer by layer: for each speed and time in the air one number, whose bits are the places."""
+    layer, below = {(0, 0): 1}, lambda room: (1 << (room << 8)) - 1
+    while True:
+        yield layer
+        after = collections.defaultdict(int)
+        for (v, air), places in layer.items():
+            for w in (v + 3 if v < 0x40 else v, v - 1 if v else 0):
+                for jump in ((0, 1) if not air else (0,)):
+                    to, fly, speed = places << w, max(air - 1, 0), w
+                    if jump: fly, speed = AIR, w >> 1
+                    if not fly: to &= ~(below(PIT + 1) ^ below(PIT))
+                    if speed >= FAST: to = to & below(SLOPE) | to >> (SLOPE << 8) << (SLOPE << 8) + 0x40
+                    if to: after[speed, fly] |= to
+        layer = after
+
+
+class Fewest:
+    """The class's `best`, counted when somebody asks for it. A test may have another one."""
+    def __get__(self, test, its_class):
+        its_class.best = fewest()
+        return its_class.best
 
 
 QUESTION = """
@@ -479,11 +503,12 @@ class RouteSourceTests(unittest.TestCase):
 
 
 class RouteTests(unittest.TestCase):
+    best = Fewest()
+
     @classmethod
     def setUpClass(cls):
         harness.need_c()
         cls.dir = tempfile.TemporaryDirectory()
-        cls.best = fewest()
         cls.meets = [] # how many places to wait at the machines had
 
     @classmethod
@@ -682,6 +707,13 @@ class RouteTests(unittest.TestCase):
     def layers(self, text):
         """What a search says of its layers, but for its speed."""
         return [re.sub(r", [\d]+ frames/s", "", l) for l in text.splitlines() if re.match(r" *\d+: \d+ states", l)]
+
+    def test_the_count_of_all_ways(self):
+        """In rows of places, as `fewest` counts, and one by one."""
+        one = {(0, 0, 0)}
+        for _, layer in zip(range(16), layers_of_all()):
+            self.assertEqual({(x, v, air) for (v, air), places in layer.items() for x in range(places.bit_length()) if places >> x & 1}, one)
+            one = {t for s in one for r in (0, 1) for j in (0, 1) for t in [frame(s, r, j)] if t}
 
     def test_nothing_left_out(self):
         text = self.search("width = 200000\nignore = 0x04 0x1A 0x70-0x7F 0x100-0x1FF\n")

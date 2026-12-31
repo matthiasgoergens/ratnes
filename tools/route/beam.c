@@ -736,7 +736,7 @@ int main(int argc, char **argv) {
             printf("\n0 layers, %llu frames\n", (unsigned long long)road.frames);
             return 0;
         }
-        if (!way && road.from >= road.n) die("--from is behind the end of --run");
+        if (!way && road.from > road.n) die("--from is behind the end of --run");
         l.states[0] = first;
         before = 0; /* the result begins at --from */
         if (road.arrives) frames = road.from + 1 < road.n ? road.n - road.from - 1 : 0; /* only what arrives sooner */

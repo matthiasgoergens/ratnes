@@ -125,6 +125,10 @@ what is left of the budget.
 `ignore = auto` plays random inputs and finds the bytes in which a frame leaves something that a later frame reads. All
 others can't make a difference, as far as these tries show. In one game that leaves 531 of 2,048 bytes.
 
+**When nothing was left out.** If no layer was wider than the beam, the search says that no way with these inputs is shorter. That rests
+on something it doesn't check: that two states go on alike if their memory, their banks and their place in the program are the same, whatever the
+processor's registers, the sprites and the board's counter hold.
+
 ## Searches within a run
 
 A wide beam spends as many frames where nothing can be gained as at the one place that matters.
@@ -134,7 +138,8 @@ made longer first. Without `time` or `budget` it takes 600 seconds. What it find
 
 1. It plays the run and looks how fast the score rises over 32 frames. Where that is slower than in the fastest tenth of the run,
    something may be lost.
-2. A little before such a place a short search begins, with a beam of 10 to 160 states.
+2. A little before such a place a short search begins, with a beam of 10 to 160 states. When the run is played, a state is kept after every
+   32 inputs, so a search doesn't begin at power-on again.
 3. A state is *ahead* of the run by L frames if its score is at least the highest that the run has had L frames later. Behind up to
    16 of these states, each from another niche, it plays the rest of the run: without its next L inputs, or one or two fewer, and as it is.
 4. If the goal comes sooner, or at the same time with a higher score, this is the new run, once the whole machine has played it
@@ -157,13 +162,13 @@ plays 7 to 18 million. The states of these beams choose an input in every frame.
 
 | Level | Width 300 | Width 1,000 | Best up to width 3,000 | 2 million | 6 million | 12 million |
 |---|---:|---:|---:|---:|---:|---:|
-| *Super Mario Bros.* | 1,324 | 1,262 | 1,262 | 1,263 | 1,263 | 1,263 (1,262 to 1,263) |
-| *Super Mario Bros. 3* | 1,458 | 1,458 | 927 | 934 | 826 | 804 (796 to 825) |
-| *Batman* | - | - | 701 | 707 | 699 | 693 (685 to 695) |
-| *Mega Man 2* | - | - | 653 | 777 | 711 | 677 (661 to 715) |
+| *Super Mario Bros.* | 1,324 | 1,262 | 1,262 | 1,263 | 1,263 | 1,262 (1,262 to 1,263) |
+| *Super Mario Bros. 3* | 1,458 | 1,458 | 927 | 934 | 815 | 809 (796 to 813) |
+| *Batman* | - | - | 701 | 707 | 699 | 691 (685 to 695) |
+| *Mega Man 2* | - | - | 653 | 776 | 709 | 671 (661 to 706) |
 | *Contra* | 1,369 | 1,369 | 1,369 | 1,356 | 1,356 | 1,356 |
 | *Castlevania* | 650 | 650 | 650 | 650 | 650 | 650 |
-| *Ninja Gaiden* | - | - | - | - | - | - (824 with two of five seeds) |
+| *Ninja Gaiden* | - | - | - | - | - | - (824 and 839 with two of five seeds) |
 
 Much wider beams find a way on *Ninja Gaiden* too: [796 inputs at width 100,000](#what-makes-a-search-good), with several hundred million frames.
 The best beams up to width 3,000 were 500 wide for *Super Mario Bros.* (11 million frames), 2,000 for *Super Mario Bros. 3* (18 million) and 3,000 for *Batman* and
@@ -173,19 +178,19 @@ The best beams up to width 3,000 were 500 wide for *Super Mario Bros.* (11 milli
 
 | Run | Inputs | After 1 million | After 2 million | After 4 million |
 |---|---:|---:|---:|---:|
-| *Super Mario Bros.*, width 300 | 1,324 | 1,263, 1,274 | 1,263, 1,263 | 1,263, 1,262 |
+| *Super Mario Bros.*, width 300 | 1,324 | 1,263, 1,264 | 1,263, 1,263 | 1,263, 1,262 |
 | *Super Mario Bros.*, width 1,000 | 1,262 | 1,262, 1,262 | 1,262, 1,262 | 1,262, 1,262 |
-| *Super Mario Bros. 3*, width 300 | 1,458 | 1,126, 961 | 877, 961 | 826, 887 |
-| *Super Mario Bros. 3*, width 2,000 | 927 | 927, 850 | 843, 816 | 843, 804 |
+| *Super Mario Bros. 3*, width 300 | 1,458 | 867, 1,067 | 855, 814 | 833, 814 |
+| *Super Mario Bros. 3*, width 2,000 | 927 | 927, 850 | 861, 816 | 813, 802 |
 | *Batman*, width 3,000 | 701 | 691, 692 | 689, 691 | 689, 690 |
 | *Mega Man 2*, width 3,000 | 653 | 653, 653 | 653, 653 | 653, 653 |
-| *Contra*, width 300 | 1,369 | 1,369, 1,369 | 1,356, 1,360 | 1,356, 1,358 |
+| *Contra*, width 300 | 1,369 | 1,359, 1,369 | 1,356, 1,358 | 1,356, 1,358 |
 | *Castlevania*, width 300 | 650 | 650, 650 | 650, 650 | 650, 650 |
 
 What speaks against it:
 
-- It gets stuck. On *Super Mario Bros.* it comes to 1,263 within 2 million frames, and three of five seeds stay there. In the two others a
-  beam over the whole way, about 300 wide, found the 1,262, after 8 million frames. A beam of width 500 alone has them after 11 million.
+- It gets stuck. On *Super Mario Bros.* it comes to 1,263 within 2 million frames, and two of five seeds stay there. In the others a
+  beam over the whole way found the 1,262. A beam of width 500 alone has them after 11 million.
 - On *Mega Man 2* a beam of width 3,000 found a shorter run in 17 million frames than any seed in 12 million, and `improve` makes nothing of that run.
 - A run that is nowhere slower than at its best gives it no place to begin at. That is so on *Castlevania*, where `improve` ends at once.
 - Much of the gain is due to states that keep their input. A beam of width 300 that chooses only in every eighth frame
