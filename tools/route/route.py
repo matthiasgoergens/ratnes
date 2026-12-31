@@ -694,7 +694,7 @@ def ready(a):
     while True:
         try:
             b = Build(q, not a.interpret, **more)
-            a.began, a.played, a.layers, a.found = time.time(), 0, 0, False
+            a.played, a.layers, a.found = 0, 0, False
             return q, b
         except Needs as e:
             if str(e) in more: raise
@@ -787,6 +787,7 @@ def better(a):
     if movie[:len(q.start)] != q.start: raise Mistake('%s does not begin with the inputs of the start' % a.movie)
     b, judge, rest = first, first.judge(first.goal()), movie[len(q.start):]
     w = Windows(a, q, judge, first)
+    a.began = time.time() # everything for the search is compiled
     w.take(movie)
     if w.best is None: print('this movie does not reach the goal in the whole game')
     if q.sense: b.find_niche([rest] + b.learned())
@@ -802,6 +803,7 @@ def search(a):
     q, first = ready(a)
     b, judge = first, first.judge(first.goal())
     best, stale, windows = None, q.reduce != 'no', Windows(a, q, judge, first)
+    a.began = time.time() # everything for the first search is compiled
     turns = left(a, q) > 0 # wide searches and those within the best run
     if q.sense: b.find_niche(b.walks(16, 240) + b.learned())
     if turns:

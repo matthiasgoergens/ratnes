@@ -174,7 +174,8 @@ What speaks against it:
 - A frame costs more here: such a search plays 0.1 to 0.5 million frames in a second of processor time, because states that keep their input
   have no siblings to share work with.
 - Finding the bytes on which the score hangs takes 3 to 7 million frames more. A search with `niche = auto` does it twice, with or without
-  `budget`, and `improve` once. The numbers of frames in these tables don't include them.
+  `budget`, and `improve` once. The numbers of frames in these tables don't include them. On the Mac mini with other work it took 1 to 35
+  seconds each time, and `time` does include it.
 - `lift = plain` doesn't see every frame that is too long for the console. On *Super Mario Bros. 3* this makes some runs others on the whole
   machine. Then the run is used only up to there, and new ones of that kind are given up.
 
