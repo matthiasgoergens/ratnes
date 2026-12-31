@@ -81,6 +81,8 @@ pub struct Options {
     pub screen: bool,
     /// Write 16-bit mono 48 kHz WAV audio of the run.
     pub wav: Option<String>,
+    /// What that sound goes through (`wav::Circuit`), if not what the console has.
+    pub sound_filter: Option<String>,
     /// Replay an `.fm2` or `.rnm` movie.
     pub movie: Option<String>,
     /// Bypass ROM hash mismatch refusal when replaying a movie.
@@ -173,6 +175,7 @@ impl Options {
             hash_every: 0,
             screen: false,
             wav: None,
+            sound_filter: None,
             movie: None,
             force: false,
             record: None,
@@ -730,6 +733,19 @@ pub(crate) fn parse_ppu_warmup(name: Option<&str>) -> Result<Option<bool>, ()> {
 pub(crate) fn apply_ppu_warmup(nes: &mut Nes, warmup_override: Option<bool>) {
     if let Some(enabled) = warmup_override {
         nes.ppu.set_warmup_enabled(enabled);
+    }
+}
+
+fn parse_sound_filter(name: Option<&str>) -> Result<Option<crate::wav::Circuit>, ()> {
+    match name {
+        None => Ok(None),
+        Some("nes") => Ok(Some(crate::wav::Circuit::Nes)),
+        Some("famicom") => Ok(Some(crate::wav::Circuit::Famicom)),
+        Some("none") => Ok(Some(crate::wav::Circuit::Mix)),
+        Some(other) => {
+            crate::say(&format!("ratnes: unknown --sound-filter '{}' (expected nes, famicom or none)\n", other));
+            Err(())
+        }
     }
 }
 
@@ -1491,11 +1507,11 @@ fn new_run_state(
     split_specs: Vec<crate::events::SplitSpec>,
     intervals: Vec<crate::events::IntervalSpec>,
     pads: crate::console::Pads,
+    circuit: crate::wav::Circuit,
     loaded_movie: Option<&Movie>,
 ) -> RunState {
-    let timing = nes::clock::timing(nes.region);
     let resampler = if options.wav.is_some() {
-        Some(crate::wav::Resampler::new(timing.hz_num, timing.hz_den, timing.cpu_div))
+        Some(crate::pipe::resampler_for(nes, circuit))
     } else {
         None
     };
@@ -1614,7 +1630,12 @@ fn run_normal(
     split_specs: Vec<crate::events::SplitSpec>,
     intervals: Vec<crate::events::IntervalSpec>,
 ) -> ExitCode {
-    let mut state = new_run_state(nes, image, options, split_specs, intervals, overrides.reset.pads, loaded_movie);
+    let circuit = match parse_sound_filter(options.sound_filter.as_deref()) {
+        Ok(named) => named.unwrap_or(crate::console::circuit(overrides.reset.pads)),
+        Err(()) => return ExitCode::FAILURE,
+    };
+    let mut state =
+        new_run_state(nes, image, options, split_specs, intervals, overrides.reset.pads, circuit, loaded_movie);
     let movie_len = match loaded_movie {
         Some(m) => Some(m.frames.len() as u64),
         None => None,

@@ -376,7 +376,7 @@ PAL clock/PPU settings, and CPU interrupt-polling/hijacking/RDY behaviour (issue
 
 | Area | File / location | Constant / behaviour | Value | One lower / alt A | One higher / alt B | Verdict |
 | --- | --- | --- | --- | --- | --- | --- |
-| APU | `crates/apu/src/frame.rt` | `FrameCounter::reset` delay (`odd_cycle ? 4 : 3`) | `3`/`4` | `2`/`3`: pass HW & existing synth | `4`/`5`: pass HW & existing synth | **not pinned on HW** (new synth `test_pin_apu.py`) |
+| APU | `crates/apu/src/frame.rt` | `FrameCounter::reset` delay (`odd_cycle ? 4 : 3`) | `3`/`4` | `2`/`3`: pass HW & existing synth | `4`/`5`: pass HW & existing synth | **not pinned on HW**. Since 2026-12-30 there is no such delay any more: ["What a reset leaves of the APU"](#what-a-reset-leaves-of-the-apu) |
 | DMA | `crates/nes/src/dma.rt` | `start_dmc_enable_delay` (`odd_cycle ? 3 : 2`) | `3`/`2` | `2`/`1`: fail (1 AC: `Delta Modulation Channel` `fail L`) | `4`/`3`: pass | **pinned one way** (≥ 3/2) |
 | DMA | `crates/nes/src/dma.rt` | `start_dmc_disable` (`odd_cycle ? 3 : 2`) | `3`/`2` | `2`/`1`: fail (1 AC: `Explicit DMA Abort` `fail 2`) | `4`/`3`: fail (1 AC: `Explicit DMA Abort` `fail 2`) | **pinned** |
 | DMA | `crates/nes/src/dma.rt` | `finish_dmc_read` `dmc_after_load` | `3` | `2`: fail (1 AC: `Implicit DMA Abort` `fail 2`; 2 synth) | `4`: fail (1 AC: `Implicit DMA Abort` `fail 2`; 2 synth) | **pinned** |
@@ -486,7 +486,7 @@ Kept `UNPINNED` (with updated evidence and synthetic test citations where NESdev
 - What would pin the remaining `UNPINNED` constants on hardware:
   - `crates/nes/src/clock.rt` (NTSC `read_at`, `write_at`, `lines_at`; PAL/Dendy offsets): sub-dot PPU/CPU race test ROMs run across all four power-on alignments (`0..3`), plus PAL and Dendy PPU/NMI timing ROMs.
   - `crates/apu/src/noise.rt`, `crates/apu/src/dmc.rt`: a PAL hardware test ROM that times `$400E` LFSR shifts and `$4010` DMC sample-completion periods.
-  - `crates/apu/src/frame.rt` (`reset` delay, NTSC `7457`, PAL `8313`/`24939`): a hardware ROM measuring envelope/linear-counter quarter-frame transitions directly on those exact cycles (and immediately after `/RST` in 5-step mode).
+  - `crates/apu/src/frame.rt` (`reset` delay, NTSC `7457`, PAL `8313`/`24939`): a hardware ROM measuring envelope/linear-counter quarter-frame transitions directly on those exact cycles, and one that measures where the counter stands after `/RST` to the cycle (`START`).
   - `crates/cart/src/board/{uxrom,axrom,cnrom}.rt`: NES 2.0 submapper-0 test ROMs writing conflicting values to `$8000-$FFFF`.
   - `crates/nes/src/dma.rt` (`start_dmc_load` upper bounds, abort activating pending OAM): a test ROM timing a 1-cycle implicit DMC abort that lands on the same PUT cycle as a pending `$4014` OAM DMA write, and verifying exact load DMA halt cycle parity on hardware.
   - `crates/ppu/src/lib.rt` (`V_COPY_DELAY_DOTS = 4`, `copy_horizontal = 258`, `copy_vertical` `280..=304`): a hardware ROM reading/observing `v` on the exact boundary dots (`257`/`258`, `279`/`280`, `304`/`305`, and 4 dots after `$2006` write 2).
@@ -578,6 +578,48 @@ wiki doesn't say in which cycle the CPU first sees the flag, and ratnes used F u
 
 The rule needs no new state: the flag can only rise between the start and the end of F, so in a cycle
 in which the DMC fetches, the CPU gets the line as it was at the start of the cycle.
+
+## What a reset leaves of the APU
+
+Until 2026-12-30 a reset wrote the last value to `$4017` once more, with a write's delay of 3 or 4 cycles, and at power-on the frame
+counter began at 0. The wiki has it a little differently: "after reset or power-up, APU acts as if $4017 were written with $00 from 9 to 12
+clocks before first instruction begins". [`apu_reset/4017_timing`](https://github.com/christopherpow/nes-test-roms/blob/master/apu_reset/4017_timing.s)
+accepts any delay from 6 to 12, so it didn't notice.
+
+We then held `/RST` down in a switch-level simulation of the 2A03 (the netlist of [Visual 2A03](https://www.nesdev.org/wiki/Visual_2A03)), after a program
+had filled all registers, and compared every node of the APU's registers and counters before and after. Two programs, one with four and one with
+five steps in `$4017`, gave the same list:
+
+| Unit | Empty after a reset | As the program left it |
+| --- | --- | --- |
+| Pulses | Period, timer, place in the duty cycle, length, the sweep's divider, the envelope's divider and level | Duty, volume, the envelope's flags, the whole sweep register |
+| Triangle | Period, timer, step, length, linear counter | The linear counter's reload value and flags |
+| Noise | Period index, timer (its LFSR), length, the envelope's divider and level | Volume, flags, mode, the shift register |
+| DMC | Timer, output unit, bytes left, bits 6 to 1 of the level | Rate, loop and interrupt flags, address, length, bit 0 of the level |
+| Frame counter | Its place, the interrupt flag | The mode and the inhibit bit of `$4017` |
+
+The frame counter's LFSR is held at its start for as long as `/RST` is low, and runs from then on. We released `/RST` at each of 48 half clocks of the
+crystal, and there are two outcomes, by the half of the CPU cycle in which that is:
+
+| The first cycle of the CPU's reset sequence | The counter there | At the first instruction | A read sees the interrupt flag from this cycle on, the first instruction's fetch being 0 |
+| --- | --- | --- | --- |
+| GET | 2 | 9 | 29,819 |
+| PUT | -1: it is at 0 one cycle later | 6 | 29,822 |
+
+That is what blargg measured on a console. His [`09.reset_timing`](https://github.com/christopherpow/nes-test-roms/blob/master/blargg_apu_2005.07.30/source/09.reset_timing.asm) wants no flag in cycle 29,818
+and one in cycle 29,824, and says that "an extra delay of 1-3 causes failure sometimes, 4 always": so the flag came as early as 29,819 and never later than 29,822. The wiki's 9 and 12
+clocks are the same two numbers. A `$4017` write as such would leave the counter's parity against GET and PUT open, and here it is the same in both rows, as it has to be.
+
+With five steps no clock comes at the reset itself, as one does with a write. `FrameCounter::power_on` and `FrameCounter::reset` have both rows, and
+`tests/test_pin_apu.py::FlagAfterResetTests` reads `$4015` in those cycles.
+
+Only the frame counter's place can be seen by a program. The rest is in the sound: a pulse that is switched on again after a reset without a new period is silent.
+[The wiki](https://www.nesdev.org/wiki/CPU_power_up_state) marks most of these registers "unchanged?", with the question mark. `tests/test_pin_apu.py::ResetTests` checks the table through the sound chip's outputs.
+
+`UNPINNED`: all of it on the 2A07, and on a chip of another revision than the netlist's. Also where the timers of the noise and the DMC start if the first cycle is a GET
+cycle. Their LFSRs are transparent during the reset, and in the simulation three ones run in as it ends, which gives the DMC's first tick after 440 cycles in place of 1,020. How far they
+run on a chip is a matter of delays that such a simulation doesn't have, so ratnes starts from zero in both cases. In the PUT case the simulation does too, and the DMC's first
+fetches come in the same cycles.
 
 ## The MMC3's filter on A12 (`A12_LOW_THRESHOLD`)
 
@@ -709,7 +751,7 @@ Total: **524 mutants measured** (`KILLED=361, SURVIVED=163`).
 
 | Site | Constant | Value | Mark | Mutant verdicts & killing test | Survivor note / what pins it |
 | --- | --- | --- | --- | --- | --- |
-| `crates/apu/src/frame.rt:79` | `reset_pending_delay` | `4/3` | UNPINNED (HW) | `2/1`: KILLED (FrameCounterResetDelayPinTests.test_frame_counter_reset_delay_both_parities); `3/2`: KILLED (FrameCounterResetDelayPinTests.test_frame_counter_reset_delay_both_parities); `5/4`: KILLED (FrameCounterResetDelayPinTests.test_frame_counter_reset_delay_both_parities); `6/5`: KILLED (FrameCounterResetDelayPinTests.test_frame_counter_reset_delay_both_parities) | — |
+| `crates/apu/src/frame.rt:79` | `reset_pending_delay` | `4/3` | UNPINNED (HW) | `2/1`: KILLED (FrameCounterResetDelayPinTests.test_frame_counter_reset_delay_both_parities); `3/2`: KILLED (FrameCounterResetDelayPinTests.test_frame_counter_reset_delay_both_parities); `5/4`: KILLED (FrameCounterResetDelayPinTests.test_frame_counter_reset_delay_both_parities); `6/5`: KILLED (FrameCounterResetDelayPinTests.test_frame_counter_reset_delay_both_parities) | This constant is gone since 2026-12-30, and the test with it: ["What a reset leaves of the APU"](#what-a-reset-leaves-of-the-apu) |
 | `crates/apu/src/frame.rt:100` | `write_pending_delay` | `4/3` | pinned | `2/1`: KILLED (FrameCounterTests.test_4017_inhibit_sets_status_flag_on_29828_29829_without_irq, FrameCounterTests.test_4017_write_delay_both_parities, +6); `3/2`: KILLED (FrameCounterTests.test_4017_inhibit_sets_status_flag_on_29828_29829_without_irq, FrameCounterTests.test_4017_write_delay_both_parities, +6); `5/4`: KILLED (EnvelopeTests.test_decay_stops_at_zero_when_no_loop, EnvelopeTests.test_decay_with_loop, +11); `6/5`: KILLED (EnvelopeTests.test_decay_stops_at_zero_when_no_loop, EnvelopeTests.test_decay_with_loop, +12) | — |
 | `crates/apu/src/frame.rt:164` | `ntsc_step_1` | `7457` | UNPINNED (HW) | `7455`: KILLED (FrameCounterTests.test_ntsc_4step_exact_timings); `7456`: KILLED (FrameCounterTests.test_ntsc_4step_exact_timings); `7458`: KILLED (FrameCounterTests.test_ntsc_4step_exact_timings); `7459`: KILLED (FrameCounterTests.test_ntsc_4step_exact_timings) | — |
 | `crates/apu/src/frame.rt:167` | `ntsc_step_2` | `14913` | pinned | `14911`: KILLED (FrameCounterTests.test_ntsc_4step_exact_timings); `14912`: KILLED (FrameCounterTests.test_ntsc_4step_exact_timings); `14914`: KILLED (FrameCounterTests.test_ntsc_4step_exact_timings); `14915`: KILLED (FrameCounterTests.test_ntsc_4step_exact_timings) | — |

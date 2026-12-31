@@ -177,8 +177,7 @@ fn init_session(options: &Options) -> Option<Session> {
     };
     crate::run::apply_ppu_warmup(&mut nes, console.warmup);
     crate::run::apply_reset_overrides(&mut nes, console);
-    let timing = nes::clock::timing(nes.region);
-    let resampler = crate::wav::Resampler::new(timing.hz_num, timing.hz_den, timing.cpu_div);
+    let resampler = crate::pipe::resampler_for(&nes, crate::console::circuit(console.pads));
     let mut out = Output::new();
     out.want_audio = true;
     let mut slots: Vec<Option<Slot>> = Vec::with_capacity(SLOT_COUNT);

@@ -646,7 +646,9 @@ CHECKS = {
     MAPPERS + "Submappers/serom.nes": says(200, "All tests passed"),
     "nestests/mmc5_multiplier_check.nes": says(3_000, "Test PASSED."),
     LITTLE + "a53bigchrram/a53bigchrram.nes": keeps(100, z16=3, z17=0),
-    LITTLE + "bntest/bntest-aorom.nes": says(200, "0123456701234567", "00004444", tall=True),
+    # 512 KiB are more than Nintendo's boards take: "0123456701234567 means only the first 256 KiB is available", and
+    # this one that all of it is, as on the cartridges that have so much (crates/cart/src/board/axrom.rt).
+    LITTLE + "bntest/bntest-aorom.nes": says(200, "0123456789ABCDEF", "00004444", tall=True),
     "allpads/allpads.nes": check_allpads,
     LITTLE + "bntest/bntest-h.nes": check_bntest,
     LITTLE + "bntest/bntest-v.nes": check_bntest,

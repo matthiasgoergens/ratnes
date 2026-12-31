@@ -47,6 +47,17 @@ impl Triangle {
         }
     }
 
+    /// The reset line was asserted: the period and all counters are empty, and the reload value and its flags stay
+    /// (`Apu::reset`). The length counter is `Apu::write_status`'s.
+    pub fn reset(&mut self)
+        ensures sem { self.new ≡ specs.triangle_reset self.old }
+    {
+        self.linear_counter = 0;
+        self.timer_period = 0;
+        self.timer_counter = 0;
+        self.step = 0;
+    }
+
     /// Writes register offset 0-3 ($4008-$400B). Offset 1 ($4009) is unused.
     pub fn write(&mut self, reg: u16, data: u8)
         ensures sem { self.new ≡ specs.triangle_write self.old reg «data» }
