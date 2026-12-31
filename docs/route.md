@@ -45,7 +45,7 @@ Formulas have Python's grammar and 32-bit whole numbers. They know `ram[a]`, `wr
 | `score` | The states with the highest score go on. It decides what the search finds: see below |
 | `goal`, `dead` | When the search has arrived, and which states are given up |
 | `stage` | A place to come by before the goal. There may be up to 30 such lines, and their order counts: see below |
-| `niche`, `quota` | At most `quota` states (3) of a layer are in the same niche, as long as other niches have some. A niche is a number below 65,536, or several things with commas, which must all agree, or `auto`: see below |
+| `niche`, `quota` | At most `quota` states (3) of a layer are in the same niche, as long as other niches have some. A niche is a number below 65,536, or several things with commas, which must all agree, or `auto` or `learn`: see below |
 | `ignore` | Memory in which two states may differ and still count as the same: addresses and ranges, and `auto` |
 | `lift` | `no`, `plain`, or the name of a C file: how a frame is played, below |
 | `reduce` | `no`, `safe` or `bold`: leave out calls of the game that the question doesn't need, below |
@@ -106,6 +106,36 @@ as well: `goal = x >= 2600 and x < 4096`. The 968 were found and checked with th
 
 So a niche is worth more than 30 times the width where there is something in the way. A wider beam isn't always better: with a niche it
 keeps other states, not only more of them. The searches at 100,000 took 1 to 5 minutes on a GeForce RTX 5090, with everything around them.
+
+**`niche = learn` picks from what `auto` finds.** A search at width 300 or less goes first, with the bytes from random inputs as
+its niche, and ends when the score hasn't risen for 200 layers. For each state it notes how far behind the best of its layer the state was, and how far
+behind its best descendant is up to 32 layers later. [`learn.c`](../tools/route/learn.c) fits small regression trees to the difference
+([gradient boosting](https://doi.org/10.1214/aos/1013203451)), only between states of one layer. The bytes that explain
+90 % of what the trees explain make the niche, without those that the score reads, and with the score in steps of four layers'
+progress. A fifth of the layers is held out, 32 layers apart from the others. If the trees explain less than 5 % there, or no byte is left, the
+search goes on as with `auto`.
+
+Inputs to the goal, and in brackets million frames of all searches of a run, the narrow one included. A dash: no goal.
+
+| Game | `auto`, width 300 | 1,000 | 3,000 | `learn`, width 300 | 1,000 | 3,000 |
+|---|---:|---:|---:|---:|---:|---:|
+| *Batman* | - (5.9) | - (13.3) | 701 (17.4) | 785 (3.3) | 727 (6.8) | 725 (16.8) |
+| *Mega Man 2* | - (6.1) | - (13.1) | 653 (16.6) | 658 (2.8) | 660 (6.0) | 658 (15.1) |
+| *Ninja Gaiden* | - (6.3) | - (13.6) | - | - (4.9) | refused | - (33.2) |
+| *Castlevania* | 650 | 650 | 650 | 650 | 650 | 650 |
+| *Contra* | 1,369 | 1,369 | 1,369 | 1,369 | 1,369 | 1,369 |
+
+*Refused*: the lift found a way that the whole machine plays otherwise. In *Super Mario Bros.* and *Super Mario Bros. 3* the trees explain nothing of what is
+held out, so there `learn` is `auto`. It is for a first way with few frames; for the shortest one `auto` at width 3,000 was better in both games in
+which the two differ. The limits of 5 %, 90 % and four layers were chosen on these same games, so another game may do worse.
+
+With `budget = 12` the narrow search comes after the [searches within the run](#searches-within-a-run), if frames are left. With seeds 1, 2 and 3 `learn` came
+to 671, 659 and 661 inputs in *Mega Man 2*, `auto` to 671, 693 and 661. In *Batman* it was 682, 689 and 695 against 686, 685 and 695, and in *Super Mario
+Bros. 3* 812, 812 and 796 against 809, 812 and 796.
+
+A learned score in place of the question's, and a table of the layers still to go on a known way, were tried as well. They helped in one
+game and did harm in others, so they are not in the planner. To learn from the states of a beam is the idea of
+[Learning Beam Search](https://www.ac.tuwien.ac.at/files/pub/huber-21.pdf). It learns a score, from small searches that begin at such states.
 
 **The score has to look ahead.** Place alone rewards a jump into a wall. Place plus some frames' worth of speed is a
 good beginning.
@@ -423,3 +453,4 @@ reduced search has to agree with a whole one in every layer, in a game where mem
 Every run found there is played on `ratnes`. The hosted machines have no graphics card. The translated code in its form for a
 card runs there on the processor: it is compared with `ratnes` in every frame too, and a search with it has to find the same
 layers. The kernels around it have no test there.
+A learned niche has to be the same on any number of threads, and that of `auto` where nothing can be learned.
