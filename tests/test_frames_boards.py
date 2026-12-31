@@ -458,6 +458,27 @@ def licence_code(loop, tables, jump):
     )
 
 
+# Multicarts and alternate wirings around an MMC1 (Board::Mmc1Multi): serial port at $8000-$FFFF
+# (bit 7 resets, bit 0 shifts in), plus outer registers where the board has them.
+# https://www.nesdev.org/wiki/NES_2.0_submappers#001:_5_Fixed_PRG
+# https://www.nesdev.org/wiki/INES_Mapper_171
+# https://www.nesdev.org/wiki/NES_2.0_Mapper_323
+# https://www.nesdev.org/wiki/NES_2.0_Mapper_543
+MMC1_SERIAL = (
+    [(page, 0xFF, 0x01, 0) for page in (0x8000, 0xA000, 0xC000, 0xE000)] * 6
+    + [(0x8000, 0xFF, 0x81, 0)] * 2
+)
+MMC1_MULTI = {
+    "SEROM/SHROM (mapper 1, submapper 5)": (1, 5, 32, 64, MMC1_SERIAL),
+    "SHROM with CHR RAM (mapper 1, submapper 5)": (1, 5, 32, 0, MMC1_SERIAL),
+    "Kaiser KS-7058 (mapper 1, submapper 7)": (1, 7, 128, 64, MMC1_SERIAL),
+    "mapper 323 (outer reg at $6000)": (323, 0, 256, 128, MMC1_SERIAL[:26] + [(0x6000, 0xFF, 0x77, 0)] * 6),
+    "mapper 543 (64 KiB banked RAM)": (543, 0, 256, 0, MMC1_SERIAL[:24] + [(0x5000, 0xFF, 0x08, 0)] * 8, (), 10),
+}
+# Consecutive writes via RMW instructions exercise MMC1 write_cooldown both in WRAM blocks and at $8000.
+MMC1_RMW = one_in(4, [0xEE, 0x00, 0x60]) + one_in(4, [0xEE, 0x00, 0x80])
+
+
 class Compared(unittest.TestCase):
     """One image in blocks and cycle by cycle."""
 
@@ -533,6 +554,13 @@ class Boards(Compared):
             for name, rom in images.items():
                 with self.subTest(name=name, region=region):
                     self.both(rom, *region)
+
+    def test_mmc1_multi(self):
+        """Board::Mmc1Multi: fixed-PRG MMC1 (submapper 5) and multicarts around an MMC1."""
+        for name, board in MMC1_MULTI.items():
+            for region in ((), ("--region", "pal")):
+                with self.subTest(name=name, region=region):
+                    self.both(board_rom(*board, more=MMC1_RMW), *region)
 
     def test_counters_on_pal(self):
         """There the picture goes on by 3.2 dots a cycle, so a block ends elsewhere."""

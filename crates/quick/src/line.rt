@@ -402,6 +402,7 @@ pub fn heard(cart: &mut Cart)
 {
     match &mut cart.board {
         Board::Mmc1(b) => b.ppu_a12 = false,
+        Board::Mmc1Multi(b) => b.mmc1.ppu_a12 = false,
         _ => {}
     }
 }

@@ -37,7 +37,8 @@ fn tabled(board: &Board) -> bool
         Board::Nrom | Board::Mmc1(_) | Board::Uxrom(_) | Board::Cnrom(_) | Board::Axrom(_)
         | Board::Bnrom(_) | Board::Nina001(_) | Board::Gxrom(_) | Board::ColorDreams(_)
         | Board::Cprom(_) | Board::Camerica(_) | Board::Mmc3(_) | Board::Irem78(_)
-        | Board::Unrom180(_) | Board::Vrc24(_) | Board::Fcg(_) | Board::Fme7(_) => true,
+        | Board::Unrom180(_) | Board::Vrc24(_) | Board::Fcg(_) | Board::Fme7(_)
+        | Board::Mmc1Multi(_) => true,
         // Some of these switch the pattern tables off. https://www.nesdev.org/wiki/CNROM#Security_CNROM
         Board::Latch(b) => latch_tables(b) && !b.chr_disabled(),
         Board::Paged(b) => paged_tabled(b),
@@ -193,7 +194,7 @@ fn bank_size(board: &Board) -> usize
 {
     match board {
         Board::Mmc1(b) => if b.control & 0x10 == 0 { 0x2000 } else { 0x1000 },
-        Board::Nina001(_) | Board::Cprom(_) => 0x1000,
+        Board::Nina001(_) | Board::Cprom(_) | Board::Mmc1Multi(_) => 0x1000,
         Board::Mmc3(_) | Board::Paged(_) | Board::Vrc24(_) | Board::Fme7(_)
         | Board::Ntbank(_) => 0x400,
         Board::Latch(b) => latch_unit(b),
@@ -241,6 +242,7 @@ fn bank(board: &Board, addr: u16) -> usize
         Board::Fcg(b) => if b.plain_chr() { 0 } else { b.reg(((addr as usize) >> 10) & 0x07) },
         Board::Fme7(b) => b.chr_banks[((addr as usize) >> 10) & 0x07] as usize,
         Board::Ntbank(b) => b.page(((addr as usize) >> 10) & 0x07),
+        Board::Mmc1Multi(b) => b.chr_page(((addr as usize) >> 12) & 0x01),
         _ => 0,
     }
 }

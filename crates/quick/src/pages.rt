@@ -4,6 +4,7 @@
 use cart::board::fcg::{Fcg, FcgKind};
 use cart::board::latch::{latch_has_ram, Latch, LatchKind};
 use cart::board::mmc1::Mmc1;
+use cart::board::mmc1multi::{Mmc1Multi, Mmc1MultiKind};
 use cart::board::mmc24::Mmc24;
 use cart::board::mmc3::{Mmc3, Mmc3Revision};
 use cart::board::mmc5::{self, Mmc5};
@@ -62,7 +63,8 @@ fn rom_paged(board: &Board) -> bool
         Board::Nrom | Board::Mmc1(_) | Board::Uxrom(_) | Board::Cnrom(_) | Board::Mmc3(_)
         | Board::Axrom(_) | Board::Bnrom(_) | Board::Nina001(_) | Board::Gxrom(_)
         | Board::ColorDreams(_) | Board::Cprom(_) | Board::Camerica(_) | Board::Mmc24(_)
-        | Board::Irem78(_) | Board::Unrom180(_) | Board::Vrc24(_) | Board::Fcg(_) | Board::Fme7(_) => true,
+        | Board::Irem78(_) | Board::Unrom180(_) | Board::Vrc24(_) | Board::Fcg(_) | Board::Fme7(_)
+        | Board::Mmc1Multi(_) => true,
         Board::Latch(b) => latch_sided(b),
         Board::Paged(b) => paged_whole(b),
         Board::Ntbank(b) => ntbank_sided(b),
@@ -119,6 +121,7 @@ fn cooldown(board: &Board) -> u8
 {
     match board {
         Board::Mmc1(b) => b.write_cooldown,
+        Board::Mmc1Multi(b) => b.mmc1.write_cooldown,
         _ => 0,
     }
 }
@@ -220,6 +223,7 @@ fn rom_page(cart: &Cart, addr: u16) -> u32
         Board::Fme7(b) => bank_offset(len, 0x2000, b.prg_bank(len, addr), addr),
         Board::Ntbank(b) => ntbank_rom(b, len, addr),
         Board::Mmc5(b) => mmc5_rom(b, len, addr),
+        Board::Mmc1Multi(b) => bank_offset(len, 0x4000, b.prg_page(((addr as usize) >> 14) & 0x01), addr),
         _ => (addr - 0x8000) as usize % len,
     };
     at as u32
@@ -401,6 +405,7 @@ fn ram_page(cart: &Cart, addr: u16) -> u32
         Board::Mmc1(b) => mmc1_ram(b, len, cart.rom.chr.len() > 0x2000 || chr_seen(cart) > 0x2000, addr),
         Board::Fme7(b) => bank_offset(len, 0x2000, (b.prg0_ctrl & 0x3F) as usize, addr),
         Board::Mmc5(b) => bank_offset(len, 0x2000, mmc5::ram_page(len, b.prg_ram_bank as usize), addr),
+        Board::Mmc1Multi(b) => bank_offset(len, 0x2000, mmc1multi_ram_page(b), addr),
         _ => (addr as usize - 0x6000) % len,
     };
     at as u32
@@ -422,6 +427,7 @@ fn ram_open(cart: &Cart) -> bool
         Board::Fme7(b) => b.prg0_ctrl & 0x40 != 0 && b.prg0_ctrl & 0x80 != 0,
         Board::Ntbank(b) => b.ram_readable(),
         Board::Mmc5(b) => mmc5::ram_answers(cart.prg_ram.len(), b.prg_ram_bank as usize),
+        Board::Mmc1Multi(b) => mmc1multi_ram_open(b),
         _ => true,
     }
 }
@@ -478,6 +484,7 @@ fn ram_writes(board: &Board) -> bool
         Board::Fme7(b) => b.prg0_ctrl & 0xC0 == 0xC0,
         Board::Ntbank(b) => ntbank_ram_writes(b),
         Board::Mmc5(b) => b.prg_ram_writable(),
+        Board::Mmc1Multi(b) => mmc1multi_ram_writes(b),
         _ => true,
     }
 }
@@ -521,6 +528,49 @@ fn snrom(cart: &Cart) -> bool
         && chr_seen(cart) <= 0x2000
         && cart.rom.prg.len() <= 0x40000
         && cart.prg_ram.len() <= 0x2000
+}
+
+/// The 8 KiB page of RAM on a multicart around an MMC1. Only 543 has more than one.
+/// https://www.nesdev.org/wiki/NES_2.0_Mapper_543
+fn mmc1multi_ram_page(b: &Mmc1Multi) -> usize
+    ensures sem { result ≡ specs.mmc1multi_ram_page b.now }
+{
+    let reg = b.outer as usize;
+    match b.kind {
+        Mmc1MultiKind::M543 => {
+            if (reg & 0x02) == 0 {
+                (reg & 0x01) * 2 + (((b.mmc1.chr_bank0 as usize) & 0x08) >> 3)
+            } else {
+                4 + ((reg & 0x04) >> 1) + (reg & 0x01)
+            }
+        }
+        _ => 0,
+    }
+}
+
+/// 461's clone of the MMC1A has no bit that disables RAM.
+/// https://www.nesdev.org/wiki/NES_2.0_Mapper_461
+fn mmc1multi_ram_open(b: &Mmc1Multi) -> bool
+    ensures sem { result ≡ specs.mmc1multi_ram_enabled b.now }
+{
+    match b.kind {
+        Mmc1MultiKind::M461 => true,
+        _ => (b.mmc1.prg_bank & 0x10) == 0,
+    }
+}
+
+/// Of the multicarts around an MMC1, these have an outer register at $6000-$7FFF.
+/// https://www.nesdev.org/wiki/NES_2.0_Mapper_323
+/// https://www.nesdev.org/wiki/NES_2.0_Mapper_404
+/// https://www.nesdev.org/wiki/NES_2.0_Mapper_461
+/// https://www.nesdev.org/wiki/NES_2.0_Mapper_550
+fn mmc1multi_ram_writes(b: &Mmc1Multi) -> bool
+    ensures sem { result ≡ specs.mmc1multi_ram_writes b.now.kind }
+{
+    match b.kind {
+        Mmc1MultiKind::M323 | Mmc1MultiKind::M404 | Mmc1MultiKind::M461 | Mmc1MultiKind::M550 => false,
+        _ => true,
+    }
 }
 
 /// Where an MMC1 has cartridge RAM's byte for `addr`: a pattern register chooses the bank.

@@ -29,6 +29,7 @@ from Rattle.cart.specs.Boards use
 from Rattle.cart.specs.Cart use cart_arrangement, cart_ppu_read_val
 from Rattle.cart.specs.Fcg use fcg_plain_chr, fcg_reg
 from Rattle.cart.specs.Iterate use either
+from Rattle.cart.specs.Mmc1multi use mmc1multi_chr_page
 from Rattle.cart.specs.Ntbank use
     ntbank_ciram_at, ntbank_in_ciram, ntbank_page, ntbank_ppu_read, ntbank_window
 from Rattle.cart.specs.Sides use latch_sided, paged_sided
@@ -141,6 +142,7 @@ tabled b = elim b [
     | Board.Fcg _ ↦ true
     | Board.Fme7 _ ↦ true
     | Board.Ntbank u ↦ ntbank_tabled u
+    | Board.Mmc1Multi _ ↦ true
     | _ ↦ false
 ]
 
@@ -176,6 +178,7 @@ chr_unit b = elim b [
     | Board.Fcg u ↦ cond (fcg_plain_chr u) 8192 1024
     | Board.Fme7 _ ↦ 1024
     | Board.Ntbank _ ↦ 1024
+    | Board.Mmc1Multi _ ↦ 4096
     | _ ↦ 8192
 ]
 
@@ -201,6 +204,7 @@ chr_bank b addr = elim b [
     | Board.Fcg u ↦ cond (fcg_plain_chr u) 0 (fcg_reg u (bit_and (addr / 1024) 7))
     | Board.Fme7 u ↦ get_or u.chr_banks (bit_and (addr / 1024) 7) 0
     | Board.Ntbank u ↦ ntbank_page u (bit_and (addr / 1024) 7)
+    | Board.Mmc1Multi u ↦ mmc1multi_chr_page u (bit_and (addr / 4096) 1)
     | _ ↦ 0
 ]
 
@@ -414,6 +418,8 @@ pattern_read c a ciram hb ha some =
             rw (here, low)
                 (ntbank_patterns b chr ram ciram a h ha
                 ∙ read-place chr ram 1024 (ntbank_page b (bit_and (a / 1024) 7)) a some)
+        | Board.Mmc1Multi b ↦ λ _.
+            rw (here, low) (read-place chr ram 4096 (mmc1multi_chr_page b (bit_and (a / 4096) 1)) a some)
         | _ ↦ λ bad. absurd (cc only (bad))
     ] hb
 
@@ -508,6 +514,7 @@ units b = elim b as (λ k. Unit (chr_unit k)) [
     ]
     | Board.Fme7 _ ↦ inl refl
     | Board.Ntbank _ ↦ inl refl
+    | Board.Mmc1Multi _ ↦ inr (inl refl)
     | _ ↦ inr (inr refl)
 ]
 
@@ -531,6 +538,7 @@ same-half a =
 one-bank : (b : Board) (a : ℕ) → chr_bank b a ≡ chr_bank b (table_page a)
 one-bank b a =
     let half : ltb a 4096 ≡ ltb (table_page a) 4096 = same-half a in
+    let half_page : a / 4096 ≡ table_page a / 4096 = omega in
     let slot : a / 1024 ≡ table_page a / 1024 = omega in
     elim b as (λ k. chr_bank k a ≡ chr_bank k (table_page a)) [
         Board.Mmc1 u ↦ ap (λ (low : Bool).
@@ -555,6 +563,7 @@ one-bank b a =
         | Board.Fcg u ↦ ap (λ (s : ℕ). cond (fcg_plain_chr u) 0 (fcg_reg u (bit_and s 7))) slot
         | Board.Fme7 u ↦ ap (λ (s : ℕ). get_or u.chr_banks (bit_and s 7) 0) slot
         | Board.Ntbank u ↦ ap (λ (s : ℕ). ntbank_page u (bit_and s 7)) slot
+        | Board.Mmc1Multi u ↦ ap (λ (s : ℕ). mmc1multi_chr_page u (bit_and s 1)) half_page
         | _ ↦ refl
     ]
 
@@ -751,6 +760,7 @@ names_read c a ciram hb four some ha hl =
         | Board.Fcg _ ↦ λ _. rw (here, high, none) refl
         | Board.Fme7 _ ↦ λ _. rw (here, high, none) refl
         | Board.Ntbank b ↦ λ h. rw (here, high) (ntbank_names b c.rom.chr c.chr_ram ciram a h some)
+        | Board.Mmc1Multi _ ↦ λ _. rw (here, high, none) refl
         | _ ↦ λ bad. absurd (cc only (bad))
     ] hb
 
