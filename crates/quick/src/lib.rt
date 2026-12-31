@@ -28,6 +28,7 @@ pub mod tiles5;
 
 use apu::Apu;
 use apu::held::{self, Held};
+use cart::Board;
 use cpu::block;
 use nes::{Input, Nes, Output};
 
@@ -110,6 +111,10 @@ fn go_on(nes: &mut Nes, quick: &mut Quick, input: Input, out: &mut Output)
     }
     let turn = rises::last_line(nes, quick.owed, clocks::follows(&nes.cart));
     if turn.cycles == 0 || turn.cycles >= quick.owed {
+        if quick.left != 0 {
+            return;
+        }
+        catch_picture(nes, quick, input, out);
         return;
     }
     lag::picture(nes, turn.cycles, out);
@@ -118,15 +123,33 @@ fn go_on(nes: &mut Nes, quick: &mut Quick, input: Input, out: &mut Output)
     look_from(nes, quick, input);
 }
 
+/// Catches the picture chip up completely when no line boundary fell inside `owed` and nothing is left.
+fn catch_picture(nes: &mut Nes, quick: &mut Quick, input: Input, out: &mut Output)
+    requires ahead { specs.Ahead quick.old nes.old input }
+    requires owed { 0 < quick.old.owed }
+    ensures ahead { specs.Ahead quick.new nes.new input }
+    ensures stands { specs.real quick.new nes.new out.new ≡ specs.real quick.old nes.old out.old }
+    ensures count { nes.new.counters.vblanks ≡ nes.old.counters.vblanks }
+    ensures closer { specs.to_go quick.new nes.new input ≤ specs.to_go quick.old nes.old input }
+{
+    lag::picture(nes, quick.owed, out);
+    quick.owed = 0;
+    look_from(nes, quick, input);
+}
+
 /// Whether a longer block can start at a line's start because a board that counts in the lines doesn't limit
 /// it any more: it has asked for its interrupt meanwhile, or the program has switched that off.
 /// https://www.nesdev.org/wiki/MMC3#IRQ_Specifics
 fn reopened(nes: &Nes, quick: &Quick) -> bool {
-    if !clocks::follows(&nes.cart) && !reads::follows(&nes.cart) {
+    let counts = match &nes.cart.board {
+        Board::Mmc3(_) | Board::Mmc5(_) | Board::Paged(_) => true,
+        _ => false,
+    };
+    if !counts {
         return false;
     }
     quiet::board_cycles(&nes.cart).saturating_sub(quick.owed) > 2 * block::LONGEST
-        && apu::many::quiet(&nes.apu).saturating_sub(quick.behind) >= block::LONGEST
+        && apu::many::quiet(&nes.apu).saturating_sub(quick.behind) >= 2
 }
 
 /// A block of cycles, or one.
@@ -219,7 +242,10 @@ fn look_from(nes: &Nes, quick: &mut Quick, input: Input)
     ensures ahead { specs.Ahead quick.new nes.now input }
 {
     quick.left = 0;
-    if input.reset || nes.reset_held || !nes.cpu.sync() {
+    if input.reset || nes.reset_held {
+        return;
+    }
+    if !nes.cpu.sync() && !nes::apart::waits(&nes.cart, nes.cpu.pins()) {
         return;
     }
     if !quiet::dma_idle(&nes.dma) || !pages::covers(&nes.cart) {
@@ -231,7 +257,7 @@ fn look_from(nes: &Nes, quick: &mut Quick, input: Input)
     let picture = if beam < board { beam } else { board };
     let shown = picture.saturating_sub(quick.owed);
     let left = if sound < shown { sound } else { shown };
-    if left < block::LONGEST {
+    if left == 0 {
         return;
     }
     quick.map = pages::find(&nes.cart, nes.apu.irq() || nes.cart.irq());
@@ -244,7 +270,7 @@ fn run_block(nes: &mut Nes, quick: &mut Quick, input: Input) -> bool
     ensures none { result ≡ false → (nes.new ≡ nes.old) × (quick.new ≡ quick.old) }
     ensures some { result ≡ true → specs.Blocked nes.old quick.old input nes.new quick.new }
 {
-    if quick.left < block::LONGEST {
+    if quick.left < 2 {
         return false;
     }
     let nmi = nes.ppu.nmi();
