@@ -11,6 +11,7 @@ from Rattle.lift.crate.needs {𝓁} use
     typed_side-facts_ok-loop-i-preserved-2-goal,
     typed_side-unsplit-returns-clause-sem-goal,
     typed_side-deep-returns-clause-sem-goal,
+    typed_side-fan-returns-then-tried-clause-sem-goal,
     typed_side-fan-loop-v-preserved-goal
 from Rattle.lift.crate.proofs.TypedDeep use facts_next, facts_run, grounds_next, leaf, strip_all, strip_next
 from Rattle.lift.crate.proofs.TypedLine use grown_length
@@ -116,6 +117,10 @@ pub typed_side-deep-returns-clause-sem : typed_side-deep-returns-clause-sem-goal
 typed_side-deep-returns-clause-sem k ok =
     strip_all k.args.prg.now k.args.t.now k.args.o.now k.args.lead k.args.ys.now k.args.p.now k.args.ns.now
         k.args.n.now k.args.m.now k.aim-c.result (k.fan.ensures.sem ok)
+
+pub typed_side-fan-returns-then-tried-clause-sem : typed_side-fan-returns-then-tried-clause-sem-goal
+typed_side-fan-returns-then-tried-clause-sem k _ s meets fits good _ =
+    k.tried.ensures.sem k.if-tried.is s meets fits good
 
 pub typed_side-fan-loop-v-preserved : typed_side-fan-loop-v-preserved-goal
 typed_side-fan-loop-v-preserved k =
