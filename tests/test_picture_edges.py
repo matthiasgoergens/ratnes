@@ -1,0 +1,447 @@
+"""Fast-path vs single-cycle equivalence around the edges of each NES picture:
+1. Pre-render line (normal and NTSC odd-frame skipped dot, NROM / MMC1 / MMC3,
+   NTSC / PAL / Dendy, with rendering switched on and off around the pre-render line).
+
+https://www.nesdev.org/wiki/PPU_rendering#Pre-render_scanline_(-1_or_261)
+https://www.nesdev.org/wiki/PPU_frame_timing#Even/Odd_Frames
+https://www.nesdev.org/wiki/MMC3#IRQ_Specifics"""
+import os
+import random
+import tempfile
+import unittest
+
+from harness import ines, ratnes
+
+
+def _noise(size, seed):
+    return random.Random(seed).getrandbits(8 * size).to_bytes(size, "little")
+
+
+class Asm:
+    """Minimal 6502 assembler with labels for synthetic test ROMs."""
+
+    def __init__(self, base=0xC000):
+        self.base = base
+        self.buf = bytearray()
+        self.labels = {}
+        self.fixups = []
+
+    @property
+    def pc(self):
+        return self.base + len(self.buf)
+
+    def label(self, name):
+        self.labels[name] = self.pc
+
+    def emit(self, *bs):
+        self.buf.extend(bs)
+
+    def imm(self, op, v):
+        self.emit(op, v & 0xFF)
+
+    def abs(self, op, addr):
+        self.emit(op, addr & 0xFF, (addr >> 8) & 0xFF)
+
+    def abs_label(self, op, name):
+        self.emit(op)
+        self.fixups.append(("abs", len(self.buf), name))
+        self.emit(0, 0)
+
+    def br(self, op, name):
+        self.emit(op)
+        self.fixups.append(("rel", len(self.buf), name))
+        self.emit(0)
+
+    def finish(self, size, nmi_label, reset_label, irq_label):
+        for kind, pos, name in self.fixups:
+            target = self.labels[name]
+            if kind == "abs":
+                self.buf[pos] = target & 0xFF
+                self.buf[pos + 1] = (target >> 8) & 0xFF
+            else:
+                delta = target - (self.base + pos + 1)
+                assert -128 <= delta <= 127, f"branch to {name} out of range: {delta}"
+                self.buf[pos] = delta & 0xFF
+        assert len(self.buf) <= size - 6, f"code too large: {len(self.buf)}"
+        self.buf.extend(b"\xEA" * (size - 6 - len(self.buf)))
+        for name in (nmi_label, reset_label, irq_label):
+            addr = self.labels[name]
+            self.buf.extend((addr & 0xFF, (addr >> 8) & 0xFF))
+        return bytes(self.buf)
+
+
+# 6502 opcodes used below.
+LDA_IMM, LDX_IMM, LDY_IMM = 0xA9, 0xA2, 0xA0
+LDA_ZP, LDX_ZP, STA_ZP, STX_ZP, INC_ZP, DEC_ZP = 0xA5, 0xA6, 0x85, 0x86, 0xE6, 0xC6
+LDA_ABS, STA_ABS, STX_ABS, STY_ABS, BIT_ABS = 0xAD, 0x8D, 0x8E, 0x8C, 0x2C
+STA_ABSX, LDA_ABSX = 0x9D, 0xBD
+AND_IMM, ORA_IMM, EOR_IMM, CMP_IMM, ADC_IMM = 0x29, 0x09, 0x49, 0xC9, 0x69
+LSR_A, ASL_A, TAX, TXA, TAY, TYA, INX, DEX, DEY, NOP = 0x4A, 0x0A, 0xAA, 0x8A, 0xA8, 0x98, 0xE8, 0xCA, 0x88, 0xEA
+PHA, PLA, SEI, CLI, CLD, CLC, TXS = 0x48, 0x68, 0x78, 0x58, 0xD8, 0x18, 0x9A
+JMP_ABS, JSR, RTS, RTI = 0x4C, 0x20, 0x60, 0x40
+BPL, BMI, BVC, BVS, BNE, BEQ = 0x10, 0x30, 0x50, 0x70, 0xD0, 0xF0
+
+
+def _opaque_chr(size, seed):
+    """Random CHR pattern tables where every tile has opaque pixels on every row and tiles 0..1
+    in every 4 KiB bank are solid $FF so sprite 0 at (8, 8) reliably hits regardless of scroll."""
+    buf = bytearray(_noise(size, seed))
+    for i in range(len(buf)):
+        buf[i] |= 0xAA
+    for bank in range(0, len(buf), 4096):
+        for i in range(32):
+            buf[bank + i] = 0xFF
+    return bytes(buf)
+
+
+def build_pre_render_rom(mapper=0):
+    """Builds a synthetic ROM exercising the pre-render line with rendering toggled on and off
+    across even and odd frames, varying entry dots (0..1, 2..64, 65..249, >249), pattern-table
+    halves, and (for MMC1/MMC3) mapper-specific bus watching and scanline IRQs."""
+    a = Asm(0xE000)
+
+    # Zero-page layout:
+    # $00: frame counter
+    # $01: mode (frame & 7)
+    # $02: temp / scroll X
+    # $03: current PPUCTRL value
+    # $04: IRQ counter (MMC3)
+    # $05: sweeping delay parameter
+
+    # Helper: delay_x (delays ~5*X + 12 cycles).
+    a.label("delay_x")
+    a.emit(DEX)
+    a.br(BNE, "delay_x")
+    a.emit(RTS)
+
+    if mapper == 1:
+        # MMC1 serial write: A = 5-bit value, writes to $8000 (control) or $A000 (CHR0).
+        for label, reg in (("mmc1_ctrl", 0x8000), ("mmc1_chr0", 0xA000)):
+            a.label(label)
+            for _ in range(4):
+                a.abs(STA_ABS, reg)
+                a.emit(LSR_A)
+            a.abs(STA_ABS, reg)
+            a.emit(RTS)
+
+    a.label("reset")
+    a.emit(SEI, CLD)
+    a.imm(LDX_IMM, 0xFF)
+    a.emit(TXS)
+    a.imm(LDA_IMM, 0x00)
+    a.abs(STA_ABS, 0x2000)
+    a.abs(STA_ABS, 0x2001)
+    a.imm(STA_ZP, 0x00)
+    a.imm(STA_ZP, 0x04)
+    a.imm(STA_ZP, 0x05)
+    a.imm(LDA_IMM, 0x40)
+    a.abs(STA_ABS, 0x4017)  # inhibit APU frame IRQ
+
+    if mapper == 1:
+        # Reset MMC1 shift register, set 4 KiB CHR + fix last PRG bank at $C000.
+        a.imm(LDA_IMM, 0x80)
+        a.abs(STA_ABS, 0x8000)
+        a.imm(LDA_IMM, 0x1E)
+        a.abs_label(JSR, "mmc1_ctrl")
+        a.imm(LDA_IMM, 0x00)
+        a.abs_label(JSR, "mmc1_chr0")
+    elif mapper == 4:
+        # Disable MMC3 IRQ initially and set distinct CHR banks.
+        a.abs(STA_ABS, 0xE000)
+        for reg, bank in ((0, 0), (1, 2), (2, 4), (3, 5), (4, 6), (5, 7)):
+            a.imm(LDA_IMM, reg)
+            a.abs(STA_ABS, 0x8000)
+            a.imm(LDA_IMM, bank)
+            a.abs(STA_ABS, 0x8001)
+
+    # Wait 2 vblanks for PPU warm-up.
+    for w in ("wait_vbl1", "wait_vbl2"):
+        a.label(w)
+        a.abs(BIT_ABS, 0x2002)
+        a.br(BPL, w)
+
+    # Fill nametable 0 ($2000..$23FF) and nametable 1 ($2400..$27FF) with non-zero pattern.
+    a.imm(LDA_IMM, 0x20)
+    a.abs(STA_ABS, 0x2006)
+    a.imm(LDA_IMM, 0x00)
+    a.abs(STA_ABS, 0x2006)
+    a.imm(LDY_IMM, 0x08)
+    a.imm(LDX_IMM, 0x00)
+    a.label("fill_nt")
+    a.emit(TXA)
+    a.imm(EOR_IMM, 0x5A)
+    a.abs(STA_ABS, 0x2007)
+    a.emit(INX)
+    a.br(BNE, "fill_nt")
+    a.emit(DEY)
+    a.br(BNE, "fill_nt")
+
+    # Fill palettes ($3F00..$3F1F) with distinct colors.
+    a.imm(LDA_IMM, 0x3F)
+    a.abs(STA_ABS, 0x2006)
+    a.imm(LDA_IMM, 0x00)
+    a.abs(STA_ABS, 0x2006)
+    a.imm(LDX_IMM, 0x00)
+    a.label("fill_pal")
+    a.emit(TXA, CLC)
+    a.imm(ADC_IMM, 0x01)
+    a.imm(AND_IMM, 0x3F)
+    a.abs(STA_ABS, 0x2007)
+    a.emit(INX)
+    a.imm(CMP_IMM, 0x20)
+    a.br(BNE, "fill_pal")
+
+    # Populate OAM buffer at $0200..$02FF with sprites across Y=0..200 and X=0,1,7,8,128,248,255.
+    a.imm(LDX_IMM, 0x00)
+    a.label("fill_oam")
+    a.emit(TXA)
+    a.abs(STA_ABSX, 0x0200)
+    a.emit(INX)
+    a.br(BNE, "fill_oam")
+    # Put sprite 0 at Y=8, tile=1, attr=0, X=8 (guaranteed sprite 0 hit for pre-render sync),
+    # sprite 1 at Y=0, tile=2, attr=0, X=8, sprite 2 at Y=0, tile=3, attr=1, X=0, etc.
+    for i, b in enumerate((8, 1, 0, 8, 0, 2, 0, 8, 0, 3, 1, 0, 16, 4, 2, 248, 24, 5, 3, 255)):
+        a.imm(LDA_IMM, b)
+        a.abs(STA_ABS, 0x0200 + i)
+
+    # Initial OAM DMA, scroll, PPUCTRL ($80), PPUMASK ($1E).
+    a.imm(LDA_IMM, 0x02)
+    a.abs(STA_ABS, 0x4014)
+    a.imm(LDA_IMM, 0x00)
+    a.abs(STA_ABS, 0x2005)
+    a.abs(STA_ABS, 0x2005)
+    a.imm(LDA_IMM, 0x80)
+    a.imm(STA_ZP, 0x03)
+    a.abs(STA_ABS, 0x2000)
+    a.imm(LDA_IMM, 0x1E)
+    a.abs(STA_ABS, 0x2001)
+    a.emit(CLI)
+
+    # Main loop: stays completely idle so quick runs through VBlank -> pre-render -> visible lines
+    # in blocks whenever NMI returns early.
+    a.label("idle")
+    a.emit(NOP, NOP)
+    a.abs_label(JMP_ABS, "idle")
+
+    # ---- NMI handler ----
+    a.label("nmi")
+    a.emit(PHA, TXA, PHA, TYA, PHA)
+    a.imm(INC_ZP, 0x00)
+
+    # Mutate sprite 1 X and sprite 2 Y every frame (leaving sprite 0 fixed at (8, 8) to hit).
+    a.imm(LDA_ZP, 0x00)
+    a.abs(STA_ABS, 0x0207)  # sprite 1 X = frame
+    a.emit(ASL_A)
+    a.abs(STA_ABS, 0x0208)  # sprite 2 Y
+    a.imm(LDA_IMM, 0x02)
+    a.abs(STA_ABS, 0x4014)  # OAM DMA
+
+    # Update scroll + PPUCTRL: cycle mode every 2 frames so every mode runs on both even & odd frames.
+    a.imm(LDA_ZP, 0x00)
+    a.emit(LSR_A)
+    a.imm(AND_IMM, 0x07)
+    a.imm(STA_ZP, 0x01)
+    # Build PPUCTRL = $80 | ((frame & 7) << 3) | (frame & 3) -> toggles bits 3 (SPR), 4 (BG), 5 (8x16).
+    a.imm(LDA_ZP, 0x00)
+    a.emit(ASL_A, ASL_A, ASL_A)
+    a.imm(AND_IMM, 0x38)
+    a.imm(ORA_IMM, 0x80)
+    a.imm(STA_ZP, 0x03)
+    a.abs(STA_ABS, 0x2000)
+    a.imm(LDA_ZP, 0x00)
+    a.abs(STA_ABS, 0x2005)
+    a.imm(LDA_ZP, 0x04)
+    a.abs(STA_ABS, 0x2005)
+
+    if mapper == 1:
+        # Toggle MMC1 CHR bank 0 every frame.
+        a.imm(LDA_ZP, 0x00)
+        a.imm(AND_IMM, 0x03)
+        a.abs_label(JSR, "mmc1_chr0")
+    elif mapper == 4:
+        # Arm MMC3 scanline IRQ with varying latch (1..16) so any A12 miscount on pre-render
+        # immediately shifts the IRQ scanline.
+        a.abs(STA_ABS, 0xE000)  # ack & disable
+        a.imm(LDA_ZP, 0x00)
+        a.imm(AND_IMM, 0x0F)
+        a.imm(ORA_IMM, 0x01)
+        a.abs(STA_ABS, 0xC000)  # latch
+        a.abs(STA_ABS, 0xC001)  # reload
+        a.abs(STA_ABS, 0xE001)  # enable
+
+    # Ensure rendering is ON by default before mode dispatch.
+    a.imm(LDA_IMM, 0x1E)
+    a.abs(STA_ABS, 0x2001)
+
+    # Mode dispatch on $01 = frame & 7:
+    # 0, 1: Return immediately in VBlank (rendering ON steadily across pre-render line).
+    a.imm(LDA_ZP, 0x01)
+    a.imm(CMP_IMM, 0x02)
+    a.br(BPL, "mode_2_up")
+    a.abs_label(JMP_ABS, "nmi_done")
+
+    a.label("mode_2_up")
+    # Wait for pre-render dot 1 to clear sprite 0 hit (BIT $2002; BVS) -> lands at dot 2..15!
+    # https://www.nesdev.org/wiki/PPU_rendering#Pre-render_scanline_(-1_or_261)
+    a.label("wait_prerender")
+    a.abs(BIT_ABS, 0x2002)
+    a.br(BVS, "wait_prerender")
+
+    # Mode 2: return immediately right after pre-render dot 1 (hits dot 2..15 on pre-render!).
+    a.imm(LDA_ZP, 0x01)
+    a.imm(CMP_IMM, 0x02)
+    a.br(BNE, "mode_3")
+    a.abs_label(JMP_ABS, "nmi_done")
+
+    # Mode 3: delay into pre-render dots 70..220, then return (exercises dots 65..249 fast path!).
+    a.label("mode_3")
+    a.imm(CMP_IMM, 0x03)
+    a.br(BNE, "mode_4")
+    a.imm(LDA_ZP, 0x00)
+    a.imm(AND_IMM, 0x0F)
+    a.imm(ORA_IMM, 0x05)  # 5..15 -> ~37..87 cycles (~111..261 dots)
+    a.emit(TAX)
+    a.abs_label(JSR, "delay_x")
+    a.abs_label(JMP_ABS, "nmi_done")
+
+    # Mode 4: turn rendering OFF right after dot 1, wait a sweeping number of cycles, turn ON!
+    a.label("mode_4")
+    a.imm(CMP_IMM, 0x04)
+    a.br(BNE, "mode_5")
+    a.imm(LDA_IMM, 0x00)
+    a.abs(STA_ABS, 0x2001)
+    a.imm(INC_ZP, 0x05)
+    a.imm(LDA_ZP, 0x05)
+    a.imm(AND_IMM, 0x0F)
+    a.imm(ORA_IMM, 0x01)
+    a.emit(TAX)
+    a.abs_label(JSR, "delay_x")
+    a.imm(LDA_IMM, 0x1E)
+    a.abs(STA_ABS, 0x2001)
+    a.abs_label(JMP_ABS, "nmi_done")
+
+    # Mode 5: delay into pre-render line with rendering ON, toggle rendering OFF then back ON
+    # across the end of pre-render / start of line 0.
+    a.label("mode_5")
+    a.imm(CMP_IMM, 0x05)
+    a.br(BNE, "mode_6")
+    a.imm(INC_ZP, 0x05)
+    a.imm(LDA_ZP, 0x05)
+    a.imm(AND_IMM, 0x07)
+    a.emit(CLC)
+    a.imm(ADC_IMM, 0x12)  # ~18..25 -> ~102..137 cycles (~306..411 dots: sweeps across dots 310..340 and line 0!)
+    a.emit(TAX)
+    a.abs_label(JSR, "delay_x")
+    a.imm(LDA_IMM, 0x00)
+    a.abs(STA_ABS, 0x2001)
+    a.imm(LDX_IMM, 0x04)
+    a.abs_label(JSR, "delay_x")
+    a.imm(LDA_IMM, 0x1E)
+    a.abs(STA_ABS, 0x2001)
+    a.abs_label(JMP_ABS, "nmi_done")
+
+    # Mode 6: rendering OFF across the whole pre-render line, turned ON shortly into line 0.
+    a.label("mode_6")
+    a.imm(CMP_IMM, 0x06)
+    a.br(BNE, "mode_7")
+    a.imm(LDA_IMM, 0x00)
+    a.abs(STA_ABS, 0x2001)
+    a.imm(LDX_IMM, 0x18)  # ~132 cycles (~396 dots, past pre-render into line 0)
+    a.abs_label(JSR, "delay_x")
+    a.imm(LDA_IMM, 0x1E)
+    a.abs(STA_ABS, 0x2001)
+    a.abs_label(JMP_ABS, "nmi_done")
+
+    # Mode 7: rendering ON into pre-render, turned OFF right near dot 339/340 (sweeping),
+    # then turned back ON in visible lines.
+    a.label("mode_7")
+    a.imm(INC_ZP, 0x05)
+    a.imm(LDA_ZP, 0x05)
+    a.imm(AND_IMM, 0x07)
+    a.emit(CLC)
+    a.imm(ADC_IMM, 0x14)  # ~112..147 cycles -> sweeps dot 336..340 + line 0
+    a.emit(TAX)
+    a.abs_label(JSR, "delay_x")
+    a.imm(LDA_IMM, 0x00)
+    a.abs(STA_ABS, 0x2001)
+    a.emit(NOP, NOP, NOP)
+    a.imm(LDA_IMM, 0x1E)
+    a.abs(STA_ABS, 0x2001)
+
+    a.label("nmi_done")
+    a.emit(PLA, TAY, PLA, TAX, PLA, RTI)
+
+    # ---- IRQ handler (for MMC3) ----
+    a.label("irq")
+    a.emit(PHA)
+    a.imm(INC_ZP, 0x04)
+    if mapper == 4:
+        a.abs(STA_ABS, 0xE000)  # acknowledge MMC3 IRQ
+        # Change background scroll mid-frame so IRQ timing visibly affects the picture hash!
+        a.imm(LDA_ZP, 0x04)
+        a.emit(ASL_A)
+        a.abs(STA_ABS, 0x2005)
+        a.abs(STA_ABS, 0x2005)
+    a.emit(PLA, RTI)
+
+    bank = a.finish(8192, "nmi", "reset", "irq")
+    if mapper == 0:
+        return ines(_noise(8192, 100) + bank, _opaque_chr(8192, 101), mapper=0, flags6=1)
+    if mapper == 1:
+        prg = _noise(24576, 102) + bank
+        return ines(prg, _opaque_chr(16384, 103), mapper=1, flags6=0)
+    if mapper == 4:
+        # 32 KiB PRG (fixed last 8 KiB at $E000-$FFFF), 16 KiB CHR.
+        prg = _noise(24576, 104) + bank
+        return ines(prg, _opaque_chr(16384, 105), mapper=4, flags6=0)
+    raise ValueError(mapper)
+
+
+class PictureEdges(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.folder = folder.name
+
+    def _path(self, name):
+        return os.path.join(self.folder, name)
+
+    def _run_it(self, rom_path, name, *options):
+        state = self._path(name + ".state")
+        wav = self._path(name + ".wav")
+        done = ratnes(
+            "run", rom_path, "--hash-every", "1",
+            "--save-state", state, "--wav", wav, *options,
+        )
+        self.assertEqual(done.returncode, 0, done.stderr)
+        with open(state, "rb") as f:
+            state_bytes = f.read()
+        with open(wav, "rb") as f:
+            wav_bytes = f.read()
+        return done.stdout, state_bytes, wav_bytes
+
+    def _compare(self, rom, frames, *options):
+        rom_path = self._path("test.nes")
+        with open(rom_path, "wb") as f:
+            f.write(rom)
+        opts = ("--frames", str(frames), *options)
+        blocks = self._run_it(rom_path, "blocks", *opts)
+        cycles = self._run_it(
+            rom_path, "cycles", "--coverage", self._path("coverage.txt"), *opts,
+        )
+        self.assertEqual(blocks[1], cycles[1], "console state differs")
+        self.assertEqual(blocks[2], cycles[2], "audio differs")
+        self.assertEqual(blocks[0], cycles[0], "frame hashes differ")
+        pictures = {part for part in blocks[0].split() if part.startswith(b"sha256=")}
+        self.assertGreater(len(pictures), frames // 3)
+
+    def test_pre_render_all_regions_and_boards(self):
+        for mapper, name in ((0, "NROM"), (1, "MMC1"), (4, "MMC3")):
+            rom = build_pre_render_rom(mapper)
+            for region in ("ntsc", "pal", "dendy"):
+                with self.subTest(board=name, region=region):
+                    self._compare(rom, 40, "--region", region)
+
+
+if __name__ == "__main__":
+    unittest.main()
