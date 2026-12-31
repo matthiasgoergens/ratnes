@@ -2,7 +2,7 @@
 -- Reference: https://www.nesdev.org/wiki/APU_Noise
 
 from Prim.Native.Nat use bit_and, bit_or, bit_xor, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌^◌
-from Rattle.apu.specs.Envelope use envelope_clock, envelope_output, envelope_power_on, envelope_restart, envelope_write_control
+from Rattle.apu.specs.Envelope use envelope_clock, envelope_output, envelope_power_on, envelope_reset, envelope_restart, envelope_write_control
 from Rattle.apu.specs.Length use length_clock, length_is_active, length_load, length_power_on, length_set_halt
 from Rattle.apu.types use noise-Noise
 from native.Bool use eqb
@@ -38,10 +38,12 @@ noise_power_on pal = record {
   length = length_power_on;
 }
 
--- Reset starts the timer again. "Reset does not affect shift register."
+-- Reset starts the timer again, with the first period. "Reset does not affect shift register."
 -- https://www.nesdev.org/wiki/APU_Noise
 abbrev pub noise_reset : noise-Noise → Bool → noise-Noise
 noise_reset n odd_cycle = record n {
+  period_index = 0;
+  envelope = envelope_reset n.envelope;
   timer_counter = cond odd_cycle (noise_reset_timer + 1) noise_reset_timer
 }
 

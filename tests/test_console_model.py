@@ -234,7 +234,7 @@ class ConsoleModelTests(unittest.TestCase):
         for command, message in ((("run", path, "--frames", "1", "--console", "pc-10"), b"unknown --console"),
                                  (("pipe", path, "--console", "pc-10"), b"unknown --console"),
                                  (("run", path, "--frames", "1", "--console", "famicom", "--vaus", "1:5"),
-                                  b"--vaus cannot be used with --console famicom")):
+                                  b"only as --vaus expansion:")):
             done = ratnes(*command)
             self.assertNotEqual(done.returncode, 0)
             self.assertIn(message, done.stderr)

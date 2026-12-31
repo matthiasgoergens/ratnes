@@ -87,7 +87,7 @@ server writes one `HELLO` frame (`msg_type = 0x80`, `flags = 0`, `seq = 0`,
 | `16` | `4` | `video_len` | `122880` (`256 * 240 * 2`) |
 | `20` | `4` | `audio_len` | Number of audio bytes (`2 * sample_count`) |
 | `24` | `video_len` | `video` | `256 x 240` little-endian `u16` values (`pixel & 0x01FF`: bits 0–5 palette index, bits 6–8 emphasis) |
-| `24 + video_len` | `audio_len` | `audio` | Mono 16-bit little-endian signed PCM samples at `48000` Hz |
+| `24 + video_len` | `audio_len` | `audio` | Mono 16-bit little-endian signed PCM samples at `48000` Hz, after the console's filters. Silence is 0 |
 
 The `video` payload matches the exact bytes hashed by `ratnes run --hash`.
 Palette conversion (2C02 RGB + emphasis attenuation) lives in the client,

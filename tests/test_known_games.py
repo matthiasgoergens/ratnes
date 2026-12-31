@@ -23,6 +23,7 @@ HOLY_DIVER = 0xBA51AC6F
 COSMO_CARRIER = 0x3D1C3137
 FRIDAY_THE_13TH = 0xBEB15855
 MAGIC_JOHN = 0xD8748E0A
+FIRE_HAWK = 0x1BC686A8
 # Games that read where their cartridge has no RAM. An old header promises 8 KiB.
 READ_OPEN_BUS = {int(crc, 16) for crc in headers.seen_reading()}
 
@@ -128,6 +129,20 @@ class KnownGames(unittest.TestCase):
                     out.write(whole[:16] + forged(whole[16:], crc))
                 said = subprocess.run([RATNES, "pipe", path], input=b"step_n 3 00 00\npeek 10 2\nquit\n", capture_output=True, timeout=60).stdout
             self.assertIn(want.encode(), said.split(), said)
+
+    def test_a_game_for_every_region_takes_the_one_of_its_movie(self):
+        """The table's header says that *Fire Hawk* is for NTSC and PAL. The old one can't say it.
+        https://www.nesdev.org/wiki/NES_2.0#CPU/PPU_Timing"""
+        with tempfile.TemporaryDirectory() as folder:
+            movie = os.path.join(folder, "pal.fm2")
+            with open(movie, "w") as out:
+                out.write("version 3\npalFlag 1\nport0 1\nport1 1\nport2 0\n" + "|0|........|........||\n" * 3)
+            for crc, right in ((FIRE_HAWK, True), (HOLY_DIVER, False)):
+                path = os.path.join(folder, "%08X.nes" % crc)
+                with open(path, "wb") as out:
+                    out.write(image(crc, 71 if right else 78, 8, 0 if right else 16))
+                done = ratnes("run", path, "--movie", movie)
+                self.assertEqual(done.returncode == 0, right, done.stderr)
 
     def early(self, folder, crc):
         """A program that sets the backdrop's colour at once after power-on, reads it back into $10 and takes the PPU's

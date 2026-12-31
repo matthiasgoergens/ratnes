@@ -990,7 +990,8 @@ has how to run one, what is modelled, and what is `UNPINNED`; `tests/test_board_
 A Famicom leads its sound through the cartridge, which may add some of its own. The chips that do so are part of the
 machine: their state is in `Cart::vram`, every step has a specification, and `Cart::sound` says what they put out in a
 CPU cycle, in the chip's own steps before its converter. How loud that is beside the console's sound depends on the
-board's resistors, and is left to the program that writes the sound (`src/cartsound.rt`).
+board's resistors, and is left to the program that writes the sound (`src/cartsound.rt`). Both go through the console's filters
+together (`src/wav.rt`), which `--sound-filter` chooses.
 
 | Chip | Mappers | Channels | Code |
 |---|---|---|---|

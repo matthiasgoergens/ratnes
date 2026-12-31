@@ -23,11 +23,21 @@ ratnes run GAME.nes --movie IN.fm2 --force                  # command 16 of a fr
 | `main` | The game runs on the board's first CPU |
 | `on` | None of these: a panel for an image whose header doesn't ask for one |
 
+**The light gun** is `--zapper 1:...`, as on a home console. It hangs on `$4016` in place of the first stick there and answers through the same shift
+register, [with the protocol of a standard controller](https://www.nesdev.org/wiki/Zapper#Output_($4016/$4017_read)): eight bits, of which the last two are the light and the
+trigger. That it hangs on `$4016` is how [MAME](https://github.com/mamedev/mame/blob/master/src/mame/nintendo/vsnes.cpp) has it for the three games with a gun; the wiki doesn't say (UNPINNED).
+It sees the RGB PPU's colours, not a 2C02's.
+
 It is a device beside the console, like the Arkanoid controller, so a savestate and a recording don't hold it, and `--panel` can't be used
 with them. `ratnes pipe` and `serve` have no panel yet: there the ports are a home console's. `search` refuses these images.
 
 A header that names the DualSystem (hardware types 5 and 6 of byte 13) is refused by all commands but `info`: that board has two
 CPUs and two PPUs that wait for each other, and ratnes has one of each.
+
+## PlayChoice-10
+
+The PlayChoice-10 has an RGB PPU too, and runs home games on it. An image whose header says so (console type 2 in byte 7) gets the
+2C03 and its colours, and no panel: the ports have home controllers. The cabinet's other CPU, its menu and its clock are not there. `ratnes info` prints `console: playchoice-10`.
 
 ## The PPU
 

@@ -10,6 +10,12 @@ from std.Option use none as None, some as Some
 abbrev pub frame_tick_none : frame-FrameTick
 frame_tick_none = record { quarter = false; half = false }
 
+-- Where the counter stands when the CPU's reset sequence begins with a GET cycle. If it begins with a PUT cycle, the
+-- counter is at 0 after that cycle.
+-- https://www.nesdev.org/wiki/CPU_power_up_state
+abbrev pub frame_start : ℕ
+frame_start = 2
+
 abbrev pub frame_power_on : Bool → frame-FrameCounter
 frame_power_on pal = record {
   pal = pal;
@@ -18,19 +24,19 @@ frame_power_on pal = record {
   irq_flag = false;
   irq_clear_pending = false;
   cycle = 0;
-  pending_mode = None;
-  pending_delay = 0;
+  pending_mode = Some false;
+  pending_delay = 1;
 }
 
--- On reset, re-applies the previous $4017 mode after a 3- or 4-cycle delay
--- depending on CPU/APU cycle parity.
--- https://www.nesdev.org/wiki/APU_Frame_Counter
+-- Reset starts the counter again (`frame_start`). The settings of the last write to $4017 stay.
+-- https://www.nesdev.org/wiki/CPU_power_up_state
 abbrev pub frame_reset : frame-FrameCounter → Bool → frame-FrameCounter
 frame_reset f odd_cycle = record f {
   irq_flag = false;
   irq_clear_pending = false;
-  pending_mode = Some f.five_step;
-  pending_delay = cond odd_cycle 4 3;
+  pending_mode = cond odd_cycle None (Some f.five_step);
+  pending_delay = cond odd_cycle 0 1;
+  cycle = cond odd_cycle frame_start 0;
 }
 
 -- Writes $4017 (MI-- ----).

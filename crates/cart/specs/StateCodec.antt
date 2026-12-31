@@ -599,7 +599,7 @@ abbrev pub Mmc3Valid : board-mmc3-Mmc3 → Type 0
 Mmc3Valid b = (length b.regs ≡ 8) × (b.a12_low_cycles ≤ 8) × (b.mmc6_ram_protect ≤ 15)
 
 abbrev pub AxromValid : board-axrom-Axrom → Type 0
-AxromValid b = b.prg_bank ≤ 7
+AxromValid b = b.prg_bank ≤ 15
 
 abbrev pub GxromValid : board-gxrom-Gxrom → Type 0
 GxromValid b = (b.prg_bank ≤ 3) × (b.chr_bank ≤ 3)
@@ -2244,7 +2244,7 @@ decode_axrom =
   decode_bind cart_get_u8 λ prg_bank.
   decode_bind cart_get_bool λ nametable_high.
   decode_bind cart_get_bool λ bus_conflicts rest.
-  cond (ltb 7 prg_bank)
+  cond (ltb 15 prg_bank)
     (Err InvalidValue)
     (Ok (record { prg_bank = prg_bank; nametable_high = nametable_high; bus_conflicts = bus_conflicts }, rest))
 
