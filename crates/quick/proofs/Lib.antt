@@ -4,6 +4,7 @@ pub mod Clocks
 pub mod Copy
 pub mod Dots
 pub mod Draw
+pub mod Jump
 pub mod Lag
 pub mod Lanes
 pub mod Line

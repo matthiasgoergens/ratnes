@@ -1,0 +1,173 @@
+"""Tests of sprite memory: what $2003, $2004 and a sprite DMA do to it, also while the chip looks for sprites and fetches them.
+The way they count dots is that of cases_ppu.py.
+https://www.nesdev.org/wiki/PPU_OAM https://www.nesdev.org/wiki/PPU_sprite_evaluation
+"""
+import random
+
+from cases_ppu import OAM, PRE, Dots, crowded, loose, random_programs
+
+
+def oam_reads():
+    """What $2004 shows while the chip works on the sprites, on all the dots of a line.
+    https://www.nesdev.org/wiki/PPU_sprite_evaluation"""
+    for what, line, seed in (("LINE 3", 3, 1), ("LINE 4", 4, 2), ("BEFORE", PRE, 3), ("LAST", 239, 4), ("AFTER", 240, 5)):
+        for dot in range(24):
+            s = Dots((line, dot), line != PRE).sprites(crowded(random.Random("reads %d" % seed))).on()
+            for i in range(14):
+                s.to(line + 262 * (line < 246), dot + 24 * i).look(0x2004, i)
+            yield s.case("OAM READS", "%s DOT %d" % (what, dot), 14)
+
+
+def oam_writes():
+    """$2003 and $2004 written while the chip works on the sprites, and rendering switched off and on again: what they do to
+    OAM. https://www.nesdev.org/wiki/PPU_registers#OAMADDR"""
+    for what, register in (("ADDRESS", 0x2003), ("DATA", 0x2004), ("OFF", 0x2001)):
+        for n, dot in enumerate([1, 2, 7, 8, 30, 62, 63, 64, 65, 66, 67, 68, 100, 101, 180, 254, 255, 256, 257, 258, 290, 319,
+                                 320, 321, 322, 339, 340]):
+            r = random.Random("writes %s %d" % (what, dot))
+            s = Dots((3, dot), True).sprites(crowded(r)).on()
+            s.put_on(0 if what == "OFF" else r.randrange(256), register, 265, dot)
+            if what == "OFF":
+                s.to(267, 20 + n).on()
+            s.look(0x2004, 0).to(268, 300).put(0, 0x2001).look(0x2004, 1)
+            yield loose(s, OAM % (0x0302, 0x0303)).case("OAM WRITES", "%s DOT %d" % (what, dot), 4)
+
+
+def oam_edges():
+    """$2004 written, by hand and by DMA, where the picture begins and ends, on the line before it, and while the chip fetches
+    the sprites. A write takes effect some dots after its cycle, and what the chip does then depends on that dot.
+    https://www.nesdev.org/wiki/PPU_registers#OAMDATA"""
+    def crowd(name):
+        r = random.Random("edges " + name)
+        return r, crowded(r)
+
+    for what, line, after in (("END", 239, 501), ("BEGIN", 260, 260)):
+        for dot in range(334, 346):
+            for row in (0, 1):
+                name = "%s DOT %d ROW %d" % (what, dot - 341, row)
+                r, table = crowd(name)
+                s = Dots((line, dot), line == 239).sprites(table).on()
+                s.put_on(8 * row + r.randrange(8), 0x2003, after, dot - 18).put(r.randrange(256), 0x2004)
+                s.to(after + 2, 30).look(0x2004, 0)
+                s.to(after + (4 if line == 239 else 8), 300).put(0, 0x2001).look(0x2004, 1)
+                yield loose(s, OAM % (0x0302, 0x0303)).case("OAM EDGES", name, 4)
+        for phase in range(12):     # a DMA writes every sixth dot, and each write is followed by a read
+            name = "%s DMA %d" % (what, phase)
+            r, table = crowd(name)
+            s = Dots((line - 2, phase), line == 239).sprites(table).on()
+            s.to(after - 2, phase).do("lda #>sprites\nsta $4014\n")
+            yield loose(s, "ldx #200\ne1: dex\nbne e1\nstx $2001\n" + OAM % (0x0300, 0x0301)).case("OAM EDGES", name, 2)
+    for dot in (1, 2, 3, 4, 7, 8, 31, 62, 63, 64, 65, 66, 67, 68, 101, 102, 255, 256, 257, 258, 259, 290, 319, 320, 321, 322, 338):
+        name = "BEFORE DOT %d" % dot
+        r, table = crowd(name)
+        s = Dots((PRE, dot)).sprites(table).on().put_on(r.randrange(256), 0x2004, PRE, dot)
+        for i in range(4):
+            s.to(PRE, max(dot + 20, 258) + 24 * i).look(0x2004, i)
+        yield loose(s.to(268, 300).put(0, 0x2001), OAM % (0x0304, 0x0305)).case("OAM EDGES", name, 6)
+    for dot in range(252, 324, 2):
+        name = "FETCH DOT %d" % dot
+        r, table = crowd(name)
+        s = Dots((4, dot), True).sprites(table).on().put_on(r.randrange(256), 0x2004, 266, dot)
+        for i in range(5):
+            s.to(266, dot + 20 + 24 * i).look(0x2004, i)
+        yield loose(s.to(268, 300).put(0, 0x2001), OAM % (0x0305, 0x0306)).case("OAM EDGES", name, 7)
+
+
+def oam_ends():
+    """What tells the sprite unit that it has seen all of OAM. OAMADDR's step out of the last sprite sets it, whoever makes that
+    step, and only the first dots of a line that is rendered take it back. So a write to $2004 can end the search for sprites,
+    and so can one long before, if rendering comes on in the middle of a line.
+    https://www.nesdev.org/wiki/PPU_sprite_evaluation"""
+    def seen(s, line):
+        """Which sprites the search has found, from the bytes that the chip shows while it fetches them."""
+        for i in range(3):
+            s.to(line, 262 + 24 * i).look(0x2004, i)
+        return s
+
+    def table(name, sprites):
+        r = random.Random("ends " + name)
+        t = [r.randrange(256) if i & 3 else 0xF8 for i in range(256)]
+        for i in sprites:
+            t[4 * i] = 20 - r.randrange(4)
+        return t
+
+    # Rendering is on. $2003 puts OAMADDR into the last sprite or before it, and $2004 is written around the search's start.
+    for at, dots in ((0xFC, (*range(58, 74), 100, 101)), (0xF8, (*range(62, 70), 101)), (0xFF, (*range(62, 70), 101))):
+        for dot in dots:
+            name = "%02X DOT %d" % (at, dot)
+            s = Dots((22, dot), True).sprites(table(name, (0, 9, 23, 40, 62, 63))).on().put_on(at, 0x2003, 22 + 262, dot - 18).put(0x14, 0x2004)
+            yield loose(seen(s, 22 + 262).to(268 + 22, 0).put(0, 0x2001), OAM % (0x0303, 0x0304)).case("END OF OAM", name, 5)
+    # Rendering comes on in the middle of a line, with or without a step out of the last sprite since the last search.
+    for dot in range(32, 248, 18):
+        for what in ("DMA", "NOTHING", "WRITE", "SHORT"):
+            name = "%s, ON AT %d" % (what, dot)
+            s = Dots((22, dot)).sprites(table(name, range(64)))
+            if what != "DMA":           # a line that is rendered takes it back
+                s.put_on(0x1E, 0x2001, 280, 300).put_on(0, 0x2001, 282, 40)
+            if what in ("WRITE", "SHORT"):
+                s.put(0xFF if what == "WRITE" else 0xFE, 0x2003).put(0x14, 0x2004)
+            s.put_on(0, 0x2003, 283, 200).put_on(0x1E, 0x2001, 22 + 262, dot)
+            yield loose(seen(s, 22 + 262).to(268 + 22, 0).put(0, 0x2001), OAM % (0x0303, 0x0304)).case("END OF OAM", name, 5)
+
+
+def oam_steps():
+    """How far a write to $2004 moves OAMADDR while the chip looks for sprites. It is one byte while the byte on the sprite unit's
+    bus could be the Y of a sprite on this line, and otherwise the rest of the sprite. That byte needn't be a Y.
+    https://www.nesdev.org/wiki/PPU_registers#OAMDATA"""
+    def seen(s, line):
+        for i in range(3):
+            s.to(line, 262 + 24 * i).look(0x2004, i)
+        return loose(s.to(line + 6, 0).put(0, 0x2001), OAM % (0x0303, 0x0304))
+
+    def table(r, sprites, all_near):
+        t = [r.randrange(24, 240) if i & 3 else 0xF8 for i in range(256)]
+        for i in sprites:
+            t[4 * i] = 20 - r.randrange(4)
+            if all_near:            # the tile, the attributes and X as well
+                t[4 * i + 1 : 4 * i + 4] = [r.randrange(16, 23) for _ in range(3)]
+        return t
+
+    for what, sprites, near, dots in (("NEAR", (0, 1, 3, 6, 10, 11, 20, 63), True, range(66, 100)),
+                                      ("FULL", (*range(8), 13, 30, 31), False, (*range(126, 150), 200, 201, 202, 203))):
+        for dot in dots:
+            name = "%s DOT %d" % (what, dot)
+            r = random.Random("steps " + name)
+            s = Dots((22, dot), True).sprites(table(r, sprites, near)).on().put_on(r.randrange(256), 0x2004, 284, dot)
+            yield seen(s, 284).case("OAM STEPS", name, 5)
+    # Behind the search and the fetches the bus shows the Y of the first sprite found.
+    for dot in range(318, 346):
+        name = "BEHIND DOT %d" % (dot % 341)
+        r = random.Random("steps " + name)
+        s = Dots((22 + dot // 341, dot % 341), True).sprites(table(r, (0, 1, 3, 6, 10, 11, 20, 63), True)).on()
+        yield seen(s.put_on(r.randrange(256), 0x2004, 284 + dot // 341, dot % 341), 285).case("OAM STEPS", name, 5)
+    # Rendering has come on too late for the search to end in its line, and the write comes behind it.
+    for dot in range(318, 348):
+        name = "UNFINISHED DOT %d" % (dot % 341)
+        r = random.Random("steps " + name)
+        s = Dots((22 + dot // 341, dot % 341)).sprites(table(r, range(64), False)).put_on(0x1E, 0x2001, 280, 300).put_on(0, 0x2001, 282, 40)
+        s.put_on(0, 0x2003, 283, 200).put_on(0x1E, 0x2001, 284, 140).put_on(r.randrange(256), 0x2004, 284 + dot // 341, dot % 341)
+        yield seen(s, 285).case("OAM STEPS", name, 5)
+
+
+def dma_from_registers():
+    """A sprite DMA from the PPU's own registers. Each write to $2004 is followed at once by a read of the next register, and what
+    that puts on the PPU's bus is the byte that OAM gets. This goes over the ends of the picture, through its first
+    lines, and through the vertical blank. https://www.nesdev.org/wiki/PPU_registers#OAMDATA"""
+    for what, line, after in (("END", 237, 499), ("BEGIN", 258, 258), ("LINES", 2, 264), ("BLANK", 253, 253)):
+        for phase in range(12 if what != "BLANK" else 4):
+            name = "%s %d" % (what, phase)
+            r = random.Random("registers " + name)
+            s = Dots((line, phase), line < 241).sprites(crowded(r))
+            if what != "BLANK":
+                s.on()
+            s.to(after, phase).do("lda #%s\nsta $4014\n" % r.choice(("$20", "$3F")))
+            yield loose(s, "ldx #200\ne1: dex\nbne e1\nstx $2001\n" + OAM % (0x0300, 0x0301)).case("REGISTERS TO OAM", name, 2)
+
+
+def sprites_at_random():
+    return random_programs(("RANDOM OAM",))
+
+
+def cases():
+    for make in (oam_reads, oam_writes, oam_edges, oam_ends, oam_steps, dma_from_registers, sprites_at_random):
+        yield from make()

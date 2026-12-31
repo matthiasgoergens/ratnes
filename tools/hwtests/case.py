@@ -6,15 +6,16 @@ PAUSE = 292
 
 class Case:
     def __init__(self, group, name, code, count, timed=True, source="chip", series=None, shift=0, steady=False,
-                 start=0):
+                 start=0, answers=None):
         """`count` bytes at $0300 count. `timed`: so does the number of cycles. `source`: where the expected
         values come from: `chip` is a run of `chip.c`, anything else is a text for people. Tests that differ only
         in when something happens share a `series`, and `shift` says how many cycles each lasts longer for that
         reason alone. build.py refuses a series in which nothing changes, since it has missed its moment, and one that
-        changes although it is called `steady`. `start` is for the PPU's tests: which of three dots they begin in."""
+        changes although it is called `steady`. `start` is for the PPU's tests: which of three dots they begin in.
+        `answers`, one for each of the four places, are what consoles gave; the test isn't run on the simulated chips."""
         assert count <= 32 and len(name) <= 27, name
         self.group, self.name, self.code, self.count, self.timed, self.source = group, name, code, count, timed, source
-        self.series, self.shift, self.steady, self.start = series, shift, steady, start
+        self.series, self.shift, self.steady, self.start, self.answers = series, shift, steady, start, answers
 
     @property
     def key(self):

@@ -1215,9 +1215,22 @@ sharper marks. All of this holds while the sample channel is silent:
 
 So a handler that switches the NMI off, reads the status register just
 behind the tick and switches the NMI on again is not entered a second time
-for that tick. `BankKeenly.keenly` is the bound with this gauge, and the one
-to use for a game. `BankKeen.Dawned` is what it asks of the console at
-power-on besides.
+for that tick. `BankKeenly.keenly` is the bound with this gauge.
+`BankKeen.Dawned` is what it asks of the console at power-on besides.
+
+[`BankDusk.full`](../crates/lift/proofs/BankDusk.antt) is `keen` with one
+rule more, for the time in which a program has the sprites switched off. A
+hit needs both the background and the sprites, so nothing raises the flag
+while bit 4 of the
+[mask register](https://www.nesdev.org/wiki/PPU_registers#PPUMASK) is clear.
+Once a load has found the flag down in that time, every later load finds it
+down as well, until a store sets the bit again. The picture follows a store
+to the mask register within the next cycle, so the instruction right behind
+the store does not count yet. The rule looks at nothing but the PPU. It
+needs no clock, a tick does not end it, and the sample channel may play. The
+proof that the console keeps to it is in the `BankDusk` files.
+`BankFully.fully` is the bound with this gauge, and the one to use for a
+game. It asks nothing more of the console than `keenly`.
 
 To add a chip, give a `Chip` and prove `Laws` for it. If its registers do
 more than hold a bank number, `Holds true` describes them right after a
@@ -1239,8 +1252,9 @@ The table is a finite list of *places*. A place is a set of states of the
 machine: what is known of each bit of the registers, of the 2 KB and the
 8 KB of RAM, of the chip, and of the NMI; and a time, that is how many
 ticks have passed at least, between which two numbers the cycles since the
-last tick lie, and what the last load from the status register found in
-bit 6. The first place holds the console right behind RESET, with which
+last tick lie, what the last load from the status register found in bit 6,
+and whether the sprites are off and the flag has been found down since. The
+first place holds the console right behind RESET, with which
 every run begins. Each place has a *script*, which the checker follows
 instruction by instruction. Wherever a run can leave the script, at a branch with an
 unknown flag, at a tick, at the entry to an NMI, the script names another
@@ -1294,7 +1308,7 @@ nothing that a place speaks of, then the last one says what comes behind
 it. A lookup whose index is not known gives any value. The rules for the
 time are in [`Hour.antt`](../crates/lift/specs/Hour.antt), and
 [`Beat`](../crates/lift/proofs/Beat.antt) shows that they say what the
-gauge `keen` says.
+gauge `full` says.
 
 The checker refuses the addressing modes `($nn,X)` and `$nn,Y`, `BRK`,
 opcodes that are not official, and a program counter outside the ROM and
