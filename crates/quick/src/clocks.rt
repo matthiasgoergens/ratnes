@@ -66,6 +66,34 @@ pub fn line(cart: &mut Cart, beat: &Beat, tiles: bool, sprites: &[bool; 8], cycl
     many::beside(cart, cycles - way.given);
 }
 
+/// Line 0 after a skipped pre-render dot, from dot `beat.from` (0 or 1) on, as an MMC3 sees it.
+/// Dot 0 fetches a nametable byte (A12 low) rather than a background pattern.
+/// https://www.nesdev.org/wiki/PPU_frame_timing#Even/Odd_Frames
+/// https://www.nesdev.org/wiki/MMC3#IRQ_Specifics
+pub fn line_low_zero(cart: &mut Cart, beat: &Beat, tiles: bool, sprites: &[bool; 8], cycles: u32)
+    requires regular { specs.Regular beat.now }
+    requires enough { specs.past beat.now 341 ≤ cycles }
+    ensures sem { cart.new ≡ specs.line_over_low beat.now tiles (specs.flags sprites.now) cycles cart.old }
+{
+    let mut way = Way { at: beat.from, given: 0 };
+    turn(cart, &mut way, beat, beat.from == 0, 0, false);
+    turn(cart, &mut way, beat, true, 1, false);
+    turn(cart, &mut way, beat, tiles, 5, true);
+    let mut up = tiles;
+    let mut i: u32 = 0;
+    while i < 8 {
+        let high = sprites[i as usize];
+        turn(cart, &mut way, beat, up && !high, 8 * i + 257, false);
+        turn(cart, &mut way, beat, high && !up, 8 * i + 261, true);
+        up = high;
+        i += 1;
+    }
+    turn(cart, &mut way, beat, up, 321, false);
+    turn(cart, &mut way, beat, tiles, 325, true);
+    turn(cart, &mut way, beat, tiles, 337, false);
+    many::beside(cart, cycles - way.given);
+}
+
 /// The rest of the pre-render line with rendering on, from dot `beat.from` (2, 3 or 4) on, as the board
 /// sees it. `short` says whether dot 340 is skipped. At its end `cycles` are over.
 /// https://www.nesdev.org/wiki/PPU_rendering#Pre-render_scanline_(-1_or_261)

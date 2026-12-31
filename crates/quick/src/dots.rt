@@ -28,11 +28,30 @@ fn others(ppu: &mut Ppu, t: &RegionTiming, cart: &mut Cart, video: &mut Video, l
     ensures sem { (ppu.new, cart.new, video.new) ≡ specs.iter_tick result ppu.old cart.old video.old }
 {
     let done = line::lines(ppu, cart, video, left);
-    if done != 0 {
-        return done;
-    }
-    let pre = line::pre_render(ppu, cart, video, left);
-    if pre == 0 { heard(ppu, t, cart, video, left) } else { pre }
+    if done == 0 { edge(ppu, t, cart, video, left) } else { done }
+}
+
+/// The pre-render line, or line 0 after a skipped pre-render dot, or a board whose memories `line`
+/// does not know.
+fn edge(ppu: &mut Ppu, t: &RegionTiming, cart: &mut Cart, video: &mut Video, left: u64) -> u64
+    requires width { t.now.dots_per_line ≡ 341 }
+    ensures within { result ≤ left }
+    ensures some { 0 < left → 0 < result }
+    ensures sem { (ppu.new, cart.new, video.new) ≡ specs.iter_tick result ppu.old cart.old video.old }
+{
+    let done = line::pre_render(ppu, cart, video, left);
+    if done == 0 { zero(ppu, t, cart, video, left) } else { done }
+}
+
+/// Line 0 after a skipped pre-render dot, or else `heard`.
+fn zero(ppu: &mut Ppu, t: &RegionTiming, cart: &mut Cart, video: &mut Video, left: u64) -> u64
+    requires width { t.now.dots_per_line ≡ 341 }
+    ensures within { result ≤ left }
+    ensures some { 0 < left → 0 < result }
+    ensures sem { (ppu.new, cart.new, video.new) ≡ specs.iter_tick result ppu.old cart.old video.old }
+{
+    let done = line::deferred_line0(ppu, cart, video, left);
+    if done == 0 { heard(ppu, t, cart, video, left) } else { done }
 }
 
 /// The same on a board whose memories `line` doesn't know: a line from the board's own answers, or else

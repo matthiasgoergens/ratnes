@@ -102,6 +102,10 @@ fn drawn(nes: &mut Nes, left: u32, out: &mut Output) -> u32
     if pre != 0 {
         return pre;
     }
+    let first = deferred_line0(nes, left, out);
+    if first != 0 {
+        return first;
+    }
     let begun = if nes.ppu.dot > 1 { one_by_one(nes, left, out) } else { 0 };
     if begun == left {
         return begun;
@@ -146,6 +150,47 @@ fn pre_render(nes: &mut Nes, left: u32, out: &mut Output) -> u32
     let frames = nes.ppu.frame;
     let vblanks = nes.ppu.vblanks;
     line::counted_pre_render(&mut nes.ppu, &mut nes.cart, &look, &beat, short, over, &mut out.video);
+    nes.clock.ppu_wait = next - over as u64 * length;
+    nes.counters.frames = nes.counters.frames.wrapping_add(nes.ppu.frame.wrapping_sub(frames));
+    nes.counters.vblanks = nes.counters.vblanks.wrapping_add(nes.ppu.vblanks.wrapping_sub(vblanks));
+    over
+}
+
+/// Line 0 after a skipped pre-render dot (`counting_reset_pending = true`) on a board that counts
+/// in it, if all its remaining dots are in the `left` cycles. Returns how many cycles are over:
+/// none if not ready or too few cycles are left.
+/// https://www.nesdev.org/wiki/PPU_frame_timing#Even/Odd_Frames
+fn deferred_line0(nes: &mut Nes, left: u32, out: &mut Output) -> u32
+    requires some { 0 < left }
+    ensures within { result ≤ left }
+    ensures sem {
+        specs.picture (left - result) (nes.new, out.new) ≡ specs.picture left (nes.old, out.old)
+    }
+{
+    let timing = clock::timing(nes.region);
+    let step = timing.ppu_div;
+    let length = timing.cpu_div;
+    let wait = nes.clock.ppu_wait;
+    if !line::deferred_starts(&nes.ppu)
+        || wait == 0
+        || wait > length
+        || !clocks::follows(&nes.cart)
+        || !look::covers(&nes.cart)
+    {
+        return 0;
+    }
+    let from = nes.ppu.dot as u32;
+    let next = wait + (341 - from) as u64 * step;
+    if next > left as u64 * length + step {
+        return 0;
+    }
+    let look = look::find(&nes.cart);
+    let reached = (next - 1) / length;
+    let over = if reached < left as u64 { reached as u32 } else { left };
+    let beat = Beat { wait: wait as u32, step: step as u32, length: length as u32, from };
+    let frames = nes.ppu.frame;
+    let vblanks = nes.ppu.vblanks;
+    line::counted_deferred_line0(&mut nes.ppu, &mut nes.cart, &look, &beat, over, &mut out.video);
     nes.clock.ppu_wait = next - over as u64 * length;
     nes.counters.frames = nes.counters.frames.wrapping_add(nes.ppu.frame.wrapping_sub(frames));
     nes.counters.vblanks = nes.counters.vblanks.wrapping_add(nes.ppu.vblanks.wrapping_sub(vblanks));
