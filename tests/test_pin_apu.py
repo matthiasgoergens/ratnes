@@ -249,7 +249,7 @@ class FlagAfterResetTests(unittest.TestCase):
             if movie:
                 path = os.path.join(folder, "reset.fm2")
                 with open(path, "w") as f:
-                    f.write("version 3\n" + "".join("|%d|........|........||\n" % line for line in movie))
+                    f.write("version 3\nport0 1\nport1 0\nport2 0\n" + "".join("|%d|........|||\n" % line for line in movie))
                 options += ("--movie", path, "--force")
             else:
                 options += ("--frames", 3)
@@ -268,7 +268,8 @@ class FlagAfterResetTests(unittest.TestCase):
     def test_after_the_reset_button(self):
         """The button comes at both phases, as a frame has 29,780 or 29,781 cycles."""
         found = set()
-        for wait in range(2, 8):
+        # The first line of such a movie has no frame here (crates/movie/src/fm2.rt), and the first run takes two.
+        for wait in range(3, 9):
             movie = [0] * wait + [1] + [0] * 3
             seen = [self.flags(cycle, movie=movie)[1] for cycle in range(29_816, 29_826)]
             self.assertEqual(sorted(seen), seen)

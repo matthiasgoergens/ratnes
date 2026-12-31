@@ -312,6 +312,8 @@ struct HardwareOverrides {
     oam_addr_copies: Option<bool>,
     slow_rise: Option<bool>,
     reset: ResetOverrides,
+    /// What the sound goes through on its way out.
+    circuit: crate::wav::Circuit,
 }
 
 /// Apply what the options change in the console after power-on, in this order: the board
@@ -393,7 +395,8 @@ fn resolve_overrides(options: &Options, image: &[u8], loaded_movie: Option<&Movi
     if options.record.is_some() && !may_record(against_recording(options, reset, ppu_warmup, chip, oam_addr_copies, slow_rise)) {
         return Err(());
     }
-    Ok(HardwareOverrides { revision, palette, ppu_warmup, chip, oam_addr_copies, slow_rise, reset })
+    let circuit = parse_sound_filter(options.sound_filter.as_deref())?.unwrap_or(crate::console::circuit(reset.pads));
+    Ok(HardwareOverrides { revision, palette, ppu_warmup, chip, oam_addr_copies, slow_rise, reset, circuit })
 }
 
 /// The movie's power-on state, or the default, with what the options put in its place.
@@ -1506,12 +1509,12 @@ fn new_run_state(
     options: &Options,
     split_specs: Vec<crate::events::SplitSpec>,
     intervals: Vec<crate::events::IntervalSpec>,
-    pads: crate::console::Pads,
-    circuit: crate::wav::Circuit,
+    overrides: HardwareOverrides,
     loaded_movie: Option<&Movie>,
 ) -> RunState {
+    let pads = overrides.reset.pads;
     let resampler = if options.wav.is_some() {
-        Some(crate::pipe::resampler_for(nes, circuit))
+        Some(crate::pipe::resampler_for(nes, overrides.circuit))
     } else {
         None
     };
@@ -1630,12 +1633,7 @@ fn run_normal(
     split_specs: Vec<crate::events::SplitSpec>,
     intervals: Vec<crate::events::IntervalSpec>,
 ) -> ExitCode {
-    let circuit = match parse_sound_filter(options.sound_filter.as_deref()) {
-        Ok(named) => named.unwrap_or(crate::console::circuit(overrides.reset.pads)),
-        Err(()) => return ExitCode::FAILURE,
-    };
-    let mut state =
-        new_run_state(nes, image, options, split_specs, intervals, overrides.reset.pads, circuit, loaded_movie);
+    let mut state = new_run_state(nes, image, options, split_specs, intervals, overrides, loaded_movie);
     let movie_len = match loaded_movie {
         Some(m) => Some(m.frames.len() as u64),
         None => None,
