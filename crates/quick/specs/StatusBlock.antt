@@ -16,13 +16,13 @@
 -- - https://www.nesdev.org/wiki/CPU_memory_map
 
 from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≤◌, ◌^◌
-from Rattle.apu.specs use apu_clock, apu_dmc_request, apu_irq, apu_levels
+from Rattle.apu.specs use apu_clock, apu_dmc_request, apu_irq, apu_levels, apu_reset
 from Rattle.apu.specs.Dmc use dmc_is_active
 from Rattle.apu.specs.Held use levels-add, levels_each
 from Rattle.apu.specs.Many use apu_clocks, apu_clocks-suc
 from Rattle.apu.types use Apu, Levels
 from Rattle.cart.specs.Cart use
-    cart_cpu_clock, cart_cpu_read, cart_cpu_read_ack, cart_cpu_write, cart_irq, cart_snoop_vram
+    cart_cpu_clock, cart_cpu_read, cart_cpu_read_ack, cart_cpu_write, cart_irq, cart_reset, cart_snoop_vram
 from Rattle.cart.specs.ManyParts use cart_beside, cart_beside_append
 from Rattle.cart.specs.Sides use
     Kept, Like, after_first, after_like, after_next, after_two_sided, cart_after, cart_beside_none,
@@ -34,7 +34,7 @@ from Rattle.cart.types use Cart, Dendy, Ntsc, Pal, Region
 from Rattle.cpu.specs.Block use
     Env, World, admitted, held_lines, nowhere, plain, put_ram, put_wram, read, start, status, step,
     step_plain, step_read, step_write, steps, steps_each, takes
-from Rattle.cpu.specs.ClockFn use cpu_clock_fn, cpu_pins_fn
+from Rattle.cpu.specs.ClockFn use cpu_clock_fn, cpu_pins_eq_fn, cpu_pins_fn
 from Rattle.cpu.specs.Plain use
     nowhere_is, plain_hole, plain_low, put_ram_as, put_ram_length, put_wram_length, put_wram_low,
     takes_high
@@ -45,24 +45,30 @@ from Rattle.nes.specs.Blocks use
     louder_more, louder_none, moved, pins_of, seen, stirs, work-is, worked-aside
 from Rattle.nes.specs.Clock use count_by, cpu_div, moment, ppu_div, timing_spec
 from Rattle.nes.specs.CpuView use access_at, is_data_read, is_ppu_status_read_for_spec, lines_moment
-from Rattle.nes.specs.Dma use dma_note_dmc_output_empty, dma_record_bus, dma_replaced, dma_step
+from Rattle.nes.specs.Dma use dma_note_dmc_output_empty, dma_record_bus, dma_replaced, dma_reset, dma_step
 from Rattle.nes.specs.Dots use Counts, counted-twice, counted_on, one-counts
 from Rattle.nes.specs.Hushed use Hushed, hushed_after, hushed_less, hushed_lined
+from Rattle.nes.specs.Lines use
+    nes_cycle_lines_body_zero, nes_cycle_lines_post, nes_cycle_lines_post_cpu_quiet,
+    nes_cycle_lines_post_from_body, nes_cycle_lines_post_zero, nes_cycle_post_to_lines_zero,
+    nes_cycle_rest, nes_cycle_wired_step, no_lines, perform_bus_access_lines_spec,
+    perform_bus_access_lines_zero, ports_end_zero, pulled, read_cpu_lines_quiet, read_cpu_oe_zero,
+    settle_read_lines
 from Rattle.nes.specs.MemoryMap use CoreState, core_of
 from Rattle.nes.specs.NesCycle use
-    CpuClockOf, CpuPinsOf, RunFramePrefix, nes_cycle_body, nes_cycle_post, nes_cycle_step,
-    opt_is_none, opt_is_some, perform_bus_access_spec, refresh_status_sprites_spec, rf_snoc,
-    run_ppu_spec, sample_ppu, settle_read, takes_again, update_dmc_after_apu_spec
+    CpuClockOf, CpuPinsOf, RunFramePrefix, irq_seen, nes_cycle_body, nes_cycle_post, nes_cycle_step,
+    opt_is_none, opt_is_some, perform_bus_access_spec, read_cpu_spec, refresh_status_sprites_spec,
+    rf_base, rf_snoc, run_ppu_spec, sample_ppu, settle_read, takes_again, update_dmc_after_apu_spec
 from Rattle.nes.specs.Picture use
     Apart, Aside, DmaIdle, Dots, Hidden, Lined, Passes, Post, Steady, answered, clocked, closing,
     cycle_hidden, dma-rests, dots, dots-apart, dots-on, elsewhere, ending, fuel-enough, gives,
     lines_of, louder, note-rests, parts, pick, picture, picture_cycle, picture_louder, picture_rest,
     rest_as, settling, side, side_picture, stepped, stored, touched, with-cart
-from Rattle.nes.specs.Ports use ports_finish_bus, ports_tick
+from Rattle.nes.specs.Ports use ports_end, ports_finish_bus, ports_tick
 from Rattle.nes.specs.Woven use between, due, given, woven_tick_more
 from Rattle.nes.types use
-    Input, Nes, Output, clock-Clock as Clock, clock-Timing as Timing, dma-BusOwner as BusOwner,
-    dma-Dma as Dma, dma-LastAccess as LastAccess
+    Input, Nes, Output, Wires, clock-Clock as Clock, clock-Timing as Timing, dma-BusOwner as BusOwner,
+    dma-Dma as Dma, dma-LastAccess as LastAccess, ports-Ports as Ports
 from Rattle.ppu.specs.Choice use
     and_false, and_true, cond_holds, cond_off, cond_on, elim_bool, eqb_no, leb_no, leb_yes, ltb_no,
     ltb_yes
@@ -72,7 +78,8 @@ from Rattle.ppu.specs.Latch use reg_tick_decay
 from Rattle.ppu.specs.Many use
     LatchState, decay_is_fade, fade, fade_bit, fade_steps, iter_tick_one, latch_of, ppu_dot,
     tick_is_dot, with_latch
-from Rattle.ppu.specs.Ppu use ppu_blank_line, ppu_nmi, ppu_second_read_waits, ppu_tick, ppu_vblank_ends_next
+from Rattle.ppu.specs.Ppu use
+    ppu_blank_line, ppu_nmi, ppu_reset, ppu_second_read_waits, ppu_tick, ppu_vblank_ends_next
 from Rattle.ppu.specs.Registers use reg_misses_set, reg_read, reg_read_status
 from Rattle.ppu.specs.Timing use dots_to_vblank, lines_for, ppu_is_rendering, region_timing
 from Rattle.ppu.specs.Woven use woven_tick
@@ -1558,7 +1565,7 @@ status-addr-facts t r a blank renders n hlo hhi hmod =
     λ i. hof i && eqb (h7 i) 2 in
   let h3 : is_data_read BusOwner.Cpu false a ≡ false =
     λ i. hof i && eqb (h7 i) 7 in
-  (h7, h1, h2, ap (λ b. b && leb n.clock.ppu_wait t.lines_at && ppu_second_read_waits n.ppu) h3)
+  (h7, h1, h2, ap (λ b. b && leb n.clock.ppu_wait t.lines_at && ppu_second_read_waits n.ppu && true) h3)
 
 status-bus-access :
   (n : Nes) (a d : ℕ) (input : Input) →
@@ -2323,6 +2330,144 @@ afterpoll-louder k m (suc p) x o ls =
   ∙ ap (picture (m - suc p)) (sym (asked_louder (picture (p + k) (x, o)).0 (picture (p + k) (x, o)).1 ls))
   ∙ ap (λ (z : Nes × Output). picture (m - suc p) (asked_on z)) (sym (picture_louder (p + k) x o ls))
 
+-- ============================================================================
+-- Lifting a `$2002` read cycle to `nes_cycle_lines_post` when `lines.irq = false` and `lines.ppu = 0`
+-- ============================================================================
+
+settle-ports-zero :
+  (nes : Nes) (owner : BusOwner) (byte : ℕ) (st ag : Bool)
+  → (settle_read_lines 0 nes owner byte st ag).0.ports ≡ nes.ports
+settle-ports-zero _ _ _ true _ = refl
+settle-ports-zero _ _ _ false true = refl
+settle-ports-zero _ _ _ false false = refl
+
+nes_cycle_rest_ppu0 :
+  (old : Nes) (pins1 : Pins) (input : Input) (lines : Wires) (out1 : Output) (r2 : Nes × ℕ) (p : Ports)
+  → lines.irq ≡ false
+  → lines.ppu ≡ 0
+  → r2.0.ports ≡ ports_finish_bus p 0 input.pads
+  → nes_cycle_rest old pins1 input lines out1 r2 ≡ nes_cycle_rest old pins1 input no_lines out1 r2
+nes_cycle_rest_ppu0 old pins1 input lines out1 r2 p hirq hppu hp =
+  let t = timing_spec old.region in
+  let owner = (dma_step old.dma pins1.write old.apu.odd_cycle).1 in
+  let at = access_at t owner pins1.write pins1.addr (ppu_blank_line old.ppu) (ppu_is_rendering old.ppu) in
+  let status_read = is_ppu_status_read_for_spec old.region owner pins1.write pins1.addr in
+  let r3 = sample_ppu t status_read at r2.0 out1 in
+  let again = takes_again t owner pins1.write pins1.addr r2.0 in
+  let r4 = settle_read_lines 0 r3.0 owner r2.1 status_read again in
+  let hr4p : r4.0.ports ≡ ports_finish_bus p 0 input.pads =
+    settle-ports-zero r3.0 owner r2.1 status_read again ∙ hp in
+  let r5 = run_ppu_spec r4.0 t.cpu_div r3.1 in
+  let n5 = r5.0 in
+  let n6 = record n5 {
+    clock = record n5.clock { ppu_wait = n5.clock.ppu_wait - t.cpu_div };
+    counters = record n5.counters {
+      master = (n5.counters.master + t.cpu_div) % 2 ^ 64;
+      cycles = (n5.counters.cycles + 1) % 2 ^ 64;
+    };
+  } in
+  let hports : ports_end n6.ports lines.gated n6.apu.odd_cycle input.pads
+      ≡ ports_tick n6.ports n6.apu.odd_cycle input.pads =
+    ap (λ (q : Ports). ports_end q lines.gated n6.apu.odd_cycle input.pads) hr4p
+    ∙ ports_end_zero p lines.gated n6.apu.odd_cycle input.pads
+    ∙ ap (λ (q : Ports). ports_tick q n6.apu.odd_cycle input.pads) (sym hr4p) in
+  let step1 : nes_cycle_rest old pins1 input lines out1 r2
+      ≡ nes_cycle_rest old pins1 input (record lines { ppu = 0 }) out1 r2 =
+    ap (λ (pp : ℕ). nes_cycle_rest old pins1 input (record lines { ppu = pp }) out1 r2) hppu in
+  let step2 : nes_cycle_rest old pins1 input (record lines { ppu = 0 }) out1 r2
+      ≡ nes_cycle_rest old pins1 input no_lines out1 r2 =
+    λ i.
+      let nmi = ppu_nmi r4.0.ppu in
+      let cart_irq_v = cart_irq r4.0.cart in
+      let irq = pulled (hirq i) (irq_seen owner (apu_irq old.apu) n6.apu || cart_irq_v) in
+      let dmc_before = apu_dmc_request n6.apu in
+      let buf_before = opt_is_some n6.apu.dmc.sample_buffer in
+      let bits_before = n6.apu.dmc.bits_remaining in
+      let p_ticked = hports i in
+      let a_clocked = apu_clock n6.apu in
+      let n7 = update_dmc_after_apu_spec
+        (record n6 { ports = p_ticked; apu = a_clocked })
+        dmc_before buf_before bits_before in
+      let c_clocked = cart_cpu_clock n7.cart in
+      let out_final = record r5.1 {
+        audio = cond r5.1.want_audio (r5.1.audio ++ (apu_levels n7.apu ∷ [])) r5.1.audio;
+      } in
+      let do_reset = input.reset && not n7.reset_held in
+      let n8 = record n7 {
+        cart = cond do_reset (cart_reset c_clocked n7.ppu.reset_wired) c_clocked;
+        ppu = cond do_reset (ppu_reset n7.ppu) n7.ppu;
+        apu = cond do_reset (apu_reset n7.apu) n7.apu;
+        dma = cond do_reset (dma_reset n7.dma) n7.dma;
+        reset_held = input.reset;
+      } in
+      let rdy : Bool = elim owner [ BusOwner.Cpu ↦ true | _ ↦ false ] in
+      let cpu_lines : Lines = record { irq = irq; nmi = nmi; rdy = rdy; reset = input.reset } in
+      let df = (n8.ppu.frame + 2 ^ 64 - old.ppu.frame) % 2 ^ 64 in
+      let dv = (n8.ppu.vblanks + 2 ^ 64 - old.ppu.vblanks) % 2 ^ 64 in
+      (n8, out_final, r4.1, cpu_lines, df, dv) in
+  step1 ∙ step2
+
+nes_cycle_lines_post_status :
+  (old new : Nes) (out_old out_new : Output) (input : Input) (lines : Wires)
+  → lines.irq ≡ false
+  → lines.ppu ≡ 0
+  → (dma_step old.dma (cpu_pins_fn old.cpu).write old.apu.odd_cycle).1 ≡ BusOwner.Cpu
+  → (cpu_pins_fn old.cpu).write ≡ false
+  → (cpu_pins_fn old.cpu).addr < 16384
+  → nes_cycle_post old new out_old out_new input
+  → nes_cycle_lines_post old new out_old out_new input lines
+nes_cycle_lines_post_status old new out_old out_new input lines hirq hppu hown hwr hhi post =
+  nes_cycle_lines_post_from_body old new out_old out_new input lines (λ pins1 cw2 hpins hcw.
+    let eq : pins1 ≡ cpu_pins_fn old.cpu = cpu_pins_eq_fn old.cpu pins1 hpins.1 in
+    let hown1 : (dma_step old.dma pins1.write old.apu.odd_cycle).1 ≡ BusOwner.Cpu =
+      ap (λ (p : Pins). (dma_step old.dma p.write old.apu.odd_cycle).1) eq ∙ hown in
+    let hcw1 : cw2 ≡ false = hcw ∙ ap (λ (p : Pins). p.write) eq ∙ hwr in
+    let hhi1 : pins1.addr < 16384 = subst (λ (p : Pins). p.addr < 16384) (sym eq) hhi in
+    let n6 : eqb pins1.addr 16406 ≡ false = grind (hhi1) in
+    let n7 : eqb pins1.addr 16407 ≡ false = grind (hhi1) in
+    let t = timing_spec old.region in
+    let d_step = dma_step old.dma pins1.write old.apu.odd_cycle in
+    let n0 = record old { dma = d_step.0 } in
+    let at = access_at t d_step.1 pins1.write pins1.addr (ppu_blank_line old.ppu) (ppu_is_rendering old.ppu) in
+    let r1 = run_ppu_spec n0 at out_old in
+    let r = read_cpu_spec r1.0 pins1.addr input in
+    let h0 : r.2 ≡ 0 = read_cpu_oe_zero r1.0 pins1.addr input n6 n7 in
+    let q_cpu : (perform_bus_access_lines_spec r1.0 BusOwner.Cpu pins1.addr pins1.«data» false input lines
+          ≡ perform_bus_access_spec r1.0 BusOwner.Cpu pins1.addr pins1.«data» false input)
+        × ((p : Ports) × ((perform_bus_access_spec r1.0 BusOwner.Cpu pins1.addr pins1.«data» false input).0.ports
+            ≡ ports_finish_bus p 0 input.pads)) =
+      ( ap (λ (r' : Nes × ℕ × ℕ).
+            let res : Nes × ℕ × ℕ = (record r'.0 { internal_bus = r'.1; dma = dma_record_bus r'.0.dma pins1.addr false }, r'.2, r'.1) in
+            (record res.0 { ports = ports_finish_bus res.0.ports res.1 input.pads }, res.2))
+          (read_cpu_lines_quiet r1.0 pins1.addr input lines n6 n7)
+      , (r.0.ports, ap (λ (oe : ℕ). ports_finish_bus r.0.ports oe input.pads) h0)
+      ) in
+    let acc : (perform_bus_access_lines_spec r1.0 d_step.1 pins1.addr pins1.«data» cw2 input lines
+          ≡ perform_bus_access_spec r1.0 d_step.1 pins1.addr pins1.«data» cw2 input)
+        × ((p : Ports) × ((perform_bus_access_spec r1.0 d_step.1 pins1.addr pins1.«data» cw2 input).0.ports
+            ≡ ports_finish_bus p 0 input.pads)) =
+      subst (λ (pr : BusOwner × Bool).
+          (perform_bus_access_lines_spec r1.0 pr.0 pins1.addr pins1.«data» pr.1 input lines
+            ≡ perform_bus_access_spec r1.0 pr.0 pins1.addr pins1.«data» pr.1 input)
+          × ((p : Ports) × ((perform_bus_access_spec r1.0 pr.0 pins1.addr pins1.«data» pr.1 input).0.ports
+              ≡ ports_finish_bus p 0 input.pads)))
+        (λ i. (sym hown1 i, sym hcw1 i)) q_cpu in
+    let r2 = perform_bus_access_spec r1.0 d_step.1 pins1.addr pins1.«data» cw2 input in
+    ap (nes_cycle_rest old pins1 input lines r1.1) acc.0
+    ∙ nes_cycle_rest_ppu0 old pins1 input lines r1.1 r2 acc.1.0 hirq hppu acc.1.1
+    ∙ ap (nes_cycle_rest old pins1 input no_lines r1.1)
+        (sym (perform_bus_access_lines_zero r1.0 d_step.1 pins1.addr pins1.«data» cw2 input))
+    ∙ nes_cycle_lines_body_zero old pins1 cw2 input out_old) post
+
+prefix-map-sb :
+  {s1 s2 : Nes → Output → Input → Nes → Output → Type 0}
+  {v0 : ℕ} {input : Input} {j : ℕ} {n0 n1 : Nes} {o0 o1 : Output}
+  → ((a b : Nes) (oa ob : Output) → s1 a oa input b ob → s2 a oa input b ob)
+  → RunFramePrefix s1 v0 input j n0 o0 n1 o1
+  → RunFramePrefix s2 v0 input j n0 o0 n1 o1
+prefix-map-sb _ rf_base = rf_base
+prefix-map-sb f (rf_snoc p s same) = rf_snoc (prefix-map-sb f p) (f _ _ _ _ s) same
+
 -- The inductive invariant along a block with possible `$2002` reads.
 abbrev pub AlongPolled :
   Input → (blanks : ℕ) → (n0 : Nes) → (o0 : Output) → (j k : ℕ) → Nes → Output → (m : ℕ) → World
@@ -2336,9 +2481,23 @@ AlongPolled input blanks n0 o0 j k nes out m w =
   × (idle y'.0.ppu ≡ true)
   × (w.polled ≤ m)
 
-one-more-polled :
-  (env : Env) (n q m : ℕ) (line : Bool) (nes : Nes) (out : Output) (input : Input) (nmi : Bool)
-  (blanks : ℕ) (n0 : Nes) (o0 : Output) (j k : ℕ) (w z : World) →
+abbrev pub AlongPolledWired :
+  (Nes → Wires) → Input → (blanks : ℕ) → (n0 : Nes) → (o0 : Output) → (j k : ℕ) → Nes → Output
+  → (m : ℕ) → World → Type 0
+AlongPolledWired wire input blanks n0 o0 j k nes out m w =
+  let y' = AfterPoll k m nes out w input in
+  let y = picture (m + k) (blocked m nes w input, louder (levels_each m nes.apu) out) in
+  RunFramePrefix (nes_cycle_wired_step wire) blanks input (m + j) n0 o0 y'.0 y'.1
+  × Sizes nes w
+  × LowNesEq y' y
+  × (idle y'.0.ppu ≡ true)
+  × (w.polled ≤ m)
+
+one-more-polled-wired :
+  (wire : Nes → Wires) (env : Env) (n q m : ℕ) (line : Bool) (nes : Nes) (out : Output) (input : Input)
+  (nmi : Bool) (blanks : ℕ) (n0 : Nes) (o0 : Output) (j k : ℕ) (w z : World) →
+  ((u : Nes) → (wire u).irq ≡ false) →
+  ((u : Nes) → (wire u).ppu ≡ 0) →
   Begins (record env { map = record env.map { status_until = 0 } }) n q line nes input →
   StatusInfo env k nes →
   Calm q nes nmi blanks →
@@ -2348,11 +2507,11 @@ one-more-polled :
   n + k ≤ q →
   (m ≡ 0 → w ≡ start nes.cpu nes.ram nes.cart.prg_ram nes.bus) →
   step env nmi (0 + m) w ≡ Some z →
-  AlongPolled input blanks n0 o0 j k nes out m w →
-  AlongPolled input blanks n0 o0 j k nes out (suc m) z
+  AlongPolledWired wire input blanks n0 o0 j k nes out m w →
+  AlongPolledWired wire input blanks n0 o0 j k nes out (suc m) z
 unfolding picture read status
-one-more-polled env n q m line nes out input nmi blanks n0 o0 j k w z
-    hb hst hc hv hnmi0 hm hq hw hstep (path, sizes, hlow, hi', hpol) =
+one-more-polled-wired wire env n q m line nes out input nmi blanks n0 o0 j k w z
+    hirq hppu hb hst hc hv hnmi0 hm hq hw hstep (path, sizes, hlow, hi', hpol) =
   let x = blocked m nes w input in
   let heard : Output = louder (levels_each m nes.apu) out in
   let keeps = blocked-keeps m nes w input in
@@ -2385,12 +2544,12 @@ one-more-polled env n q m line nes out input nmi blanks n0 o0 j k w z
     ] in
   let hx_fits : Fits env x.cart =
     fits-status-zero env x.cart
-      (elim m as (λ i. Fits (record env { map = record env.map { status_until = 0 } }) (blocked i nes w input).cart) [
-        zero ↦ hb.3
-        | suc i ↦ fits-as (record env { map = record env.map { status_until = 0 } }) nes.cart
+      (elim m as (λ i. suc i ≤ n → Fits (record env { map = record env.map { status_until = 0 } }) (blocked i nes w input).cart) [
+        zero ↦ λ _. hb.3
+        | suc i ↦ λ hi. fits-as (record env { map = record env.map { status_until = 0 } }) nes.cart
             (cart_after (suc i) (stirs w) w.wram nes.cart)
-            (after_like (suc i) (stirs w) w.wram nes.cart hb.0 sizes.1) hb.3
-      ]) in
+            (after_like (suc i) (stirs w) w.wram nes.cart hb.0 sizes.1 (hb.10 (suc i) (omega (hi)))) hb.3
+      ] hm) in
   let hx_ram : length x.ram ≡ 2048 =
     elim m as (λ i. length (blocked i nes w input).ram ≡ 2048) [ zero ↦ hb.9 | suc _ ↦ sizes.0 ] in
   let hx_dma : DmaIdle x.dma =
@@ -2433,7 +2592,7 @@ one-more-polled env n q m line nes out input nmi blanks n0 o0 j k w z
     ap (λ i. (picture i (blocked (suc m) nes z input, heard2)).0.counters.vblanks) (sym esuc_add) ∙ quiet_u in
   -- Helper for any non-`$2002` cycle (`z.polled ≡ w.polled` and `Went`)
   let finish-hidden : (byte : ℕ) (w1 : World) → z ≡ w1 → w1.polled ≡ w.polled → Went env nmi x w1 pins byte →
-      AlongPolled input blanks n0 o0 j k nes out (suc m) z = λ byte w1 ez epol wg.
+      AlongPolledWired wire input blanks n0 o0 j k nes out (suc m) z = λ byte w1 ez epol wg.
     let went : Went env nmi x z pins byte = subst (λ (v : World). Went env nmi x v pins byte) (sym ez) wg in
     let zpol : z.polled ≡ w.polled = ap (λ (v : World). v.polled) ez ∙ epol in
     let c2 : Cart = worked (left_after x z) z.wram x.cart in
@@ -2508,6 +2667,14 @@ one-more-polled env n q m line nes out input nmi blanks n0 o0 j k w z
       ∙ sym (ap f_pol_hid zpol) in
     let post : nes_cycle_post y'.0 u'.0 y'.1 u'.1 input =
       subst (λ (pr : Nes × Output). nes_cycle_post y'.0 pr.0 y'.1 pr.1 input) u'_eq post0 in
+    let hcpu' : y'.0.cpu ≡ x.cpu = ap (λ (n1 : Nes). n1.cpu) ap_side.0 in
+    let hdma' : DmaIdle y'.0.dma = subst DmaIdle (sym (ap (λ (n1 : Nes). n1.dma) ap_side.0)) hx_dma in
+    let hown' : (dma_step y'.0.dma (cpu_pins_fn y'.0.cpu).write y'.0.apu.odd_cycle).1 ≡ BusOwner.Cpu =
+      ap (λ (r0 : Dma × BusOwner). r0.1) (dma-rests y'.0.dma (cpu_pins_fn y'.0.cpu).write y'.0.apu.odd_cycle hdma') in
+    let hels' : elsewhere (cpu_pins_fn y'.0.cpu).addr ≡ true =
+      ap (λ (c : Cpu). elsewhere (cpu_pins_fn c).addr) hcpu' ∙ went.0 in
+    let post_w : nes_cycle_lines_post y'.0 u'.0 y'.1 u'.1 input (wire y'.0) =
+      nes_cycle_lines_post_cpu_quiet y'.0 u'.0 y'.1 u'.1 input (wire y'.0) (hirq y'.0) hown' hels' post in
     -- LowNesEq for suc m: compare z_pic with picture_cycle (side y.0 ...)
     let sy_mv = side_picture (Meets x.cart) (Meets c2) (m + k) 1 x heard pins byte z.cpu input
       (kept_none x.cart) hp_pass in
@@ -2541,9 +2708,9 @@ one-more-polled env n q m line nes out input nmi blanks n0 o0 j k w z
         zero ↦ λ a b. (a ∙ hb.9, b)
         | suc _ ↦ λ a b. (a ∙ sizes.0, b ∙ sizes.1)
       ] went.9 went.10 in
-    let path1 : RunFramePrefix nes_cycle_step blanks input (suc m + j) n0 o0 u'.0 u'.1 =
-      subst (λ i. RunFramePrefix nes_cycle_step blanks input i n0 o0 u'.0 u'.1) (sym (suc-add m j))
-        (rf_snoc path post quiet_u') in
+    let path1 : RunFramePrefix (nes_cycle_wired_step wire) blanks input (suc m + j) n0 o0 u'.0 u'.1 =
+      subst (λ i. RunFramePrefix (nes_cycle_wired_step wire) blanks input i n0 o0 u'.0 u'.1) (sym (suc-add m j))
+        (rf_snoc path post_w quiet_u') in
     (path1, sized, hlow_next, hi_next, omega (zpol, hpol)) in
   -- Dispatch on read vs write
   elim (step_plain env nmi (0 + m) (seen x w.last w.wrote w.polled) z from) [
@@ -2726,6 +2893,15 @@ one-more-polled env n q m line nes out input nmi blanks n0 o0 j k w z
             ap (λ (pr : Nes × Output). asked pr.0 pr.1) mid_eq ∙ u'_is in
           let post : nes_cycle_post y'.0 u'.0 y'.1 u'.1 input =
             subst (λ (pr : Nes × Output). nes_cycle_post y'.0 pr.0 y'.1 pr.1 input) u_eq post_sr in
+          let hcpu' : y'.0.cpu ≡ x.cpu = ap (λ (n1 : Nes). n1.cpu) hrest_y' in
+          let hdma' : DmaIdle y'.0.dma = subst DmaIdle (sym (ap (λ (n1 : Nes). n1.dma) hrest_y')) hx_dma in
+          let hown' : (dma_step y'.0.dma (cpu_pins_fn y'.0.cpu).write y'.0.apu.odd_cycle).1 ≡ BusOwner.Cpu =
+            ap (λ (r0 : Dma × BusOwner). r0.1) (dma-rests y'.0.dma (cpu_pins_fn y'.0.cpu).write y'.0.apu.odd_cycle hdma') in
+          let hwr' : (cpu_pins_fn y'.0.cpu).write ≡ false = ap (λ (c : Cpu). (cpu_pins_fn c).write) hcpu' ∙ r.0 in
+          let hhi' : (cpu_pins_fn y'.0.cpu).addr < 16384 =
+            subst (λ (c : Cpu). (cpu_pins_fn c).addr < 16384) (sym hcpu') haddr_hi in
+          let post_w : nes_cycle_lines_post y'.0 u'.0 y'.1 u'.1 input (wire y'.0) =
+            nes_cycle_lines_post_status y'.0 u'.0 y'.1 u'.1 input (wire y'.0) (hirq y'.0) (hppu y'.0) hown' hwr' hhi' post in
           -- LowNesEq u' u_plain via `asked_low_eq` on `mid_blk`
           let hpw_2 : nes.clock.ppu_wait ≡ (blocked (suc m) nes z input).clock.ppu_wait =
             ap (λ c. c.ppu_wait) (sym keeps2.1) in
@@ -2764,9 +2940,9 @@ one-more-polled env n q m line nes out input nmi blanks n0 o0 j k w z
             ap (λ (n1 : Nes). n1.counters.vblanks) (sym hlow_next.0) ∙ quiet_plain in
           let sized : Sizes nes z =
             (ap length z_ram ∙ hx_ram, ap length z_wram ∙ (elim m as (λ i. length (blocked i nes w input).cart.prg_ram ≡ length nes.cart.prg_ram) [ zero ↦ refl | suc _ ↦ sizes.1 ])) in
-          let path1 : RunFramePrefix nes_cycle_step blanks input (suc m + j) n0 o0 u'.0 u'.1 =
-            subst (λ i. RunFramePrefix nes_cycle_step blanks input i n0 o0 u'.0 u'.1) (sym (suc-add m j))
-              (rf_snoc path post quiet_u') in
+          let path1 : RunFramePrefix (nes_cycle_wired_step wire) blanks input (suc m + j) n0 o0 u'.0 u'.1 =
+            subst (λ i. RunFramePrefix (nes_cycle_wired_step wire) blanks input i n0 o0 u'.0 u'.1) (sym (suc-add m j))
+              (rf_snoc path post_w quiet_u') in
           (path1, sized, hlow_next, hi_next, omega (hz_pol)))
         (λ hst_b.
           -- Non-`$2002` read cycle!
@@ -2781,9 +2957,11 @@ one-more-polled env n q m line nes out input nmi blanks n0 o0 j k w z
         (went-write env nmi x w.last w.polled w.wrote pins hx_sides hx_fits r.0 r.1 r.2)
   ]
 
-along-polled :
-  (env : Env) (n q m : ℕ) (line : Bool) (nes : Nes) (out : Output) (input : Input) (nmi : Bool)
-  (blanks : ℕ) (n0 : Nes) (o0 : Output) (j k : ℕ) (w : World) →
+along-polled-wired :
+  (wire : Nes → Wires) (env : Env) (n q m : ℕ) (line : Bool) (nes : Nes) (out : Output) (input : Input)
+  (nmi : Bool) (blanks : ℕ) (n0 : Nes) (o0 : Output) (j k : ℕ) (w : World) →
+  ((u : Nes) → (wire u).irq ≡ false) →
+  ((u : Nes) → (wire u).ppu ≡ 0) →
   Begins (record env { map = record env.map { status_until = 0 } }) n q line nes input →
   StatusInfo env k nes →
   Calm q nes nmi blanks →
@@ -2792,15 +2970,15 @@ along-polled :
   m ≤ n →
   n + k ≤ q →
   steps env nmi 0 m (start nes.cpu nes.ram nes.cart.prg_ram nes.bus) ≡ Some w →
-  (let x = picture k (nes, out) in RunFramePrefix nes_cycle_step blanks input j n0 o0 x.0 x.1) →
-  AlongPolled input blanks n0 o0 j k nes out m w
+  (let x = picture k (nes, out) in RunFramePrefix (nes_cycle_wired_step wire) blanks input j n0 o0 x.0 x.1) →
+  AlongPolledWired wire input blanks n0 o0 j k nes out m w
 unfolding steps
-along-polled env n q zero line nes out input nmi blanks n0 o0 j k w hb hst hc hv hnmi0 hm hq hs path =
+along-polled-wired wire env n q zero line nes out input nmi blanks n0 o0 j k w _ _ hb hst hc hv hnmi0 hm hq hs path =
   let w0 = start nes.cpu nes.ram nes.cart.prg_ram nes.bus in
   let e : w0 ≡ w = some-injective w0 w hs in
   let hpol0 : w.polled ≡ 0 = ap (λ (v : World). v.polled) (sym e) in
   let P : ℕ → ℕ → Output → Type 0 = λ a b o.
-    let x = picture a (nes, o) in RunFramePrefix nes_cycle_step blanks input b n0 o0 x.0 x.1 in
+    let x = picture a (nes, o) in RunFramePrefix (nes_cycle_wired_step wire) blanks input b n0 o0 x.0 x.1 in
   let path0 : P (0 + k) (0 + j) (louder [] out) =
     subst (P (0 + k) (0 + j)) (sym (louder_none out))
       (subst (λ (a : ℕ). P a (0 + j) out) (sym (zero-add k))
@@ -2811,23 +2989,42 @@ along-polled env n q zero line nes out input nmi blanks n0 o0 j k w hb hst hc hv
   let f_pol0 : ℕ → Nes × Output = λ pl.
     elim pl [ zero ↦ y0 | suc p ↦ picture (0 - suc p) (asked_on (picture (p + k) (nes, louder [] out))) ] in
   let y'_eq : AfterPoll k 0 nes out w input ≡ y0 = ap f_pol0 hpol0 in
-  ( subst (λ (pr : Nes × Output). RunFramePrefix nes_cycle_step blanks input (0 + j) n0 o0 pr.0 pr.1) (sym y'_eq) path0
+  ( subst (λ (pr : Nes × Output). RunFramePrefix (nes_cycle_wired_step wire) blanks input (0 + j) n0 o0 pr.0 pr.1) (sym y'_eq) path0
   , (ap (λ (v : World). length v.ram) (sym e) ∙ hb.9, ap (λ (v : World). length v.wram) (sym e))
   , subst (λ (pr : Nes × Output). LowNesEq pr y0) (sym y'_eq) pic_low.0
   , subst (λ (pr : Nes × Output). idle pr.0.ppu ≡ true) (sym y'_eq) pic_low.1
   , omega (hpol0)
   )
-along-polled env n q (suc m) line nes out input nmi blanks n0 o0 j k w hb hst hc hv hnmi0 hm hq hs path =
+along-polled-wired wire env n q (suc m) line nes out input nmi blanks n0 o0 j k w hirq hppu hb hst hc hv hnmi0 hm hq hs path =
   let w0 = start nes.cpu nes.ram nes.cart.prg_ram nes.bus in
   let (y, y1, h0, h1, h2) = steps_each env nmi 0 m (suc m) w0 w omega hs in
   let same : y1 ≡ w = some-injective y1 w (sym h2 ∙ hs) in
   let first : m ≡ 0 → y ≡ w0 = λ e.
     sym (some-injective w0 y (ap (λ (i : ℕ). steps env nmi 0 i w0) (sym e) ∙ h0)) in
-  let before = along-polled env n q m line nes out input nmi blanks n0 o0 j k y hb hst hc hv hnmi0 (omega (hm)) hq h0 path in
-  one-more-polled env n q m line nes out input nmi blanks n0 o0 j k y w hb hst hc hv hnmi0 hm hq first
+  let before = along-polled-wired wire env n q m line nes out input nmi blanks n0 o0 j k y hirq hppu hb hst hc hv hnmi0 (omega (hm)) hq h0 path in
+  one-more-polled-wired wire env n q m line nes out input nmi blanks n0 o0 j k y w hirq hppu hb hst hc hv hnmi0 hm hq first
     (h1 ∙ ap (λ (v : World). Some v) same) before
 
--- Main block theorem with `$2002` reads enabled.
+-- Main block theorem with `$2002` reads enabled, with console wires `wire` whose external IRQ is low
+-- and whose PPU has no 2C05 identifier (`ppu ≡ 0`).
+pub block_behind_polled_wired :
+  (wire : Nes → Wires) (env : Env) (n q : ℕ) (line : Bool) (nes : Nes) (out : Output) (input : Input)
+  (nmi : Bool) (blanks : ℕ) (n0 : Nes) (o0 : Output) (j k : ℕ) (w : World) →
+  ((u : Nes) → (wire u).irq ≡ false) →
+  ((u : Nes) → (wire u).ppu ≡ 0) →
+  Begins (record env { map = record env.map { status_until = 0 } }) n q line nes input →
+  StatusInfo env k nes →
+  Calm q nes nmi blanks →
+  nes.counters.vblanks ≡ blanks →
+  nmi ≡ ppu_nmi nes.ppu →
+  n + k ≤ q →
+  steps env nmi 0 n (start nes.cpu nes.ram nes.cart.prg_ram nes.bus) ≡ Some w →
+  (let x = picture k (nes, out) in RunFramePrefix (nes_cycle_wired_step wire) blanks input j n0 o0 x.0 x.1) →
+  AlongPolledWired wire input blanks n0 o0 j k nes out n w
+block_behind_polled_wired wire env n q line nes out input nmi blanks n0 o0 j k w hirq hppu hb hst hc hv hnmi0 hq hs path =
+  along-polled-wired wire env n q n line nes out input nmi blanks n0 o0 j k w hirq hppu hb hst hc hv hnmi0 omega hq hs path
+
+-- Main block theorem with `$2002` reads enabled (standard wiring).
 pub block_behind_polled :
   (env : Env) (n q : ℕ) (line : Bool) (nes : Nes) (out : Output) (input : Input) (nmi : Bool)
   (blanks : ℕ) (n0 : Nes) (o0 : Output) (j k : ℕ) (w : World) →
@@ -2841,4 +3038,7 @@ pub block_behind_polled :
   (let x = picture k (nes, out) in RunFramePrefix nes_cycle_step blanks input j n0 o0 x.0 x.1) →
   AlongPolled input blanks n0 o0 j k nes out n w
 block_behind_polled env n q line nes out input nmi blanks n0 o0 j k w hb hst hc hv hnmi0 hq hs path =
-  along-polled env n q n line nes out input nmi blanks n0 o0 j k w hb hst hc hv hnmi0 omega hq hs path
+  let p0 = prefix-map-sb (λ a b oa ob. nes_cycle_post_to_lines_zero a b oa ob input) path in
+  let r = block_behind_polled_wired (λ _. no_lines) env n q line nes out input nmi blanks n0 o0 j k w
+    (λ _. refl) (λ _. refl) hb hst hc hv hnmi0 hq hs p0 in
+  (prefix-map-sb (λ a b oa ob. nes_cycle_lines_post_zero a b oa ob input) r.0, r.1, r.2, r.3, r.4)

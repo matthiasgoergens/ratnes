@@ -393,6 +393,70 @@ CHIPS = {
     "VRC7a, without pattern ROM": (85, 2, 512, 0, seven(0x10), [(0xE010, 0x20), (0xF010, 0)]),
 }
 
+# Sunsoft 4 with a second cartridge (mapper 68, submapper 1): $8000-$DFFF are CHR and nametable banks,
+# $E000 sets mirroring and CHR-ROM nametables (bit 4), and $F000 picks the PRG bank (bits 0-2), main
+# vs second cartridge (bit 3) and PRG RAM enable (bit 4). A write to $6000-$7FFF with RAM off licenses
+# the second cartridge for 105 * 1,024 = 107,520 cycles.
+# https://www.nesdev.org/wiki/INES_Mapper_068
+DUAL_SUNSOFT4_CHR = (
+    [(page, 0xFF, 0xFF, 0) for page in range(0x8000, 0xE000, 0x1000)]
+    + [(0xE000, 0xFF, 0xEF, 0)] * 2
+    + [(0xE000, 0xFF, 0xFF, 0)] * 2
+)
+DUAL_SUNSOFT4 = (
+    DUAL_SUNSOFT4_CHR
+    + [(0xF000, 0xFF, 0x1F, 0)] * 4
+    + [(0xF000, 0xFF, 0x07, 0x00)] * 2
+    + [(0x6000, 0xFF, 0xFF, 0)] * 2
+)
+
+
+def licence_code(loop, tables, jump):
+    """Starts the dual Sunsoft 4's 107,520-cycle licence, runs code and reads in the second cartridge,
+    waits close to the end of the licence, and polls $8100 and $A100 across the moment it runs out."""
+    def table(n, op):
+        at = tables + 32 * n
+        return [op, at & 0xFF, at >> 8]
+    LDA, AND, ORA = 0xBD, 0x3D, 0x1D
+    def call_bank(hi):
+        return ([0xA9, hi, 0x85, 0x03, 0xA9, BANK_CALLS & 0xFF, 0x85, 0x02,
+                 0x20, jump & 0xFF, jump >> 8] + MIX)
+    nmi_scroll = [0xA5, 0x14, 0xC5, 0x17] + skip(BEQ, [0x85, 0x17, 0x8D, 0x05, 0x20, 0x0A, 0x8D, 0x05, 0x20])
+    wait_near = ([0xA9, 45, 0x85, 0x1B]
+                 + again(BNE, [0xA2, 100, 0x20, IN_RAM & 0xFF, IN_RAM >> 8] + nmi_scroll + [0xC6, 0x1B]))
+    poll = ([0xA9, 0x00, 0x85, 0x18, 0x85, 0x19, 0xA0, 180]
+            + again(BNE, [0xAD, 0x00, 0x81, 0x65, 0x18, 0x85, 0x18,
+                          0xAD, 0x00, 0xA1, 0x65, 0x19, 0x85, 0x19, 0x88]))
+    # 7 cycles per step (coprime to poll's 25) so successive expiries land at every offset in poll.
+    jitter = NUMBER + [0x29, 0x1F, 0xAA, 0xE8] + again(BNE, [0xCA, 0xEA])
+    return (
+        [0xE6, 0x16, 0xA5, 0x16] + MIX + [0xA5, 0x14, 0x45, 0x11, 0x85, 0x11]
+        # Switch a CHR/nametable/mirroring register, sprites and sound so frames differ.
+        + NUMBER + [0x29, 0x1F, 0xAA]
+        + table(1, LDA) + [0x85, 0x01]
+        + NUMBER + table(2, AND) + table(0, ORA) + [0x85, 0x00]
+        + NUMBER + table(3, AND) + table(4, ORA) + [0xA0, 0x00, 0x91, 0x00]
+        + one_in(2, NUMBER + [0x29, 0x3B, 0x09, 0x80, 0x8D, 0x00, 0x20])
+        + one_in(2, store(0x02, 0x4014))
+        + NUMBER + [0x29, 0x0F, 0xAA] + NUMBER + [0x9D, 0x00, 0x40]
+        # Pick a bank (0..7) on the second cartridge. Check unlicensed reads and RAM-on $6000 write.
+        + NUMBER + [0x29, 0x07, 0x85, 0x1A]
+        + [0x8D, 0x00, 0xF0, 0xAD, 0x00, 0x81] + MIX + [0xAD, 0x00, 0xA1] + MIX
+        + [0xA5, 0x1A, 0x09, 0x10, 0x8D, 0x00, 0xF0]
+        + NUMBER + [0x8D, 0x00, 0x60, 0xAD, 0x00, 0x60] + MIX + [0xAD, 0x00, 0x81] + MIX
+        # RAM off: write $6000 to start the licence, run code in both slots, then cross expiry.
+        + [0xA5, 0x1A, 0x8D, 0x00, 0xF0, 0x8D, 0x00, 0x60]
+        + call_bank(0x80 | BANK_CALLS >> 8) + call_bank(0xA0 | BANK_CALLS >> 8)
+        + [0xAD, 0x00, 0x81] + MIX + [0xAD, 0x00, 0xA1] + MIX
+        + jitter + wait_near + poll
+        + [0xA5, 0x18] + MIX + [0xA5, 0x19] + MIX
+        # After expiry: RAM-on write still leaves it unlicensed; bit 3 on selects the main cartridge.
+        + [0xA5, 0x1A, 0x09, 0x10, 0x8D, 0x00, 0xF0, 0x8D, 0x00, 0x60, 0xAD, 0x00, 0x81] + MIX
+        + [0xA5, 0x1A, 0x09, 0x08, 0x8D, 0x00, 0xF0]
+        + call_bank(0x80 | BANK_CALLS >> 8) + [0xAD, 0x00, 0x81] + MIX
+        + [0x4C, loop & 0xFF, loop >> 8]
+    )
+
 
 class Compared(unittest.TestCase):
     """One image in blocks and cycle by cycle."""
@@ -457,6 +521,18 @@ class Boards(Compared):
 
     def test_sound_chips(self):
         self.each(CHIPS, listens=False)
+
+    def test_dual_sunsoft4(self):
+        """Mapper 68 submapper 1 (dual Sunsoft 4): random register traffic and around licence expiry."""
+        images = {
+            "registers": board_rom(68, 1, 144, 256, DUAL_SUNSOFT4, first=store(0x08, 0xF000), calls=(0x20, 0xC0)),
+            "licence expiry": board_rom(68, 1, 144, 256, DUAL_SUNSOFT4_CHR, first=store(0x08, 0xF000),
+                                        program=licence_code),
+        }
+        for region in ((), ("--region", "pal")):
+            for name, rom in images.items():
+                with self.subTest(name=name, region=region):
+                    self.both(rom, *region)
 
     def test_counters_on_pal(self):
         """There the picture goes on by 3.2 dots a cycle, so a block ends elsewhere."""

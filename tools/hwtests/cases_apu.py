@@ -237,6 +237,13 @@ DOING = {
     "SHA": "sha ($20),y\nnop\nnop\n", "SHX": "shx $0600,y\nnop\nnop\n", "SHY": "shy $0600,x\nnop\nnop\n",
     "SHX PAGE": "shx $05FF,y\nnop\nnop\n", "SHS": "shs $0600,y\nldx $22\ntxs\n",
 }
+# On a page crossing the address is masked as well, and that it stays whether a DMA comes or not. From $06FF with $32 the byte
+# goes to $0200, and nothing to $0700. https://www.nesdev.org/wiki/Programming_with_unofficial_opcodes
+WHERE = "lda $0200\nsta $0600\nlda $0700\nsta $0601\n"
+CROSSING = {
+    "SHA": "sha $06FF,y\n" + WHERE, "SHX": "shx $06FF,y\n" + WHERE, "SHY": "shy $06FF,x\n" + WHERE,
+    "SHS": "shs $06FF,y\nldx $22\ntxs\n" + WHERE,
+}
 STEADY = ("NOP", "LDA", "RTI")          # these only read
 
 
@@ -267,6 +274,22 @@ def dma_and_cpu():
             # A load comes 3 or 4 cycles after the write, so it meets the first cycles only.
             for k in (0, *range(2, 5)):
                 yield Case("DMC DMA, LOADS", "%s, HALF %d +%d" % (what, half, k), load(k), 4)
+
+
+def crossings():
+    """The same for the unstable stores that cross a page, with $32 in the register that goes into the byte."""
+    for what, text in CROSSING.items():
+        x, y, start = ("01", "32", "sty") if what == "SHY" else ("32", "01", "stx")
+        values = "ldx #$%s\nldy #$%s\nlda #$FF\n" % (x, y)
+
+        def refill(k):
+            return ready(what).put(0x1F, 0x4015).until(TURN - 18 + k).do(values).text + text + BEHIND
+        yield from many("STORES THAT CROSS A PAGE", what + " REFILL", range(4, 13), refill, 4)
+
+        def load(k):
+            s = ready(what).until(TURN + 60 + k % 2).do(values + start + " $4015\n")
+            return s.until(s.t + (0, 0, 2, 3)[k]).text + text + BEHIND
+        yield from many("STORES THAT CROSS A PAGE", what + " LOAD", range(4), load, 4)
 
 
 def conflicts():
@@ -347,5 +370,5 @@ def interrupts():
 
 def cases():
     for make in (length_switches, lengths, length_edges, frame_counter, mode_changes, sample_rates, sample_flags, sample_stops, looks,
-                 dma_and_cpu, conflicts, sprite_dma, interrupts):
+                 dma_and_cpu, crossings, conflicts, sprite_dma, interrupts):
         yield from make()

@@ -50,6 +50,17 @@ pub struct FrameCounter {
     pub ghost pending_delay_bound: { pending_delay ≤ 4 },
 }
 
+/// Where the counter stands when the CPU's reset sequence begins, if that is with a GET cycle. If it begins with a PUT cycle
+/// the counter is still held then, and is at 0 only after that cycle. The end of `/RST` falls into one half of a CPU
+/// cycle or into the other, which settles both the APU's phase and which of the two it is.
+/// Read off the 2A03's transistor netlist (docs/pinning.md, "What a reset leaves of the APU"). A program can read the
+/// interrupt flag from the 29,819th cycle after its first on, or from the 29,822nd, which are the ends of what was
+/// measured on a console: "acts as if $4017 were written with $00 from 9 to 12 clocks before first instruction begins".
+/// https://www.nesdev.org/wiki/CPU_power_up_state
+/// https://github.com/christopherpow/nes-test-roms/blob/master/blargg_apu_2005.07.30/source/09.reset_timing.asm
+/// UNPINNED for the 2A07.
+const START: u32 = 2;
+
 impl FrameCounter {
     pub fn power_on(pal: bool) -> FrameCounter
         ensures sem { result ≡ specs.frame_power_on pal }
@@ -61,25 +72,30 @@ impl FrameCounter {
             irq_flag: false,
             irq_clear_pending: false,
             cycle: 0,
-            pending_mode: None,
-            pending_delay: 0,
+            pending_mode: Some(false),
+            pending_delay: 1,
         }
     }
 
-    /// Re-applies the last written $4017 mode/inhibit on reset, with the same
-    /// 3- or 4-cycle delay depending on APU cycle parity.
-    /// https://www.nesdev.org/wiki/APU_Frame_Counter
+    /// The reset line was asserted. It holds the counter's LFSR at its start for as long as it lasts, and the
+    /// settings of the last write to $4017 stay. Then the counter goes on as after power-on (`START`). With five
+    /// steps the chip makes no clock of its own when reset ends, as it does with a write.
+    /// Read off the 2A03's transistor netlist (docs/pinning.md, "What a reset leaves of the APU").
+    /// https://www.nesdev.org/wiki/CPU_power_up_state
     pub fn reset(&mut self, odd_cycle: bool)
         ensures sem { self.new ≡ specs.frame_reset self.old odd_cycle }
     {
         self.irq_flag = false;
         self.irq_clear_pending = false;
-        self.pending_mode = Some(self.five_step);
-        // The same delay as a `$4017` write (see `write`). UNPINNED on hardware:
-        // both 2/3 and 4/5 pass `apu_reset` and `09.reset_timing.nes`;
-        // `tests/test_pin_apu.py::FrameCounterResetDelayPinTests::test_frame_counter_reset_delay_both_parities`
-        // checks 3 (even) and 4 (odd) (docs/pinning.md).
-        self.pending_delay = if odd_cycle { 4 } else { 3 };
+        if odd_cycle {
+            self.pending_mode = None;
+            self.pending_delay = 0;
+            self.cycle = START;
+        } else {
+            self.pending_mode = Some(self.five_step);
+            self.pending_delay = 1;
+            self.cycle = 0;
+        }
     }
 
     /// Writes $4017 (`MI-- ----`).

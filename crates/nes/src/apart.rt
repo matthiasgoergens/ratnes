@@ -45,6 +45,19 @@ pub fn silent(nes: &mut Nes, pins: Pins, input: Input, odd: bool, irq: bool)
     nes.cpu.clock(data, Lines { irq, nmi, rdy: true, reset: false });
 }
 
+/// `silent`, with `lines` on the console's wires.
+pub fn silent_lines(nes: &mut Nes, pins: Pins, input: Input, lines: Wires, odd: bool, irq: bool)
+    requires driven { specs.CpuPinsOf nes.old.cpu pins }
+    ensures sem { specs.SilentLines nes.old nes.new pins input lines odd irq }
+{
+    let nmi = nes.ppu.nmi();
+    let data = access_lines(nes, pins, input, lines);
+    nes.ports.end_cycle(lines.gated, odd, input.pads);
+    cart::many::own(&mut nes.cart, 1);
+    count(nes);
+    nes.cpu.clock(data, Lines { irq, nmi, rdy: true, reset: false });
+}
+
 /// The same with the sound chip's clock. The chip must have caught up.
 pub fn sounding(nes: &mut Nes, pins: Pins, input: Input)
     requires driven { specs.CpuPinsOf nes.old.cpu pins }
@@ -64,12 +77,40 @@ pub fn sounding(nes: &mut Nes, pins: Pins, input: Input)
     nes.cpu.clock(data, Lines { irq, nmi, rdy: true, reset: false });
 }
 
+/// `sounding`, with `lines` on the console's wires.
+pub fn sounding_lines(nes: &mut Nes, pins: Pins, input: Input, lines: Wires)
+    requires driven { specs.CpuPinsOf nes.old.cpu pins }
+    ensures sem { specs.SoundingLines nes.old nes.new pins input lines }
+{
+    let nmi = nes.ppu.nmi();
+    let data = access_lines(nes, pins, input, lines);
+    let own = nes.apu.irq() || nes.cart.irq();
+    let irq = crate::pulled(lines.irq, own);
+    nes.ports.end_cycle(lines.gated, nes.apu.odd_cycle, input.pads);
+    cart::many::own(&mut nes.cart, 1);
+    count(nes);
+    let asked = nes.apu.dmc_request();
+    let full = nes.apu.dmc.sample_buffer.is_some();
+    let bits = nes.apu.dmc.bits_remaining;
+    nes.apu.clock();
+    nes.update_dmc_after_apu(asked, full, bits);
+    nes.cpu.clock(data, Lines { irq, nmi, rdy: true, reset: false });
+}
+
 /// The processor's access, with nothing but standard controllers on the console's lines.
 fn access(nes: &mut Nes, pins: Pins, input: Input) -> u8
     requires driven { specs.CpuPinsOf nes.old.cpu pins }
     ensures sem { (nes.new, result) ≡ specs.access nes.old pins input }
 {
     let lines = Wires { ports: [0, 0], ppu: 0, irq: false, gated: false };
+    nes.perform_bus_access(BusOwner::Cpu, pins.addr, pins.data, input, lines)
+}
+
+/// The processor's access, with `lines` on the console's wires.
+fn access_lines(nes: &mut Nes, pins: Pins, input: Input, lines: Wires) -> u8
+    requires driven { specs.CpuPinsOf nes.old.cpu pins }
+    ensures sem { (nes.new, result) ≡ specs.access_lines nes.old pins input lines }
+{
     nes.perform_bus_access(BusOwner::Cpu, pins.addr, pins.data, input, lines)
 }
 

@@ -187,7 +187,7 @@ python3 tools/speedrun compare game.nes run.fm2 alt.fm2 --category race.json \
 
 Each `--state-at` adds a comparison at that split's own boundary in each movie. The tool
 replays up to the boundary, checks the frame count and master clock against the split,
-and reads a temporary [version 21 save](savestate-format.md). Splits at the start of a
+and reads a temporary [save](savestate-format.md). Splits at the start of a
 frame use the state before that frame. An end split includes that frame. Splits at the
 same boundary share a replay. The temporary saves are discarded.
 

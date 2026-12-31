@@ -85,8 +85,8 @@ class Take:
         return self.samples[round(self.zero + start * UNIT):round(self.zero + end * UNIT)]
 
 
-def record(path, frames):
-    done, error = audio_checks.render_wav(path, frames, wall_timeout=900)
+def record(path, frames, sound="none"):
+    done, error = audio_checks.render_wav(path, frames, wall_timeout=900, sound=sound)
     if error:
         raise RuntimeError(error)
     return done[1]
@@ -122,8 +122,11 @@ def loudness_problems(take, name):
 
 # --- The triangle's linear counter ---
 
-# tri_silence.s, line by line: t is a tone, s silence, h a tone that the linear counter ends after 31
-# frames, and u the tone of 55.9 kHz that nobody hears.
+# tri_silence.s, line by line: t is a tone, s silence, h a tone that a counter ends, and u the tone of
+# 55.9 kHz that nobody hears. A console's filters are needed for that one. The linear counter would give
+# the h 31 frames, as the comments there say, but the length counter is first: $F0 in $400B loads it with 32
+# half frames, of which the five steps that $C0 in $4017 chose have two in 37,281 cycles. That makes 20 units.
+# https://www.nesdev.org/wiki/APU_Length_Counter and https://www.nesdev.org/wiki/APU_Frame_Counter
 TRIANGLE_LINES = (
     "t60 s60", "t60 s60", "t60 s60", "t60 s60", "t69 s60", "t60 s60", "t60 s60 s60 t60 s60", "t60 u60 t60 s60",
     "t60 s60 t60 s60", "h120 h120", "h120 h120 s60 t60 s60 h120 h120",
@@ -135,11 +138,13 @@ def triangle_problems(take):
     for number, line in enumerate(TRIANGLE_LINES, 1):
         for part in line.split():
             kind, length = part[0], int(part[1:])
-            sounding = {"t": length, "h": 31}.get(kind, 0)
+            sounding = {"t": length, "h": 20}.get(kind, 0)
             where = "line %d at %d" % (number, at)
             if sounding and abs(pitch(take.cut(at + 1, at + sounding - 1)) - A440) > 1:
                 problems.append(where + ": no tone")
-            if kind != "u" and sounding < length and span(take.cut(at + sounding + 1, at + length - 0.5)) >= SILENT:
+            if sounding and abs(pitch(take.cut(at + sounding - 4, at + sounding - 1)) - A440) > 4:
+                problems.append(where + ": it ends too soon")
+            if sounding < length and span(take.cut(at + sounding + 1, at + length - 0.5)) >= SILENT:
                 problems.append(where + ": not silent")
             at += length
     return problems
@@ -317,7 +322,7 @@ def click_problems(samples):
 CHECKS = {"nes-audio-tests/build/%s.nes" % name:
           (lambda path, name=name: loudness_problems(Take(record(path, 700)), name)) for name in MEASURED}
 CHECKS.update({
-    "nes-audio-tests/build/tri_silence.nes": lambda path: triangle_problems(Take(record(path, 2_500))),
+    "nes-audio-tests/build/tri_silence.nes": lambda path: triangle_problems(Take(record(path, 2_500, sound="nes"))),
     "nes-audio-tests/build/test_n163_longwave.nes": lambda path: long_wave_problems(Take(record(path, 1_250))),
     "nes-audio-tests/build/envelope_5b.nes": lambda path: envelope_problems(Take(record(path, 3_600))),
     "nes-audio-tests/build/phase_5b.nes": lambda path: phase_problems(Take(record(path, 4_500))),

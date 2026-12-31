@@ -29,6 +29,10 @@ triangle_power_on = record {
   length = length_power_on;
 }
 
+-- The reset line empties the period and the counters, and the reload value and its flags stay.
+abbrev pub triangle_reset : triangle-Triangle → triangle-Triangle
+triangle_reset t = record t { linear_counter = 0; timer_period = 0; timer_counter = 0; step = 0 }
+
 -- Writes register offset 0-3 ($4008-$400B). Offset 1 ($4009) is unused.
 -- https://www.nesdev.org/wiki/APU_Triangle
 abbrev pub triangle_write : triangle-Triangle → ℕ → ℕ → triangle-Triangle

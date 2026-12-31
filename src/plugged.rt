@@ -48,7 +48,7 @@ impl Plugged {
     pub fn new(vaus: &Option<String>, guns: &[String], adapter: Adapter, movie: Option<&Movie>, gated: bool, region: Region) -> Plugged {
         let mut plugged = Plugged::nothing();
         if let Some(ref text) = *vaus {
-            plugged.paddle = crate::vaus::parse(text);
+            plugged.paddle = crate::vaus::parse(text, gated);
         }
         for text in guns {
             if let Some((socket, turns)) = crate::zapper::parse(text) {
@@ -110,6 +110,25 @@ impl Plugged {
         if at < self.frames.len() { self.frames[at] } else { [0; 4] }
     }
 
+    /// The guns point at the screen of a Vs. System with this PPU, as `rgb.rt` numbers them.
+    pub fn watch_rgb(&mut self, ppu: u8) {
+        for gun in &mut self.guns {
+            gun.watch_rgb(ppu);
+        }
+    }
+
+    /// What the light gun of a Vs. System says in place of the right stick, if there is one.
+    pub fn report(&self) -> Option<u8> {
+        if self.guns.is_empty() { None } else { Some(self.guns[0].report()) }
+    }
+
+    /// One CPU cycle for the guns, after the console's; it began with the PPU at `from`, a line and a dot.
+    pub fn clock_guns(&mut self, nes: &Nes, from: (u16, u16), frame: u64, out: &Output) {
+        for gun in &mut self.guns {
+            gun.clock(nes, from, frame, out);
+        }
+    }
+
     /// One CPU cycle of the console, in `frame`, with all of it plugged in.
     pub fn cycle(&mut self, nes: &mut Nes, fast: &crate::vt::Fast, input: Input, frame: u64, out: &mut Output) {
         let mut ports = [0u16; 2];
@@ -134,9 +153,7 @@ impl Plugged {
         if let Some(ref mut paddle) = self.paddle {
             paddle.clock(nes);
         }
-        for gun in &mut self.guns {
-            gun.clock(nes, from, frame, out);
-        }
+        self.clock_guns(nes, from, frame, out);
         let pads = self.buttons(frame);
         if let Some(ref mut adapter) = self.adapter {
             let read = ports_read(nes, adapter.gated);
@@ -146,7 +163,7 @@ impl Plugged {
 }
 
 /// Which ports the last cycle read. Where M2 gates /OE, `Ports::oe` is over with the cycle, and the address says it.
-fn ports_read(nes: &Nes, gated: bool) -> u8 {
+pub fn ports_read(nes: &Nes, gated: bool) -> u8 {
     if !gated {
         return nes.ports.oe;
     }

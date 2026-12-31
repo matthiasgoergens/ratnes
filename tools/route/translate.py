@@ -84,7 +84,7 @@ class Translator:
 
     def board(self, d):
         """Is this a write to the board? The banks may be others afterwards."""
-        return OPS.get(d[0]) in STORES and d[1] in ('AB', 'AX', 'AY') and d[2] >= 0x8000
+        return OPS.get(d[0]) in STORES and (d[1] == 'AB' and d[2] >= 0x8000 or d[1] in ('AX', 'AY') and 0x8000 <= d[2] <= 0xFF00) # past $FFFF comes RAM
 
     def silent(self, what, mode, arg): return what in STORES and mode == 'AB' and arg in SILENT and not (self.g.sound and arg in LENGTHS)
 
@@ -253,7 +253,7 @@ class Translator:
             if what in RMW and mode in ('AB', 'AX', 'AY') and arg >= 0x8000: leave(pc); break
             # through a pointer, or to a register
             flush()
-            if mode == 'IX': where = 'ad = ZPW((0x%02Xu + x) & 0xFFu);' % arg
+            if mode == 'IX': where = 'by = ad = ZPW((0x%02Xu + x) & 0xFFu);' % arg
             elif mode == 'IY': where = 'by = ZPW(0x%02Xu); ad = (by + y) & 0xFFFFu;' % arg
             elif reg: where = 'by = 0x%04Xu; ad = (by + %s) & 0xFFFFu;' % (arg, reg)
             else: where = 'ad = 0x%04Xu;' % arg

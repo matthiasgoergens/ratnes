@@ -332,7 +332,8 @@ class Pads(unittest.TestCase):
             self.assertRaises(pads.PadError, pads.write, self.path("a" + form), timed)
         self.assertRaises(pads.PadError, pads.write, self.path("a.raw1"), [(1, 2)])
         for form, text in ((".rnm", "rnm 1\nport0 zapper\nf . - ........\n"), (".rnm", "rnm 1\nmicrophone 1\n"), (".fm2", "version 3\nport0 2\n"),
-                           (".fm2", "version 3\nfourscore 1\n"), (".fm2", "version 3\nport2 3\n")):
+                           (".fm2", "version 3\nfourscore 1\n"), (".fm2", "version 3\nport2 3\n"),
+                           (".fm2", "version 3\nsavestate 00\n"), (".fm2", "version 3\nFDS 1\n"), (".fm2", "version 3\nRAMInitOption 1\n")):
             with open(self.path("a" + form), "w") as f:
                 f.write(text)
             self.assertRaises(pads.PadError, pads.read, self.path("a" + form))

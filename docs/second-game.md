@@ -1,8 +1,8 @@
 # What a second game asks of the method
 
 The lower-bound work was built on one game, Super Mario Bros. This page records what another
-one, The Legend of Zelda (NTSC, MMC1), demands of the same method. It states no bound for Zelda:
-there is none yet. Facts about the machine are here; facts about the game's code are not.
+one, The Legend of Zelda (NTSC, MMC1), demands of the same method. It states no bound for Zelda.
+Facts about the machine are here; facts about the game's code are not.
 
 ## What Mario allowed us to assume
 
@@ -24,9 +24,15 @@ On paper, the bank goes into the state, as one more cell that a contract can kno
 list as written. Putting it into the key fails on real code: the routine that switches banks runs
 in the fixed bank, so its key is the same before and after, and a return address names no bank.
 Contracts then need a rule that what they don't write stays as it was, for the bank as well as for
-RAM. None of this is built or proved. What is proved is only for images that never write to the
-mapper, and so gives no bound for this game: [a 32 KB image on an
-MMC1](semantics-r1.md#a-32-kb-image-on-an-mmc1).
+RAM. Contracts of this kind are not built.
+
+What is built and proved is a way without contracts, a [table of
+places](semantics-r1.md#tables-of-places). A place says what is known of the registers, the
+console's RAM, the cartridge RAM, and the MMC1 with its banks, so it always says which bank is in
+view. The program may run code from cartridge RAM, and a handler may start inside another one.
+`liftcheck places` checks such a table. The bound holds for an NTSC console without a reset, with
+the console's RAM and the cartridge RAM all zero at power-on. So a cartridge with a saved game is not
+covered.
 
 ## A tool for both games
 
@@ -253,7 +259,10 @@ in RAM in all, some of them unofficial. The three shots do the work:
 | `77 00` | tile and colours of the third shot | `RRA $00,X` | the mode goes to `$05`, and A becomes `$10` |
 | `81 F0` | horizontal position of the third shot, and a sprite that is off the screen | `STA ($F0,X)` | the mode becomes `$10`, the ending |
 
-An `RTS` among the later sprites then leads back to the main loop, and the ending runs as it always does.
+An `RTS` among the later sprites then leads back to the main loop, and the ending runs up to its last text in frame
+2,989. The jump leaves something wrong in the sound driver, though: in frame 3,175 the music reads a command that
+doesn't exist, and the program stops there. The text stays on the screen. After the ordinary ending the game keeps
+running.
 
 For the method this is a warning. A [bound of 3,639 frames](../games/karnov/README.md) for the ordinary way through
 the last stage stood before this run was found, and the run is 784 frames below it. The bound isn't wrong: it says

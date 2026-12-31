@@ -447,7 +447,7 @@ class HostTests(unittest.TestCase):
         silent_rom = self.write("silent.nes", make_rom(b"\x4C\x00\x80"))
         silent_wav = os.path.join(self.dir.name, "silent.wav")
         cycles = 178_977  # ~0.1 s NTSC
-        d = ratnes("run", silent_rom, "--cycles", cycles, "--wav", silent_wav)
+        d = ratnes("run", silent_rom, "--cycles", cycles, "--wav", silent_wav, "--sound-filter", "none")
         self.assertEqual(d.returncode, 0, d.stderr)
         data = self.read("silent.wav")
         self.assertEqual(data[:4], b"RIFF")
@@ -474,7 +474,7 @@ class HostTests(unittest.TestCase):
 
         tone_rom = self.write("tone.nes", pulse_tone_rom())
         tone_wav = os.path.join(self.dir.name, "tone.wav")
-        d = ratnes("run", tone_rom, "--cycles", cycles, "--wav", tone_wav)
+        d = ratnes("run", tone_rom, "--cycles", cycles, "--wav", tone_wav, "--sound-filter", "none")
         self.assertEqual(d.returncode, 0, d.stderr)
         tdata = self.read("tone.wav")
         tlen = struct.unpack("<I", tdata[40:44])[0]

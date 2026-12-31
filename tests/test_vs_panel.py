@@ -222,6 +222,21 @@ class VsPanelTests(unittest.TestCase):
         self.assertNotEqual(done.returncode, 0)
         self.assertIn(b"VS coin", done.stderr)
 
+    def test_a_recording_has_the_coins_or_is_refused(self):
+        image = vs_image(count_coins)
+        path, out = self.write("t.nes", image), os.path.join(self.dir.name, "out.rnm")
+        lines = ["version 3", "port0 1", "port1 1", "port2 0"]
+        lines += [f"|{16 if frame == 10 else 0}|........|........||" for frame in range(40)]
+        movie = self.write("coin.fm2", "\n".join(lines).encode() + b"\n")
+        peek = lambda *args: ratnes("run", path, "--force", "--peek", "10,11", *args)
+        want = peek("--movie", movie)
+        self.assertEqual(peek("--movie", movie, "--record", out).stdout, want.stdout)
+        self.assertEqual(peek("--movie", out).stdout, want.stdout)
+        # With --cycles it has `e` lines, which can't say it.
+        done = peek("--movie", movie, "--record", out, "--cycles", "1000000")
+        self.assertNotEqual(done.returncode, 0)
+        self.assertIn(b"coins", done.stderr)
+
     def test_watchdog(self):
         """Without a read of $4017 the board resets after 1.23 to 1.33 s: twice in 200 frames."""
         starts = lambda watch, frames, *args: self.peek(vs_image(count_starts(watch)), frames, (0x300,), *args)[0]
@@ -251,6 +266,60 @@ class VsPanelTests(unittest.TestCase):
                     want = [0] * 16
                     want[8 * port + bit] = 1
                     self.assertEqual(got, want, (player, name, device, script))
+
+    def gun(self, colour, *args, ppu=0, **more):
+        """The eight bits that a gun at $4016 sends just after a frame of this colour, and those of the other stick."""
+        def body(a):
+            sixteen_stripes([colour] * 16, 0x0A)(a)
+            read_sticks(a)
+        return self.peek(vs_image(body, ppu=ppu, chr_rom=SOLID, **more), 8, list(range(0x20, 0x28)) + list(range(0x30, 0x38)), *args)
+
+    def test_a_light_gun_stands_in_for_the_right_stick(self):
+        """"This Zapper communicates with the same protocol as the standard controller": Up is always held, Left is the
+        light, and Right the trigger. https://www.nesdev.org/wiki/Zapper#Output_($4016/$4017_read)"""
+        for colour, spec, light, trigger in (
+            (0x30, "1:128/232", 1, 0), (0x30, "1:away", 0, 0), (0x0F, "1:128/232", 0, 0), (0x30, "1:128/40", 0, 0),
+            (0x30, "1:128/232,5=128/232+", 1, 1), (0x0F, "1:away,5=away+", 0, 1),
+        ):
+            for more in ({}, {"device": 5}):
+                with self.subTest(colour=colour, spec=spec, **more):
+                    self.assertEqual(self.gun(colour, "--zapper", spec, **more), [0, 0, 0, 0, 1, 0, light, trigger] + [0] * 8)
+
+    def test_the_gun_sees_the_colours_of_the_cabinets_ppu(self):
+        """$3E is black on a home console and cyan on the 2C04-0004."""
+        self.assertEqual(self.gun(0x3E, "--zapper", "1:128/232", ppu=0)[6], 0)
+        self.assertEqual(self.gun(0x3E, "--zapper", "1:128/232", ppu=5)[6], 1)
+
+    def test_a_movie_holds_the_gun(self):
+        for aim, light in (("128 232 0 0 0", 1), ("128 40 0 0 0", 0)):
+            movie = self.write("m.fm2", b"version 3\nport0 2\nport1 1\nport2 0\n" + b"|0|%s|........||\n" % aim.encode() * 8)
+            self.assertEqual(self.gun(0x30, "--movie", movie, "--force"), [0, 0, 0, 0, 1, 0, light, 0] + [0] * 8, aim)
+
+    def test_what_a_cabinet_has_no_place_for(self):
+        path = self.write("t.nes", vs_image(read_ports))
+        for more in (("--zapper", "2:1/1"), ("--zapper", "expansion:1/1"), ("--zapper", "1:1/1", "--zapper", "1:2/2"),
+                     ("--vaus", "1:5"), ("--vaus", "expansion:5")):
+            done = ratnes("run", path, "--frames", 1, *more)
+            self.assertNotEqual(done.returncode, 0, more)
+            self.assertIn(b"a Vs. System", done.stderr, more)
+        four = self.write("f.fm2", b"version 3\nfourscore 1\n|0|........|........|........|........||\n")
+        self.assertIn(b"a Vs. System", ratnes("run", path, "--movie", four, "--force").stderr)
+
+    def test_playchoice(self):
+        """The machine for the home console's own games has a 2C03 too, but no panel.
+        https://www.nesdev.org/wiki/INES#Flags_7"""
+        screen = [0x16, 0x21, 0x2A, 0x30] * 4
+        want = self.colours(screen, 0)
+        self.assertNotEqual(self.colours(screen, 0, console=0), want)
+        self.assertEqual(self.colours(screen, 0, console=2), want)
+        image = bytearray(vs_image(read_ports, console=2))
+        self.assertEqual(self.peek(bytes(image), 3, (0x10, 0x11)), [0x40, 0x40])
+        self.assertIn("console: playchoice-10", ratnes("info", self.write("p.nes", bytes(image))).stdout.decode())
+        # An old header says it with bit 1 of byte 7, if nothing wrote over it.
+        image[4:16] = bytes([2, 1, 0x10, 0x02] + [0] * 8)
+        self.assertIn("console: playchoice-10", ratnes("info", self.write("p.nes", bytes(image))).stdout.decode())
+        image[12:16] = b"Dude"
+        self.assertNotIn("console:", ratnes("info", self.write("p.nes", bytes(image))).stdout.decode())
 
     def test_after_the_eighth_button(self):
         """The shift register's serial input is grounded, and the buffer behind it inverts: from there on D0 is 1."""

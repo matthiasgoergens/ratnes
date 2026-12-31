@@ -107,6 +107,8 @@ def _read_fm2(data):
                 notes.append(rest)
             elif (key, rest.strip()) in (("fourscore", "1"), ("microphone", "1"), ("binary", "1"), ("port0", "2"), ("port1", "2")) or key == "port2" and rest.strip() != "0":
                 raise PadError("an .fm2 with %s" % line)
+            elif key in ("savestate", "RAMInitOption", "RAMInitSeed") or (key, rest.strip()) == ("FDS", "1"):
+                raise PadError("an .fm2 that starts from something else than power-on with RAM of zeros: %s" % line[:80])
             elif key in ("palFlag", "dendy") and rest.strip() == "1":
                 head["region"] = "pal" if key == "palFlag" else "dendy"
             elif key == "romChecksum" and rest.startswith("base64:"):

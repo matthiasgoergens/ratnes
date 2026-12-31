@@ -66,12 +66,14 @@ impl Noise {
         }
     }
 
-    /// The reset line was asserted. Reset starts the timer again and leaves the
-    /// shift register alone.
+    /// The reset line was asserted. Reset starts the timer again, with the period at its first entry and the
+    /// envelope's counters empty (`Apu::reset`), and leaves the shift register alone.
     /// https://www.nesdev.org/wiki/APU_Noise
     pub fn reset(&mut self, odd_cycle: bool)
         ensures sem { self.new ≡ specs.noise_reset self.old odd_cycle }
     {
+        self.period_index = 0;
+        self.envelope.reset();
         self.timer_counter = if odd_cycle { NOISE_RESET_TIMER + 1 } else { NOISE_RESET_TIMER };
     }
 

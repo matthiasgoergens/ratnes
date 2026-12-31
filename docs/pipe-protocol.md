@@ -14,7 +14,8 @@ ratnes pipe ROM [--movie FILE] [--force] [--record FILE.rnm] [--reset-wiring fro
 
 - `ROM` is an iNES or NES 2.0 image, or a `.fds` disk image with `--fds-bios FILE` ([docs/disk-system.md](disk-system.md)).
 - `--movie FILE` loads an `.fm2` or `.rnm` movie, applies its `PowerOn` parameters at startup, and
-  enables the `step_movie` command.
+  enables the `step_movie` command. It refuses the movies that `ratnes run` can't replay, and those with coins for a
+  Vs. System, since it has no panel.
   A movie with `e` lines (cycle events) is played as `ratnes run` plays it, but can't be combined with
   `--record`, which holds whole frames.
 - `--force` bypasses the ROM hash mismatch check when loading `--movie`.
@@ -89,7 +90,7 @@ reply from the first token alone:
      `0x01FF` (bits 0–5 are the palette index, bits 6–8 are the PPUMASK emphasis bits). This is the
      exact byte sequence hashed by `ratnes run --hash`.
    - Audio bytes: little-endian signed `i16` mono samples at 48 kHz (`audio_len = 2 * N`), produced
-     by the same integer mixer and rational resampler as `ratnes run --wav`.
+     by the same integer mixer, resampler and filters as `ratnes run --wav`. Silence is 0.
    - Both `data` and `frame` end with the 4-byte literal trailer `end\n` immediately after the
      declared byte count (with no extra separator newline before `end\n`).
 

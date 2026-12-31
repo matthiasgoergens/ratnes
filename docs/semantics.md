@@ -79,29 +79,34 @@ proved equal to their specs:
   `Triangle::clock_timer` to the spec's plain `(duty_pos + 1) % 8` and
   `(step + 1) % 32` using `native.Bits.bit_and-two-pow-sub-one`.
 
-The 26 functions in `crates/apu/src/state.rt` (savestate codec) remain proved
-`#[total]` without functional specs.
+The savestate functions in `crates/apu/src/state.rt` carry `ensures codec`
+clauses. See the savestate section below.
 
 ## CPU-observability non-interference theorem
 
 Stated in [crates/apu/specs/Observability.antt](../crates/apu/specs/Observability.antt)
 and proved in [crates/apu/proofs/Observability.antt](../crates/apu/proofs/Observability.antt).
 
-Two `Apu` values satisfy `ObsEq a b` when they agree on every field that can
-affect `irq`, `dmc_request`, or the byte returned by `read_status`:
+The following agreements suffice for equality of `irq`, `dmc_request` and the
+result of `read_status`. The theorem does not establish that every agreement
+is necessary.
 
-| Component | Observable fields | Unobservable fields |
+| Component | Required equal by `ObsEq` | Other fields |
 |---|---|---|
-| `Apu` (2) | `pal`, `odd_cycle` | — |
+| `Apu` (3) | `pal`, `odd_cycle` | `swapped_duty` |
 | `pulse1`, `pulse2` (2 × 23) | `length` (all 6 fields each) | `duty`, `duty_pos`, `timer_period`, `timer_counter`, `envelope` (6), `sweep` (7) |
 | `triangle` (13) | `length` (all 6 fields) | `control_flag`, `linear_reload_value`, `linear_counter`, `linear_reload_flag`, `timer_period`, `timer_counter`, `step` |
 | `noise` (17) | `length` (all 6 fields) | `pal`, `mode`, `period_index`, `timer_counter`, `shift`, `envelope` (6) |
-| `dmc` (15) | `pal`, `irq_enable`, `irq_flag`, `loop_flag`, `rate_index`, `timer_counter`, `sample_address`, `sample_length`, `current_address`, `bytes_remaining`, `bits_remaining`, and `is_some sample_buffer` | `output_level`, `shift_register`, `silence`, and the byte inside `sample_buffer` |
+| `dmc` (17) | `pal`, `irq_enable`, `irq_flag`, `loop_flag`, `rate_index`, `timer_counter`, `sample_address`, `sample_length`, `current_address`, `bytes_remaining`, `bits_remaining`, `last_byte`, `unseen`, and `is_some sample_buffer` | `output_level`, `shift_register`, `silence`, and the byte inside `sample_buffer` |
 | `frame` (8) | all 8 fields | — |
 
-Of the 101 flattened fields of `Apu`: **45** are fully observable, **1**
-(`dmc.sample_buffer`) is observable only in its occupancy (`is_some`), and
-**55** are completely unobservable.
+Of the 104 flattened fields of `Apu`, `ObsEq` requires equality on **47**
+and equal occupancy on **1** (`dmc.sample_buffer`). It need not compare the
+remaining **56** fields. The type's own invariants still apply.
+
+A stop during a pending fetch sets `bytes_remaining` to zero. Whether
+supplying that byte raises IRQ can still depend on `last_byte`. At a buffer
+handoff `unseen` can defer consumption by the output unit.
 
 Notable findings from checking the code directly:
 - `noise.pal` is unobservable (it only selects the noise timer period).
@@ -123,7 +128,8 @@ pub obseq-after-events :
 ```
 
 where `ApuEvent` covers `EvClock`, `EvWrite addr val`, `EvReadStatus`,
-`EvDmcSupply byte`, and `EvReset`. Because every method of `Apu` is proved
+`EvDmcSupply byte early`, and `EvReset`. The supply lemma permits different bytes
+but requires the same `early` flag. Because the event methods are proved
 equal to its spec function, this theorem applies directly to the compiled APU
 transition system.
 
@@ -177,8 +183,8 @@ transition system.
 ## What was not proved
 
 - `dmc_supply` non-interference (`obseq-dmc-supply`) is proved for two
-  independent bytes `d1` and `d2`, and `ApuEvent::EvDmcSupply` wraps a single
-  byte; an even more general event trace carrying independent byte pairs for
+  independent bytes `d1` and `d2` with a shared `early` flag. The event `ApuEvent::EvDmcSupply` wraps a single
+  byte and the flag. A more general event trace carrying independent byte pairs for
   `EvDmcSupply` follows immediately from the same lemma.
 - `FrameCounter` keeps `cycle ≤ cond pal 41565 37281` (`cycle_bound`), the last cycle of the five-step
   sequence, in both modes: a write to `$4017` that turns a five-step sequence into one of four steps
@@ -192,7 +198,7 @@ The APU savestate codec is specified in
 [specs/StateCodec.antt](../crates/apu/specs/StateCodec.antt), proved in
 [proofs/Codec.antt](../crates/apu/proofs/Codec.antt) and
 [proofs/StateCodec.antt](../crates/apu/proofs/StateCodec.antt), and linked to
-all 26 functions of [crates/apu/src/state.rt](../crates/apu/src/state.rt) via
+all 27 functions of [crates/apu/src/state.rt](../crates/apu/src/state.rt) via
 `ensures codec` clauses.
 
 ### Invariant mismatches found and fixed

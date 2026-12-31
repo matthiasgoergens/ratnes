@@ -245,7 +245,7 @@ fn init_session(options: &Options) -> Option<Session> {
             return None;
         }
     }
-    let resampler = resampler_for(&nes);
+    let resampler = resampler_for(&nes, crate::console::circuit(reset.pads));
     let mut out = Output::new();
     out.want_audio = true;
     Some(Session {
@@ -330,7 +330,8 @@ fn load_optional_movie(options: &Options, image: &[u8], rom: &Rom) -> Result<Opt
         Some(p) => p,
         None => return Ok(None),
     };
-    let m = crate::run::load_movie_path(path, options.force, image, rom)?;
+    // There is no panel for the coins of a Vs. System here.
+    let m = crate::run::load_replayable(path, options.force, crate::run::disk_commands(rom), image, rom)?;
     if crate::plugged::asked_by(&m) {
         crate::say("ratnes: pipe has two standard controllers, and this movie has a light gun or four controllers; use ratnes run --movie\n");
         return Err(());
@@ -1016,14 +1017,14 @@ fn cmd_load<W: Write>(s: &mut Session, path: &str, out: &mut W) -> io::Result<()
     }
     s.recorded = recorded;
     // A state holds nothing of the sound that was already sent.
-    s.resampler = resampler_for(&s.nes);
+    s.resampler = resampler_for(&s.nes, crate::console::circuit(s.reset.pads));
     s.owed_vblank_record = false;
     write_ok(out, &format!("loaded {} {}", s.nes.frames(), s.nes.counters.cycles))
 }
 
-fn resampler_for(nes: &Nes) -> crate::wav::Resampler {
+pub(crate) fn resampler_for(nes: &Nes, circuit: crate::wav::Circuit) -> crate::wav::Resampler {
     let timing = nes::clock::timing(nes.region);
-    crate::wav::Resampler::new(timing.hz_num, timing.hz_den, timing.cpu_div)
+    crate::wav::Resampler::new(timing.hz_num, timing.hz_den, timing.cpu_div, circuit)
 }
 
 fn cmd_peek<W: Write>(s: &mut Session, parts: &[&str], out: &mut W) -> io::Result<()> {

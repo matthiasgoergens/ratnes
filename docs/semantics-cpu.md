@@ -445,8 +445,8 @@ and [`specs/Ops.antt`](../crates/cpu/specs/Ops.antt) (keeping `decode_unofficial
   `A = X = S = M & S`, `N`/`Z` from result.
 - **`SH*` indexed stores** (`prepare_sh_store_spec`, `sh_term`, `sh_addr_hi`):
   both `rdy_dropped = false` (`& (H + 1)`, corrupted high byte = written value on page cross) and
-  `rdy_dropped = true` (RDY low during preceding dummy read drops `& (H + 1)` and writes to
-  uncorrupted `H + 1` on page cross) are specified verbatim:
+  `rdy_dropped = true` (RDY low during preceding dummy read drops `& (H + 1)` from the byte, but not from
+  the high byte of the address on a page cross) are specified verbatim:
   - **`SHA` / `AHX` / `AXA`** (`USha`, `OP_SHA = 37`, `$93` `MIzy` 6 cycles, `$9F` `MAby` 5 cycles):
     `A & X & (H + 1)` (or `A & X` when `rdy_dropped`).
   - **`TAS` / `SHS` / `XAS`** (`UTas`, `OP_TAS = 40`, `$9B` `MAby` 5 cycles):

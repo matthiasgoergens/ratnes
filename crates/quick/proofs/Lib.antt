@@ -8,8 +8,10 @@ pub mod Jump
 pub mod Lag
 pub mod Lanes
 pub mod Line
+pub mod LineZero
 pub mod Lines
 pub mod Look
+pub mod PreRender
 pub mod Reads
 pub mod Rises
 pub mod Run

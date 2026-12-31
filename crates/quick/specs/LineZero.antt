@@ -1,0 +1,1797 @@
+-- Line 0 after a skipped pre-render dot (`counting_reset_pending = true`), on both quiet and
+-- counted (MMC3) boards (`line::deferred_line0`, `line::counted_deferred_line0`).
+--
+-- On an odd NTSC frame with rendering on, dot 340 of the pre-render line is skipped, so line 0
+-- begins at `(0, 0)` with `counting_reset_pending = true`, `oam2_overflow = true`, and `spr.active`
+-- still holding the previous line's active flags.
+--
+-- - Dot 0 runs `unused_nt_fetch(340)` (reading the nametable with A12 low) and `show_secondary`.
+-- - Dot 1 captures pixel 0 using the pre-reset `spr.active`, shifts all 8 sprite slots once, and
+--   then runs `apply_counting_reset` (setting `active[i] = (x[i] == 0)`, `oam2_addr = 0`,
+--   `oam2_overflow = false`, `counting_reset_pending = false`) before `clear_step(1)`.
+--
+-- Shifting those post-dot-1 sprite slots right by 1 (`shift_deferred`) produces a normal starting
+-- state (`Starts`) whose dots 1..=340 produce the exact same final `Ppu`, final `Cart`, and pixels
+-- `1..=255` as the deferred line 0, differing only in pixel 0 (`pixel_zero`) and in pixel 0's
+-- sprite 0 hit (`hit_zero`). On MMC3, dot 0 drives A12 low (`begun b false c`) rather than `tiles`.
+--
+-- References:
+-- - https://www.nesdev.org/wiki/PPU_frame_timing#Even/Odd_Frames
+-- - https://www.nesdev.org/wiki/PPU_rendering#Line-by-line_timing
+-- - https://www.nesdev.org/wiki/MMC3#IRQ_Specifics
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.cart.specs.Cart use cart_ppu_addr, cart_ppu_read_state, cart_ppu_read_val
+from Rattle.cart.specs.Iterate use either
+from Rattle.cart.specs.ManyParts use cart_beside
+from Rattle.cart.types use Board, Cart, Dendy, Ntsc, Pal, Region, board-mmc3-Mmc3 as Mmc3
+from Rattle.ppu.specs.Background use
+    bg_ale_body, bg_fetch_body, bg_fetch_step, bg_names_ale_body, bg_read_body, bg_shift, bg_unused_body,
+    bg_unused_nt_fetch, bus_only, nt_addr
+from Rattle.ppu.specs.Choice use
+    and_false, and_true, cond_holds, cond_off, cond_on, cond_out, elim_bool, eqb_no, eqb_yes,
+    leb_no, leb_yes, ltb_no, ltb_yes
+from Rattle.ppu.specs.Columns use
+    Column, byte_on_bus, column_of, fetch_after, fetch_on_bus, fetch_place, fits_bus, latched,
+    nt_addr_small, on_bus, take_column, take_columns
+from Rattle.ppu.specs.Commute use iter_dot, iter_dot_add, settled_is_idle
+from Rattle.ppu.specs.Counters use
+    Fresh, flags_same, fresh_flags, front_in_line, resets_are, restart_is_fresh, sprite_pixel,
+    sprites_show
+from Rattle.ppu.specs.Crowded use evaluation
+from Rattle.ppu.specs.Dark use show_dots
+from Rattle.ppu.specs.Ends use
+    in_picture, rest_of_line, rest_of_line_dots, restart_shots, restarted, skips_last, take_names,
+    unused_names
+from Rattle.ppu.specs.Evaluation use Found, evaluated, evaluated_by, found_on, overflows, room_for
+from Rattle.ppu.specs.Forget use found_by, overflow_by
+from Rattle.ppu.specs.Front use Shot, Sized, shot_of, shot_steps, sized_after, slot_after
+from Rattle.ppu.specs.Given use
+    GivenFetches, GivenPicture, Takes, left-over, line_given, picture-is, seen_as_set
+from Rattle.ppu.specs.Levels use Answers, a12_latched, a12_name, latched_small
+from Rattle.ppu.specs.Line use
+    at_start, fetches_done, late_dot, picture_done, slots_start, start_is_fresh, start_is_ready
+from Rattle.ppu.specs.LineBetween use picture_sprites
+from Rattle.ppu.specs.LineCounters use Mmc3Counts, mmc3_counts, mmc3_skips_short, mmc3_watches
+from Rattle.ppu.specs.Lines use peeked
+from Rattle.ppu.specs.Loads use
+    at_sprite, color_in, last_pixels, last_pixels_closed, leaving, sprite_bits, sprite_of,
+    sprite_row, take_sprite, take_sprites
+from Rattle.ppu.specs.Many use decay_dots, decay_dots_zero, owned, ppu_dot, settled
+from Rattle.ppu.specs.Palette use grey, pack_pixel, read_color
+from Rattle.ppu.specs.Pipeline use
+    chosen_at, color_at, front_after, kept_at, kept_of, paint_dots_closed, painted, pair,
+    pair_length, pixel_of, queued_at, shots_after, show_dots_same, struck_after, with_kept
+from Rattle.ppu.specs.Pixel use
+    is_border_pixel, pixel_background, pixel_capture, pixel_colored, pixel_held, pixel_only,
+    pixel_own_address, pixel_sprite, pixel_step, pixel_step_body
+from Rattle.ppu.specs.Ppu use
+    line_only, ppu_picture_body, ppu_tick_visible, ppu_visible_body, ppu_visible_d0_body
+from Rattle.ppu.specs.Shown use line_shown
+from Rattle.ppu.specs.Sprites use
+    fetch_only, spr_apply_counting_reset, spr_clear_body, spr_clear_step, spr_close_eval,
+    spr_copy_step, spr_counting_reset_steps, spr_eval_body, spr_eval_step, spr_front_pixel,
+    spr_in_range, spr_inc_oam2_addr, spr_only, spr_restart_secondary, spr_show_secondary,
+    spr_step_addr, spr_visible_step
+from Rattle.ppu.specs.Tiles use
+    Bytes, Row, Tile, Wide, last_window, line_dot, line_value, mix, right_of, row_tile,
+    settled_shows, sprites_on, strikes, tile_of, tile_pixel, with_columns
+from Rattle.ppu.specs.Timing use increment_y_v
+from Rattle.ppu.specs.Units use
+    InChip, Shots, Window, chip, chip_settled, fetch_dot, fetch_dots, fetched_in_chip, front_is,
+    front_shown, front_steps, fronts_of, judge_dot, judge_dots, mixed, move_shot, move_shots, paint_dot,
+    paint_dots, picture_dot, picture_dots, raise, reloaded_v, settled_is_chip, shift_is_move,
+    shots_moved, shots_of, sprite_dot, sprite_dots, sprite_in_chip, visible_dot, window_of,
+    with_shots
+from Rattle.ppu.types use Ppu, Video
+from Rattle.ppu.specs.Watch use
+    OnWay, Watches, a12, arrive, column_turns, dot_levels, dot_levels_suc, joined_sprites,
+    line_in_joined, line_joined, line_level, pulse, see, see_stays, sprite_high, tiles_high, turn
+from Rattle.ppu.specs.Weave use Fetching, InLine, Speaks, Weaves, seen_fetches, weave, weaves_on
+from Rattle.ppu.specs.Woven use
+    own_steps, own_steps_zero, woven_dot, woven_dot_add, woven_dot_suc, woven_tick,
+    woven_ticks_are_dots
+from Rattle.ppu.specs.WovenLine use answers-here, woven_rest
+from Rattle.quick.specs.Clocks use Regular, begun, line_over_low, past, past_next, past_slow, steps
+from Rattle.quick.specs.Counting use Counted, after_line, sees_counted
+from Rattle.quick.specs.Draw use Painted
+from Rattle.quick.specs.Heard use Calm, Quiet, heard, line_heard, quiet_is_calm
+from Rattle.quick.specs.Line use Fetched, Pictured, Scene, Starts, starts_takes
+from Rattle.quick.specs.Look use Sees
+from Rattle.quick.types use clocks-Beat as Beat, look-Look as Look
+from RattleGenerated.Prelude use
+    Bool, List, bit_and, bit_or, cond, eqb, false, leb, ltb, not, refl, true, ◌&&◌, ◌||◌, ◌≡◌, ◌⊎◌
+from native.Bits use bit_and-le_right
+from native.Bool use eqb-eq-false_iff, eqb-eq-true_iff, leb-eq-false_iff, leb-eq-true_iff, ltb-eq-false_iff, ltb-eq-true_iff
+from native.List use
+    ext_get_or, get_or, get_or-set-ne, get_or-set_same, length, length-set, set, set-set, set_comm
+from native.Nat use zero-div
+from std.Bool use beq, true≢false
+from std.List use [], ◌∷◌
+from std.Logic use inl, inr, ◌≢◌
+from std.Path use ap, subst, sym, ◌∙◌
+
+-- ---- Preconditions and pixel-0 values ----
+
+-- Only slot 0 may hold sprite 0.
+abbrev pub NoLateZero : Ppu → Type 0
+NoLateZero p = (i : ℕ) → 0 < i → i < 8 → get_or p.spr.is_zero i false ≡ false
+
+-- What `line::deferred_starts` asks of the chip on line 0 after a skipped pre-render dot.
+abbrev pub DeferredStarts : Ppu → Type 0
+DeferredStarts p =
+  (p.dot ≤ 1) × (p.scanline ≡ 0) × (p.rendering_active ≡ true) × (p.v < 32768)
+  × (settled p ≡ true) × (p.oam_addr ≡ 0) × (p.spr.counting_reset_pending ≡ true) × NoLateZero p
+
+-- The background pixel of column 0, before dot 1 shifts the registers (with `out_wait = 0`).
+-- https://www.nesdev.org/wiki/PPU_rendering#Preface
+abbrev pub bg_zero : Ppu → ℕ
+bg_zero p =
+  let bit = 7 - bit_and p.pixel.fine_x 7 in
+  let lo = (p.bg.shift_pat_lo / 256) % 256 in
+  let hi = (p.bg.shift_pat_hi / 256) % 256 in
+  let alo = (p.bg.shift_at_lo / 256) % 256 in
+  let ahi = (p.bg.shift_at_hi / 256) % 256 in
+  let p0 = bit_and (lo / 2 ^ bit) 1 in
+  let p1 = bit_and (hi / 2 ^ bit) 1 in
+  let a0 = bit_and (alo / 2 ^ bit) 1 in
+  let a1 = bit_and (ahi / 2 ^ bit) 1 in
+  let color = bit_or ((p1 * 2) % 256) p0 in
+  cond (eqb (bit_and p.mask_out 8) 0 || eqb color 0 || eqb (bit_and p.mask_out 2) 0)
+    0
+    (bit_or (bit_or ((a1 * 8) % 256) ((a0 * 4) % 256)) color)
+
+-- The sprite pixel of column 0, using the pre-reset `spr.active`.
+abbrev pub front_zero : Ppu → ℕ
+front_zero p =
+  cond (eqb (bit_and p.mask_out 16) 0 || eqb (bit_and p.mask_out 4) 0) 0 (spr_front_pixel p)
+
+-- Whether sprite 0 hits at column 0.
+abbrev pub hit_zero : Ppu → Bool
+hit_zero p = not (eqb (bg_zero p) 0) && not (eqb (bit_and (front_zero p) 32) 0)
+
+-- The palette address chosen for column 0.
+abbrev pub chosen_zero : Ppu → ℕ
+chosen_zero p =
+  let back = bg_zero p in
+  let front = front_zero p in
+  cond (eqb front 0 || (not (eqb back 0) && not (eqb (bit_and front 16) 0)))
+    back
+    (bit_or 16 (bit_and front 15))
+
+-- The final packed pixel written to screen index 0 (scanline 0, column 0).
+abbrev pub pixel_zero : Ppu → ℕ
+pixel_zero p =
+  cond (is_border_pixel p.region 0 0)
+    15
+    (pack_pixel (grey (read_color p.palette (chosen_zero p) 0) p.pixel.mask) p.mask_out)
+
+-- `vid` with pixel 0 replaced by `val`.
+abbrev pub set_pixel0 : Video → ℕ → Video
+set_pixel0 vid val = record vid { pixels = set vid.pixels 0 val }
+
+-- ---- Shifting the post-dot-1 sprite slots right by 1 ----
+
+-- One slot `i` transformed from pre-reset `p` into the shifted normal-start slot:
+-- apply dot 1's shift, then shift X right by 1 (dropping any sprite that landed at X = 255).
+abbrev pub shift_slot : ℕ → Shots → Shots
+shift_slot i s =
+  let x = get_or s.0 i 0 in
+  let on = get_or s.1 i false in
+  let lo = get_or s.2 i 0 in
+  let hi = get_or s.3 i 0 in
+  let x1 = cond on x (cond (ltb 0 x) (x - 1) x) in
+  let lo1 = cond on ((lo * 2) % 256) lo in
+  let hi1 = cond on ((hi * 2) % 256) hi in
+  let fit = ltb x1 255 in
+  ( set s.0 i (cond fit (x1 + 1) 255)
+  , set s.1 i false
+  , set s.2 i (cond fit lo1 0)
+  , set s.3 i (cond fit hi1 0)
+  )
+
+unfoldable pub shift_slots : ℕ → ℕ → Shots → Shots
+shift_slots zero _ s = s
+shift_slots (suc n) i s = shift_slots n (i + 1) (shift_slot i s)
+
+pub shift_slots_zero : (i : ℕ) (s : Shots) → shift_slots 0 i s ≡ s
+unfolding shift_slots
+shift_slots_zero _ _ = refl
+
+pub shift_slots_suc : (n i : ℕ) (s : Shots) → shift_slots (suc n) i s ≡ shift_slots n (i + 1) (shift_slot i s)
+unfolding shift_slots
+shift_slots_suc _ _ _ = refl
+
+-- The synthetic normal-start PPU matching line 0 from dot 1 on (except pixel 0).
+abbrev pub shift_deferred : Bool → Ppu → Ppu
+shift_deferred hit0 p =
+  let q = with_shots p (shift_slots 8 0 (shots_of p)) in
+  record q {
+    sprite0_hit = p.sprite0_hit || hit0;
+    spr = record q.spr {
+      oam2_addr = 0;
+      oam2_overflow = false;
+      counting_reset_pending = false;
+    };
+  }
+
+-- ---- Slot properties of `shift_slots` ----
+
+abbrev shifted-shot : Shot → Shot
+shifted-shot t =
+  let x1 = cond t.1 t.0 (cond (ltb 0 t.0) (t.0 - 1) t.0) in
+  let lo1 = cond t.1 ((t.2 * 2) % 256) t.2 in
+  let hi1 = cond t.1 ((t.3 * 2) % 256) t.3 in
+  let fit = ltb x1 255 in
+  (cond fit (x1 + 1) 255, false, cond fit lo1 0, cond fit hi1 0)
+
+shift-slot-sized : (i : ℕ) (s : Shots) → Sized s → Sized (shift_slot i s)
+shift-slot-sized i s h =
+  (length-set s.0 i _ ∙ h.0, length-set s.1 i _ ∙ h.1, length-set s.2 i _ ∙ h.2, length-set s.3 i _ ∙ h.3)
+
+pub shift_slots_sized : (n i : ℕ) (s : Shots) → Sized s → Sized (shift_slots n i s)
+unfolding shift_slots
+shift_slots_sized zero _ _ h = h
+shift_slots_sized (suc n) i s h = shift_slots_sized n (i + 1) (shift_slot i s) (shift-slot-sized i s h)
+
+shift-slot-same : (i : ℕ) (s : Shots) → Sized s → i < 8 → shot_of (shift_slot i s) i ≡ shifted-shot (shot_of s i)
+shift-slot-same i s h hi =
+  let e0 = get_or-set_same s.0 i _ 0 (omega (hi, h.0)) in
+  let e1 = get_or-set_same s.1 i false false (omega (hi, h.1)) in
+  let e2 = get_or-set_same s.2 i _ 0 (omega (hi, h.2)) in
+  let e3 = get_or-set_same s.3 i _ 0 (omega (hi, h.3)) in
+  λ k. (e0 k, e1 k, e2 k, e3 k)
+
+shift-slot-other : (m i : ℕ) (s : Shots) → m ≢ i → shot_of (shift_slot m s) i ≡ shot_of s i
+shift-slot-other m i s ne =
+  let e0 = get_or-set-ne s.0 m i _ 0 ne in
+  let e1 = get_or-set-ne s.1 m i false false ne in
+  let e2 = get_or-set-ne s.2 m i _ 0 ne in
+  let e3 = get_or-set-ne s.3 m i _ 0 ne in
+  λ k. (e0 k, e1 k, e2 k, e3 k)
+
+shift-slots-before : (n m i : ℕ) (s : Shots) → i < m → shot_of (shift_slots n m s) i ≡ shot_of s i
+unfolding shift_slots
+shift-slots-before zero _ _ _ _ = refl
+shift-slots-before (suc n) m i s h =
+  shift-slots-before n (m + 1) i (shift_slot m s) (omega (h)) ∙ shift-slot-other m i s (λ e. omega (e, h))
+
+shift-slots-at :
+  (n m i : ℕ) (s : Shots) → Sized s → m ≤ i → i < m + n → i < 8 →
+  shot_of (shift_slots n m s) i ≡ shifted-shot (shot_of s i)
+unfolding shift_slots
+shift-slots-at zero m i _ _ h1 h2 _ = absurd (omega (h1, h2))
+shift-slots-at (suc n) m i s hs h1 h2 h3 =
+  elim_bool (leb i m)
+    (λ e.
+      let same : m ≡ i = omega ((leb-eq-true_iff i m).0 e, h1) in
+      shift-slots-before n (m + 1) i (shift_slot m s) (omega (same))
+      ∙ ap (λ j. shot_of (shift_slot j s) i) same
+      ∙ shift-slot-same i s hs h3)
+    (λ e.
+      let past : m < i = (leb-eq-false_iff i m).0 e in
+      shift-slots-at n (m + 1) i (shift_slot m s) (shift-slot-sized m s hs) (omega (past)) (omega (h2)) h3
+      ∙ ap shifted-shot (shift-slot-other m i s (λ e1. omega (e1, past))))
+
+shifted-pos : (t : Shot) → 1 ≤ (shifted-shot t).0
+shifted-pos t =
+  let x1 = cond t.1 t.0 (cond (ltb 0 t.0) (t.0 - 1) t.0) in
+  cond_holds (λ n. 1 ≤ n) (ltb x1 255) (x1 + 1) 255 omega omega
+
+slots-start-true :
+  (n i : ℕ) (p : Ppu) → i + n ≤ 8 →
+  ((j : ℕ) → i ≤ j → j < 8 →
+    (get_or p.spr.active j false ≡ false)
+    × (1 ≤ get_or p.spr.x j 0)
+    × (0 < j → get_or p.spr.is_zero j false ≡ false)) →
+  slots_start n i p true ≡ true
+unfolding slots_start
+slots-start-true zero _ _ _ _ = refl
+slots-start-true (suc n) i p hn h =
+  let hi = h i omega (omega (hn)) in
+  let x0 : eqb (get_or p.spr.x i 0) 0 ≡ false = eqb_no (get_or p.spr.x i 0) 0 (λ e. omega (e, hi.1)) in
+  let more : (get_or p.spr.is_zero i false && not (eqb i 0)) ≡ false =
+    elim_bool (eqb i 0)
+      (λ e. (λ k. get_or p.spr.is_zero i false && not (e k)) ∙ and_false (get_or p.spr.is_zero i false))
+      (λ e.
+        let pos : 0 < i = omega ((eqb-eq-false_iff i 0).0 e) in
+        λ k. hi.2 pos k && not (e k)) in
+  (λ k. slots_start n (i + 1) p (true && beq (hi.0 k) (x0 k) && not (more k)))
+  ∙ slots-start-true n (i + 1) p (omega (hn)) (λ j h1 h2. h j (omega (h1)) h2)
+
+pub shift_deferred_starts :
+  (p : Ppu) (hit0 : Bool) → DeferredStarts p → Sized (shots_of p) → Starts (shift_deferred hit0 p)
+shift_deferred_starts p hit0 ds sized =
+  let q = shift_deferred hit0 p in
+  let at : slots_start 8 0 q true ≡ true =
+    slots-start-true 8 0 q omega (λ j _ hj.
+      let e = shift-slots-at 8 0 j (shots_of p) sized omega (omega (hj)) hj in
+      let act : get_or q.spr.active j false ≡ false = ap (λ (t : Shot). t.1) e in
+      let xpos : 1 ≤ get_or q.spr.x j 0 =
+        subst (λ n. 1 ≤ n) (sym (ap (λ (t : Shot). t.0) e)) (shifted-pos (shot_of (shots_of p) j)) in
+      (act, xpos, λ pos. ds.7 j pos hj)) in
+  let oam0 : eqb p.oam_addr 0 ≡ true = eqb_yes p.oam_addr 0 ds.5 in
+  let starts : at_start q ≡ true = λ k. oam0 k && true && true && true && at k in
+  (ds.0, omega (ds.1), ds.2, ds.3, ds.4, starts)
+
+front-all-off :
+  (n i : ℕ) (p : Ppu) → i + n ≤ 8 →
+  ((j : ℕ) → i ≤ j → j < 8 → get_or p.spr.active j false ≡ false) →
+  front_steps n i (fronts_of p) ≡ 0
+front-all-off zero _ _ _ _ = refl
+front-all-off (suc n) i p hn h =
+  let off = h i omega (omega (hn)) in
+  cond_off (get_or p.spr.active i false) _ (front_steps n (i + 1) (fronts_of p)) off
+  ∙ front-all-off n (i + 1) p (omega (hn)) (λ j h1 h2. h j (omega (h1)) h2)
+
+shift-deferred-front-zero :
+  (p : Ppu) (hit0 : Bool) → Sized (shots_of p) → front_shown (fronts_of (shift_deferred hit0 p)) ≡ 0
+unfolding front_shown
+shift-deferred-front-zero p hit0 sized =
+  let q = shift_deferred hit0 p in
+  front-all-off 8 0 q omega (λ j _ hj.
+    ap (λ (t : Shot). t.1) (shift-slots-at 8 0 j (shots_of p) sized omega (omega (hj)) hj))
+
+-- ---- Chip separation helpers for `fetch_dots` and `judge_dots` ----
+
+fetch-dots-in-chip :
+  (n dot : ℕ) (p e f s : Ppu) (d : ℕ) (c : Cart) →
+  fetch_dots n dot (chip p d e f s) c
+    ≡ (let r = fetch_dots n dot (chip p p.dot p f p) c in (chip p d e r.0 s, r.1))
+unfolding fetch_dots
+fetch-dots-in-chip zero _ _ _ _ _ _ _ = refl
+fetch-dots-in-chip (suc n) dot p e f s d c =
+  let r1 = fetch_dot (chip p p.dot p f p) dot c in
+  let one : fetch_dot (chip p d e f s) dot c ≡ (chip p d e r1.0 s, r1.1) =
+    fetched_in_chip p e f s d dot c in
+  let keep : r1.0 ≡ chip p p.dot p r1.0 p =
+    ap (λ (x : Ppu × Cart). x.0) (fetched_in_chip p p f p p.dot dot c) in
+  ap (λ (x : Ppu × Cart). fetch_dots n (dot + 1) x.0 x.1) one
+  ∙ fetch-dots-in-chip n (dot + 1) p e r1.0 s d r1.1
+  ∙ (λ k. let r = fetch_dots n (dot + 1) (sym keep k) r1.1 in (chip p d e r.0 s, r.1))
+
+judged-clear-chip :
+  (p e f s : Ppu) (d dot : ℕ) →
+  spr_clear_step (chip p d e f s) dot ≡ chip p d (spr_clear_step (chip p p.dot e p p) dot) f s
+unfolding spr_clear_body
+judged-clear-chip p e f s d dot =
+  let into : Ppu → Ppu = λ q. chip p d q f s in
+  let show : Ppu → Ppu = λ q. record q { spr = record q.spr { oam_read_latch = 255 } } in
+  let wipe : Ppu → Ppu = λ q. spr_inc_oam2_addr (record q { spr = record q.spr {
+    secondary_oam = set q.spr.secondary_oam (bit_and q.spr.oam2_addr 31) 255;
+    oam_read_latch = 255;
+  } }) in
+  let fin : Ppu → Ppu = λ q.
+    let p2 = record q { spr = record q.spr { eval_copy_step = 0; eval_end = false } } in
+    cond (eqb dot 64) (spr_restart_secondary p2) p2 in
+  let odd = eqb (bit_and dot 1) 1 in
+  let a = chip p p.dot e p p in
+  let b = into e in
+  let q = cond odd (show a) (wipe a) in
+  let whole : fin (cond odd (show b) (wipe b)) ≡ into (fin q) =
+    ap fin (cond_out odd (show a) (wipe a) into (show b) (wipe b) refl refl)
+    ∙ cond_out (eqb dot 64) _ _ into _ _ refl refl in
+  ap (λ (x : Ppu). record b { spr = x.spr }) whole
+
+judged-eval-chip :
+  (p e f s : Ppu) (d dot : ℕ) →
+  spr_eval_step (chip p d e f s) dot ≡ chip p d (spr_eval_step (chip p p.dot e p p) dot) f s
+unfolding spr_eval_body
+judged-eval-chip p e f s d dot =
+  let into : Ppu → Ppu = λ q. chip p d q f s in
+  let own : Ppu → Ppu = λ q. chip p p.dot q p p in
+  let judged = e.spr.oam_read_latch in
+  let place = bit_and e.spr.oam2_addr 31 in
+  let shows = e.spr.oam2_overflow || e.spr.eval_end in
+  let hit = eqb e.spr.eval_copy_step 0 && not e.spr.eval_end && spr_in_range p.scanline judged p.ctrl_out in
+  let copies = hit || not (eqb e.spr.eval_copy_step 0) in
+  let put : Ppu → Ppu = λ q. record q { spr = record q.spr {
+    oam_read_latch = cond shows (get_or q.spr.secondary_oam place 0) judged;
+    secondary_oam = cond shows q.spr.secondary_oam (set q.spr.secondary_oam place judged);
+    sprite0_in_next = cond (eqb dot 66) hit q.spr.sprite0_in_next;
+  } } in
+  let step : Ppu → Ppu = λ q. spr_step_addr (record q { spr = record q.spr { eval_copies = copies } }) copies in
+  let fin : Ppu → Ppu = λ q. cond (eqb dot 256) (spr_restart_secondary (spr_close_eval (step q) true)) (step q) in
+  let a = put (own e) in
+  let b = put (into e) in
+  let q = cond copies (spr_copy_step a) a in
+  let mid : cond copies (spr_copy_step b) b ≡ into q =
+    cond_out copies (spr_copy_step a) a into (spr_copy_step b) b refl refl in
+  let same : q ≡ own q = cond_out copies (spr_copy_step a) a own (spr_copy_step a) a refl refl in
+  let last : fin (into q) ≡ into (fin (own q)) = cond_out (eqb dot 256) _ _ into _ _ refl refl in
+  ap (spr_only (into e))
+    (cond_out (eqb (bit_and dot 1) 1) _ _ into _ _ refl
+      (ap fin mid ∙ last ∙ ap (λ x. into (fin x)) (sym same)))
+
+judge-in-chip : InChip spr_visible_step
+judge-in-chip p e f s d dot =
+  ap (spr_only (chip p d e f s))
+    (cond_out (leb dot 64) _ _ (λ q. chip p d q f s) _ _
+      (judged-clear-chip p e f s d dot) (judged-eval-chip p e f s d dot))
+
+judge-dots-in-chip :
+  (n dot : ℕ) (p e f s : Ppu) (d : ℕ) →
+  judge_dots n dot (chip p d e f s) ≡ chip p d (judge_dots n dot (chip p p.dot e p p)) f s
+unfolding sprite_dots
+judge-dots-in-chip zero _ _ _ _ _ _ = refl
+judge-dots-in-chip (suc n) dot p e f s d =
+  let e1 = judge_dot (chip p p.dot e p p) dot in
+  let one : judge_dot (chip p d e f s) dot ≡ chip p d e1 f s =
+    sprite_in_chip spr_visible_step judge-in-chip p e f s d dot in
+  let keep : e1 ≡ chip p p.dot e1 p p =
+    sprite_in_chip spr_visible_step judge-in-chip p e p p p.dot dot in
+  ap (judge_dots n (dot + 1)) one
+  ∙ judge-dots-in-chip n (dot + 1) p e1 f s d
+  ∙ (λ k. chip p d (judge_dots n (dot + 1) (sym keep k)) f s)
+
+-- ---- Dot 1 with `counting_reset_pending = true` ----
+
+counted-in-chip :
+  (n i : ℕ) (p : Ppu) (d : ℕ) (e f s : Ppu) →
+  spr_counting_reset_steps n i (chip p d e f s) ≡ chip p d e f (spr_counting_reset_steps n i s)
+counted-in-chip zero _ _ _ _ _ _ = refl
+counted-in-chip (suc n) i p d e f s =
+  let act = eqb (get_or s.spr.x i 0) 0 in
+  counted-in-chip n (i + 1) p d e f (record s { spr = record s.spr { active = set s.spr.active i act } })
+
+paint-dot1-in-chip :
+  (p e f s : Ppu) (vid : Video) →
+  pixel_step (chip p 1 e f s) p.scanline 1 vid
+    ≡ (chip p 1 e f (paint_dot (window_of f) (chip p p.dot p p s) 1 vid).0, vid)
+unfolding pixel_step_body shots_moved front_shown
+paint-dot1-in-chip p e f s vid =
+  let q = chip p 1 e f s in
+  let a = chip p p.dot p p s in
+  let q1 = pixel_colored q in
+  let q2 = record q1 { pixel = record q1.pixel { out = set q1.pixel.out 1 0 } } in
+  let q3 = pixel_held q2 in
+  let front : spr_front_pixel q2 ≡ front_shown (fronts_of a) = front_is 8 0 q2 in
+  let moved = with_shots q3 (shots_moved (shots_of q3)) in
+  let whole : Ppu → (Ppu × Video) = λ x. (pixel_only q x, vid) in
+  ap whole (shift_is_move 8 0 q3)
+  ∙ (λ i. whole (record moved { pixel = record moved.pixel { sprite = front i } }))
+
+clear-dot1-in-chip :
+  (p e f s : Ppu) →
+  spr_visible_step (chip p 1 e f s) 1 ≡ chip p 1 (spr_visible_step (chip p p.dot e p p) 1) f s
+unfolding spr_clear_body
+clear-dot1-in-chip _ _ _ _ = refl
+
+step-dot1-in-chip :
+  (p e f s : Ppu) (c : Cart) →
+  bg_fetch_step (bg_shift (chip p 1 e f s)) 1 c
+    ≡ (let r = bg_fetch_step (bg_shift (chip p p.dot p f p)) 1 c in (chip p 1 e r.0 s, r.1))
+unfolding bg_fetch_body bg_names_ale_body bg_ale_body
+step-dot1-in-chip _ _ _ _ _ = refl
+
+-- Dot 1 of line 0 when `counting_reset_pending = true`:
+-- `pixel_step` runs first, then `apply_counting_reset` resets both secondary OAM and sprite active
+-- flags, then background fetch and `clear_step(1)`.
+pub deferred_dot1 :
+  (p : Ppu) (c : Cart) (vid : Video) →
+  settled p ≡ true → p.rendering_active ≡ true → p.scanline < 240 → p.dot ≡ 1 →
+  p.spr.counting_reset_pending ≡ true →
+  let r = fetch_dot p 1 c in
+  let w = paint_dot (window_of p) p 1 vid in
+  ppu_dot p c vid ≡ (chip p 2 (judge_dot (restarted p) 1) r.0 (restart_shots w.0), r.1, vid)
+unfolding ppu_visible_body ppu_picture_body
+deferred_dot1 p c vid hs on hl hd hcr =
+  let start : p ≡ chip p 1 p p p = settled_is_chip p hs on ∙ (λ i. chip p (hd i) p p p) in
+  let x = chip p 1 (raise p) p p in
+  let w_chip = paint_dot (window_of p) (chip p p.dot p p p) 1 vid in
+  let same_p : chip p p.dot p p p ≡ p = sym (settled_is_chip p hs on) in
+  let s2 = restart_shots w_chip.0 in
+  let e_res = restarted (raise p) in
+  let r_step = bg_fetch_step (bg_shift (chip p p.dot p p p)) 1 c in
+  let e_vis = spr_visible_step (chip p p.dot e_res p p) 1 in
+  let paint_eq : pixel_step x p.scanline 1 vid ≡ (chip p 1 (raise p) p w_chip.0, vid) =
+    paint-dot1-in-chip p (raise p) p p vid in
+  let reset_eq :
+      cond p.spr.counting_reset_pending (spr_apply_counting_reset (chip p 1 (raise p) p w_chip.0))
+        (chip p 1 (raise p) p w_chip.0)
+      ≡ chip p 1 e_res p s2 =
+    cond_on p.spr.counting_reset_pending _ _ hcr
+    ∙ ap (λ z. record (spr_restart_secondary z) { spr = record (spr_restart_secondary z).spr { counting_reset_pending = false } })
+        (counted-in-chip 8 0 p 1 (raise p) p w_chip.0) in
+  let whole : (Ppu × Cart × Video) → (Ppu × Cart × Video) = λ y. (line_only x y.0, y.1, y.2) in
+  let rest : (Ppu × Video) → (Ppu × Cart × Video) = λ em.
+    let p1 = cond em.0.spr.counting_reset_pending (spr_apply_counting_reset em.0) em.0 in
+    let f = bg_fetch_step (bg_shift p1) 1 c in
+    (spr_visible_step f.0 1, f.1, em.1) in
+  let part : ppu_tick_visible x 1 c vid ≡ (chip p 1 e_vis r_step.0 s2, r_step.1, vid) =
+    ap (λ em. whole (rest em)) paint_eq
+    ∙ ap (λ z. whole (let f = bg_fetch_step (bg_shift z) 1 c in (spr_visible_step f.0 1, f.1, vid))) reset_eq
+    ∙ ap (λ (f : Ppu × Cart). whole (spr_visible_step f.0 1, f.1, vid)) (step-dot1-in-chip p e_res p s2 c)
+    ∙ (λ i. whole (clear-dot1-in-chip p e_res r_step.0 s2 i, r_step.1, vid)) in
+  ap (λ q. ppu_dot q c vid) start
+  ∙ visible_dot p p p p e_vis r_step.0 s2 1 c r_step.1 vid vid hl refl omega refl part
+  ∙ (λ i.
+      let q = same_p i in
+      let r = fetch_dot q 1 c in
+      (chip p 2 (spr_visible_step (restarted (raise q)) 1) r.0 (restart_shots (paint_dot (window_of p) q 1 vid).0),
+       r.1, vid))
+
+-- ---- Matching post-dot-1 sprite slots ----
+
+abbrev MatchPost : Ppu → Ppu → Type 0
+MatchPost a b =
+  (i : ℕ) → i < 8 →
+  (shot_of (shots_of a) i ≡ shot_of (shots_of b) i)
+  ⊎ ((255 ≤ get_or a.spr.x i 0) × (get_or b.spr.pat_lo i 0 ≡ 0) × (get_or b.spr.pat_hi i 0 ≡ 0))
+
+other-fresh :
+  (n1 i1 j1 : ℕ) (x1 : List ℕ) (on1 : List Bool) → j1 < i1 →
+  get_or (fresh_flags n1 i1 x1 on1) j1 false ≡ get_or on1 j1 false
+unfolding fresh_flags
+other-fresh zero _ _ _ _ _ = refl
+other-fresh (suc n1) i1 j1 x1 on1 h =
+  let v1 = eqb (get_or x1 i1 0) 0 in
+  other-fresh n1 (i1 + 1) j1 x1 (set on1 i1 v1) (omega (h))
+  ∙ get_or-set-ne on1 i1 j1 v1 false (λ e. omega (e, h))
+
+own-fresh-flag :
+  (n i j : ℕ) (x : List ℕ) (on : List Bool) → i ≤ j → j < i + n → j < length on →
+  get_or (fresh_flags n i x on) j false ≡ eqb (get_or x j 0) 0
+unfolding fresh_flags
+own-fresh-flag zero i j _ _ h1 h2 _ = absurd (omega (h1, h2))
+own-fresh-flag (suc n) i j x on h1 h2 h3 =
+  let v = eqb (get_or x i 0) 0 in
+  elim_bool (leb j i)
+    (λ e.
+      let same : i ≡ j = omega ((leb-eq-true_iff j i).0 e, h1) in
+      other-fresh n (i + 1) j x (set on i v) (omega (same))
+      ∙ ap (λ k. get_or (set on k (eqb (get_or x k 0) 0)) j false) same
+      ∙ get_or-set_same on j (eqb (get_or x j 0) 0) false h3)
+    (λ e.
+      let past : i < j = (leb-eq-false_iff j i).0 e in
+      own-fresh-flag n (i + 1) j x (set on i v) (omega (past)) (omega (h2)) (omega (length-set on i v, h3)))
+
+post-dot1-slots :
+  (p : Ppu) (hit0 : Bool) (vid : Video) → Sized (shots_of p) →
+  let p' = shift_deferred hit0 p in
+  let s2 = restart_shots (paint_dot (window_of p) p 1 vid).0 in
+  let s2' = (paint_dot (window_of p) p' 1 vid).0 in
+  Fresh s2 × Fresh s2' × MatchPost s2 s2'
+unfolding shots_after shot_steps
+post-dot1-slots p hit0 vid sized =
+  let p' = shift_deferred hit0 p in
+  let w = (paint_dot (window_of p) p 1 vid).0 in
+  let s2 = restart_shots w in
+  let s2' = (paint_dot (window_of p) p' 1 vid).0 in
+  let sized_w : Sized (shots_of w) = sized_after 1 (shots_of p) sized in
+  let sized_p' : Sized (shots_of p') = shift_slots_sized 8 0 (shots_of p) sized in
+  let sized_s2' : Sized (shots_of s2') = sized_after 1 (shots_of p') sized_p' in
+  let fresh2 : Fresh s2 = restart_is_fresh w sized_w in
+  let shot_s2 : (i : ℕ) → i < 8 →
+      let t = shot_of (shots_of p) i in
+      let x1 = cond t.1 t.0 (cond (ltb 0 t.0) (t.0 - 1) t.0) in
+      let lo1 = cond t.1 ((t.2 * 2) % 256) t.2 in
+      let hi1 = cond t.1 ((t.3 * 2) % 256) t.3 in
+      shot_of (shots_of s2) i ≡ (x1, eqb x1 0, lo1, hi1) =
+    λ i hi.
+      let m = slot_after 1 i (shots_of p) sized hi in
+      let rx : get_or s2.spr.x i 0 ≡ (shot_of (shots_of w) i).0 =
+        ap (λ (z : Ppu). get_or z.spr.x i 0) (resets_are 8 0 w) in
+      let rlo : get_or s2.spr.pat_lo i 0 ≡ (shot_of (shots_of w) i).2 =
+        ap (λ (z : Ppu). get_or z.spr.pat_lo i 0) (resets_are 8 0 w) in
+      let rhi : get_or s2.spr.pat_hi i 0 ≡ (shot_of (shots_of w) i).3 =
+        ap (λ (z : Ppu). get_or z.spr.pat_hi i 0) (resets_are 8 0 w) in
+      let ract : get_or s2.spr.active i false ≡ eqb (get_or w.spr.x i 0) 0 =
+        ap (λ (z : Ppu). get_or z.spr.active i false) (resets_are 8 0 w)
+        ∙ own-fresh-flag 8 0 i w.spr.x w.spr.active omega (omega (hi)) (omega (hi, sized_w.1)) in
+      (λ k. (rx k, ract k, rlo k, rhi k))
+      ∙ (λ k. ((m k).0, eqb (m k).0 0, (m k).2, (m k).3)) in
+  let shot_s2' : (i : ℕ) → i < 8 →
+      let t = shot_of (shots_of p) i in
+      let x1 = cond t.1 t.0 (cond (ltb 0 t.0) (t.0 - 1) t.0) in
+      let lo1 = cond t.1 ((t.2 * 2) % 256) t.2 in
+      let hi1 = cond t.1 ((t.3 * 2) % 256) t.3 in
+      let fit = ltb x1 255 in
+      let x' = cond fit x1 254 in
+      shot_of (shots_of s2') i ≡ (x', eqb x' 0, cond fit lo1 0, cond fit hi1 0) =
+    λ i hi.
+      let t = shot_of (shots_of p) i in
+      let x1 = cond t.1 t.0 (cond (ltb 0 t.0) (t.0 - 1) t.0) in
+      let lo1 = cond t.1 ((t.2 * 2) % 256) t.2 in
+      let hi1 = cond t.1 ((t.3 * 2) % 256) t.3 in
+      let sh = shift-slots-at 8 0 i (shots_of p) sized omega (omega (hi)) hi in
+      let m = slot_after 1 i (shots_of p') sized_p' hi in
+      let x0 = cond (ltb x1 255) (x1 + 1) 255 in
+      let pos : ltb 0 x0 ≡ true = ltb_yes 0 x0 (shifted-pos t) in
+      let sub : x0 - 1 ≡ cond (ltb x1 255) x1 254 =
+        elim (ltb x1 255) as (λ (b : Bool). cond b (x1 + 1) 255 - 1 ≡ cond b x1 254)
+          [ true ↦ omega | false ↦ refl ] in
+      let act_id : (b : Bool) → cond b true false ≡ b =
+        λ b. elim b as (λ b. cond b true false ≡ b) [ true ↦ refl | false ↦ refl ] in
+      m
+      ∙ ap (λ (u : Shot).
+          let u1 = cond (ltb 0 u.0) (u.0 - 1) u.0 in
+          (cond u.1 u.0 u1, cond u.1 u.1 (cond (eqb u1 0) true u.1),
+           cond u.1 ((u.2 * 2) % 256) u.2, cond u.1 ((u.3 * 2) % 256) u.3)) sh
+      ∙ (λ k.
+          let u1 = cond (pos k) (x0 - 1) x0 in
+          (u1, cond (eqb u1 0) true false, cond (ltb x1 255) lo1 0, cond (ltb x1 255) hi1 0))
+      ∙ (λ k. (sub k, act_id (eqb (sub k) 0) k, cond (ltb x1 255) lo1 0, cond (ltb x1 255) hi1 0)) in
+  let fresh2' : Fresh s2' =
+    (sized_s2', λ i hi.
+      let e = shot_s2' i hi in
+      ap (λ (u : Shot). u.1) e ∙ ap (λ n. eqb n 0) (sym (ap (λ (u : Shot). u.0) e))) in
+  let match2 : MatchPost s2 s2' = λ i hi.
+    let t = shot_of (shots_of p) i in
+    let x1 = cond t.1 t.0 (cond (ltb 0 t.0) (t.0 - 1) t.0) in
+    let lo1 = cond t.1 ((t.2 * 2) % 256) t.2 in
+    let hi1 = cond t.1 ((t.3 * 2) % 256) t.3 in
+    elim_bool (ltb x1 255)
+      (λ e.
+        let s2_eq = shot_s2 i hi in
+        let s2'_eq = shot_s2' i hi ∙ (λ k. let b = e k in (cond b x1 254, eqb (cond b x1 254) 0, cond b lo1 0, cond b hi1 0)) in
+        inl (s2_eq ∙ sym s2'_eq))
+      (λ e.
+        let big : 255 ≤ x1 = (ltb-eq-false_iff x1 255).0 e in
+        let s2_eq = shot_s2 i hi in
+        let s2'_eq = shot_s2' i hi ∙ (λ k. let b = e k in (cond b x1 254, eqb (cond b x1 254) 0, cond b lo1 0, cond b hi1 0)) in
+        inr
+          ( subst (λ n. 255 ≤ n) (sym (ap (λ (u : Shot). u.0) s2_eq)) big
+          , ap (λ (u : Shot). u.2) s2'_eq
+          , ap (λ (u : Shot). u.3) s2'_eq
+          )) in
+  (fresh2, fresh2', match2)
+
+empty-sprite-pixel : (x j : ℕ) → sprite_pixel x 0 0 j ≡ 0
+empty-sprite-pixel x j =
+  let bit = 7 + x - j in
+  let z : 0 / 2 ^ bit ≡ 0 = zero-div (2 ^ bit) in
+  let color : bit_or ((bit_and (0 / 2 ^ bit) 1 * 2) % 256) (bit_and (0 / 2 ^ bit) 1) ≡ 0 =
+    λ k. bit_or ((bit_and (z k) 1 * 2) % 256) (bit_and (z k) 1) in
+  (λ k. cond (leb x j && ltb j (x + 8)) (color k) 0)
+  ∙ cond_holds (λ n. n ≡ 0) (leb x j && ltb j (x + 8)) 0 0 refl refl
+
+sprites-show-match :
+  (n i j : ℕ) (a b : Ppu) → i + n ≤ 8 → j < 255 →
+  a.spr.attr ≡ b.spr.attr → a.spr.is_zero ≡ b.spr.is_zero → MatchPost a b →
+  sprites_show n i j a ≡ sprites_show n i j b
+unfolding sprites_show
+sprites-show-match zero _ _ _ _ _ _ _ _ _ = refl
+sprites-show-match (suc n) i j a b hn hj ha hz hm =
+  let color_a = sprite_pixel (get_or a.spr.x i 0) (get_or a.spr.pat_lo i 0) (get_or a.spr.pat_hi i 0) j in
+  let color_b = sprite_pixel (get_or b.spr.x i 0) (get_or b.spr.pat_lo i 0) (get_or b.spr.pat_hi i 0) j in
+  let color_eq : color_a ≡ color_b =
+    elim (hm i (omega (hn))) [
+      inl same ↦ λ k. sprite_pixel (same k).0 (same k).2 (same k).3 j
+      | inr dead ↦
+          let off : leb (get_or a.spr.x i 0) j ≡ false = leb_no (get_or a.spr.x i 0) j (omega (dead.0, hj)) in
+          let ca0 : color_a ≡ 0 =
+            cond_off (leb (get_or a.spr.x i 0) j && ltb j (get_or a.spr.x i 0 + 8)) _ 0
+              (λ k. off k && ltb j (get_or a.spr.x i 0 + 8)) in
+          let cb0 : color_b ≡ 0 =
+            (λ k. sprite_pixel (get_or b.spr.x i 0) (dead.1 k) (dead.2 k) j)
+            ∙ empty-sprite-pixel (get_or b.spr.x i 0) j in
+          ca0 ∙ sym cb0
+    ] in
+  let rest = sprites-show-match n (i + 1) j a b (omega (hn)) hj ha hz hm in
+  λ k.
+    let attr = get_or (ha k) i 0 in
+    let zero_bit = cond (get_or (hz k) i false) 32 0 in
+    let c = color_eq k in
+    cond (not (eqb c 0))
+      (bit_or (bit_or (bit_or zero_bit (bit_and attr 32 / 2)) ((bit_and attr 3 * 4) % 256)) c)
+      (rest k)
+
+front-after-match :
+  (j : ℕ) (a b : Ppu) → j < 255 → Fresh a → Fresh b →
+  a.spr.attr ≡ b.spr.attr → a.spr.is_zero ≡ b.spr.is_zero → MatchPost a b →
+  front_after j a ≡ front_after j b
+front-after-match j a b hj fa fb ha hz hm =
+  front_in_line j a fa ∙ sprites-show-match 8 0 j a b omega hj ha hz hm ∙ sym (front_in_line j b fb)
+
+-- ---- Comparing `show_dots` when pixel 0 differs ----
+
+show-dots-set0 :
+  (n dot : ℕ) (v : ℕ → ℕ) (vid : Video) (val0 : ℕ) → 6 ≤ dot →
+  show_dots n dot 0 v (set_pixel0 vid val0) ≡ set_pixel0 (show_dots n dot 0 v vid) val0
+show-dots-set0 zero _ _ _ _ _ = refl
+show-dots-set0 (suc n) dot v vid val0 h =
+  let ge5 : leb 5 dot ≡ true = leb_yes 5 dot (omega (h)) in
+  let idx : ℕ = 0 * 256 + (dot - 5) in
+  let ne : 0 ≢ idx = λ e. omega (e, h) in
+  let step :
+      cond (leb 5 dot) (record (set_pixel0 vid val0) { pixels = set (set vid.pixels 0 val0) idx (v (dot - 5)) })
+        (set_pixel0 vid val0)
+      ≡ set_pixel0 (cond (leb 5 dot) (record vid { pixels = set vid.pixels idx (v (dot - 5)) }) vid) val0 =
+    cond_on (leb 5 dot) _ _ ge5
+    ∙ (λ k. record vid { pixels = set_comm vid.pixels 0 idx val0 (v (dot - 5)) ne k })
+    ∙ ap (λ w. set_pixel0 w val0) (sym (cond_on (leb 5 dot) _ _ ge5)) in
+  ap (show_dots n (dot + 1) 0 v) step
+  ∙ show-dots-set0 n (dot + 1) v _ val0 (omega (h))
+
+show-dots-255 :
+  (v1 v2 : ℕ → ℕ) (vid : Video) (val0 : ℕ) →
+  v1 0 ≡ val0 → ((x : ℕ) → 1 ≤ x → x < 252 → v1 x ≡ v2 x) →
+  show_dots 255 2 0 v1 vid ≡ set_pixel0 (show_dots 255 2 0 v2 vid) val0
+show-dots-255 v1 v2 vid val0 h0 hrest =
+  let s1 : show_dots 255 2 0 v1 vid ≡ show_dots 251 6 0 v1 (set_pixel0 vid val0) =
+    ap (λ val. show_dots 251 6 0 v1 (set_pixel0 vid val)) h0 in
+  let s2 : show_dots 251 6 0 v1 (set_pixel0 vid val0) ≡ show_dots 251 6 0 v2 (set_pixel0 vid val0) =
+    show_dots_same 251 6 0 v1 v2 (set_pixel0 vid val0) (λ x a b. hrest x (omega (a)) (omega (b))) in
+  let s3 : show_dots 251 6 0 v2 (set_pixel0 vid val0) ≡ set_pixel0 (show_dots 251 6 0 v2 vid) val0 =
+    show-dots-set0 251 6 v2 vid val0 omega in
+  let s4 : show_dots 255 2 0 v2 vid ≡ set_pixel0 (show_dots 251 6 0 v2 vid) (v2 0) =
+    show-dots-set0 251 6 v2 vid (v2 0) omega in
+  let s5 : set_pixel0 (set_pixel0 (show_dots 251 6 0 v2 vid) (v2 0)) val0 ≡ set_pixel0 (show_dots 251 6 0 v2 vid) val0 =
+    λ k. record (show_dots 251 6 0 v2 vid) { pixels = set-set (show_dots 251 6 0 v2 vid).pixels 0 (v2 0) val0 k } in
+  s1 ∙ s2 ∙ s3 ∙ sym s5 ∙ ap (λ w. set_pixel0 w val0) (sym s4)
+
+-- ---- Dots 257..=340 do not depend on the previous line's sprite shots ----
+
+abbrev ShotsMatch : ℕ → Ppu → Ppu → Type 0
+ShotsMatch k a b =
+  (with_shots a (shots_of b) ≡ b)
+  × Sized (shots_of a) × Sized (shots_of b)
+  × ((j : ℕ) → j < k →
+      (get_or a.spr.x j 0 ≡ get_or b.spr.x j 0)
+      × (get_or a.spr.pat_lo j 0 ≡ get_or b.spr.pat_lo j 0)
+      × (get_or a.spr.pat_hi j 0 ≡ get_or b.spr.pat_hi j 0))
+
+take-sprite-match :
+  (k v1 v : ℕ) (a b : Ppu) (by : ℕ × ℕ × ℕ) → k < 8 → ShotsMatch k a b →
+  ShotsMatch (k + 1) (take_sprite v1 v a k by) (take_sprite v1 v b k by)
+take-sprite-match k v1 v a b by hk (same, sa, sb, prev) =
+  let a1 = take_sprite v1 v a k by in
+  let b1 = take_sprite v1 v b k by in
+  let sa1 : Sized (shots_of a1) =
+    (length-set a.spr.x k _ ∙ sa.0, sa.1, length-set a.spr.pat_lo k _ ∙ sa.2, length-set a.spr.pat_hi k _ ∙ sa.3) in
+  let sb1 : Sized (shots_of b1) =
+    (length-set b.spr.x k _ ∙ sb.0, sb.1, length-set b.spr.pat_lo k _ ∙ sb.2, length-set b.spr.pat_hi k _ ∙ sb.3) in
+  let same1 : with_shots a1 (shots_of b1) ≡ b1 =
+    let f : Ppu → Ppu = λ z. with_shots (take_sprite v1 v z k by) (shots_of b1) in
+    ap f same in
+  let next : (j : ℕ) → j < k + 1 →
+      (get_or a1.spr.x j 0 ≡ get_or b1.spr.x j 0)
+      × (get_or a1.spr.pat_lo j 0 ≡ get_or b1.spr.pat_lo j 0)
+      × (get_or a1.spr.pat_hi j 0 ≡ get_or b1.spr.pat_hi j 0) =
+    λ j hj.
+      elim (either (eqb k j)) [
+        inl eq ↦
+          let e : k ≡ j = (eqb-eq-true_iff k j).0 eq in
+          let ex =
+            ap (λ i. get_or a1.spr.x i 0) (sym e)
+            ∙ get_or-set_same a.spr.x k _ 0 (omega (hk, sa.0))
+            ∙ ap (λ (z : Ppu). get_or z.spr.secondary_oam (4 * k + 3) 0) same
+            ∙ sym (get_or-set_same b.spr.x k _ 0 (omega (hk, sb.0)))
+            ∙ ap (λ i. get_or b1.spr.x i 0) e in
+          let bits_of : Ppu → ℕ → ℕ = λ z byte.
+            let y = get_or z.spr.secondary_oam (4 * k + 0) 0 in
+            let attr = bit_and (get_or z.spr.secondary_oam (4 * k + 2) 0) 227 in
+            sprite_bits z.ctrl_out (sprite_row z.scanline y) attr byte in
+          let elo =
+            ap (λ i. get_or a1.spr.pat_lo i 0) (sym e)
+            ∙ get_or-set_same a.spr.pat_lo k _ 0 (omega (hk, sa.2))
+            ∙ ap (λ z. bits_of z by.1) same
+            ∙ sym (get_or-set_same b.spr.pat_lo k _ 0 (omega (hk, sb.2)))
+            ∙ ap (λ i. get_or b1.spr.pat_lo i 0) e in
+          let ehi =
+            ap (λ i. get_or a1.spr.pat_hi i 0) (sym e)
+            ∙ get_or-set_same a.spr.pat_hi k _ 0 (omega (hk, sa.3))
+            ∙ ap (λ z. bits_of z by.2) same
+            ∙ sym (get_or-set_same b.spr.pat_hi k _ 0 (omega (hk, sb.3)))
+            ∙ ap (λ i. get_or b1.spr.pat_hi i 0) e in
+          (ex, elo, ehi)
+        | inr neq ↦
+          let ne = (eqb-eq-false_iff k j).0 neq in
+          let old = prev j (omega (hj, ne)) in
+          ( get_or-set-ne a.spr.x k j _ 0 ne ∙ old.0 ∙ sym (get_or-set-ne b.spr.x k j _ 0 ne)
+          , get_or-set-ne a.spr.pat_lo k j _ 0 ne ∙ old.1 ∙ sym (get_or-set-ne b.spr.pat_lo k j _ 0 ne)
+          , get_or-set-ne a.spr.pat_hi k j _ 0 ne ∙ old.2 ∙ sym (get_or-set-ne b.spr.pat_hi k j _ 0 ne)
+          )
+      ] in
+  (same1, sa1, sb1, next)
+
+take-sprites-match :
+  (n k : ℕ) (a b : Ppu) (c : Cart) → k + n ≤ 8 → ShotsMatch k a b →
+  let ra = take_sprites false n k a c in
+  let rb = take_sprites false n k b c in
+  ShotsMatch (k + n) ra.0 rb.0 × (ra.1 ≡ rb.1)
+unfolding take_sprites
+take-sprites-match zero k a b c _ hm =
+  let e : k ≡ k + zero = omega in
+  (subst (λ m. ShotsMatch m a b) e hm, refl)
+take-sprites-match (suc n) k a b c hn hm =
+  let same = hm.0 in
+  let v1a = reloaded_v false a.dot a.t a.v in
+  let v1b = reloaded_v false b.dot b.t b.v in
+  let v1_eq : v1a ≡ v1b = ap (λ (z : Ppu). reloaded_v false z.dot z.t z.v) same in
+  let v8a = reloaded_v false (a.dot + 7) a.t v1a in
+  let v8b = reloaded_v false (b.dot + 7) b.t v1b in
+  let v8_eq : v8a ≡ v8b = λ i. reloaded_v false ((same i).dot + 7) (same i).t (v1_eq i) in
+  let ra = sprite_of v1a a k c in
+  let rb = sprite_of v1b b k c in
+  let r_eq : ra ≡ rb = λ i. sprite_of (v1_eq i) (same i) k c in
+  let a1 = take_sprite v1a v8a a k ra.0 in
+  let b1 = take_sprite v1b v8b b k rb.0 in
+  let b1' = take_sprite v1a v8a b k ra.0 in
+  let b1_eq : b1' ≡ b1 = λ i. take_sprite (v1_eq i) (v8_eq i) b k (r_eq i).0 in
+  let hm1 : ShotsMatch (k + 1) a1 b1 =
+    subst (ShotsMatch (k + 1) a1) b1_eq (take-sprite-match k v1a v8a a b ra.0 (omega (hn)) hm) in
+  let rest = take-sprites-match n (k + 1) a1 b1 ra.1 (omega (hn)) hm1 in
+  let count : k + 1 + n ≡ k + suc n = omega in
+  ( subst (λ m. ShotsMatch m (take_sprites false n (k + 1) a1 ra.1).0 (take_sprites false n (k + 1) b1 rb.1).0)
+      count
+      (subst (λ d. ShotsMatch (k + 1 + n) (take_sprites false n (k + 1) a1 ra.1).0 (take_sprites false n (k + 1) b1 d).0)
+        (ap (λ (x : (ℕ × ℕ × ℕ) × Cart). x.1) r_eq) rest.0)
+  , rest.1 ∙ ap (λ d. (take_sprites false n (k + 1) b1 d).1) (ap (λ (x : (ℕ × ℕ × ℕ) × Cart). x.1) r_eq)
+  )
+
+shots-match-all :
+  (a b : Ppu) → ShotsMatch 8 a b → record a { spr = record a.spr { active = b.spr.active } } ≡ b
+shots-match-all a b (same, sa, sb, all) =
+  let ex : a.spr.x ≡ b.spr.x =
+    ext_get_or 0 a.spr.x b.spr.x (sa.0 ∙ sym sb.0) (λ j hj. (all j (omega (hj, sa.0))).0) in
+  let elo : a.spr.pat_lo ≡ b.spr.pat_lo =
+    ext_get_or 0 a.spr.pat_lo b.spr.pat_lo (sa.2 ∙ sym sb.2) (λ j hj. (all j (omega (hj, sa.2))).1) in
+  let ehi : a.spr.pat_hi ≡ b.spr.pat_hi =
+    ext_get_or 0 a.spr.pat_hi b.spr.pat_hi (sa.3 ∙ sym sb.3) (λ j hj. (all j (omega (hj, sa.3))).2) in
+  (λ k. record a { spr = record a.spr { x = ex k; active = b.spr.active; pat_lo = elo k; pat_hi = ehi k } })
+  ∙ same
+
+go-cols :
+  (n k : ℕ) (z : Ppu) (d : Cart) (act : List Bool) →
+  let r1 = take_columns n k z d in
+  let r2 = take_columns n k (record z { spr = record z.spr { active = act } }) d in
+  (record r1.0 { spr = record r1.0.spr { active = act } }, r1.1) ≡ r2
+unfolding take_columns
+go-cols zero _ _ _ _ = refl
+go-cols (suc n) k z d act =
+  let col = column_of z d in
+  let z1 = take_column z col.0 (eqb k 31) in
+  go-cols n (k + 1) z1 col.1 act
+
+rest-of-line-indep :
+  (a b : Ppu) (c : Cart) (vid : Video) (val0 : ℕ) →
+  with_shots a (shots_of b) ≡ b → Sized (shots_of a) → Sized (shots_of b) →
+  length a.pixel.out ≡ 2 → a.scanline ≡ 0 →
+  let ra = rest_of_line a c (set_pixel0 vid val0) in
+  let rb = rest_of_line b c vid in
+  ra ≡ (rb.0, rb.1, set_pixel0 rb.2 val0)
+unfolding rest_of_line
+rest-of-line-indep a b c vid val0 same sa sb hout hl =
+  let hout_b : length b.pixel.out ≡ 2 = ap (λ (z : Ppu). length z.pixel.out) (sym same) ∙ hout in
+  let hl_b : b.scanline ≡ 0 = ap (λ (z : Ppu). z.scanline) (sym same) ∙ hl in
+  let la = last_pixels_closed a (set_pixel0 vid val0) hout in
+  let lb = last_pixels_closed b vid hout_b in
+  let wa = last_pixels a (set_pixel0 vid val0) in
+  let wb = last_pixels b vid in
+  let va : ℕ → ℕ = λ x. cond (is_border_pixel a.region a.scanline x) 15 (pack_pixel (leaving a (x - 252)) a.mask_out) in
+  let vb : ℕ → ℕ = λ x. cond (is_border_pixel b.region b.scanline x) 15 (pack_pixel (leaving b (x - 252)) b.mask_out) in
+  let v_eq : va ≡ vb = λ k x.
+    let z = same k in
+    cond (is_border_pixel z.region z.scanline x) 15 (pack_pixel (leaving z (x - 252)) z.mask_out) in
+  let vid_eq : wa.1 ≡ set_pixel0 wb.1 val0 =
+    ap (λ (r : Ppu × Video). r.1) la
+    ∙ (λ k. show_dots 4 257 (hl k) (v_eq k) (set_pixel0 vid val0))
+    ∙ show-dots-set0 4 257 vb vid val0 omega
+    ∙ (λ k. set_pixel0 (show_dots 4 257 (sym hl_b k) vb vid) val0)
+    ∙ ap (λ (r : Ppu × Video). set_pixel0 r.1 val0) (sym lb) in
+  let wa0_eq : wa.0 ≡ record a { pixel = record a.pixel { color = color_in a 0; out = pair a.pixel.out 0 0 } } =
+    ap (λ (r : Ppu × Video). r.0) la in
+  let wb0_eq : wb.0 ≡ record b { pixel = record b.pixel { color = color_in b 0; out = pair b.pixel.out 0 0 } } =
+    ap (λ (r : Ppu × Video). r.0) lb in
+  let hm0 : ShotsMatch 0 wa.0 wb.0 =
+    let f : Ppu → Ppu = λ z. record z { pixel = record z.pixel { color = color_in z 0; out = pair z.pixel.out 0 0 } } in
+    let w_same : with_shots wa.0 (shots_of wb.0) ≡ wb.0 =
+      (λ k. with_shots (wa0_eq k) (shots_of (wb0_eq k))) ∙ ap f same ∙ sym wb0_eq in
+    let swa : Sized (shots_of wa.0) = subst (λ z. Sized (shots_of z)) (sym wa0_eq) sa in
+    let swb : Sized (shots_of wb.0) = subst (λ z. Sized (shots_of z)) (sym wb0_eq) sb in
+    (w_same, swa, swb, λ j hj. absurd (omega (hj))) in
+  let ts = take-sprites-match 8 0 wa.0 wb.0 c omega hm0 in
+  let sa0 = (take_sprites false 8 0 wa.0 c).0 in
+  let sb0 = (take_sprites false 8 0 wb.0 c).0 in
+  let sc_eq = ts.1 in
+  let only_act : record sa0 { spr = record sa0.spr { active = sb0.spr.active } } ≡ sb0 =
+    shots-match-all sa0 sb0 ts.0 in
+  let col_a = take_columns 2 40 sa0 (take_sprites false 8 0 wa.0 c).1 in
+  let col_b = take_columns 2 40 sb0 (take_sprites false 8 0 wb.0 c).1 in
+  let col_eq : (record col_a.0 { spr = record col_a.0.spr { active = sb0.spr.active } }, col_a.1) ≡ col_b =
+    go-cols 2 40 sa0 (take_sprites false 8 0 wa.0 c).1 sb0.spr.active
+    ∙ (λ k. take_columns 2 40 (only_act k) (sc_eq k)) in
+  let qa = chip sa0 337 (peeked sa0) col_a.0 sa0 in
+  let qb = chip sb0 337 (peeked sb0) col_b.0 sb0 in
+  let q_act : record qa { spr = record qa.spr { active = sb0.spr.active } } ≡ qb =
+    λ k. chip (only_act k) 337 (peeked (only_act k)) (col_eq k).0 (only_act k) in
+  let na = unused_names qa col_a.1 in
+  let nb = unused_names qb col_b.1 in
+  let n_eq : na ≡ nb = λ k. unused_names (q_act k) (col_eq k).1 in
+  let rst_eq : restart_shots qa ≡ restart_shots qb =
+    resets_are 8 0 qa
+    ∙ (λ k. record qa { spr = record qa.spr { active = flags_same qa.spr.x qa.spr.active sb0.spr.active ts.0.1.1 ts.0.2.1 k } })
+    ∙ (λ k. record (q_act k) { spr = record (q_act k).spr { active = fresh_flags 8 0 (q_act k).spr.x sb0.spr.active } })
+    ∙ sym (resets_are 8 0 qb) in
+  let line_eq : a.scanline ≡ b.scanline = ap (λ (z : Ppu). z.scanline) same in
+  λ k.
+    ( chip (record (q_act k) { scanline = line_eq k + 1 }) 0 (restarted (peeked (q_act k)))
+        (take_names (q_act k) (n_eq k).0) (rst_eq k)
+    , (n_eq k).1
+    , vid_eq k
+    )
+
+-- ---- Main equivalence from dot 1 (`340` dots) ----
+
+chosen-at-zero-real :
+  (windows : ℕ → Window) (p e f : Ppu) (vid : Video) →
+  settled p ≡ true → p.rendering_active ≡ true →
+  let w = paint_dot (window_of p) p 1 vid in
+  let s2 = restart_shots w.0 in
+  let p2 = chip p 2 e f s2 in
+  chosen_at windows 2 p2 0 ≡ (hit_zero p, chosen_zero p)
+unfolding kept_at front_shown
+chosen-at-zero-real windows p e f vid hs on =
+  let w = paint_dot (window_of p) p 1 vid in
+  let s2 = restart_shots w.0 in
+  let p2 = chip p 2 e f s2 in
+  let shows = seen_as_set p hs in
+  let sf : spr_front_pixel p ≡ front_shown (fronts_of p) = front_is 8 0 p in
+  let on0 : cond (p.bg.early && false) p.mask p.mask_out ≡ p.mask_out =
+    λ k. cond (and_false p.bg.early k) p.mask p.mask_out in
+  let eq_bg : pixel_background p2 0 ≡ bg_zero p =
+    λ k.
+      let bit = 7 - bit_and (shows.0 k) 7 in
+      let lo = (p.bg.shift_pat_lo / 256) % 256 in
+      let hi = (p.bg.shift_pat_hi / 256) % 256 in
+      let alo = (p.bg.shift_at_lo / 256) % 256 in
+      let ahi = (p.bg.shift_at_hi / 256) % 256 in
+      let p0 = bit_and (lo / 2 ^ bit) 1 in
+      let p1 = bit_and (hi / 2 ^ bit) 1 in
+      let a0 = bit_and (alo / 2 ^ bit) 1 in
+      let a1 = bit_and (ahi / 2 ^ bit) 1 in
+      let color = bit_or ((p1 * 2) % 256) p0 in
+      cond (eqb (bit_and (on0 k) 8) 0 || eqb color 0 || eqb (bit_and p.mask_out 2) 0)
+        0
+        (bit_or (bit_or ((a1 * 8) % 256) ((a0 * 4) % 256)) color) in
+  let eq_fr : pixel_sprite p2 0 ≡ front_zero p =
+    λ k. cond (eqb (bit_and p.mask_out 16) 0 || eqb (bit_and p.mask_out 4) 0) 0 (sym sf k) in
+  (λ k.
+    let back = eq_bg k in
+    let front = eq_fr k in
+    ( not (eqb back 0) && not (eqb (bit_and front 32) 0) && true
+    , cond (eqb front 0 || (not (eqb back 0) && not (eqb (bit_and front 16) 0)))
+        back
+        (bit_or 16 (bit_and front 15))
+    ))
+  ∙ (λ k. (and_true (hit_zero p) k, chosen_zero p))
+
+chosen-at-zero-shifted :
+  (windows : ℕ → Window) (p e f : Ppu) (hit0 : Bool) (vid : Video) → Sized (shots_of p) →
+  let p' = shift_deferred hit0 p in
+  let s2' = (paint_dot (window_of p) p' 1 vid).0 in
+  let p2' = chip p 2 e f s2' in
+  (chosen_at windows 2 p2' 0).0 ≡ false
+unfolding kept_at
+chosen-at-zero-shifted windows p e f hit0 vid sized =
+  let p' = shift_deferred hit0 p in
+  let s2' = (paint_dot (window_of p) p' 1 vid).0 in
+  let p2' = chip p 2 e f s2' in
+  let zero_fr : front_shown (fronts_of p') ≡ 0 = shift-deferred-front-zero p hit0 sized in
+  let sp0 : pixel_sprite p2' 0 ≡ 0 =
+    (λ k. cond (eqb (bit_and p.mask_out 16) 0 || eqb (bit_and p.mask_out 4) 0) 0 (zero_fr k))
+    ∙ cond_holds (λ n. n ≡ 0) (eqb (bit_and p.mask_out 16) 0 || eqb (bit_and p.mask_out 4) 0) 0 0 refl refl in
+  let b = pixel_background p2' 0 in
+  (λ k. not (eqb b 0) && not (eqb (bit_and (sp0 k) 32) 0) && true)
+  ∙ (λ k. and_false (not (eqb b 0)) k && true)
+
+or-comm-cond : (a b : Bool) → cond b true a ≡ (a || b)
+or-comm-cond true true = refl
+or-comm-cond true false = refl
+or-comm-cond false true = refl
+or-comm-cond false false = refl
+
+unfold-j256 : (z : Ppu) → judge_dots 255 2 (judge_dot z 1) ≡ judge_dots 256 1 z
+unfolding sprite_dots
+unfold-j256 _ = refl
+
+p2-e-same :
+  (z : Ppu) (h0 : Bool) (f s : Ppu) →
+  chip (shift_deferred h0 z) 2 (judge_dot (shift_deferred h0 z) 1) f s
+    ≡ chip z 2 (judge_dot (restarted z) 1) f s
+unfolding spr_clear_body
+p2-e-same _ _ _ _ = refl
+
+p2'-norm-after :
+  (z : Ppu) (h0 : Bool) (s : Ppu) →
+  let q = shift_deferred h0 z in
+  chip q 2 (judge_dot q 1) (fetch_after 1 (chip q q.dot q q q) 1 0) s
+    ≡ chip z 2 (judge_dot (restarted z) 1) (fetch_after 1 (chip z z.dot z z z) 1 0) s
+unfolding spr_clear_body
+p2'-norm-after _ _ _ = refl
+
+unfold-dot1 : (z : Ppu) (d : Cart) (v : Video) → iter_dot 1 z d v ≡ ppu_dot z d v
+unfolding iter_dot
+unfold-dot1 _ _ _ = refl
+
+unfold-kept : (ws : ℕ → Window) (z : Ppu) (m : ℕ) → kept_at ws z (suc m) ≡ (ws m, front_after m z)
+unfolding kept_at
+unfold-kept _ _ _ = refl
+
+unfold-struck : (ws : ℕ → Window) (d : ℕ) (z : Ppu) (m : ℕ) →
+  struck_after ws d z (suc m) ≡ cond (chosen_at ws d z m).0 true (struck_after ws d z m)
+unfolding struck_after
+unfold-struck _ _ _ _ = refl
+
+unfold-queued : (ws : ℕ → Window) (d : ℕ) (z : Ppu) (m : ℕ) →
+  queued_at ws d z (suc (suc m)) ≡ (chosen_at ws d z m).1
+unfolding queued_at
+unfold-queued _ _ _ _ = refl
+
+unfold-color : (ws : ℕ → Window) (d : ℕ) (z : Ppu) (m : ℕ) →
+  color_at ws d z (suc m) ≡ grey (read_color z.palette (queued_at ws d z m) 0) z.pixel.mask
+unfolding color_at
+unfold-color _ _ _ _ = refl
+
+struck-eq-from1 :
+  (ws1 ws2 : ℕ → Window) (a b : Ppu) →
+  struck_after ws1 2 a 1 ≡ struck_after ws2 2 b 1 →
+  ((j : ℕ) → 1 ≤ j → j < 255 → chosen_at ws1 2 a j ≡ chosen_at ws2 2 b j) →
+  (k : ℕ) → 1 ≤ k → k ≤ 255 → struck_after ws1 2 a k ≡ struck_after ws2 2 b k
+struck-eq-from1 _ _ _ _ _ _ zero bad _ = absurd (omega (bad))
+struck-eq-from1 _ _ _ _ h1 _ (suc zero) _ _ = h1
+struck-eq-from1 ws1 ws2 a b h1 hch (suc (suc m1)) _ hm =
+  let ih = struck-eq-from1 ws1 ws2 a b h1 hch (suc m1) omega (omega (hm)) in
+  let ch = hch (suc m1) omega (omega (hm)) in
+  unfold-struck ws1 2 a (suc m1)
+  ∙ (λ i. cond (ch i).0 true (ih i))
+  ∙ sym (unfold-struck ws2 2 b (suc m1))
+
+-- `iter_dot 340` on `p` (at `(0, 1)` with `counting_reset_pending = true`) equals `iter_dot 340`
+-- on `p' = shift_deferred (hit_zero p) p`, except pixel 0 of `Video` is `pixel_zero p`.
+pub deferred_from_one :
+  (p : Ppu) (c : Cart) (vid : Video) →
+  settled p ≡ true → p.rendering_active ≡ true → p.scanline ≡ 0 → p.dot ≡ 1 →
+  p.oam_addr ≡ 0 → p.spr.counting_reset_pending ≡ true →
+  length p.spr.secondary_oam ≡ 32 → length p.pixel.out ≡ 2 → Sized (shots_of p) →
+  let p' = shift_deferred (hit_zero p) p in
+  let r' = iter_dot 340 p' c vid in
+  iter_dot 340 p c vid ≡ (r'.0, r'.1, set_pixel0 r'.2 (pixel_zero p))
+unfolding struck_after
+deferred_from_one p c vid hs on hl hd hoam hcr h32 h2 sized =
+  let p' = shift_deferred (hit_zero p) p in
+  let hl_lt : p.scanline < 240 = omega (hl) in
+  let r1 = fetch_dot p 1 c in
+  let e2 = judge_dot (restarted p) 1 in
+  let w = paint_dot (window_of p) p 1 vid in
+  let s2 = restart_shots w.0 in
+  let s2' = (paint_dot (window_of p) p' 1 vid).0 in
+  let p2 = chip p 2 e2 r1.0 s2 in
+  let p2' = chip p 2 e2 r1.0 s2' in
+  -- Dot 1 on `p` and on `p'`.
+  let d1_p : iter_dot 1 p c vid ≡ (p2, r1.1, vid) =
+    unfold-dot1 p c vid ∙ deferred_dot1 p c vid hs on hl_lt hd hcr in
+  let same_p' : p' ≡ chip p' 1 p' p' p' = settled_is_chip p' hs on ∙ (λ k. chip p' (hd k) p' p' p') in
+  let f1_p : fetch_dot p 1 c ≡ (fetch_after 1 (chip p p.dot p p p) 1 0, cart_ppu_addr c (bit_and (nt_addr p.v) 16383)) =
+    ap (λ z. fetch_dot z 1 c) (settled_is_chip p hs on) ∙ fetch_on_bus p p 1 c in
+  let f1_p' : fetch_dot p' 1 c ≡ (fetch_after 1 (chip p' p'.dot p' p' p') 1 0, cart_ppu_addr c (bit_and (nt_addr p.v) 16383)) =
+    ap (λ z. fetch_dot z 1 c) (settled_is_chip p' hs on) ∙ fetch_on_bus p' p' 1 c in
+  let p2'_eq :
+      chip p' 2 (judge_dot p' 1) (fetch_dot p' 1 c).0 s2' ≡ p2' =
+    ap (λ (x : Ppu × Cart). chip p' 2 (judge_dot p' 1) x.0 s2') f1_p'
+    ∙ p2'-norm-after p (hit_zero p) s2'
+    ∙ ap (λ (x : Ppu × Cart). chip p 2 (judge_dot (restarted p) 1) x.0 s2') (sym f1_p) in
+  let r1_cart_eq : (fetch_dot p' 1 c).1 ≡ r1.1 =
+    ap (λ (x : Ppu × Cart). x.1) f1_p' ∙ sym (ap (λ (x : Ppu × Cart). x.1) f1_p) in
+  let d1_p' : iter_dot 1 p' c vid ≡ (p2', r1.1, vid) =
+    unfold-dot1 p' c vid
+    ∙ ap (λ z. ppu_dot z c vid) same_p'
+    ∙ picture_dot p' p' p' p' 1 c vid hl_lt omega omega refl
+    ∙ (λ k.
+        let q = sym (settled_is_chip p' hs on) k in
+        let r = fetch_dot q 1 c in
+        (chip p' 2 (judge_dot q 1) r.0 (paint_dot (window_of p') q 1 vid).0, r.1, vid))
+    ∙ (λ k. (p2'_eq k, r1_cart_eq k, vid)) in
+  -- Dots 2..=256 (255 dots) via `picture_dots 255`.
+  let fbase = chip p p.dot p r1.0 p in
+  let r2_base = fetch_dots 255 2 fbase r1.1 in
+  let r2 = fetch_dots 255 2 p2 r1.1 in
+  let r2' = fetch_dots 255 2 p2' r1.1 in
+  let rf_p : (n : ℕ) → fetch_dots n 2 p2 r1.1 ≡ (let r = fetch_dots n 2 fbase r1.1 in (chip p 2 e2 r.0 s2, r.1)) =
+    λ n. fetch-dots-in-chip n 2 p e2 r1.0 s2 2 r1.1 in
+  let rf_p' : (n : ℕ) → fetch_dots n 2 p2' r1.1 ≡ (let r = fetch_dots n 2 fbase r1.1 in (chip p 2 e2 r.0 s2', r.1)) =
+    λ n. fetch-dots-in-chip n 2 p e2 r1.0 s2' 2 r1.1 in
+  let wins : ℕ → Window = λ j. window_of (fetch_dots j 2 p2 r1.1).0 in
+  let wins' : ℕ → Window = λ j. window_of (fetch_dots j 2 p2' r1.1).0 in
+  let wins_eq : wins ≡ wins' =
+    λ k j. (ap (λ (x : Ppu × Cart). window_of x.0) (rf_p j) ∙ sym (ap (λ (x : Ppu × Cart). window_of x.0) (rf_p' j))) k in
+  let e2' = judge_dot p' 1 in
+  let e2_same : (s : Ppu) → chip p 2 e2 r1.0 s ≡ chip p' 2 e2' r1.0 s =
+    λ s. sym (p2-e-same p (hit_zero p) r1.0 s) in
+  let ebase = judge_dots 255 2 (chip p' p'.dot e2' p' p') in
+  let e257 = judge_dots 255 2 p2 in
+  let e257' = judge_dots 255 2 p2' in
+  let je_p : e257 ≡ chip p' 2 ebase r1.0 s2 =
+    ap (judge_dots 255 2) (e2_same s2) ∙ judge-dots-in-chip 255 2 p' e2' r1.0 s2 2 in
+  let je_p' : e257' ≡ chip p' 2 ebase r1.0 s2' =
+    ap (judge_dots 255 2) (e2_same s2') ∙ judge-dots-in-chip 255 2 p' e2' r1.0 s2' 2 in
+  let mid_p : iter_dot 255 p2 r1.1 vid ≡ (chip p2 257 e257 r2.0 (paint_dots wins 255 2 p2 vid).0, r2.1, (paint_dots wins 255 2 p2 vid).1) =
+    picture_dots 255 p2 r1.1 vid (chip_settled p 2 e2 r1.0 s2) refl hl_lt omega omega refl in
+  let mid_p' : iter_dot 255 p2' r1.1 vid ≡ (chip p2' 257 e257' r2'.0 (paint_dots wins' 255 2 p2' vid).0, r2'.1, (paint_dots wins' 255 2 p2' vid).1) =
+    picture_dots 255 p2' r1.1 vid (chip_settled p 2 e2 r1.0 s2') refl hl_lt omega omega refl in
+  -- Compare `paint_dots` via `paint_dots_closed`.
+  let hout2 : length p2.pixel.out ≡ 2 = pair_length p.pixel.out (get_or p.pixel.out 1 0) 0 ∙ h2 in
+  let hout2' : length p2'.pixel.out ≡ 2 = pair_length p.pixel.out (get_or p.pixel.out 1 0) 0 ∙ h2 in
+  let closed_p = paint_dots_closed 255 2 wins p2 vid hout2 in
+  let closed_p' = paint_dots_closed 255 2 wins' p2' vid hout2' in
+  let post = post-dot1-slots p (hit_zero p) vid sized in
+  let front_eq : (j : ℕ) → j < 255 → front_after j p2 ≡ front_after j p2' = λ j hj.
+    front-after-match j p2 p2' hj post.0 post.1 refl refl post.2 in
+  let kept_eq : (j : ℕ) → 1 ≤ j → j ≤ 255 → kept_at wins p2 j ≡ kept_at wins' p2' j = λ j h1 h2j.
+    elim j as (λ j. 1 ≤ j → j ≤ 255 → kept_at wins p2 j ≡ kept_at wins' p2' j) [
+      zero ↦ λ bad _. absurd (omega (bad))
+      | suc m ↦ λ _ hm.
+          let wf : wins m ≡ wins' m = λ k. wins_eq k m in
+          let fr : front_after m p2 ≡ front_after m p2' = front_eq m (omega (hm)) in
+          unfold-kept wins p2 m ∙ (λ k. (wf k, fr k)) ∙ sym (unfold-kept wins' p2' m)
+    ] h1 h2j in
+  let chosen_eq : (j : ℕ) → 1 ≤ j → j < 255 → chosen_at wins 2 p2 j ≡ chosen_at wins' 2 p2' j = λ j h1 hj.
+    let ke = kept_eq j h1 (omega (hj)) in
+    λ k.
+      let here = 2 + j in
+      let inside = leb 2 here && leb here 257 in
+      let m = mixed (with_kept p2 (ke k)) (here - 2) in
+      (inside && m.0, cond inside m.1 0) in
+  let struck1 : struck_after wins 2 p2 1 ≡ struck_after wins' 2 p2' 1 =
+    unfold-struck wins 2 p2 0
+    ∙ ap (λ (r : Bool × ℕ). cond r.0 true p.sprite0_hit) (chosen-at-zero-real wins p e2 r1.0 vid hs on)
+    ∙ or-comm-cond p.sprite0_hit (hit_zero p)
+    ∙ ap (λ b. cond b true (p.sprite0_hit || hit_zero p)) (sym (chosen-at-zero-shifted wins' p e2 r1.0 (hit_zero p) vid sized))
+    ∙ sym (unfold-struck wins' 2 p2' 0) in
+  let struck_eq : (k : ℕ) → 1 ≤ k → k ≤ 255 → struck_after wins 2 p2 k ≡ struck_after wins' 2 p2' k =
+    struck-eq-from1 wins wins' p2 p2' struck1 chosen_eq in
+  let queued_eq : (j : ℕ) → 3 ≤ j → j ≤ 256 → queued_at wins 2 p2 j ≡ queued_at wins' 2 p2' j = λ j h1 h2j.
+    elim j as (λ j. 3 ≤ j → j ≤ 256 → queued_at wins 2 p2 j ≡ queued_at wins' 2 p2' j) [
+      zero ↦ λ bad _. absurd (omega (bad))
+      | suc j1 ↦ elim j1 as (λ j1. 3 ≤ suc j1 → suc j1 ≤ 256 → queued_at wins 2 p2 (suc j1) ≡ queued_at wins' 2 p2' (suc j1)) [
+          zero ↦ λ bad _. absurd (omega (bad))
+          | suc j2 ↦ λ h3 h256.
+              unfold-queued wins 2 p2 j2
+              ∙ ap (λ (r : Bool × ℕ). r.1) (chosen_eq j2 (omega (h3)) (omega (h256)))
+              ∙ sym (unfold-queued wins' 2 p2' j2)
+        ]
+    ] h1 h2j in
+  let color_eq : (j : ℕ) → 4 ≤ j → j ≤ 255 → color_at wins 2 p2 j ≡ color_at wins' 2 p2' j = λ j h1 h2j.
+    elim j as (λ j. 4 ≤ j → j ≤ 255 → color_at wins 2 p2 j ≡ color_at wins' 2 p2' j) [
+      zero ↦ λ bad _. absurd (omega (bad))
+      | suc m ↦ λ h4 h255.
+          unfold-color wins 2 p2 m
+          ∙ ap (λ a. grey (read_color p.palette a 0) p.mask) (queued_eq m (omega (h4)) (omega (h255)))
+          ∙ sym (unfold-color wins' 2 p2' m)
+    ] h1 h2j in
+  let px0 : pixel_of wins 2 p2 0 ≡ pixel_zero p =
+    let shows = seen_as_set p hs in
+    let q2 : queued_at wins 2 p2 2 ≡ chosen_zero p =
+      unfold-queued wins 2 p2 0 ∙ ap (λ (r : Bool × ℕ). r.1) (chosen-at-zero-real wins p e2 r1.0 vid hs on) in
+    let c3 : color_at wins 2 p2 3 ≡ grey (read_color p.palette (chosen_zero p) 0) p.pixel.mask =
+      unfold-color wins 2 p2 2 ∙ (λ k. grey (read_color p.palette (q2 k) 0) (shows.1 k)) in
+    λ k. cond (is_border_pixel p.region (hl k) 0) 15 (pack_pixel (c3 k) p.mask_out) in
+  let px_rest : (x : ℕ) → 1 ≤ x → x < 252 → pixel_of wins 2 p2 x ≡ pixel_of wins' 2 p2' x = λ x h1 h2x.
+    let ce = color_eq (x + 5 - 2) (omega (h1)) (omega (h2x)) in
+    λ k. cond (is_border_pixel p.region p.scanline x) 15 (pack_pixel (ce k) p.mask_out) in
+  let vid257_eq : (paint_dots wins 255 2 p2 vid).1 ≡ set_pixel0 (paint_dots wins' 255 2 p2' vid).1 (pixel_zero p) =
+    ap (λ (r : Ppu × Video). r.1) closed_p
+    ∙ (λ k. show_dots 255 2 (hl k) (pixel_of wins 2 p2) vid)
+    ∙ show-dots-255 (pixel_of wins 2 p2) (pixel_of wins' 2 p2') vid (pixel_zero p) px0 px_rest
+    ∙ (λ k. set_pixel0 (show_dots 255 2 (sym hl k) (pixel_of wins' 2 p2') vid) (pixel_zero p))
+    ∙ ap (λ (r : Ppu × Video). set_pixel0 r.1 (pixel_zero p)) (sym closed_p') in
+  let q257 = chip p2 257 e257 r2.0 (paint_dots wins 255 2 p2 vid).0 in
+  let q257' = chip p2' 257 e257' r2'.0 (paint_dots wins' 255 2 p2' vid).0 in
+  let q257_same : with_shots q257 (shots_of q257') ≡ q257' =
+    let pa = (painted wins 255 2 p2 vid).0 in
+    let pb = (painted wins' 255 2 p2' vid).0 in
+    let pa_eq : (paint_dots wins 255 2 p2 vid).0 ≡ pa = ap (λ (r : Ppu × Video). r.0) closed_p in
+    let pb_eq : (paint_dots wins' 255 2 p2' vid).0 ≡ pb = ap (λ (r : Ppu × Video). r.0) closed_p' in
+    let k_eq = kept_eq 255 omega omega in
+    let st_eq = struck_eq 255 omega omega in
+    let co_eq = color_eq 255 omega omega in
+    let o0_eq = queued_eq 255 omega omega in
+    let o1_eq = queued_eq 256 omega omega in
+    let norm_p : q257 ≡ chip p 257 ebase r2_base.0 pa =
+      λ k. chip p 257 (je_p k) (rf_p 255 k).0 (pa_eq k) in
+    let norm_p' : q257' ≡ chip p 257 ebase r2_base.0 pb =
+      λ k. chip p 257 (je_p' k) (rf_p' 255 k).0 (pb_eq k) in
+    (λ k. with_shots (norm_p k) (shots_of (norm_p' k)))
+    ∙ (λ k. chip p 257 ebase r2_base.0 (record (with_shots p2' (shots_after 255 (shots_of p2'))) {
+        sprite0_hit = st_eq k;
+        pixel = record p2'.pixel {
+          tile_lo = (k_eq k).0.0;
+          tile_hi = (k_eq k).0.1;
+          attr_lo = (k_eq k).0.2;
+          attr_hi = (k_eq k).0.3;
+          sprite = (k_eq k).1;
+          color = co_eq k;
+          out = set (set p2'.pixel.out 0 (o0_eq k)) 1 (o1_eq k);
+        };
+      }))
+    ∙ sym norm_p' in
+  let r2_cart_eq : r2.1 ≡ r2'.1 =
+    ap (λ (x : Ppu × Cart). x.1) (rf_p 255) ∙ sym (ap (λ (x : Ppu × Cart). x.1) (rf_p' 255)) in
+  let sized_257 : Sized (shots_of q257) =
+    subst (λ z. Sized (shots_of z)) (sym (ap (λ (r : Ppu × Video). r.0) closed_p)) (sized_after 255 (shots_of p2) post.0.0) in
+  let sized_257' : Sized (shots_of q257') =
+    subst (λ z. Sized (shots_of z)) (sym (ap (λ (r : Ppu × Video). r.0) closed_p')) (sized_after 255 (shots_of p2') post.1.0) in
+  let hout_257 : length q257.pixel.out ≡ 2 =
+    ap (λ (r : Ppu × Video). length r.0.pixel.out) closed_p
+    ∙ pair_length p2.pixel.out (queued_at wins 2 p2 255) (queued_at wins 2 p2 256)
+    ∙ hout2 in
+  -- `at_sprite 0` at dot 257 via `evaluation` on `p'`.
+  let e_is_eval : ebase ≡ evaluated p' =
+    let step1 : e2' ≡ chip p' p'.dot e2' p' p' =
+      ap (λ z. judge_dot z 1) (settled_is_chip p' hs on)
+      ∙ sprite_in_chip spr_visible_step judge-in-chip p' p' p' p' p'.dot 1
+      ∙ ap (λ z. chip p' p'.dot (judge_dot z 1) p' p') (sym (settled_is_chip p' hs on)) in
+    ap (judge_dots 255 2) (sym step1)
+    ∙ unfold-j256 p'
+    ∙ evaluation p' hs on hoam refl refl h32 in
+  let at0' : at_sprite 0 q257' ≡ true =
+    ap (at_sprite 0) ((λ k. chip p 257 (je_p' k) r2'.0 (paint_dots wins' 255 2 p2' vid).0)
+      ∙ (λ k. chip p 257 (e_is_eval k) r2'.0 (paint_dots wins' 255 2 p2' vid).0)) in
+  let at0 : at_sprite 0 q257 ≡ true = ap (at_sprite 0) q257_same ∙ at0' in
+  -- Combine dots 1 + 255 + 84!
+  let dots256_p : iter_dot 256 p c vid ≡ (q257, r2.1, (paint_dots wins 255 2 p2 vid).1) =
+    iter_dot_add 1 255 p c vid
+    ∙ ap (λ (x : Ppu × Cart × Video). iter_dot 255 x.0 x.1 x.2) d1_p
+    ∙ mid_p in
+  let dots256_p' : iter_dot 256 p' c vid ≡ (q257', r2'.1, (paint_dots wins' 255 2 p2' vid).1) =
+    iter_dot_add 1 255 p' c vid
+    ∙ ap (λ (x : Ppu × Cart × Video). iter_dot 255 x.0 x.1 x.2) d1_p'
+    ∙ mid_p' in
+  let rest_p : iter_dot 84 q257 r2.1 (paint_dots wins 255 2 p2 vid).1 ≡ rest_of_line q257 r2.1 (paint_dots wins 255 2 p2 vid).1 =
+    rest_of_line_dots q257 r2.1 (paint_dots wins 255 2 p2 vid).1
+      (chip_settled p2 257 e257 r2.0 (paint_dots wins 255 2 p2 vid).0) refl hl_lt refl at0 in
+  let rest_p' : iter_dot 84 q257' r2'.1 (paint_dots wins' 255 2 p2' vid).1 ≡ rest_of_line q257' r2'.1 (paint_dots wins' 255 2 p2' vid).1 =
+    rest_of_line_dots q257' r2'.1 (paint_dots wins' 255 2 p2' vid).1
+      (chip_settled p2' 257 e257' r2'.0 (paint_dots wins' 255 2 p2' vid).0) refl hl_lt refl at0' in
+  let end_eq :
+      rest_of_line q257 r2.1 (paint_dots wins 255 2 p2 vid).1
+      ≡ (let rb = rest_of_line q257' r2'.1 (paint_dots wins' 255 2 p2' vid).1 in (rb.0, rb.1, set_pixel0 rb.2 (pixel_zero p))) =
+    (λ k. rest_of_line q257 (r2_cart_eq k) (vid257_eq k))
+    ∙ rest-of-line-indep q257 q257' r2'.1 (paint_dots wins' 255 2 p2' vid).1 (pixel_zero p)
+        q257_same sized_257 sized_257' hout_257 hl in
+  let all_p' : iter_dot 340 p' c vid ≡ rest_of_line q257' r2'.1 (paint_dots wins' 255 2 p2' vid).1 =
+    iter_dot_add 256 84 p' c vid
+    ∙ ap (λ (x : Ppu × Cart × Video). iter_dot 84 x.0 x.1 x.2) dots256_p'
+    ∙ rest_p' in
+  iter_dot_add 256 84 p c vid
+  ∙ ap (λ (x : Ppu × Cart × Video). iter_dot 84 x.0 x.1 x.2) dots256_p
+  ∙ rest_p
+  ∙ end_eq
+  ∙ (λ k. let rb = sym all_p' k in (rb.0, rb.1, set_pixel0 rb.2 (pixel_zero p)))
+
+-- ---- Dot 0 with `counting_reset_pending = true` ----
+
+-- The bus state after dot 0's `unused_nt_fetch(340)`.
+abbrev pub dot0_bus : Ppu → Cart → Ppu
+dot0_bus p c =
+  let at = latched (nt_addr p.v) p in
+  let byte = cart_ppu_read_val c at p.ciram in
+  owned (pixel_own_address p) (record p {
+    bus_data = byte;
+    bg = record p.bg { addr_high = (at / 256) % 256 };
+  })
+
+-- The chip at `(0, 1)` after dot 0 of line 0 with `counting_reset_pending = true`.
+abbrev pub deferred_after_d0 : Ppu → Cart → Ppu
+deferred_after_d0 p c = chip p 1 (spr_show_secondary (raise p)) (dot0_bus p c) p
+
+pub deferred_dot0 :
+  (p : Ppu) (c : Cart) (vid : Video) →
+  settled p ≡ true → p.rendering_active ≡ true → p.scanline ≡ 0 → p.dot ≡ 0 →
+  p.spr.counting_reset_pending ≡ true → p.addr_latch < 256 →
+  let at = latched (nt_addr p.v) p in
+  ppu_dot p c vid ≡ (deferred_after_d0 p c, cart_ppu_read_state c at, vid)
+unfolding ppu_visible_body ppu_visible_d0_body bg_unused_body bg_read_body
+deferred_dot0 p c vid hs on hl hd hcr hlatch =
+  let at = latched (nt_addr p.v) p in
+  let at_small : at < 16384 = latched_small (nt_addr p.v) p.addr_latch hlatch in
+  let at_fits : bit_and at 16383 ≡ at = fits_bus at at_small in
+  let start : p ≡ chip p 0 p p p = settled_is_chip p hs on ∙ (λ i. chip p (hd i) p p p) in
+  let x = chip p 0 (raise p) p p in
+  let e1 = spr_show_secondary (raise p) in
+  let f1 = record p { bus_data = cart_ppu_read_val c at p.ciram; bg = record p.bg { addr_high = (at / 256) % 256 } } in
+  let cond_on0 : (eqb p.scanline 0 && p.spr.counting_reset_pending) ≡ true =
+    λ i. eqb_yes p.scanline 0 hl i && hcr i in
+  let whole : (Ppu × Cart) → (Ppu × Cart × Video) = λ y. (line_only x (fetch_only x (spr_show_secondary y.0)), y.1, vid) in
+  let part : ppu_tick_visible x 0 c vid ≡ (chip p 0 e1 f1 p, cart_ppu_read_state c at, vid) =
+    ap whole (cond_on (eqb p.scanline 0 && p.spr.counting_reset_pending) _ _ cond_on0)
+    ∙ (λ i. (chip p 0 e1 f1 p, cart_ppu_read_state c (at_fits i), vid)) in
+  ap (λ q. ppu_dot q c vid) start
+  ∙ visible_dot p p p p e1 f1 p 0 c (cart_ppu_read_state c at) vid vid (omega (hl)) refl omega refl part
+
+-- Dot 0 leaves `bg_zero`, `front_zero`, `hit_zero`, `chosen_zero`, `pixel_zero`, `row_tile`,
+-- `line_value`, `strikes`, and `picture_done` unchanged.
+d0-keeps-pixel0 :
+  (p : Ppu) (c : Cart) → settled p ≡ true →
+  let p1 = deferred_after_d0 p c in
+  (hit_zero p1 ≡ hit_zero p) × (pixel_zero p1 ≡ pixel_zero p)
+d0-keeps-pixel0 p c hs =
+  let shows = seen_as_set p hs in
+  let p1 = deferred_after_d0 p c in
+  let bg_eq : bg_zero p1 ≡ bg_zero p =
+    λ k.
+      let bit = 7 - bit_and (shows.0 k) 7 in
+      let lo = (p.bg.shift_pat_lo / 256) % 256 in
+      let hi = (p.bg.shift_pat_hi / 256) % 256 in
+      let alo = (p.bg.shift_at_lo / 256) % 256 in
+      let ahi = (p.bg.shift_at_hi / 256) % 256 in
+      let p0 = bit_and (lo / 2 ^ bit) 1 in
+      let p1b = bit_and (hi / 2 ^ bit) 1 in
+      let a0 = bit_and (alo / 2 ^ bit) 1 in
+      let a1 = bit_and (ahi / 2 ^ bit) 1 in
+      let color = bit_or ((p1b * 2) % 256) p0 in
+      cond (eqb (bit_and p.mask_out 8) 0 || eqb color 0 || eqb (bit_and p.mask_out 2) 0)
+        0
+        (bit_or (bit_or ((a1 * 8) % 256) ((a0 * 4) % 256)) color) in
+  let hit_eq : hit_zero p1 ≡ hit_zero p = λ k. not (eqb (bg_eq k) 0) && not (eqb (bit_and (front_zero p) 32) 0) in
+  let ch_eq : chosen_zero p1 ≡ chosen_zero p =
+    λ k.
+      let back = bg_eq k in
+      let front = front_zero p in
+      cond (eqb front 0 || (not (eqb back 0) && not (eqb (bit_and front 16) 0)))
+        back
+        (bit_or 16 (bit_and front 15)) in
+  let px_eq : pixel_zero p1 ≡ pixel_zero p =
+    λ k. cond (is_border_pixel p.region 0 0) 15 (pack_pixel (grey (read_color p.palette (ch_eq k) 0) (shows.1 k)) p.mask_out) in
+  (hit_eq, px_eq)
+
+d0-row-tile :
+  (p : Ppu) (c d : Cart) (hit0 : Bool) (i : ℕ) →
+  row_tile (shift_deferred hit0 (deferred_after_d0 p d)) c i ≡ row_tile (shift_deferred hit0 p) c i
+unfolding row_tile
+d0-row-tile _ _ _ _ zero = refl
+d0-row-tile _ _ _ _ (suc zero) = refl
+d0-row-tile _ _ _ _ (suc (suc _)) = refl
+
+d0-line-dot :
+  (p : Ppu) (c d : Cart) (hit0 : Bool) (x : ℕ) → settled p ≡ true →
+  line_dot (shift_deferred hit0 (deferred_after_d0 p d)) c x ≡ line_dot (shift_deferred hit0 p) c x
+unfolding sprites_show
+d0-line-dot p c d hit0 x hs =
+  let shows = seen_as_set p hs in
+  let q = shift_deferred hit0 p in
+  let q1 = shift_deferred hit0 (deferred_after_d0 p d) in
+  let at = x + bit_and p.pixel.fine_x 7 in
+  let front = sprites_show 8 0 x q in
+  let show_at : Tile → ℕ → (Bool × ℕ) = λ t i. mix (tile_pixel q t i x) (sprites_on q front x) x in
+  (λ k. let y = x + bit_and (shows.0 k) 7 in show_at (row_tile q1 c (y / 8)) (y % 8))
+  ∙ (λ k. show_at (d0-row-tile p c d hit0 (at / 8) k) (at % 8))
+
+d0-strikes :
+  (p : Ppu) (c d : Cart) (hit0 : Bool) (n : ℕ) → settled p ≡ true →
+  strikes (shift_deferred hit0 (deferred_after_d0 p d)) c n ≡ strikes (shift_deferred hit0 p) c n
+unfolding strikes
+d0-strikes _ _ _ _ zero _ = refl
+d0-strikes p c d hit0 (suc x) hs =
+  let one = d0-line-dot p c d hit0 x hs in
+  let before = d0-strikes p c d hit0 x hs in
+  λ k. cond (one k).0 true (before k)
+
+d0-line-value :
+  (p : Ppu) (c d : Cart) (hit0 : Bool) (x : ℕ) → settled p ≡ true →
+  line_value (shift_deferred hit0 (deferred_after_d0 p d)) c x ≡ line_value (shift_deferred hit0 p) c x
+d0-line-value p c d hit0 x hs =
+  let shows = seen_as_set p hs in
+  let one = d0-line-dot p c d hit0 x hs in
+  λ k. cond (is_border_pixel p.region p.scanline x) 15
+    (pack_pixel (grey (read_color p.palette (one k).1 0) (shows.1 k)) p.mask_out)
+
+d0-picture-done :
+  (hit : Bool) (a b col : Column) (p : Ppu) (d : Cart) (hit0 : Bool) →
+  settled p ≡ true → p.rendering_active ≡ true → Fresh (shift_deferred hit0 p) →
+  picture_done hit a b col (shift_deferred hit0 (deferred_after_d0 p d)) ≡ picture_done hit a b col (shift_deferred hit0 p)
+unfolding sprites_show
+d0-picture-done hit a b col p d hit0 hs on fresh =
+  let q = shift_deferred hit0 p in
+  let q1 = shift_deferred hit0 (deferred_after_d0 p d) in
+  let shows = seen_as_set p hs in
+  let one = tile_of a (right_of p.v 29) in
+  let two = tile_of b (right_of p.v 30) in
+  let v = right_of p.v 31 in
+  let v1 = increment_y_v (right_of p.v 32) in
+  let late_eq : (x : ℕ) → late_dot q1 one two x ≡ late_dot q one two x = λ x.
+    λ k.
+      let at = x - 248 + bit_and (shows.0 k) 7 in
+      let back = cond (ltb at 8) (tile_pixel q one at x) (tile_pixel q two (at - 8) x) in
+      (mix back (sprites_on q (sprites_show 8 0 x q) x) x).1 in
+  let found = found_by q1 q refl refl refl in
+  let more = overflow_by q1 q refl refl refl in
+  let color : ℕ → ℕ → ℕ = λ at mask. grey (read_color p.palette at 0) mask in
+  let c0 = late_eq 252 in
+  let c1 = late_eq 253 in
+  let c2 = late_eq 254 in
+  let made : Found → Bool → ℕ → ℕ → ℕ → ℕ → Ppu = λ f m at mask d1 d2.
+    chip q 257 (evaluated_by (room_for f.0) f.1 m q) (with_columns q v v1 two col)
+      (left-over q (q.sprite0_hit || hit) (last_window one two)
+        (sprites_show 8 0 255 q) (color at mask) (d1 ∷ d2 ∷ [])) in
+  picture-is hit a b col q1 (chip_settled p 1 (spr_show_secondary (raise p)) (dot0_bus p d) p) refl fresh
+  ∙ (λ k. made (found k) (more k) (c0 k) (shows.1 k) (c1 k) (c2 k))
+  ∙ sym (picture-is hit a b col q hs on fresh)
+
+-- ---- Quiet boards: `line::deferred_line0` ----
+
+pub deferred_line_dots :
+  (p : Ppu) (c : Cart) (vid new : Video) (last : Ppu) (hit : Bool) (a b col : Column) →
+  Quiet c → DeferredStarts p → Bytes p c → Wide p → p.addr_latch < 256 →
+  length p.spr.secondary_oam ≡ 32 → length p.pixel.out ≡ 2 → Sized (shots_of p) →
+  let p' = shift_deferred (hit_zero p) p in
+  GivenPicture p' c hit a b col →
+  Fetched (picture_done hit a b col p') c last →
+  Painted 0 (line_value p' c) vid new →
+  length vid.pixels ≡ 61440 → length new.pixels ≡ 61440 →
+  (last, heard c, set_pixel0 new (pixel_zero p)) ≡ iter_dot (341 - p.dot) p c vid
+deferred_line_dots p c vid new last hit a b col quiet ds bytes wide hlatch h32 h2 sized given f painted hv1 hv2 =
+  let p' = shift_deferred (hit_zero p) p in
+  let calm : Calm c = quiet_is_calm c quiet in
+  let here = calm.0 in
+  let plain = calm.1 in
+  let hc = calm.2 in
+  let starts' : Starts p' = shift_deferred_starts p (hit_zero p) ds sized in
+  let sized' : Sized (shots_of p') = shift_slots_sized 8 0 (shots_of p) sized in
+  let takes' : Takes p' c = starts_takes p' c starts' bytes wide h32 h2 sized' in
+  let image : show_dots 260 1 0 (line_value p' c) vid ≡ new =
+    line_shown 0 (line_value p' c) vid new.pixels omega hv1 hv2 painted.0 painted.1
+    ∙ (λ i. record vid { pixels = new.pixels; frames = sym painted.2 i }) in
+  elim (either (eqb p.dot 0)) [
+    inl is0 ↦
+      let dot0 : p.dot ≡ 0 = (eqb-eq-true_iff p.dot 0).0 is0 in
+      let at = latched (nt_addr p.v) p in
+      let at_small : at < 16384 = latched_small (nt_addr p.v) p.addr_latch hlatch in
+      let c1 = cart_ppu_read_state c at in
+      let hc1 : here c1 = plain.1 c at at_small hc in
+      let p1 = deferred_after_d0 p c in
+      let p1' = shift_deferred (hit_zero p1) p1 in
+      let keep0 = d0-keeps-pixel0 p c ds.4 in
+      let p1'_eq : p1' ≡ shift_deferred (hit_zero p) p1 = λ k. shift_deferred (keep0.0 k) p1 in
+      let ds1 : DeferredStarts p1 =
+        (omega, ds.1, refl, ds.3, chip_settled p 1 (spr_show_secondary (raise p)) (dot0_bus p c) p, ds.5, ds.6, ds.7) in
+      let starts1' : Starts p1' = shift_deferred_starts p1 (hit_zero p1) ds1 sized in
+      let takes1' : Takes p1' c = starts_takes p1' c starts1' bytes wide h32 h2 sized' in
+      let g_str : strikes p1' c 255 ≡ strikes p' c 255 =
+        ap (λ z. strikes z c 255) p1'_eq ∙ d0-strikes p c c (hit_zero p) 255 ds.4 in
+      let g1 : GivenPicture p1' c hit a b col =
+        (ap (λ b. b || hit) (λ k. p.sprite0_hit || keep0.0 k) ∙ given.0 ∙ sym g_str, given.1, given.2, given.3) in
+      let pic_eq : picture_done hit a b col p1' ≡ picture_done hit a b col p' =
+        ap (picture_done hit a b col) p1'_eq
+        ∙ d0-picture-done hit a b col p c (hit_zero p) ds.4 ds.2 (start_is_fresh p' starts'.5 sized') in
+      let gf1 : GivenFetches false (picture_done hit a b col p1') c f.0 f.1 f.2 f.3 f.4 =
+        subst (λ z. GivenFetches false z c f.0 f.1 f.2 f.3 f.4) (sym pic_eq) f.5 in
+      let step0 : iter_dot 1 p c vid ≡ (p1, c1, vid) =
+        unfold-dot1 p c vid ∙ deferred_dot0 p c vid ds.4 ds.2 ds.1 dot0 ds.6 hlatch in
+      let rest1 : iter_dot 340 p1 c1 vid ≡ (let r = iter_dot 340 p1' c1 vid in (r.0, r.1, set_pixel0 r.2 (pixel_zero p1))) =
+        deferred_from_one p1 c1 vid ds1.4 refl ds.1 refl ds.5 ds.6 h32 h2 sized in
+      let lg = line_given here plain p1' c c1 vid hc hc1 takes1' (omega (ds.1)) refl hit a b col g1 f.0 f.1 f.2 f.3 f.4 gf1 in
+      let val_eq : show_dots 260 1 0 (line_value p1' c) vid ≡ new =
+        show_dots_same 260 1 0 (line_value p1' c) (line_value p' c) vid
+          (λ x _ _. ap (λ z. line_value z c x) p1'_eq ∙ d0-line-value p c c (hit_zero p) x ds.4)
+        ∙ image in
+      let count : 341 ≡ 341 - p.dot = omega (dot0) in
+      let all : iter_dot 341 p c vid ≡ (last, heard c, set_pixel0 new (pixel_zero p)) =
+        iter_dot_add 1 340 p c vid
+        ∙ ap (λ (x : Ppu × Cart × Video). iter_dot 340 x.0 x.1 x.2) step0
+        ∙ rest1
+        ∙ (λ k.
+            ( (lg.0 ∙ ap (fetches_done false f.0 f.1 f.2 f.3 f.4) pic_eq ∙ sym f.6) k
+            , (lg.2 ∙ line_heard p1' c c1 calm hc1) k
+            , set_pixel0 ((lg.3 ∙ (λ j. show_dots 260 1 (ds.1 j) (line_value p1' c) vid) ∙ val_eq) k) (keep0.1 k)
+            )) in
+      sym all ∙ ap (λ n. iter_dot n p c vid) count
+    | inr not0 ↦
+      let dot1 : p.dot ≡ 1 = omega ((eqb-eq-false_iff p.dot 0).0 not0, ds.0) in
+      let rest1 = deferred_from_one p c vid ds.4 ds.2 ds.1 dot1 ds.5 ds.6 h32 h2 sized in
+      let lg = line_given here plain p' c c vid hc hc takes' (omega (ds.1)) dot1 hit a b col given f.0 f.1 f.2 f.3 f.4 f.5 in
+      let count : 340 ≡ 341 - p.dot = omega (dot1) in
+      let all : iter_dot 340 p c vid ≡ (last, heard c, set_pixel0 new (pixel_zero p)) =
+        rest1
+        ∙ (λ k.
+            ( (lg.0 ∙ sym f.6) k
+            , (lg.2 ∙ line_heard p' c c calm hc) k
+            , set_pixel0 ((lg.3 ∙ (λ j. show_dots 260 1 (ds.1 j) (line_value p' c) vid) ∙ image) k) (pixel_zero p)
+            )) in
+      sym all ∙ ap (λ n. iter_dot n p c vid) count
+  ]
+
+-- ---- Counted (MMC3) boards: `line::counted_deferred_line0` ----
+
+-- Dot 1 with `counting_reset_pending = true` weaves with A12 low (`line_level _ _ 1 = false`).
+dot1-weaves :
+  (here : Cart → Type 0) (own : ℕ → Cart → Cart) → Watches here own →
+  (p : Ppu) (c d : Cart) (vid : Video) → here c → here d →
+  settled p ≡ true → p.rendering_active ≡ true → p.scanline < 240 → p.dot ≡ 1 →
+  p.spr.counting_reset_pending ≡ true → (sprites : ℕ → Bool) →
+  Weaves here own (line_level (tiles_high p) sprites) 1 1 p c d vid
+unfolding iter_dot woven_dot dot_levels
+dot1-weaves here own ok p c d vid hc hd hs on hl hd1 hcr sprites =
+  let a = nt_addr p.v in
+  let a_on : a < 16384 = nt_addr_small p.v in
+  let a_fits : bit_and a 16383 ≡ a = fits_bus a a_on in
+  let d0 = own 1 d in
+  let hd0 : here d0 = ok.3 d 1 hd in
+  let level1 : a12 a ≡ line_level (tiles_high p) sprites 1 = a12_name p.v in
+  let d1_c : ppu_dot p c vid ≡ (let r = fetch_dot p 1 c in (chip p 2 (judge_dot (restarted p) 1) r.0 (restart_shots (paint_dot (window_of p) p 1 vid).0), r.1, vid)) =
+    deferred_dot1 p c vid hs on hl hd1 hcr in
+  let d1_d : ppu_dot p d0 vid ≡ (let r = fetch_dot p 1 d0 in (chip p 2 (judge_dot (restarted p) 1) r.0 (restart_shots (paint_dot (window_of p) p 1 vid).0), r.1, vid)) =
+    deferred_dot1 p d0 vid hs on hl hd1 hcr in
+  let f_on : (k : Cart) → fetch_dot p 1 k ≡ (fetch_after 1 (chip p p.dot p p p) 1 0, cart_ppu_addr k a) = λ k.
+    ap (λ z. fetch_dot z 1 k) (settled_is_chip p hs on)
+    ∙ fetch_on_bus p p 1 k
+    ∙ (λ i. (fetch_after 1 (chip p p.dot p p p) 1 0, cart_ppu_addr k (a_fits i))) in
+  let c1_here : here (cart_ppu_addr c a) = ok.0.0 c a a_on hc in
+  let d1_is : cart_ppu_addr d0 a ≡ see (line_level (tiles_high p) sprites 1) d0 =
+    ok.1 d0 a a_on hd0 ∙ ap (λ b. see b d0) level1 in
+  let d1_here : here (see (line_level (tiles_high p) sprites 1) d0) =
+    see_stays here own ok (line_level (tiles_high p) sprites 1) d0 hd0 in
+  let e_dot : ppu_dot p d0 vid ≡ ((ppu_dot p c vid).0, see (line_level (tiles_high p) sprites 1) d0, (ppu_dot p c vid).2) =
+    d1_d
+    ∙ ap (λ (r : Ppu × Cart). (chip p 2 (judge_dot (restarted p) 1) r.0 (restart_shots (paint_dot (window_of p) p 1 vid).0), r.1, vid)) (f_on d0)
+    ∙ (λ i. (chip p 2 (judge_dot (restarted p) 1) (fetch_after 1 (chip p p.dot p p p) 1 0) (restart_shots (paint_dot (window_of p) p 1 vid).0), d1_is i, vid))
+    ∙ (λ i.
+        let r = sym (f_on c) i in
+        (chip p 2 (judge_dot (restarted p) 1) r.0 (restart_shots (paint_dot (window_of p) p 1 vid).0),
+         see (line_level (tiles_high p) sprites 1) d0, vid))
+    ∙ (λ i. ((sym d1_c i).0, see (line_level (tiles_high p) sprites 1) d0, (sym d1_c i).2)) in
+  let h_c1 : here (ppu_dot p c vid).1 =
+    subst here (sym (ap (λ (r : Ppu × Cart). r.1) (f_on c)) ∙ sym (ap (λ (x : Ppu × Cart × Video). x.1) d1_c)) c1_here in
+  (e_dot, h_c1, d1_here)
+
+-- All 340 dots from dot 1 weave on `p` (at `(0, 1)` with `counting_reset_pending = true`).
+deferred-weaves :
+  (here : Cart → Type 0) (own : ℕ → Cart → Cart) → Watches here own →
+  (p : Ppu) (c d : Cart) (vid : Video) → here c → here d → Answers here p.ciram →
+  settled p ≡ true → p.rendering_active ≡ true → p.scanline ≡ 0 → p.dot ≡ 1 →
+  p.oam_addr ≡ 0 → p.spr.counting_reset_pending ≡ true →
+  length p.spr.secondary_oam ≡ 32 → length p.pixel.out ≡ 2 → Sized (shots_of p) →
+  let p' = shift_deferred (hit_zero p) p in
+  Weaves here own (line_level (tiles_high p) (sprite_high (evaluated p'))) 1 340 p c d vid
+deferred-weaves here own ok p c d vid hc hd answers hs on hl hd1 hoam hcr h32 h2 sized =
+  let p' = shift_deferred (hit_zero p) p in
+  let hl_lt : p.scanline < 240 = omega (hl) in
+  let sprites = sprite_high (evaluated p') in
+  let level = line_level (tiles_high p) sprites in
+  let w1 = dot1-weaves here own ok p c d vid hc hd hs on hl_lt hd1 hcr sprites in
+  let r1 = iter_dot 1 p c vid in
+  let e1 = dot_levels own level 1 1 d in
+  let s2 = restart_shots (paint_dot (window_of p) p 1 vid).0 in
+  let p2 = chip p 2 (judge_dot (restarted p) 1) (fetch_dot p 1 c).0 s2 in
+  let p2_settled : settled p2 ≡ true = chip_settled p 2 (judge_dot (restarted p) 1) (fetch_dot p 1 c).0 s2 in
+  let r1_eq : r1 ≡ (p2, (fetch_dot p 1 c).1, vid) =
+    unfold-dot1 p c vid ∙ deferred_dot1 p c vid hs on hl_lt hd1 hcr in
+  let p2_latch : p2.addr_latch < 256 =
+    let f1 : fetch_dot p 1 c ≡ (fetch_after 1 (chip p p.dot p p p) 1 0, on_bus true (fetch_place 1 (chip p p.dot p p p)) p c) =
+      ap (λ z. fetch_dot z 1 c) (settled_is_chip p hs on) ∙ fetch_on_bus p p 1 c in
+    let lt : (fetch_after 1 (chip p p.dot p p p) 1 0).addr_latch < 256 =
+      omega (bit_and-le_right (bit_and (nt_addr p.v) 16383) 255) in
+    subst (λ z. z.addr_latch < 256) (sym (ap (λ (x : Ppu × Cart). x.0) f1)) lt in
+  let fetch2 : Fetching p2 2 p2 =
+    ((p2_settled, refl, refl, refl, refl, refl, refl, refl),
+     (λ _. p2_latch),
+     (λ _ bad. absurd (true≢false bad)),
+     refl) in
+  let hc2 : here (fetch_dot p 1 c).1 = subst (λ (x : Ppu × Cart × Video). here x.1) r1_eq w1.1 in
+  let w2 =
+    seen_fetches here own ok sprites 255 2 p2 (fetch_dot p 1 c).1 e1 vid hc2 w1.2 answers hl_lt omega omega fetch2 in
+  let r2 = iter_dot 255 p2 (fetch_dot p 1 c).1 vid in
+  let e2 = dot_levels own level 2 255 e1 in
+  -- At dot 257, `r2.0` has `secondary_oam ≡ (evaluated p').spr.secondary_oam` and `at_sprite 0 ≡ true`.
+  let mid_eq = picture_dots 255 p2 (fetch_dot p 1 c).1 vid p2_settled refl hl_lt omega omega refl in
+  let e2_judged : judge_dots 255 2 p2 ≡ chip p' 2 (evaluated p') (fetch_dot p 1 c).0 s2 =
+    let step1 : judge_dot p' 1 ≡ chip p' p'.dot (judge_dot p' 1) p' p' =
+      ap (λ z. judge_dot z 1) (settled_is_chip p' hs on)
+      ∙ sprite_in_chip spr_visible_step judge-in-chip p' p' p' p' p'.dot 1
+      ∙ ap (λ z. chip p' p'.dot (judge_dot z 1) p' p') (sym (settled_is_chip p' hs on)) in
+    ap (judge_dots 255 2) (sym (p2-e-same p (hit_zero p) (fetch_dot p 1 c).0 s2))
+    ∙ judge-dots-in-chip 255 2 p' (judge_dot p' 1) (fetch_dot p 1 c).0 s2 2
+    ∙ ap (λ z. chip p' 2 z (fetch_dot p 1 c).0 s2)
+        (ap (judge_dots 255 2) (sym step1) ∙ unfold-j256 p' ∙ evaluation p' hs on hoam refl refl h32) in
+  let wins2 : ℕ → Window = λ j. window_of (fetch_dots j 2 p2 (fetch_dot p 1 c).1).0 in
+  let q257_eq : r2.0 ≡ chip p2 257 (evaluated p') (fetch_dots 255 2 p2 (fetch_dot p 1 c).1).0 (paint_dots wins2 255 2 p2 vid).0 =
+    ap (λ (x : Ppu × Cart × Video). x.0) mid_eq
+    ∙ (λ k. chip p2 257 (e2_judged k) (fetch_dots 255 2 p2 (fetch_dot p 1 c).1).0 (paint_dots wins2 255 2 p2 vid).0) in
+  let at0 : at_sprite 0 r2.0 ≡ true = ap (at_sprite 0) q257_eq in
+  let spr_same : sprite_high r2.0 ≡ sprites = λ k i. sprite_high (q257_eq k) i in
+  let tiles_same : tiles_high r2.0 ≡ tiles_high p = ap tiles_high q257_eq in
+  let hl257 : r2.0.scanline < 240 = omega (ap (λ (z : Ppu). z.scanline) q257_eq, hl) in
+  let ans257 : Answers here r2.0.ciram = subst (Answers here) (ap (λ (z : Ppu). z.ciram) (sym q257_eq)) answers in
+  let q257_settled : settled r2.0 ≡ true =
+    subst (λ z. settled z ≡ true) (sym q257_eq)
+      (chip_settled p2 257 (evaluated p') (fetch_dots 255 2 p2 (fetch_dot p 1 c).1).0 (paint_dots wins2 255 2 p2 vid).0) in
+  let w3_raw : Weaves here own (line_level (tiles_high r2.0) (sprite_high r2.0)) 257 84 r2.0 r2.1 e2 r2.2 =
+    woven_rest here own ok r2.0 r2.1 e2 r2.2 w2.0.1 w2.0.2 ans257 q257_settled
+      (subst (λ z. z.rendering_active ≡ true) (sym q257_eq) refl)
+      (inl hl257) (in_picture r2.0 hl257)
+      (ap (λ (z : Ppu). z.dot) q257_eq) at0 in
+  let w3 : Weaves here own level 257 84 r2.0 r2.1 e2 r2.2 =
+    subst (λ lv. Weaves here own lv 257 84 r2.0 r2.1 e2 r2.2) (λ k. line_level (tiles_same k) (spr_same k)) w3_raw in
+  let w23 : Weaves here own level 2 339 p2 (fetch_dot p 1 c).1 e1 vid =
+    weaves_on here own level 2 255 84 p2 (fetch_dot p 1 c).1 e1 vid w2.0 w3 in
+  let w23_r1 : Weaves here own level 2 339 r1.0 r1.1 e1 r1.2 =
+    subst (λ (x : Ppu × Cart × Video). Weaves here own level 2 339 x.0 x.1 e1 x.2) (sym r1_eq) w23 in
+  weaves_on here own level 1 1 339 p c d vid w1 w23_r1
+
+-- Helpers matching `Counting.antt` for `joined_sprites` and `begun`.
+joined-same :
+  (own : ℕ → Cart → Cart) (f g : ℕ → Bool) → ((i : ℕ) → i < 8 → f i ≡ g i)
+  → (n i : ℕ) (up : Bool) (w : OnWay) → i + n ≡ 8
+  → joined_sprites own f n i up w ≡ joined_sprites own g n i up w
+unfolding joined_sprites
+joined-same _ _ _ _ zero _ _ _ _ = refl
+joined-same own f g same (suc n) i up w e =
+  let one : f i ≡ g i = same i (omega (e)) in
+  let rises = cond up w (turn own (8 * i + 261) true w) in
+  let falls = cond up (turn own (8 * i + 257) false w) w in
+  ap (λ (b : Bool). joined_sprites own f n (suc i) b (cond b rises falls)) one
+  ∙ joined-same own f g same n (suc i) (g i) (cond (g i) rises falls) (omega (e))
+
+line-same :
+  (own : ℕ → Cart → Cart) (tiles : Bool) (f g : ℕ → Bool) (w : OnWay) → ((i : ℕ) → i < 8 → f i ≡ g i)
+  → line_joined own 1 tiles f w ≡ line_joined own 1 tiles g w
+line-same own tiles f g w same =
+  ap (λ (x : OnWay). cond tiles (pulse own 325 337 x) x)
+    (joined-same own f g same 8 0 tiles (column_turns own 1 tiles w) refl)
+
+begun-one-low : (b : Beat) (c : Cart) → b.from ≡ 1 → begun b false c ≡ (1, c)
+begun-one-low b c e = ap (λ n. cond (eqb n 0) (turn (steps b) 0 false (n, c)) (n, c)) e
+
+begun-zero-low : (b : Beat) (c : Cart) → b.from ≡ 0 → begun b false c ≡ (1, see false (steps b 0 c))
+unfolding own_steps
+begun-zero-low b c e = ap (λ n. cond (eqb n 0) (turn (steps b) 0 false (n, c)) (n, c)) e
+
+from-one-low :
+  (c c1 : Cart) (m : Mmc3) (b : Beat) → Regular b → Mmc3Counts c m c1
+  → (tiles : Bool) (f g : ℕ → Bool) → ((i : ℕ) → i < 8 → f i ≡ g i)
+  → dot_levels (steps b) (line_level tiles f) 1 340 c1 ≡ arrive (steps b) 341 (line_joined (steps b) 1 tiles g (1, c1))
+from-one-low c c1 m b regular hc tiles f g same =
+  let own = steps b in
+  let here : Cart → Type 0 = Mmc3Counts c m in
+  let ok = mmc3_watches c m (past b) in
+  let quick = mmc3_skips_short c m (past b) (past_next b regular) (past_slow b regular) in
+  let stands : arrive own 1 (1, c1) ≡ c1 = own_steps_zero own 1 c1 in
+  line_in_joined here own ok quick tiles f 1 c1 (1, c1) omega omega omega hc stands
+  ∙ ap (arrive own 341) (line-same own tiles f g (1, c1) same)
+
+more-cycles-low : (c k : Cart) (m : Mmc3) (n : ℕ) → Mmc3Counts c m k → Mmc3Counts c m (cart_beside n k)
+more-cycles-low c k m n h =
+  let all : 1 * n - 0 * n ≡ n = omega in
+  subst (λ (x : ℕ). Mmc3Counts c m (cart_beside x k)) all ((mmc3_watches c m (λ d. d * n)).3 k 0 h)
+
+still-counts-low : (c k : Cart) (m : Mmc3) → Mmc3Counts c m k → Counted k
+still-counts-low c k m h = (h.0, ap (λ (x : Cart). x.board) h.1, h.5)
+
+-- Whole deferred line 0 on an MMC3 board (`line::counted_deferred_line0`), with decay and trailing cycles.
+pub deferred_counted :
+  (b : Beat) → Regular b → (l : Look) (p : Ppu) (c : Cart) (vid new : Video) (last faded : Ppu) (cycles : ℕ)
+  → (hit : Bool) (a1 a2 a3 : Column) (sprites : ℕ → Bool)
+  → Counted c → Sees l c → DeferredStarts p → b.from ≡ p.dot → p.addr_latch < 256
+  → Bytes p c → Wide p → length p.spr.secondary_oam ≡ 32 → length p.pixel.out ≡ 2 → Sized (shots_of p)
+  → let p' = shift_deferred (hit_zero p) p in
+    let q = picture_done hit a1 a2 a3 p' in
+    GivenPicture p' c hit a1 a2 a3
+    → Fetched q c last
+    → ((i : ℕ) → i < 8 → sprite_high q i ≡ sprites i)
+    → Painted 0 (line_value p' c) vid new
+    → length vid.pixels ≡ 61440 → length new.pixels ≡ 61440
+    → faded ≡ decay_dots (341 - b.from) last
+    → let k = line_over_low b (tiles_high q) sprites cycles c in
+      ((faded, k, set_pixel0 new (pixel_zero p)) ≡ after_line b cycles (p, c, vid)) × Counted k × Sees l k
+deferred_counted b regular l p c vid new last faded cycles hit a1 a2 a3 sprites (m, board, counts) sees ds from
+    hlatch bytes wide h32 h2 sized given f same painted hv1 hv2 decayed =
+  let p' = shift_deferred (hit_zero p) p in
+  let q = picture_done hit a1 a2 a3 p' in
+  let own = steps b in
+  let tiles = tiles_high q in
+  let here : Cart → Type 0 = Mmc3Counts c m in
+  let ok = mmc3_watches c m (past b) in
+  let hc : here c = mmc3_counts c m board counts in
+  let answers : Answers here p.ciram = answers-here here ok.0 p c hc bytes in
+  let starts' : Starts p' = shift_deferred_starts p (hit_zero p) ds sized in
+  let sized' : Sized (shots_of p') = shift_slots_sized 8 0 (shots_of p) sized in
+  let takes' : Takes p' c = starts_takes p' c starts' bytes wide h32 h2 sized' in
+  let image : show_dots 260 1 0 (line_value p' c) vid ≡ new =
+    line_shown 0 (line_value p' c) vid new.pixels omega hv1 hv2 painted.0 painted.1
+    ∙ (λ i. record vid { pixels = new.pixels; frames = sym painted.2 i }) in
+  let ends : OnWay → Cart = λ w. arrive own 341 (line_joined own 1 tiles sprites w) in
+  let e = ends (begun b false c) in
+  let spr_pic : sprite_high q ≡ sprite_high (evaluated p') = picture_sprites hit a1 a2 a3 p' in
+  let same_ev : (i : ℕ) → i < 8 → sprite_high (evaluated p') i ≡ sprites i =
+    λ i hi. sym (ap (λ (fn : ℕ → Bool). fn i) spr_pic) ∙ same i hi in
+  let made : (woven_dot (λ k. own (b.from + k)) (341 - b.from) p c vid ≡ (last, e, set_pixel0 new (pixel_zero p))) × here e =
+    elim (either (eqb b.from 0)) [
+      inl is0 ↦
+        let z0 : b.from ≡ 0 = (eqb-eq-true_iff b.from 0).0 is0 in
+        let dot0 : p.dot ≡ 0 = sym from ∙ z0 in
+        let c0 = own 0 c in
+        let hc0 : here c0 = ok.3 c 0 hc in
+        let at = latched (nt_addr p.v) p in
+        let at_small : at < 16384 = latched_small (nt_addr p.v) p.addr_latch hlatch in
+        let at_fits : bit_and at 16383 ≡ at = fits_bus at at_small in
+        let at_low : a12 at ≡ false =
+          ap a12 (sym at_fits) ∙ a12_latched (nt_addr p.v) p.addr_latch hlatch ∙ a12_name p.v in
+        let c1 = see false c0 in
+        let hc1 : here c1 = see_stays here own ok false c0 hc0 in
+        let p1 = deferred_after_d0 p c0 in
+        let p1' = shift_deferred (hit_zero p1) p1 in
+        let keep0 = d0-keeps-pixel0 p c0 ds.4 in
+        let p1'_eq : p1' ≡ shift_deferred (hit_zero p) p1 = λ k. shift_deferred (keep0.0 k) p1 in
+        let ds1 : DeferredStarts p1 =
+          (omega, ds.1, refl, ds.3, chip_settled p 1 (spr_show_secondary (raise p)) (dot0_bus p c0) p, ds.5, ds.6, ds.7) in
+        let starts1' : Starts p1' = shift_deferred_starts p1 (hit_zero p1) ds1 sized in
+        let takes1' : Takes p1' c = starts_takes p1' c starts1' bytes wide h32 h2 sized' in
+        let g_str : strikes p1' c 255 ≡ strikes p' c 255 =
+          ap (λ z. strikes z c 255) p1'_eq ∙ d0-strikes p c c0 (hit_zero p) 255 ds.4 in
+        let g1 : GivenPicture p1' c hit a1 a2 a3 =
+          (ap (λ b. b || hit) (λ k. p.sprite0_hit || keep0.0 k) ∙ given.0 ∙ sym g_str, given.1, given.2, given.3) in
+        let pic_eq : picture_done hit a1 a2 a3 p1' ≡ q =
+          ap (picture_done hit a1 a2 a3) p1'_eq
+          ∙ d0-picture-done hit a1 a2 a3 p c0 (hit_zero p) ds.4 ds.2 (start_is_fresh p' starts'.5 sized') in
+        let gf1 : GivenFetches false (picture_done hit a1 a2 a3 p1') c f.0 f.1 f.2 f.3 f.4 =
+          subst (λ z. GivenFetches false z c f.0 f.1 f.2 f.3 f.4) (sym pic_eq) f.5 in
+        let same_ev1 : (i : ℕ) → i < 8 → sprite_high (evaluated p1') i ≡ sprites i = λ i hi.
+          sym (ap (λ (fn : ℕ → Bool). fn i) (picture_sprites hit a1 a2 a3 p1'))
+          ∙ ap (λ z. sprite_high z i) pic_eq
+          ∙ same i hi in
+        let step0 : ppu_dot p c0 vid ≡ (p1, c1, vid) =
+          deferred_dot0 p c0 vid ds.4 ds.2 ds.1 dot0 ds.6 hlatch
+          ∙ (λ i. (p1, (ok.2 c0 at at_small hc0 ∙ ap (λ b. see b c0) at_low) i, vid)) in
+        let w = deferred-weaves here own ok p1 c c1 vid hc hc1 answers ds1.4 refl ds.1 refl ds.5 ds.6 h32 h2 sized in
+        let rest1 = deferred_from_one p1 c vid ds1.4 refl ds.1 refl ds.5 ds.6 h32 h2 sized in
+        let lg = line_given here ok.0 p1' c c vid hc hc takes1' (omega (ds.1)) refl hit a1 a2 a3 g1 f.0 f.1 f.2 f.3 f.4 gf1 in
+        let val_eq : show_dots 260 1 0 (line_value p1' c) vid ≡ new =
+          show_dots_same 260 1 0 (line_value p1' c) (line_value p' c) vid
+            (λ x _ _. ap (λ z. line_value z c x) p1'_eq ∙ d0-line-value p c c0 (hit_zero p) x ds.4)
+          ∙ image in
+        let board1 : dot_levels own (line_level tiles (sprite_high (evaluated p1'))) 1 340 c1 ≡ e =
+          from-one-low c c1 m b regular hc1 tiles (sprite_high (evaluated p1')) sprites same_ev1
+          ∙ ap ends (sym (begun-zero-low b c z0)) in
+        let count : 341 - b.from ≡ 341 = omega (z0) in
+        let place : (k : ℕ) → b.from + k ≡ k = λ k. omega (z0) in
+        let place1 : (k : ℕ) → suc k ≡ 1 + k = λ k. omega in
+        ( (λ i. woven_dot (λ k. own (place k i)) (count i) p c vid)
+          ∙ woven_dot_suc own 340 p c vid
+          ∙ ap (λ (x : Ppu × Cart × Video). woven_dot (λ k. own (suc k)) 340 x.0 x.1 x.2) step0
+          ∙ (λ i. woven_dot (λ k. own (place1 k i)) 340 p1 c1 vid)
+          ∙ w.0
+          ∙ (λ i.
+              ( (ap (λ (x : Ppu × Cart × Video). x.0) rest1 ∙ lg.0 ∙ ap (fetches_done false f.0 f.1 f.2 f.3 f.4) pic_eq ∙ sym f.6) i
+              , board1 i
+              , (ap (λ (x : Ppu × Cart × Video). x.2) rest1
+                 ∙ (λ j. set_pixel0 ((lg.3 ∙ (λ r. show_dots 260 1 (ds.1 r) (line_value p1' c) vid) ∙ val_eq) j) (keep0.1 j))) i
+              ))
+        , subst here board1 w.2
+        )
+      | inr not0 ↦
+        let one : b.from ≡ 1 = omega ((eqb-eq-false_iff b.from 0).0 not0, regular.5) in
+        let dot1 : p.dot ≡ 1 = sym from ∙ one in
+        let w = deferred-weaves here own ok p c c vid hc hc answers ds.4 ds.2 ds.1 dot1 ds.5 ds.6 h32 h2 sized in
+        let rest1 = deferred_from_one p c vid ds.4 ds.2 ds.1 dot1 ds.5 ds.6 h32 h2 sized in
+        let lg = line_given here ok.0 p' c c vid hc hc takes' (omega (ds.1)) dot1 hit a1 a2 a3 given f.0 f.1 f.2 f.3 f.4 f.5 in
+        let board1 : dot_levels own (line_level tiles (sprite_high (evaluated p'))) 1 340 c ≡ e =
+          from-one-low c c m b regular hc tiles (sprite_high (evaluated p')) sprites same_ev
+          ∙ ap ends (sym (begun-one-low b c one)) in
+        let count : 341 - b.from ≡ 340 = omega (one) in
+        let place : (k : ℕ) → b.from + k ≡ 1 + k = λ k. omega (one) in
+        ( (λ i. woven_dot (λ k. own (place k i)) (count i) p c vid)
+          ∙ w.0
+          ∙ (λ i.
+              ( (ap (λ (x : Ppu × Cart × Video). x.0) rest1 ∙ lg.0 ∙ sym f.6) i
+              , board1 i
+              , (ap (λ (x : Ppu × Cart × Video). x.2) rest1
+                 ∙ (λ j. set_pixel0 ((lg.3 ∙ (λ r. show_dots 260 1 (ds.1 r) (line_value p' c) vid) ∙ image) j) (pixel_zero p))) i
+              ))
+        , subst here board1 w.2
+        )
+    ] in
+  let n = 341 - b.from in
+  let k = line_over_low b tiles sprites cycles c in
+  let fades : Scene → Scene = λ x. (decay_dots (0 + n) x.0, x.1, x.2) in
+  let end_c : Scene → Scene = λ x. (x.0, cart_beside (cycles - past b 341) x.1, x.2) in
+  let all : 0 + n ≡ n = omega in
+  let ticks : woven_tick (λ j. own (b.from + j)) n p c vid ≡ (faded, e, set_pixel0 new (pixel_zero p)) =
+    ap (λ (x : Ppu). woven_tick (λ j. own (b.from + j)) n x c vid) (sym (decay_dots_zero p))
+    ∙ woven_ticks_are_dots (λ j. own (b.from + j)) n 0 p c vid (settled_is_idle p ds.4)
+    ∙ ap fades made.0
+    ∙ (λ i. (decay_dots (all i) last, e, set_pixel0 new (pixel_zero p)))
+    ∙ (λ i. (sym decayed i, e, set_pixel0 new (pixel_zero p))) in
+  let hk : here k = more-cycles-low c e m (cycles - past b 341) made.1 in
+  (sym (ap end_c ticks), still-counts-low c k m hk, sees_counted l c k m board hk sees)

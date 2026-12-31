@@ -8,8 +8,8 @@
 use apu::held;
 use cart::Cart;
 use cpu::Pins;
-use nes::{Input, Nes};
-use crate::{Quick, pages, quiet, sound};
+use nes::{Input, Nes, Wires};
+use crate::{Quick, Wiring, pages, quiet, sound};
 
 /// The next cycle, if its access is none of the picture chip's business. False if it may be, and then nothing
 /// has happened. The sound of the cycle is noted if somebody `listens`.
@@ -18,6 +18,16 @@ pub fn alone(nes: &mut Nes, quick: &mut Quick, input: Input, listens: bool) -> b
     ensures none { result ≡ false → (nes.new ≡ nes.old) × (quick.new ≡ quick.old) }
     ensures some { result ≡ true → specs.AloneGoes quick.old nes.old input listens quick.new nes.new }
 {
+    let wiring = Wiring::standard();
+    alone_wired(nes, quick, input, &wiring, listens)
+}
+
+/// [`alone`], with the console's [`Wiring`].
+pub fn alone_wired(nes: &mut Nes, quick: &mut Quick, input: Input, wiring: &Wiring, listens: bool) -> bool
+    requires ahead { specs.AheadWired wiring.now quick.old nes.old input }
+    ensures none { result ≡ false → (nes.new ≡ nes.old) × (quick.new ≡ quick.old) }
+    ensures some { result ≡ true → specs.AloneGoesWired wiring.now quick.old nes.old input listens quick.new nes.new }
+{
     if quick.left == 0 {
         return false;
     }
@@ -25,11 +35,12 @@ pub fn alone(nes: &mut Nes, quick: &mut Quick, input: Input, listens: bool) -> b
     if !nes::apart::waits(&nes.cart, pins) {
         return false;
     }
+    let lines = wiring.at(nes);
     let on_board = pins.write && pins.addr >= 0x4020;
     if nes::apart::sounds(pins) || on_board && nes.cart.irq() {
-        sounding(nes, quick, pins, input, listens);
+        sounding_wired(nes, quick, pins, input, wiring, lines, listens);
     } else {
-        silent(nes, quick, pins, input);
+        silent_wired(nes, quick, pins, input, wiring, lines);
     }
     if on_board {
         look_again(&nes.cart, quick);
@@ -39,17 +50,18 @@ pub fn alone(nes: &mut Nes, quick: &mut Quick, input: Input, listens: bool) -> b
 
 /// The cycle, if the sound chip has no part in the access either. A board whose interrupt line is up may take
 /// it down when it is written to, so that isn't such an access.
-fn silent(nes: &mut Nes, quick: &mut Quick, pins: Pins, input: Input)
-    requires ahead { specs.Ahead quick.old nes.old input }
+fn silent_wired(nes: &mut Nes, quick: &mut Quick, pins: Pins, input: Input, wiring: &Wiring, lines: Wires)
+    requires ahead { specs.AheadWired wiring.now quick.old nes.old input }
     requires some { 0 < quick.old.left }
+    requires wired { lines ≡ specs.wire_at wiring.now nes.old }
     requires waits { specs.waits nes.old.cart pins ≡ true }
     requires deaf { specs.sounds pins ≡ false }
     requires down { specs.on_board pins ≡ true → specs.cart_irq nes.old.cart ≡ false }
     requires driven { specs.CpuPinsOf nes.old.cpu pins }
-    ensures sem { (listens : Bool) → specs.Passed quick.old nes.old pins input listens quick.new nes.new }
+    ensures sem { (listens : Bool) → specs.PassedWired wiring.now quick.old nes.old pins input listens quick.new nes.new }
 {
     let odd = nes.apu.odd_cycle != (quick.behind % 2 == 1);
-    nes::apart::silent(nes, pins, input, odd, quick.map.irq);
+    nes::apart::silent_lines(nes, pins, input, lines, odd, quick.map.irq);
     quick.owed += 1;
     quick.behind += 1;
     quick.left -= 1;
@@ -57,16 +69,17 @@ fn silent(nes: &mut Nes, quick: &mut Quick, pins: Pins, input: Input)
 }
 
 /// The cycle, for which the sound chip catches up first.
-fn sounding(nes: &mut Nes, quick: &mut Quick, pins: Pins, input: Input, listens: bool)
-    requires ahead { specs.Ahead quick.old nes.old input }
+fn sounding_wired(nes: &mut Nes, quick: &mut Quick, pins: Pins, input: Input, wiring: &Wiring, lines: Wires, listens: bool)
+    requires ahead { specs.AheadWired wiring.now quick.old nes.old input }
     requires some { 0 < quick.old.left }
+    requires wired { lines ≡ specs.wire_at wiring.now nes.old }
     requires waits { specs.waits nes.old.cart pins ≡ true }
     requires driven { specs.CpuPinsOf nes.old.cpu pins }
-    ensures sem { specs.Passed quick.old nes.old pins input listens quick.new nes.new }
+    ensures sem { specs.PassedWired wiring.now quick.old nes.old pins input listens quick.new nes.new }
 {
     sound(&mut nes.apu, quick.behind, listens, &mut quick.heard);
     quick.behind = 0;
-    nes::apart::sounding(nes, pins, input);
+    nes::apart::sounding_lines(nes, pins, input, lines);
     if listens {
         held::add(&mut quick.heard, nes.apu.levels(), 1);
     }

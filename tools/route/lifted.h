@@ -34,7 +34,7 @@ LIFTED void lifted_write(Ctx *c, u32 ad, u32 m, u32 cyc);
 LIFTED u32 lifted_read(Ctx *c, u32 ad, u32 cyc) { c->lines = (u8)(ad >> 8); return rt_read(c, ad, cyc); }
 LIFTED void lifted_write(Ctx *c, u32 ad, u32 m, u32 cyc) {
 #if RT_WRAM
-    if (ad - 0x6000u < 0x2000u && rt_wram_open(c)) { RT_WRAM_AT(c->s, ad) = (u8)m; return; }
+    if (ad - 0x6000u < 0x2000u && rt_wram_open(c)) { WIDE_WRAM(ad); RT_WRAM_AT(c->s, ad) = (u8)m; return; }
 #endif
     write_io(c, ad, m, cyc);
 }
@@ -94,15 +94,19 @@ LIFTED void lifted_write(Ctx *c, u32 ad, u32 m, u32 cyc) {
 /* Memory that isn't known when the block is made. */
 /* An index may make the processor read twice: the interpreter knows how. */
 #define TWICE(ad) ((ad) - 0x2000u < 0x4000u && (((ad) & 0xE007u) == 0x2002u || ((ad) & 0xE007u) == 0x2007u || (ad) - 0x4015u < 3u))
+/* ... and where the first read is: without the carry into the high byte. */
+#define FIRST(ad) ((by & 0xFF00u) | ((ad) & 0xFFu))
 /* The cartridge's RAM, if it is there and switched on. */
 #if RT_WRAM
 #define WRAM_READ(ad) ((ad) - 0x6000u < 0x2000u && rt_wram_on(c))
 #define WRAM_WRITE(ad) ((ad) - 0x6000u < 0x2000u && rt_wram_open(c))
 #define WRAM(ad) RT_WRAM_AT(HOME, ad)
+#define WRAM_SET(ad) { WIDE_WRAM(ad); WRAM(ad) = (u8)m; }
 #else
 #define WRAM_READ(ad) 0
 #define WRAM_WRITE(ad) 0
 #define WRAM(ad) HOME->ram[0] /* never used */
+#define WRAM_SET(ad) {}
 #endif
 /* plain.h: what $2002 gives, and the writes that do next to nothing. They stay in the block. */
 #if RT_PLAIN
@@ -134,8 +138,8 @@ FN u32 lifted_pad(RtState *s, u32 ad) {
 #endif
 #define WRITE_REG(pc, next, n, act) STORE(pc, next, n, act)
 #define WRITE_BOARD(pc, next, n, act) STORE(pc, next, n, act)
-#define WRITE_ANY(pc, next, n, act) { if (ad >= 0x2000u && !WRAM_WRITE(ad)) { if (TWICE(ad)) LEAVE(pc); STORE(pc, next, n, act) } INSTR; act T(n); \
-    if (ad >= 0x2000u) WRAM(ad) = (u8)m; else { WROTE(ad) ram[ad & 0x7FFu] = (u8)m; } }
+#define WRITE_ANY(pc, next, n, act) { if (ad >= 0x2000u && !WRAM_WRITE(ad)) { if (TWICE(FIRST(ad))) LEAVE(pc); STORE(pc, next, n, act) } INSTR; act T(n); \
+    if (ad >= 0x2000u) WRAM_SET(ad) else { WROTE(ad) ram[ad & 0x7FFu] = (u8)m; } }
 #else
 /* After a register was used, `lim` may be another. */
 #define READ_REG(pc, n, act) { INSTR; T(n); m = lifted_read(c, ad, t - 1u); if (ad < 0x6000u) lim = rt_limit(c); act }
@@ -144,13 +148,13 @@ FN u32 lifted_pad(RtState *s, u32 ad) {
     else { m = lifted_read(c, ad, t - 1u); lim = rt_limit(c); } act }
 #define WRITE_REG(pc, next, n, act) { INSTR; act T(n); lifted_write(c, ad, m, t - 1u); if (ad < 0x6000u) lim = rt_limit(c); }
 #define WRITE_BOARD(pc, next, n, act) { INSTR; act T(n); lifted_write(c, ad, m, t - 1u); lim = rt_limit(c); GO(next); }
-#define WRITE_ANY(pc, next, n, act) { if (UNLIKELY(ad >= 0x8000u || TWICE(ad))) LEAVE(pc); INSTR; act T(n); \
-    if (ad < 0x2000u) ram[ad & 0x7FFu] = (u8)m; else if (WRAM_WRITE(ad)) WRAM(ad) = (u8)m; else { lifted_write(c, ad, m, t - 1u); lim = rt_limit(c); } }
+#define WRITE_ANY(pc, next, n, act) { if (UNLIKELY(ad >= 0x8000u || TWICE(FIRST(ad)))) LEAVE(pc); INSTR; act T(n); \
+    if (ad < 0x2000u) ram[ad & 0x7FFu] = (u8)m; else if (WRAM_WRITE(ad)) WRAM_SET(ad) else { lifted_write(c, ad, m, t - 1u); lim = rt_limit(c); } }
 #endif
 /* The address is known when this is compiled, so one of the branches stays. (No DO_ macro may have a comma outside of brackets.) */
 #define READ_IO(pc, n, act) if (WRAM_READ(ad)) { INSTR; T(n); m = WRAM(ad); act } else if (STATUS_READ(ad)) { INSTR; T(n); STATUS act } else READ_REG(pc, n, act)
-#define WRITE_IO(pc, next, n, act) if (WRAM_WRITE(ad)) { INSTR; act T(n); WRAM(ad) = (u8)m; } else if (SMALL_WRITE(ad)) { INSTR; act T(n); SMALL(ad) } else WRITE_REG(pc, next, n, act)
-#define RMW_IO(pc, n, act) { if (!WRAM_WRITE(ad)) LEAVE(pc); INSTR; T(n); m = WRAM(ad); act WRAM(ad) = (u8)m; }
+#define WRITE_IO(pc, next, n, act) if (WRAM_WRITE(ad)) { INSTR; act T(n); WRAM_SET(ad) } else if (SMALL_WRITE(ad)) { INSTR; act T(n); SMALL(ad) } else WRITE_REG(pc, next, n, act)
+#define RMW_IO(pc, n, act) { if (!WRAM_WRITE(ad)) LEAVE(pc); INSTR; T(n); m = WRAM(ad); act WRAM_SET(ad) }
 #define RMW_ANY(pc, n, act) { if (UNLIKELY(ad >= 0x2000u)) LEAVE(pc); INSTR; T(n); m = ram[ad & 0x7FFu]; act WROTE(ad) ram[ad & 0x7FFu] = (u8)m; }
 
 /* blocks.inc asks for each lot of blocks whether it is wanted. */

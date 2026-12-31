@@ -31,6 +31,9 @@ pub struct Vaus {
     /// CPU cycles that the inner timer takes: a trimmer inside the controller sets it, so it is
     /// a parameter.
     pub period: u16,
+    /// Whether M2 gates /OE on its way to the ports (`crate::Wires::gated`), so that each read clocks the register.
+    /// https://www.nesdev.org/wiki/DMA#Register_conflicts
+    pub gated: bool,
     pub shift: u8,
     /// The 12-bit counter. OUT0 clears it for as long as it is high.
     pub count: u16,
@@ -52,12 +55,13 @@ pub const PERIOD: u16 = 25;
 
 impl Vaus {
     /// UNPINNED: the shift register and the counter at power-on, taken as zero.
-    pub fn power_on(socket: Socket, period: u16) -> Vaus
-        ensures sem { result ≡ specs.vaus_power_on socket period }
+    pub fn power_on(socket: Socket, period: u16, gated: bool) -> Vaus
+        ensures sem { result ≡ specs.vaus_power_on socket period gated }
     {
         Vaus {
             socket,
             period,
+            gated,
             shift: 0,
             count: 0,
             converting: false,
@@ -83,7 +87,7 @@ impl Vaus {
     }
 
     /// One CPU cycle, with OUT0 and the ports' /OE mask (bit 0 = $4016, bit 1 = $4017) as the
-    /// cycle left them.
+    /// cycle left them. Where M2 gates /OE the mask says which port the cycle read.
     pub fn clock(&mut self, knob: Knob, out0: bool, oe: u8)
         ensures sem { self.new ≡ specs.vaus_clock self.old knob out0 oe }
     {
@@ -109,7 +113,8 @@ impl Vaus {
         ensures sem { self.new ≡ specs.vaus_select self.old oe }
     {
         let selected = self.is_selected(oe);
-        if self.selected && !selected {
+        let ended = if self.gated { selected } else { self.selected && !selected };
+        if ended {
             self.shift = ((self.shift & 0x7F) << 1) | (self.count & 1) as u8;
         }
         self.selected = selected;
