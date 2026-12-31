@@ -232,7 +232,8 @@ States of other boards are as they were, and so is the format's version.
 ## State Hash (`crates/search`)
 
 `search::hash128(bytes)` computes **MurmurHash3_x64_128** (Austin Appleby,
-2011, seed `0`, SMHasher verification checksum `0x6384BA69`).
+2011, seed `0`, SMHasher verification checksum `0x6384BA69`). That it does so for every
+input is proved against [`Murmur.antt`](../crates/search/specs/Murmur.antt).
 
 It is a fast, **non-cryptographic** 128-bit hash for in-memory hash tables.
 Two distinct keys can collide. An exhaustive search MUST compare the full key
