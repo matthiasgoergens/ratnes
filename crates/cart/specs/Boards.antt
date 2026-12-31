@@ -192,7 +192,7 @@ axrom_cpu_write_board b prg prg_ram addr byte =
     cond (leb 32768 addr)
         (let value = axrom_effective_write b prg prg_ram addr byte in
          record b {
-             prg_bank = bit_and value 7;
+             prg_bank = bit_and value 15;
              nametable_high = not (eqb (bit_and value 16) 0);
          })
         b

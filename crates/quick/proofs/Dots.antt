@@ -3,8 +3,9 @@ mod Dots ⦃this_target : ThisTarget⦄ where
 
 -- `src/dots.rt`: many of the picture chip's dots at once.
 
-from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≤◌
 from Rattle.cart.types use Cart, Dendy, Ntsc, Pal, Region
+from Rattle.core.specs.Lemmas.Auto use auto
 from Rattle.ppu.specs.Facts use ppu_tick_keeps_region
 from Rattle.ppu.specs.Many use
     decay_dots, decay_dots_zero, iter_tick, iter_tick_add, iter_tick_one, iter_tick_suc, iter_tick_zero,
@@ -14,16 +15,34 @@ from Rattle.ppu.specs.Stretches use DrawnDots, blank_count
 from Rattle.ppu.specs.Timing use lines_for, region_timing
 from Rattle.ppu.types use Ppu, Video, timing-RegionTiming as RegionTiming
 from Rattle.quick.crate.needs use
-    dots-heard-returns-clause-sem-goal, dots-one_by_one-loop-n-init-goal,
-    dots-one_by_one-loop-n-preserved-goal,
+    dots-blank_finish-returns-clause-sem-goal,
+    dots-blank_finish-returns-then-not-access_ready-clause-sem-goal,
+    dots-blank_finish-returns-then-room-eq0-clause-sem-goal,
+    dots-blank_finish-returns-then-sprite_overflow_pending-clause-sem-goal,
+    dots-blank_finish_step-returns-clause-sem-goal,
+    dots-blank_wait-returns-clause-sem-goal, dots-blank_wait-returns-clause-waits-goal,
+    dots-blank_wait-returns-then-n-eq0-clause-sem-goal,
+    dots-blank_wait-returns-then-n-eq0-clause-waits-goal,
+    dots-blank_wait-returns-then-not-access_ready-clause-sem-goal,
+    dots-blank_wait-returns-then-not-access_ready-clause-waits-goal,
+    dots-blank_wait_step-returns-clause-sem-goal,
+    dots-edge-returns-clause-sem-goal, dots-heard-returns-clause-sem-goal,
+    dots-lines_or_edge-returns-clause-sem-goal,
+    dots-one_by_one-loop-n-init-goal, dots-one_by_one-loop-n-preserved-goal,
     dots-others-returns-clause-sem-goal, dots-stretch-returns-clause-sem-goal,
     dots-stretch-returns-clause-waits-goal, dots-stretch-returns-then-not-settled-clause-sem-goal,
-    dots-stretch-returns-then-not-settled-clause-waits-goal, dots-ticks-loop-left-init-goal,
-    dots-ticks-loop-left-preserved-goal,
-    dots-ticks-stretch-done-requires-clause-timing-goal
+    dots-stretch-returns-then-not-settled-clause-waits-goal,
+    dots-stretch-returns-then-sprite_overflow_pending-clause-sem-goal,
+    dots-stretch-returns-then-sprite_overflow_pending-clause-waits-goal,
+    dots-ticks-loop-left-init-goal, dots-ticks-loop-left-preserved-goal,
+    dots-ticks-stretch-done-requires-clause-timing-goal,
+    dots-zero-returns-clause-sem-goal
+from Rattle.quick.specs.BlankAccess use
+    access_ready, blank_finish_dot, blank_finish_is_tick, blank_wait_sem, blank_wait_to, wait_dots
 from Rattle.quick.specs.Lag use Unheard
 from Rattle.quick.specs.Waiting use Waits, waits_blank, waits_dark, waits_none
-from RattleGenerated.Prelude use false, refl, true, ◌≡◌, ◌⊎◌
+from RattleGenerated.Prelude use bit_and, false, refl, true, ◌≡◌, ◌⊎◌
+from native.Bits use bit_and-le_right
 from std.Bool use true≢false
 from std.Logic use inl, inr
 from std.Path use ap, subst, sym, ◌∙◌
@@ -32,11 +51,17 @@ from std.Path use ap, subst, sym, ◌∙◌
 -- One stretch
 -- ============================================================================
 
+pub dots-stretch-returns-then-sprite_overflow_pending-clause-sem {𝓁} :
+  dots-stretch-returns-then-sprite_overflow_pending-clause-sem-goal {𝓁}
+dots-stretch-returns-then-sprite_overflow_pending-clause-sem known c =
+  iter_tick_zero known.args.ppu.old c known.args.video.old
+  ∙ (λ i. (sym known.end-ppu i, c, sym known.end-video i))
+
 pub dots-stretch-returns-then-not-settled-clause-sem {𝓁} :
   dots-stretch-returns-then-not-settled-clause-sem-goal {𝓁}
 dots-stretch-returns-then-not-settled-clause-sem known c =
-  iter_tick_zero known.args.ppu.old c known.args.video.old
-  ∙ (λ i. (sym known.end-ppu i, c, sym known.end-video i))
+  known.blank_wait.ensures.sem c known.args.video.old
+  ∙ (λ i. (known.args.ppu.new, c, sym known.end-video i))
 
 -- The dots without the fading of the register latch, and then that.
 faded :
@@ -70,10 +95,15 @@ dots-stretch-returns-clause-sem known =
   faded n old q known.args.ppu.new v w made known.decay.ensures.sem
 
 -- The board's clock can wait for them.
+pub dots-stretch-returns-then-sprite_overflow_pending-clause-waits {𝓁} :
+  dots-stretch-returns-then-sprite_overflow_pending-clause-waits-goal {𝓁}
+dots-stretch-returns-then-sprite_overflow_pending-clause-waits known =
+  waits_none known.args.ppu.old known.args.video.old
+
 pub dots-stretch-returns-then-not-settled-clause-waits {𝓁} :
   dots-stretch-returns-then-not-settled-clause-waits-goal {𝓁}
 dots-stretch-returns-then-not-settled-clause-waits known =
-  waits_none known.args.ppu.old known.args.video.old
+  known.blank_wait.ensures.waits known.args.video.old
 
 -- https://www.nesdev.org/wiki/PPU_frame_timing
 last-line : (r : Region) → (region_timing r).pre_render_line + 1 ≡ lines_for r
@@ -172,23 +202,70 @@ dots-one_by_one-loop-n-preserved known =
 pub dots-others-returns-clause-sem {𝓁} : dots-others-returns-clause-sem-goal {𝓁}
 dots-others-returns-clause-sem known =
   let start : Seen = (known.args.ppu.old, known.args.cart.old, known.args.video.old) in
-  let lined : Seen = (known.borrow-lines-2.new, known.borrow-lines-3.new, known.borrow-lines.new) in
-  let after_pre : Seen =
-    (known.borrow-pre_render-2.new, known.borrow-pre_render-3.new, known.borrow-pre_render.new) in
+  let lined : Seen =
+    (known.borrow-blank_finish-2.new, known.borrow-blank_finish-3.new, known.borrow-blank_finish.new) in
   let there : Seen = (known.args.ppu.new, known.args.cart.new, known.args.video.new) in
-  let done = known.lines-done.result in
-  let pre = known.pre_render-pre.result in
-  let first : lined ≡ go done start = known.lines-done.ensures.sem in
-  let second : after_pre ≡ go pre start =
-    more done pre pre start lined after_pre first known.pre_render-pre.ensures.sem
-      (omega (known.if-done-ne0.is)) in
-  elim known.if-pre-eq0.branch [
+  let done = known.blank_finish-done.result in
+  let first : lined ≡ go done start = known.blank_finish-done.ensures.sem in
+  elim known.if-done-eq0.branch [
     inl way ↦
-      more pre way.heard.result known.if-pre-eq0.value start after_pre there second
-        way.heard.ensures.sem (omega (way.if-pre-eq0.is, way.value-is))
+      more done way.lines_or_edge.result known.if-done-eq0.value start lined there first
+        way.lines_or_edge.ensures.sem (omega (way.if-done-eq0.is, way.value-is))
     | inr way ↦
       (λ i. (way.end-ppu i, way.end-cart i, way.end-video i))
-      ∙ second
+      ∙ first
+      ∙ ap (λ (j : ℕ). go j start) (sym way.value-is)
+  ]
+
+pub dots-lines_or_edge-returns-clause-sem {𝓁} : dots-lines_or_edge-returns-clause-sem-goal {𝓁}
+dots-lines_or_edge-returns-clause-sem known =
+  let start : Seen = (known.args.ppu.old, known.args.cart.old, known.args.video.old) in
+  let lined : Seen = (known.borrow-lines-2.new, known.borrow-lines-3.new, known.borrow-lines.new) in
+  let there : Seen = (known.args.ppu.new, known.args.cart.new, known.args.video.new) in
+  let done = known.lines-done.result in
+  let first : lined ≡ go done start = known.lines-done.ensures.sem in
+  elim known.if-done-eq0.branch [
+    inl way ↦
+      more done way.edge.result known.if-done-eq0.value start lined there first
+        way.edge.ensures.sem (omega (way.if-done-eq0.is, way.value-is))
+    | inr way ↦
+      (λ i. (way.end-ppu i, way.end-cart i, way.end-video i))
+      ∙ first
+      ∙ ap (λ (j : ℕ). go j start) (sym way.value-is)
+  ]
+
+pub dots-edge-returns-clause-sem {𝓁} : dots-edge-returns-clause-sem-goal {𝓁}
+dots-edge-returns-clause-sem known =
+  let start : Seen = (known.args.ppu.old, known.args.cart.old, known.args.video.old) in
+  let lined : Seen = (known.borrow-pre_render-2.new, known.borrow-pre_render-3.new, known.borrow-pre_render.new) in
+  let there : Seen = (known.args.ppu.new, known.args.cart.new, known.args.video.new) in
+  let done = known.pre_render-done.result in
+  let first : lined ≡ go done start = known.pre_render-done.ensures.sem in
+  elim known.if-done-eq0.branch [
+    inl way ↦
+      more done way.zero.result known.if-done-eq0.value start lined there first
+        way.zero.ensures.sem (omega (way.if-done-eq0.is, way.value-is))
+    | inr way ↦
+      (λ i. (way.end-ppu i, way.end-cart i, way.end-video i))
+      ∙ first
+      ∙ ap (λ (j : ℕ). go j start) (sym way.value-is)
+  ]
+
+pub dots-zero-returns-clause-sem {𝓁} : dots-zero-returns-clause-sem-goal {𝓁}
+dots-zero-returns-clause-sem known =
+  let start : Seen = (known.args.ppu.old, known.args.cart.old, known.args.video.old) in
+  let lined : Seen =
+    (known.borrow-deferred_line0-2.new, known.borrow-deferred_line0-3.new, known.borrow-deferred_line0.new) in
+  let there : Seen = (known.args.ppu.new, known.args.cart.new, known.args.video.new) in
+  let done = known.deferred_line0-done.result in
+  let first : lined ≡ go done start = known.deferred_line0-done.ensures.sem in
+  elim known.if-done-eq0.branch [
+    inl way ↦
+      more done way.heard.result known.if-done-eq0.value start lined there first
+        way.heard.ensures.sem (omega (way.if-done-eq0.is, way.value-is))
+    | inr way ↦
+      (λ i. (way.end-ppu i, way.end-cart i, way.end-video i))
+      ∙ first
       ∙ ap (λ (j : ℕ). go j start) (sym way.value-is)
   ]
 
@@ -257,3 +334,143 @@ dots-ticks-loop-left-preserved known =
       , same ∙ stretched ∙ ap (λ (j : ℕ). go j start) all
       )
   ]
+
+-- ============================================================================
+-- Pending `$2007` accesses in blanking
+-- ============================================================================
+
+line-width : (r : Region) → (region_timing r).dots_per_line ≡ 341
+line-width Ntsc = refl
+line-width Pal = refl
+line-width Dendy = refl
+
+within-line :
+  (line dot : ℕ) → dot < 341 → ((line * 341 + dot) / 341 ≡ line) × ((line * 341 + dot) % 341 ≡ dot)
+within-line line dot h = (omega (h), omega (h))
+
+next-line :
+  (line dot : ℕ) → 341 ≤ dot → dot < 682 →
+  ((line * 341 + dot) / 341 ≡ line + 1) × ((line * 341 + dot) % 341 ≡ dot - 341)
+next-line line dot h1 h2 = (omega (h1, h2), omega (h1, h2))
+
+pub dots-blank_wait_step-returns-clause-sem {𝓁} : dots-blank_wait_step-returns-clause-sem-goal {𝓁}
+dots-blank_wait_step-returns-clause-sem known =
+  let p = known.args.ppu.old in
+  let n = known.args.n in
+  let bus = bit_and p.v 16383 in
+  let low_ok : bit_and bus 255 ≤ 255 = bit_and-le_right bus 255 in
+  let low_mod : bit_and bus 255 % 256 ≡ bit_and bus 255 = omega (low_ok) in
+  let width : known.args.t.now.dots_per_line ≡ 341 =
+    ap (λ (t : RegionTiming). t.dots_per_line) known.requires.timing ∙ line-width p.region in
+  elim known.if-dot-width.branch
+    [ inl way ↦
+        let room : p.dot + n < 341 = grind (auto, width) in
+        let at = within-line p.scanline (p.dot + n) room in
+        grind (auto, width, low_mod, at.0, at.1)
+    | inr way ↦
+        let over : 341 ≤ p.dot + n = grind (auto, width) in
+        let small : p.dot + n < 682 = grind (auto) in
+        let at = next-line p.scanline (p.dot + n) over small in
+        grind (auto, width, low_mod, at.0, at.1)
+    ]
+
+pub dots-blank_wait-returns-then-not-access_ready-clause-sem {𝓁} :
+  dots-blank_wait-returns-then-not-access_ready-clause-sem-goal {𝓁}
+dots-blank_wait-returns-then-not-access_ready-clause-sem known c vid =
+  let end_p : known.args.ppu.new ≡ known.args.ppu.old = grind (auto) in
+  iter_tick_zero known.args.ppu.old c vid ∙ (λ i. (sym end_p i, c, vid))
+
+pub dots-blank_wait-returns-then-not-access_ready-clause-waits {𝓁} :
+  dots-blank_wait-returns-then-not-access_ready-clause-waits-goal {𝓁}
+dots-blank_wait-returns-then-not-access_ready-clause-waits known vid =
+  waits_none known.args.ppu.old vid
+
+pub dots-blank_wait-returns-then-n-eq0-clause-sem {𝓁} :
+  dots-blank_wait-returns-then-n-eq0-clause-sem-goal {𝓁}
+dots-blank_wait-returns-then-n-eq0-clause-sem known c vid =
+  let end_p : known.args.ppu.new ≡ known.args.ppu.old = grind (auto) in
+  iter_tick_zero known.args.ppu.old c vid ∙ (λ i. (sym end_p i, c, vid))
+
+pub dots-blank_wait-returns-then-n-eq0-clause-waits {𝓁} :
+  dots-blank_wait-returns-then-n-eq0-clause-waits-goal {𝓁}
+dots-blank_wait-returns-then-n-eq0-clause-waits known vid =
+  waits_none known.args.ppu.old vid
+
+pub dots-blank_wait-returns-clause-sem {𝓁} : dots-blank_wait-returns-clause-sem-goal {𝓁}
+dots-blank_wait-returns-clause-sem known =
+  let p = known.args.ppu.old in
+  let n = known.if-wl-room.n in
+  let ready : access_ready p ≡ true = grind (auto) in
+  let hl : 240 ≤ p.scanline = grind (auto) in
+  let hpre : p.scanline < (region_timing p.region).pre_render_line = grind (auto) in
+  let hpos : 0 < n = grind (auto) in
+  let hwl : n ≤ wait_dots p.ppudata_read_pending = grind (auto) in
+  let hroom : n ≤ blank_count (region_timing p.region) p.rendering_active p.scanline p.dot known.args.left =
+    grind (auto) in
+  let made : known.args.ppu.new ≡ decay_dots n (blank_wait_to n p) = grind (auto) in
+  let res = blank_wait_sem n p known.args.left ready known.requires.no_overflow hl hpre
+    known.ranges.ppu-invariant.dot_ok hpos hwl hroom in
+  λ c vid. res.0 c vid ∙ (λ i. (sym made i, c, vid))
+
+pub dots-blank_wait-returns-clause-waits {𝓁} : dots-blank_wait-returns-clause-waits-goal {𝓁}
+dots-blank_wait-returns-clause-waits known =
+  let p = known.args.ppu.old in
+  let n = known.if-wl-room.n in
+  let ready : access_ready p ≡ true = grind (auto) in
+  let hl : 240 ≤ p.scanline = grind (auto) in
+  let hpre : p.scanline < (region_timing p.region).pre_render_line = grind (auto) in
+  let hpos : 0 < n = grind (auto) in
+  let hwl : n ≤ wait_dots p.ppudata_read_pending = grind (auto) in
+  let hroom : n ≤ blank_count (region_timing p.region) p.rendering_active p.scanline p.dot known.args.left =
+    grind (auto) in
+  let res = blank_wait_sem n p known.args.left ready known.requires.no_overflow hl hpre
+    known.ranges.ppu-invariant.dot_ok hpos hwl hroom in
+  res.1
+
+pub dots-blank_finish_step-returns-clause-sem {𝓁} : dots-blank_finish_step-returns-clause-sem-goal {𝓁}
+dots-blank_finish_step-returns-clause-sem known =
+  let width : known.args.t.now.dots_per_line ≡ 341 =
+    ap (λ (t : RegionTiming). t.dots_per_line) known.requires.timing ∙ line-width known.args.ppu.old.region in
+  grind (auto, width)
+
+pub dots-blank_finish-returns-then-sprite_overflow_pending-clause-sem {𝓁} :
+  dots-blank_finish-returns-then-sprite_overflow_pending-clause-sem-goal {𝓁}
+dots-blank_finish-returns-then-sprite_overflow_pending-clause-sem known =
+  let end_p : known.args.ppu.new ≡ known.args.ppu.old = grind (auto) in
+  let end_c : known.args.cart.new ≡ known.args.cart.old = grind (auto) in
+  let end_v : known.args.video.new ≡ known.args.video.old = grind (auto) in
+  (λ i. (end_p i, end_c i, end_v i))
+  ∙ sym (iter_tick_zero known.args.ppu.old known.args.cart.old known.args.video.old)
+
+pub dots-blank_finish-returns-then-not-access_ready-clause-sem {𝓁} :
+  dots-blank_finish-returns-then-not-access_ready-clause-sem-goal {𝓁}
+dots-blank_finish-returns-then-not-access_ready-clause-sem known =
+  let end_p : known.args.ppu.new ≡ known.args.ppu.old = grind (auto) in
+  let end_c : known.args.cart.new ≡ known.args.cart.old = grind (auto) in
+  let end_v : known.args.video.new ≡ known.args.video.old = grind (auto) in
+  (λ i. (end_p i, end_c i, end_v i))
+  ∙ sym (iter_tick_zero known.args.ppu.old known.args.cart.old known.args.video.old)
+
+pub dots-blank_finish-returns-then-room-eq0-clause-sem {𝓁} :
+  dots-blank_finish-returns-then-room-eq0-clause-sem-goal {𝓁}
+dots-blank_finish-returns-then-room-eq0-clause-sem known =
+  let end_p : known.args.ppu.new ≡ known.args.ppu.old = grind (auto) in
+  let end_c : known.args.cart.new ≡ known.args.cart.old = grind (auto) in
+  let end_v : known.args.video.new ≡ known.args.video.old = grind (auto) in
+  (λ i. (end_p i, end_c i, end_v i))
+  ∙ sym (iter_tick_zero known.args.ppu.old known.args.cart.old known.args.video.old)
+
+pub dots-blank_finish-returns-clause-sem {𝓁} : dots-blank_finish-returns-clause-sem-goal {𝓁}
+dots-blank_finish-returns-clause-sem known =
+  let p = known.args.ppu.old in
+  let c = known.args.cart.old in
+  let v = known.args.video.old in
+  let ready : access_ready p ≡ true = grind (auto) in
+  let no_ovf : p.sprite_overflow_pending ≡ false = grind (auto) in
+  let hl : 240 ≤ p.scanline = grind (auto) in
+  let hpre : p.scanline < (region_timing p.region).pre_render_line = grind (auto) in
+  let hpos : 0 < blank_count (region_timing p.region) p.rendering_active p.scanline p.dot 1 = grind (auto) in
+  let step : (known.args.ppu.new, known.args.cart.new) ≡ blank_finish_dot p c = grind (auto) in
+  let v_eq : known.args.video.new ≡ v = grind (auto) in
+  (λ i. ((step i).0, (step i).1, v_eq i))
+  ∙ blank_finish_is_tick p c v ready no_ovf hl hpre known.ranges.ppu-invariant.dot_ok hpos

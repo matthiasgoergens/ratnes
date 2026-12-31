@@ -26,6 +26,11 @@ pub fn standard_pads() -> Pads {
     Pads { wired: false, open: 0 }
 }
 
+/// What the console with these ports does to its sound after the converters.
+pub fn circuit(pads: Pads) -> crate::wav::Circuit {
+    if pads.open == FAMICOM_OPEN { crate::wav::Circuit::Famicom } else { crate::wav::Circuit::Nes }
+}
+
 /// Select and Start, in the order in which a pad sends its buttons.
 pub const NOT_ON_THE_SECOND: u8 = 0x0C;
 /// The second pad's Start stands for somebody who blows into its microphone, as in an FM2 movie with

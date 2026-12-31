@@ -65,10 +65,25 @@ impl Gun {
         let mut light: Vec<u32> = Vec::with_capacity(512);
         let mut value: u16 = 0;
         while value < 512 {
-            light.push(brightness(value, region));
+            light.push(brightness(crate::png::pixel_to_rgb(value, region)));
             value += 1;
         }
         Gun { zapper: Zapper::power_on(LEAK, HOLD), socket, turns, next: 0, aim: AWAY, light }
+    }
+
+    /// The screen is that of a Vs. System with this PPU, as `rgb.rt` numbers them.
+    pub fn watch_rgb(&mut self, ppu: u8) {
+        let mut value: u16 = 0;
+        while value < 512 {
+            self.light[value as usize] = brightness(crate::rgb::colour(value, ppu));
+            value += 1;
+        }
+    }
+
+    /// What the Vs. System's gun answers in place of a stick. That its sensor and its trigger are as slow as the
+    /// Zapper's is UNPINNED. https://www.nesdev.org/wiki/Zapper#Output_($4016/$4017_read)
+    pub fn report(&self) -> u8 {
+        self.zapper.report()
     }
 
     /// Adds what the gun puts on the ports.
@@ -125,8 +140,8 @@ fn apart(a: u16, b: u16) -> u32 {
 }
 
 /// The light of a pixel in the units of `nes::zapper::LIT`. A tube's light goes about with the square of the signal.
-fn brightness(value: u16, region: Region) -> u32 {
-    let (r, g, b) = crate::png::pixel_to_rgb(value, region);
+fn brightness(colour: (u8, u8, u8)) -> u32 {
+    let (r, g, b) = colour;
     let (r, g, b) = (r as u32, g as u32, b as u32);
     (RED * r * r + GREEN * g * g + BLUE * b * b) >> 10
 }

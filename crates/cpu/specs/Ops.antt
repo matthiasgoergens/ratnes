@@ -435,15 +435,17 @@ las_p p s m = set_nz_p p (las_val s m)
 
 -- High-byte term for SH* indexed stores (SHA/SHY/SHX/TAS).
 -- If RDY went low on the preceding dummy read cycle (DMA stall), the NMOS 6502
--- drops the `& (H + 1)` term on the write cycle (and writes to uncorrupted `H + 1`).
--- https://www.nesdev.org/wiki/CPU_unofficial_opcodes
+-- drops the `& (H + 1)` term from the byte that it writes, but not from the address:
+-- "In case there's a page crossing, the high byte of the computed address is ANDed with X
+-- regardless of what RDY does." The Visual 2A03 does the same for all four stores.
+-- https://www.nesdev.org/wiki/Programming_with_unofficial_opcodes
 abbrev pub sh_term : ℕ → Bool → ℕ → ℕ
 sh_term base_hi rdy_dropped raw =
     cond rdy_dropped raw (bit_and raw (wrap8_add base_hi 1))
 
-abbrev pub sh_addr_hi : ℕ → Bool → Bool → ℕ → ℕ
-sh_addr_hi base_hi crossed rdy_dropped val =
-    cond crossed (cond rdy_dropped (wrap8_add base_hi 1) val) base_hi
+abbrev pub sh_addr_hi : ℕ → Bool → ℕ → ℕ
+sh_addr_hi base_hi crossed val =
+    cond crossed (bit_and val (wrap8_add base_hi 1)) base_hi
 
 -- SHA / AHX / AXA ($93 indirect,Y; $9F absolute,Y):
 -- store A & X & (H + 1) (or A & X when rdy_dropped).

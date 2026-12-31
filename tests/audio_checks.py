@@ -85,11 +85,12 @@ def read_wav(path):
     return sr, struct.unpack(f"<{n}h", raw)
 
 
-def render_wav(rom_path, frames=None, movie_lines=None, wall_timeout=DEFAULT_WALL_TIMEOUT):
-    """Render `rom_path` to 48 kHz mono PCM via `ratnes run --wav`."""
+def render_wav(rom_path, frames=None, movie_lines=None, wall_timeout=DEFAULT_WALL_TIMEOUT, sound="none"):
+    """Render `rom_path` to 48 kHz mono PCM via `ratnes run --wav`: the converters' levels as they are, as the checks
+    here read them, or what comes out of a console that has the filters called `sound`."""
     with tempfile.TemporaryDirectory() as td:
         wav_path = os.path.join(td, "out.wav")
-        args = [ratnes_bin(), "run", rom_path, "--wav", wav_path]
+        args = [ratnes_bin(), "run", rom_path, "--wav", wav_path, "--sound-filter", sound]
         if movie_lines is not None:
             mov_path = os.path.join(td, "in.fm2")
             with open(mov_path, "w", encoding="utf-8") as f:

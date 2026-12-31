@@ -1,0 +1,500 @@
+from RattleGenerated.Prelude use ThisTarget
+mod LineZero ⦃this_target : ThisTarget⦄ where
+
+-- Proofs for line 0 after a skipped pre-render dot (`clocks::line_low_zero`,
+-- `line::deferred_starts`, `line::shift_slot_one`, `line::prepare_deferred`,
+-- `line::deferred_line0`, `line::counted_deferred_line0`, `lag::deferred_line0`).
+
+from Prim.Native.Nat use suc, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.cart.specs.ManyParts use cart_beside
+from Rattle.cart.types use Cart
+from Rattle.core.specs.Lemmas.Auto use auto
+from Rattle.nes.specs.Clock use ppu_div, timing_spec
+from Rattle.nes.specs.Dots use after_dots, counted_on
+from Rattle.nes.specs.Picture use picture
+from Rattle.nes.specs.Woven use between, given, woven_skips
+from Rattle.nes.types use Nes, Output
+from Rattle.ppu.specs.Commute use iter_dot
+from Rattle.ppu.specs.Front use Sized
+from Rattle.ppu.specs.Line use picture_done
+from Rattle.ppu.specs.Many use iter_tick, iter_tick_zero
+from Rattle.ppu.specs.Tiles use Bytes, Wide, line_value
+from Rattle.ppu.specs.Units use shots_of, with_shots
+from Rattle.ppu.specs.Watch use
+    OnWay, arrive, column_turns, joined_sprites, joined_sprites_suc, joined_sprites_zero, line_joined,
+    tiles_high, turn
+from Rattle.ppu.specs.Woven use woven_tick
+from Rattle.ppu.types use Ppu, Video
+from Rattle.quick.crate.needs use
+    clocks-line_low_zero-loop-i-preserved-goal, clocks-line_low_zero-returns-clause-sem-goal,
+    lag-deferred_line0-returns-clause-sem-goal,
+    line-counted_deferred_line0-after-requires-clause-inside-goal,
+    line-counted_deferred_line0-front-requires-clause-starts-goal,
+    line-counted_deferred_line0-returns-clause-sem-goal,
+    line-deferred_line0-after-requires-clause-inside-goal,
+    line-deferred_line0-front-requires-clause-starts-goal,
+    line-deferred_line0-returns-clause-sem-goal,
+    line-deferred_line0-returns-then-counts-clause-sem-goal,
+    line-deferred_line0-returns-then-left-need-clause-sem-goal,
+    line-deferred_starts-loop-i-init-goal, line-deferred_starts-loop-i-preserved-goal,
+    line-deferred_starts-returns-clause-sem-goal,
+    line-prepare_deferred-loop-i-preserved-goal, line-prepare_deferred-returns-clause-sem-goal,
+    line-shift_slot_one-returns-clause-sem-goal
+from Rattle.quick.specs.Clocks use
+    Regular, begun, flags, last_turns, line_over_low, over_rest, past, past_is, steps, steps_between,
+    turn_if, turn_within, two_turns
+from Rattle.quick.specs.Counting use Counted, Halves, after_line
+from Rattle.quick.specs.Draw use Painted
+from Rattle.quick.specs.Heard use Quiet
+from Rattle.quick.specs.Line use Fetched, Pictured, Scene, Starts, line_ticks
+from Rattle.quick.specs.LineZero use
+    DeferredStarts, deferred_counted, deferred_line_dots, hit_zero, pixel_zero, set_pixel0,
+    shift_deferred, shift_deferred_starts, shift_slot, shift_slots, shift_slots_suc, shift_slots_zero
+from Rattle.quick.specs.Look use Sees
+from Rattle.quick.specs.Waiting use line_fits
+from Rattle.quick.types use clocks-Beat as Beat
+from RattleGenerated.Prelude use Bool, List, cond, false, length, not, refl, true, ◌&&◌, ◌||◌, ◌≡◌, ◌⊎◌
+from native.List use get_elem?-eq-get_or, get_or
+from std.Logic use inl, inr
+from std.Option use some-injective
+from std.Path use ap, subst, sym, ◌∙◌
+
+or-true : (b : Bool) → (b || true) ≡ true
+or-true true = refl
+or-true false = refl
+
+or-false : (b : Bool) → (b || false) ≡ b
+or-false true = refl
+or-false false = refl
+
+-- ---- `clocks::line_low_zero` ----
+
+pub clocks-line_low_zero-loop-i-preserved {𝓁} : clocks-line_low_zero-loop-i-preserved-goal {𝓁}
+clocks-line_low_zero-loop-i-preserved known =
+  let b : Beat = known.args.beat.now in
+  let own = steps b in
+  let bits : List Bool = known.args.sprites.now in
+  let hs : ℕ → Bool = flags bits in
+  let i : ℕ = known.loop-i.i in
+  let up : Bool = known.loop-i.up in
+  let high : Bool = known.element-sprites.value in
+  let few : i < 8 = known.loop-i-test.is in
+  let inv = known.loop-i.invariant in
+  let w : OnWay = (known.loop-i.way.at, known.loop-i.cart) in
+  let w1 : OnWay = (known.borrow-turn-7.new.at, known.borrow-turn-8.new) in
+  let w2 : OnWay = (known.borrow-turn-9.new.at, known.borrow-turn-10.new) in
+  let d : ℕ = 8 * i + 257 in
+  let e : ℕ = 8 * i + 261 in
+  let falls : known.after-if-up.value ≡ (up && not high) =
+    elim known.after-if-up.branch [
+      inl way ↦ way.value-is ∙ (λ j. sym way.if-up.is j && not (sym way.if-not-high.is j))
+      | inr way ↦ elim way.not-then-up.branch [
+          inl low ↦ way.value-is ∙ (λ j. sym low.if-up.is j && not high)
+          | inr stays ↦ way.value-is ∙ (λ j. sym stays.if-up.is j && not (sym stays.if-not-high.is j))
+        ]
+    ] in
+  let rises : known.after-if-high.value ≡ (high && not up) =
+    elim known.after-if-high.branch [
+      inl way ↦ way.value-is ∙ (λ j. sym way.if-high.is j && not (sym way.if-not-up.is j))
+      | inr way ↦ elim way.not-then-high.branch [
+          inl low ↦ way.value-is ∙ (λ j. sym low.if-high.is j && not up)
+          | inr stays ↦ way.value-is ∙ (λ j. sym stays.if-high.is j && not (sym stays.if-not-up.is j))
+        ]
+    ] in
+  let one : w1 ≡ turn_if b known.after-if-up.value d false w = known.turn-4.ensures.sem in
+  let two : w2 ≡ turn_if b known.after-if-high.value e true w1 = known.turn-5.ensures.sem in
+  let both : w2 ≡ cond high (cond up w (turn own e true w)) (cond up (turn own d false w) w) =
+    two
+    ∙ (λ j. turn_if b (rises j) e true (one j))
+    ∙ (λ j. turn_if b (high && not up) e true (turn_if b (falls j) d false w))
+    ∙ two_turns b up high d e w in
+  let bit : hs i ≡ high =
+    some-injective (hs i) high
+      (sym (get_elem?-eq-get_or bits false (omega (few, known.ranges.sprites-length))) ∙ known.element-sprites.is) in
+  let there : suc i ≡ known.i.result = omega (known.i.is) in
+  let m : ℕ = 8 - known.i.result in
+  let left : 8 - i ≡ suc m = omega (few, known.i.is) in
+  let started : OnWay = column_turns own 1 known.args.tiles (begun b false known.args.cart.old) in
+  let first : w1.0 ≤ 8 * i + 258 =
+    subst-at (sym (ap (λ (x : OnWay). x.0) one))
+      (turn_within b known.after-if-up.value d false w (8 * i + 258) omega (omega (inv.2))) in
+  let second : w2.0 ≤ 8 * i + 265 =
+    subst-at (sym (ap (λ (x : OnWay). x.0) two))
+      (turn_within b known.after-if-high.value e true w1 (8 * i + 265) omega (omega (first))) in
+  let same : joined_sprites own hs m known.i.result high w2 ≡ joined_sprites own hs 8 0 known.args.tiles started =
+    (λ j. joined_sprites own hs m (sym there j) high (both j))
+    ∙ (λ j.
+        joined_sprites own hs m (suc i) (sym bit j)
+          (cond (sym bit j) (cond up w (turn own e true w)) (cond up (turn own d false w) w)))
+    ∙ sym (joined_sprites_suc own hs m i up w)
+    ∙ (λ j. joined_sprites own hs (sym left j) i up w)
+    ∙ inv.3 in
+  (omega (few, known.i.is), known.turn-5.ensures.given, omega (second, known.i.is), same)
+  where
+    subst-at : {x y n : ℕ} → x ≡ y → x ≤ n → y ≤ n
+    subst-at e h = omega (e, h)
+
+pub clocks-line_low_zero-returns-clause-sem {𝓁} : clocks-line_low_zero-returns-clause-sem-goal {𝓁}
+clocks-line_low_zero-returns-clause-sem known =
+  let b : Beat = known.args.beat.now in
+  let regular = known.requires.regular in
+  let own = steps b in
+  let tiles : Bool = known.args.tiles in
+  let hs : ℕ → Bool = flags known.args.sprites.now in
+  let up : Bool = known.loop-i.up in
+  let cycles : ℕ = known.args.cycles in
+  let inv = known.loop-i.invariant in
+  let w : OnWay = (known.loop-i.way.at, known.loop-i.cart) in
+  let w1 : OnWay = (known.borrow-turn-11.new.at, known.borrow-turn-12.new) in
+  let w2 : OnWay = (known.borrow-turn-13.new.at, known.borrow-turn-14.new) in
+  let w3 : OnWay = (known.borrow-turn-15.new.at, known.borrow-turn-16.new) in
+  let all : known.loop-i.i ≡ 8 = omega (inv.0, known.loop-i-test.is) in
+  let none : 8 - known.loop-i.i ≡ 0 = omega (all) in
+  let one : w1 ≡ turn_if b up 321 false w = known.turn-6.ensures.sem in
+  let two : w2 ≡ turn_if b tiles 325 true w1 = known.turn-7.ensures.sem in
+  let three : w3 ≡ turn_if b tiles 337 false w2 = known.turn-8.ensures.sem in
+  let start : OnWay = begun b false known.args.cart.old in
+  let sprites : OnWay = joined_sprites own hs 8 0 tiles (column_turns own 1 tiles start) in
+  let done : w1 ≡ sprites =
+    one
+    ∙ sym (joined_sprites_zero own hs 8 up w)
+    ∙ (λ j. joined_sprites own hs (sym none j) (sym all j) up w)
+    ∙ inv.3 in
+  let line : w3 ≡ line_joined own 1 tiles hs start =
+    three
+    ∙ ap (turn_if b tiles 337 false) two
+    ∙ last_turns b tiles w1
+    ∙ (λ j. cond tiles (turn own 337 false (turn own 325 true (done j))) (done j)) in
+  let at0 : w.0 ≤ 341 = omega (inv.2, all) in
+  let at1 : w1.0 ≤ 341 =
+    subst-at (sym (ap (λ (x : OnWay). x.0) one)) (turn_within b up 321 false w 341 omega at0) in
+  let at2 : w2.0 ≤ 341 =
+    subst-at (sym (ap (λ (x : OnWay). x.0) two)) (turn_within b tiles 325 true w1 341 omega at1) in
+  let at3 : w3.0 ≤ 341 =
+    subst-at (sym (ap (λ (x : OnWay). x.0) three)) (turn_within b tiles 337 false w2 341 omega at2) in
+  known.beside.ensures.sem
+  ∙ (λ j. cart_beside (cycles - known.turn-8.ensures.given j) w3.1)
+  ∙ over_rest b regular w3.0 cycles w3.1 at3 known.requires.enough
+  ∙ ap (λ (x : OnWay). cart_beside (cycles - past b 341) (arrive own 341 x)) line
+  where
+    subst-at : {x y n : ℕ} → x ≡ y → x ≤ n → y ≤ n
+    subst-at e h = omega (e, h)
+
+-- ---- `line::deferred_starts` ----
+
+pub line-deferred_starts-loop-i-init {𝓁} : line-deferred_starts-loop-i-init-goal {𝓁}
+line-deferred_starts-loop-i-init _ = (omega, omega, λ _ h0 h1. absurd (omega (h0, h1)))
+
+pub line-deferred_starts-loop-i-preserved {𝓁} : line-deferred_starts-loop-i-preserved-goal {𝓁}
+line-deferred_starts-loop-i-preserved known =
+  let p = known.args.ppu.now in
+  let i = known.loop-i.i in
+  let lt : i < length p.spr.is_zero = omega (known.loop-i-test.is, known.ranges.ppu-spr-is_zero-length) in
+  ( omega (known.loop-i.invariant.0, known.i.is)
+  , omega (known.loop-i-test.is, known.i.is)
+  , λ j h0 hj.
+      let cases : (j < i) ⊎ (j ≡ i) = omega (hj, known.i.is) in
+      elim cases [
+        inl before ↦ known.loop-i.invariant.2 j h0 before
+        | inr same ↦ grind (auto, same, get_elem?-eq-get_or p.spr.is_zero false lt)
+      ]
+  )
+
+pub line-deferred_starts-returns-clause-sem {𝓁} : line-deferred_starts-returns-clause-sem-goal {𝓁}
+line-deferred_starts-returns-clause-sem known _ =
+  let all : known.loop-i.i ≡ 8 = omega (known.loop-i.invariant.1, known.loop-i-test.is) in
+  ( grind (auto)
+  , grind (auto)
+  , grind (auto)
+  , grind (auto)
+  , grind (auto)
+  , grind (auto)
+  , grind (auto)
+  , λ j h0 hj. known.loop-i.invariant.2 j h0 (omega (hj, all))
+  )
+
+-- ---- `line::shift_slot_one` and `line::prepare_deferred` ----
+
+pub line-shift_slot_one-returns-clause-sem {𝓁} : line-shift_slot_one-returns-clause-sem-goal {𝓁}
+line-shift_slot_one-returns-clause-sem known =
+  let p = known.args.ppu.old in
+  let i = known.args.i in
+  let lt_x : i < length p.spr.x = omega (known.requires.slot, known.ranges.ppu-spr-x-length) in
+  let lt_on : i < length p.spr.active = omega (known.requires.slot, known.ranges.ppu-spr-active-length) in
+  let lt_lo : i < length p.spr.pat_lo = omega (known.requires.slot, known.ranges.ppu-spr-pat_lo-length) in
+  let lt_hi : i < length p.spr.pat_hi = omega (known.requires.slot, known.ranges.ppu-spr-pat_hi-length) in
+  grind (auto,
+    get_elem?-eq-get_or p.spr.x 0 lt_x,
+    get_elem?-eq-get_or p.spr.active false lt_on,
+    get_elem?-eq-get_or p.spr.pat_lo 0 lt_lo,
+    get_elem?-eq-get_or p.spr.pat_hi 0 lt_hi)
+
+pub line-prepare_deferred-loop-i-preserved {𝓁} : line-prepare_deferred-loop-i-preserved-goal {𝓁}
+line-prepare_deferred-loop-i-preserved known =
+  let p0 = known.args.ppu.old in
+  let cur = known.loop-i.ppu in
+  let nxt = known.borrow-shift_slot_one.new in
+  let i = known.loop-i.i in
+  let hi : i < 8 = known.loop-i-test.is in
+  let step : 8 - i ≡ suc (8 - (i + 1)) = omega (hi) in
+  let next : known.i.result ≡ i + 1 = known.i.is in
+  let shifted : nxt ≡ with_shots cur (shift_slot i (shots_of cur)) = known.shift_slot_one.ensures.sem in
+  let eq : with_shots nxt (shift_slots (8 - known.i.result) known.i.result (shots_of nxt))
+      ≡ with_shots p0 (shift_slots 8 0 (shots_of p0)) =
+    (λ k. with_shots (shifted k) (shift_slots (8 - next k) (next k) (shots_of (shifted k))))
+    ∙ ap (with_shots cur) (sym (shift_slots_suc (8 - (i + 1)) i (shots_of cur)))
+    ∙ (λ k. with_shots cur (shift_slots (sym step k) i (shots_of cur)))
+    ∙ known.loop-i.invariant.1 in
+  (omega (hi, known.i.is), eq)
+
+pub line-prepare_deferred-returns-clause-sem {𝓁} : line-prepare_deferred-returns-clause-sem-goal {𝓁}
+line-prepare_deferred-returns-clause-sem known =
+  let p = known.args.ppu.old in
+  let cur = known.loop-i.ppu in
+  let all : known.loop-i.i ≡ 8 = omega (known.loop-i.invariant.0, known.loop-i-test.is) in
+  let none : 8 - known.loop-i.i ≡ 0 = omega (all) in
+  let p_end : cur ≡ with_shots p (shift_slots 8 0 (shots_of p)) =
+    sym (ap (with_shots cur) (shift_slots_zero known.loop-i.i (shots_of cur)))
+    ∙ (λ k. with_shots cur (shift_slots (sym none k) known.loop-i.i (shots_of cur)))
+    ∙ known.loop-i.invariant.1 in
+  grind (auto, p_end, or-true p.sprite0_hit, or-false p.sprite0_hit)
+
+-- ---- `line::deferred_line0` ----
+
+pub line-deferred_line0-returns-then-counts-clause-sem {𝓁} :
+  line-deferred_line0-returns-then-counts-clause-sem-goal {𝓁}
+line-deferred_line0-returns-then-counts-clause-sem known =
+  (λ i. (known.end-ppu i, known.end-cart i, known.end-video i))
+  ∙ sym (iter_tick_zero known.args.ppu.old known.args.cart.old known.args.video.old)
+
+pub line-deferred_line0-returns-then-left-need-clause-sem {𝓁} :
+  line-deferred_line0-returns-then-left-need-clause-sem-goal {𝓁}
+line-deferred_line0-returns-then-left-need-clause-sem known =
+  (λ i. (known.end-ppu i, known.end-cart i, known.end-video i))
+  ∙ sym (iter_tick_zero known.args.ppu.old known.args.cart.old known.args.video.old)
+
+pub line-deferred_line0-front-requires-clause-starts {𝓁} :
+  line-deferred_line0-front-requires-clause-starts-goal {𝓁}
+line-deferred_line0-front-requires-clause-starts known =
+  let p = known.args.ppu.old in
+  let ds : DeferredStarts p = known.deferred_starts.ensures.sem known.if-not-deferred_starts.is in
+  let sized : Sized (shots_of p) =
+    ( known.ranges.ppu-spr-x-length, known.ranges.ppu-spr-active-length
+    , known.ranges.ppu-spr-pat_lo-length, known.ranges.ppu-spr-pat_hi-length
+    ) in
+  subst Starts (sym known.prepare_deferred.ensures.sem)
+    (shift_deferred_starts p known.hit_zero-hit0.result ds sized)
+
+pub line-deferred_line0-after-requires-clause-inside {𝓁} :
+  line-deferred_line0-after-requires-clause-inside-goal {𝓁}
+line-deferred_line0-after-requires-clause-inside known =
+  let ds : DeferredStarts known.args.ppu.old =
+    known.deferred_starts.ensures.sem known.if-not-deferred_starts.is in
+  omega (
+    ap (λ (z : Ppu). z.scanline) known.front.ensures.sem.5,
+    ap (λ (z : Ppu). z.scanline) known.prepare_deferred.ensures.sem,
+    ds.1)
+
+pub line-deferred_line0-returns-clause-sem {𝓁} : line-deferred_line0-returns-clause-sem-goal {𝓁}
+line-deferred_line0-returns-clause-sem known =
+  let p : Ppu = known.args.ppu.old in
+  let c : Cart = known.args.cart.old in
+  let vid : Video = known.args.video.old in
+  let ds : DeferredStarts p = known.deferred_starts.ensures.sem known.if-not-deferred_starts.is in
+  let quiet : Quiet c =
+    ((known.covers.ensures.sem known.if-not-covers.is).0, sym known.counts.ensures.sem ∙ known.if-counts.is) in
+  let p' = shift_deferred (hit_zero p) p in
+  let prep_eq : known.borrow-prepare_deferred.new ≡ p' =
+    known.prepare_deferred.ensures.sem ∙ ap (λ h. shift_deferred h p) known.hit_zero-hit0.ensures.sem in
+  let bytes : Bytes p c = subst (λ z. Bytes z c) prep_eq known.front.ensures.bytes in
+  let wide : Wide p =
+    ( known.ranges.ppu-bg-shift_pat_lo, known.ranges.ppu-bg-shift_pat_hi
+    , known.ranges.ppu-bg-shift_at_lo, known.ranges.ppu-bg-shift_at_hi
+    ) in
+  let sized : Sized (shots_of p) =
+    ( known.ranges.ppu-spr-x-length, known.ranges.ppu-spr-active-length
+    , known.ranges.ppu-spr-pat_lo-length, known.ranges.ppu-spr-pat_hi-length
+    ) in
+  let made = subst (λ z. Pictured z c known.borrow-front-2.new) prep_eq known.front.ensures.sem in
+  let q : Ppu = picture_done made.0 made.1 made.2 made.3 p' in
+  let shown : Video = known.borrow-front.new in
+  let last : Ppu = known.borrow-after-2.new in
+  let fetched : Fetched q c last = subst (λ x. Fetched x c last) made.5 known.after.ensures.sem in
+  let painted : Painted 0 (line_value p' c) vid shown =
+    subst (λ y. Painted y (line_value p' c) vid shown) ds.1
+      (subst (λ z. Painted z.scanline (line_value z c) vid shown) prep_eq known.front.ensures.screen) in
+  let vid_eq : known.args.video.new ≡ set_pixel0 shown (pixel_zero p) =
+    known.put_pixel0.ensures.sem
+    ∙ (λ i. set_pixel0 (known.after.ensures.screen i) (known.pixel_zero-pixel0.ensures.sem i)) in
+  let count = known.count.result in
+  let dots_eq : (last, known.args.cart.new, known.args.video.new) ≡ iter_dot count p c vid =
+    (λ i. (last, known.heard.ensures.sem i, vid_eq i))
+    ∙ deferred_line_dots p c vid shown last made.0 made.1 made.2 made.3 quiet ds bytes wide
+        known.ranges.ppu-addr_latch known.ranges.ppu-spr-secondary_oam-length known.ranges.ppu-pixel-out-length
+        sized made.4 fetched painted known.ranges.video-pixels-length
+        known.ranges-returned-video.video-pixels-length
+    ∙ ap (λ m. iter_dot m p c vid) (sym known.count.is) in
+  let start : Scene = (p, c, vid) in
+  let zero_add : 0 + count ≡ known.need.result = omega (known.need.is) in
+  line_ticks 0 count start start (last, known.args.cart.new, known.args.video.new) known.args.ppu.new
+    (sym (iter_tick_zero p c vid)) ds.4 dots_eq known.decay.ensures.sem
+  ∙ ap (λ k. iter_tick k p c vid) zero_add
+
+-- ---- `line::counted_deferred_line0` ----
+
+pub line-counted_deferred_line0-front-requires-clause-starts {𝓁} :
+  line-counted_deferred_line0-front-requires-clause-starts-goal {𝓁}
+line-counted_deferred_line0-front-requires-clause-starts known =
+  let p = known.args.ppu.old in
+  let sized : Sized (shots_of p) =
+    ( known.ranges.ppu-spr-x-length, known.ranges.ppu-spr-active-length
+    , known.ranges.ppu-spr-pat_lo-length, known.ranges.ppu-spr-pat_hi-length
+    ) in
+  subst Starts (sym known.prepare_deferred.ensures.sem)
+    (shift_deferred_starts p known.hit_zero-hit0.result known.requires.starts sized)
+
+pub line-counted_deferred_line0-after-requires-clause-inside {𝓁} :
+  line-counted_deferred_line0-after-requires-clause-inside-goal {𝓁}
+line-counted_deferred_line0-after-requires-clause-inside known =
+  omega (
+    ap (λ (z : Ppu). z.scanline) known.front.ensures.sem.5,
+    ap (λ (z : Ppu). z.scanline) known.prepare_deferred.ensures.sem,
+    known.requires.starts.1)
+
+pub line-counted_deferred_line0-returns-clause-sem {𝓁} :
+  line-counted_deferred_line0-returns-clause-sem-goal {𝓁}
+line-counted_deferred_line0-returns-clause-sem known =
+  let p : Ppu = known.args.ppu.old in
+  let c : Cart = known.args.cart.old in
+  let vid : Video = known.args.video.old in
+  let b : Beat = known.args.beat.now in
+  let p' = shift_deferred (hit_zero p) p in
+  let prep_eq : known.borrow-prepare_deferred.new ≡ p' =
+    known.prepare_deferred.ensures.sem ∙ ap (λ h. shift_deferred h p) known.hit_zero-hit0.ensures.sem in
+  let bytes : Bytes p c = subst (λ z. Bytes z c) prep_eq known.front.ensures.bytes in
+  let wide : Wide p =
+    ( known.ranges.ppu-bg-shift_pat_lo, known.ranges.ppu-bg-shift_pat_hi
+    , known.ranges.ppu-bg-shift_at_lo, known.ranges.ppu-bg-shift_at_hi
+    ) in
+  let sized : Sized (shots_of p) =
+    ( known.ranges.ppu-spr-x-length, known.ranges.ppu-spr-active-length
+    , known.ranges.ppu-spr-pat_lo-length, known.ranges.ppu-spr-pat_hi-length
+    ) in
+  let made = subst (λ z. Pictured z c known.borrow-front-2.new) prep_eq known.front.ensures.sem in
+  let q : Ppu = picture_done made.0 made.1 made.2 made.3 p' in
+  let shown : Video = known.borrow-front.new in
+  let last : Ppu = known.borrow-after-2.new in
+  let bits : ℕ → Bool = flags known.halves-sprites.result in
+  let fetched : Fetched q c last = subst (λ x. Fetched x c last) made.5 known.after.ensures.sem in
+  let halves : Halves 8 known.halves-sprites.result q =
+    subst (λ x. Halves 8 known.halves-sprites.result x) made.5 known.halves-sprites.ensures.sem in
+  let painted : Painted 0 (line_value p' c) vid shown =
+    subst (λ y. Painted y (line_value p' c) vid shown) known.requires.starts.1
+      (subst (λ z. Painted z.scanline (line_value z c) vid shown) prep_eq known.front.ensures.screen) in
+  let all =
+    deferred_counted b known.requires.regular known.args.look.now p c vid shown last known.args.ppu.new
+      known.args.over made.0 made.1 made.2 made.3 bits known.requires.board known.requires.sees
+      known.requires.starts known.requires.from known.ranges.ppu-addr_latch bytes wide
+      known.ranges.ppu-spr-secondary_oam-length known.ranges.ppu-pixel-out-length sized made.4 fetched
+      halves painted known.ranges.video-pixels-length known.ranges-returned-video.video-pixels-length
+      known.decay.ensures.sem in
+  let tiles : tiles_high q ≡ known.tiles.result = ap tiles_high (sym made.5) ∙ sym known.tiles.is in
+  let board : line_over_low b (tiles_high q) bits known.args.over c ≡ known.args.cart.new =
+    (λ i. line_over_low b (tiles i) bits known.args.over c) ∙ sym known.line_low_zero.ensures.sem in
+  let after =
+    subst (λ (k : Cart).
+        ((known.args.ppu.new, k, set_pixel0 shown (pixel_zero p))
+          ≡ after_line b known.args.over (p, c, vid))
+        × Counted k × Sees known.args.look.now k)
+      board all in
+  let vid_eq : known.args.video.new ≡ set_pixel0 shown (pixel_zero p) =
+    known.put_pixel0.ensures.sem
+    ∙ (λ i. set_pixel0 (known.after.ensures.screen i) (known.pixel_zero-pixel0.ensures.sem i)) in
+  ( (λ i. (known.args.ppu.new, known.args.cart.new, vid_eq i)) ∙ after.0
+  , after.1
+  , after.2
+  )
+
+-- ---- `lag::deferred_line0` ----
+
+pub lag-deferred_line0-returns-clause-sem {𝓁} : lag-deferred_line0-returns-clause-sem-goal {𝓁}
+lag-deferred_line0-returns-clause-sem known =
+  let nes = known.args.nes.old in
+  let out = known.args.out.old in
+  let r = nes.region in
+  let w = nes.clock.ppu_wait in
+  let k = known.args.left in
+  let t = known.timing-timing in
+  let sizes = t.ensures.unnamed-2 in
+  let step = ppu_div r in
+  let d = (timing_spec r).cpu_div in
+  let hs : t.result.ppu_div ≡ step = sizes.1 in
+  let hd : t.result.cpu_div ≡ d = ap (λ (x : _). x.cpu_div) t.ensures.sem in
+  let from = known.from.result in
+  let n = 341 - from in
+  let b : Beat =
+    record {
+      wait = w % 2 ^ 32;
+      step = t.result.ppu_div % 2 ^ 32;
+      length = t.result.cpu_div % 2 ^ 32;
+      from = from;
+    } in
+  let ds : DeferredStarts nes.ppu = known.deferred_starts.ensures.sem known.if-not-deferred_starts.is in
+  let small : w % 2 ^ 32 ≡ w = omega (known.if-wait-length.is, sizes.3) in
+  let regular : Regular b =
+    ( r
+    , omega (hs, sizes.5)
+    , omega (hd, sizes.3)
+    , omega (small, known.if-wait-eq0.is)
+    , omega (small, known.if-wait-length.is, sizes.3)
+    , omega (known.from.is, ds.0)
+    ) in
+  let i = known.if-reached-truncating_cast.over in
+  let next : known.next.result ≡ w + n * step = known.next.is ∙ ap (λ (s : ℕ). w + n * s) hs in
+  let fits : w + n * step ≤ k * d + step =
+    subst (λ (x : ℕ × ℕ × ℕ). x.0 ≤ k * x.1 + x.2) (λ j. (next j, hd j, hs j)) known.if-next-add.is in
+  let reached : known.reached.result ≡ (w + n * step - 1) / d =
+    known.reached.is ∙ (λ j. (next j - 1) / hd j) in
+  let which : (((w + n * step - 1) / d < k) × (i ≡ (w + n * step - 1) / d)) ⊎ ((k ≤ (w + n * step - 1) / d) × (i ≡ k)) =
+    elim known.if-reached-truncating_cast.branch [
+      inl way ↦ inl
+        ( omega (way.if-reached-truncating_cast.is, reached)
+        , omega (way.over-is, way.over.is, way.if-reached-truncating_cast.is, reached, known.ranges.left)
+        )
+      | inr way ↦ inr (omega (way.if-reached-truncating_cast.is, reached), way.over-is)
+    ] in
+  let counts = line_fits r w n k i (omega (known.from.is, ds.0)) fits which in
+  let q : Ppu = known.borrow-counted_deferred_line0.new in
+  let c : Cart = known.borrow-counted_deferred_line0-2.new in
+  let shown : Video = known.borrow-counted_deferred_line0-3.new in
+  let wait : known.next.result - i * t.result.cpu_div ≡ w + n * step - i * d = λ j. next j - i * hd j in
+  let frames : known.wrapping_add-frames.result ≡ counted_on nes.counters.frames nes.ppu.frame q.frame =
+    known.wrapping_add-frames.ensures.value
+    ∙ ap (λ (m : ℕ). (nes.counters.frames + m) % 2 ^ 64) known.wrapping_sub.ensures.value in
+  let vblanks : known.wrapping_add-vblanks.result ≡ counted_on nes.counters.vblanks nes.ppu.vblanks q.vblanks =
+    known.wrapping_add-vblanks.ensures.value
+    ∙ ap (λ (m : ℕ). (nes.counters.vblanks + m) % 2 ^ 64) known.wrapping_sub-2.ensures.value in
+  let made : (known.args.nes.new, known.args.out.new) ≡ after_dots nes out (w + n * step - i * d) (q, c, shown) =
+    (λ j. (known.end-nes j, known.end-out j))
+    ∙ (λ j.
+        ( record nes {
+            ppu = q;
+            cart = c;
+            clock = record nes.clock { ppu_wait = wait j };
+            counters = record nes.counters { frames = frames j; vblanks = vblanks j };
+          }
+        , record out { video = shown }
+        )) in
+  let woven : (ℕ → Cart → Cart) → ℕ → (Ppu × Cart × Video) = λ own over_then.
+    let x = woven_tick own n nes.ppu nes.cart out.video in
+    (x.0, cart_beside (i - over_then) x.1, x.2) in
+  let dots : (q, c, shown) ≡ woven (between r w) (given r w n) =
+    known.counted_deferred_line0.ensures.sem.0
+    ∙ (λ j. woven (steps_between b regular j) (past_is b regular 341 j))
+    ∙ (λ j. woven (between r (small j)) (given r (small j) n)) in
+  let skips =
+    woven_skips n i k (nes, out)
+      (known.ranges.nes-ppu-frame, known.ranges.nes-ppu-vblanks)
+      (known.ranges.nes-counters-frames, known.ranges.nes-counters-vblanks)
+      known.requires.some fits counts.0 counts.1 counts.2 in
+  ap (picture (k - i)) (made ∙ ap (after_dots nes out (w + n * step - i * d)) dots) ∙ sym skips

@@ -174,6 +174,17 @@ class Mapper34Tests(unittest.TestCase):
         done3 = subprocess.run([STATECHECK, "samekey", nina_path, "200", "2"], capture_output=True, text=True)
         self.assertEqual(done3.returncode, 0, done3.stderr)
 
+        # Without a submapper the size of the CHR ROM tells the two apart. Whoever loads a state into a
+        # console that runs has to find the same board.
+        for name, image in (
+            ("ines.nes", ines(bytes(nina_prg), tagged_banks(4, 4096), mapper=34)),
+            ("sub0.nes", nes2(bytes(nina_prg), tagged_banks(4, 4096), mapper=34, prg_ram_shift=7)),
+        ):
+            with self.subTest(image=name):
+                done = subprocess.run([STATECHECK, "roundtrip", self.write_rom(image, name), "200", "3"],
+                                      capture_output=True, text=True)
+                self.assertEqual(done.returncode, 0, done.stderr)
+
     def test_240pee_bnrom_boots_without_unsupported(self):
         rom_path = need(self, "nes-test-roms", "240pee", "240pee-bnrom.nes")
         done = ratnes("run", rom_path, "--blargg", "--cycles", 200000)

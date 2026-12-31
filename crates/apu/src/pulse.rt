@@ -49,6 +49,18 @@ impl Pulse {
         }
     }
 
+    /// The reset line was asserted: the period and all counters are empty, and the other settings stay
+    /// (`Apu::reset`). The length counter is `Apu::write_status`'s.
+    pub fn reset(&mut self)
+        ensures sem { self.new ≡ specs.pulse_reset self.old }
+    {
+        self.duty_pos = 0;
+        self.timer_period = 0;
+        self.timer_counter = 0;
+        self.envelope.reset();
+        self.sweep.divider = 0;
+    }
+
     /// Writes register offset 0-3 ($4000-$4003 or $4004-$4007).
     pub fn write(&mut self, reg: u16, data: u8)
         ensures sem { self.new ≡ specs.pulse_write self.old reg «data» }

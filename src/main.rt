@@ -46,7 +46,7 @@ const USAGE: &str = "usage: ratnes --version
                   [--reset-hold N] [--power-on-get-first 0|1] [--power-on-dot-offset N]
                   [--power-on-unexpected-dmc-reload 0|1]
                   [--png FILE] [--png-every K] [--hash] [--hash-every K]
-                  [--screen] [--wav FILE] [--movie FILE] [--force]
+                  [--screen] [--wav FILE] [--sound-filter nes|famicom|none] [--movie FILE] [--force]
                   [--record FILE.rnm] [--time] [--lag-frames] [--peek HEX[,HEX...]]
                   [--vaus 1|2|expansion:[FRAME=]POSITION[+][,...]] [--ntsc 0|1|2]
                   [--zapper 1|2|expansion:[FRAME=]X/Y|away[+][,...] ...] [--four-player four-score|hori|simple]
@@ -273,6 +273,8 @@ fn apply_string_flag(options: &mut run::Options, arg: &str, val: &str) {
         options.disk = Some(val.to_string());
     } else if arg == "--ntsc" {
         options.ntsc = Some(val.to_string());
+    } else if arg == "--sound-filter" {
+        options.sound_filter = Some(val.to_string());
     }
 }
 
@@ -299,6 +301,7 @@ fn is_string_flag(arg: &str) -> bool {
         || arg == "--panel"
         || arg == "--disk"
         || arg == "--ntsc"
+        || arg == "--sound-filter"
 }
 
 fn apply_path_flag(options: &mut run::Options, arg: &str, val: &str) {

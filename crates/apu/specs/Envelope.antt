@@ -16,6 +16,10 @@ envelope_power_on = record {
   decay_level = 0;
 }
 
+-- The reset line empties the two counters, and the settings stay.
+abbrev pub envelope_reset : envelope-Envelope → envelope-Envelope
+envelope_reset e = record e { divider = 0; decay_level = 0 }
+
 -- Writes bits 5-0 of $4000, $4004, or $400C (--LC VVVV).
 -- https://www.nesdev.org/wiki/APU_Envelope
 abbrev pub envelope_write_control : envelope-Envelope → ℕ → envelope-Envelope

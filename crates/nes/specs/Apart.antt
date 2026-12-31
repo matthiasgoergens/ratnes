@@ -39,19 +39,22 @@ from Rattle.nes.specs.Blocks use Meets, chip_alone, clock-aside, work-is, worked
 from Rattle.nes.specs.Clock use cpu_div, ppu_div, timing_spec
 from Rattle.nes.specs.CpuView use access_at, is_data_read, is_ppu_status_read_for_spec, lines_moment
 from Rattle.nes.specs.Dma use
-    dma_note_dmc_output_empty, dma_record_bus, dma_start_dmc_abort, dma_start_dmc_reload
+    dma_note_dmc_output_empty, dma_note_store, dma_record_bus, dma_start_dmc_abort, dma_start_dmc_reload
 from Rattle.nes.specs.Hushed use Hushed, hushed_less, hushed_lined
+from Rattle.nes.specs.Lines use
+    nes_cycle_lines_body, nes_cycle_lines_post, perform_bus_access_lines_spec, port_line, pulled,
+    read_cpu_lines_quiet, settle_read_lines, wired_register, wired_register_off, with_line
 from Rattle.nes.specs.MemoryMap use
-    CoreState, core_of, dma_on_4015_write, read_4015_val, read_cart_val, read_joy_val
+    CoreState, core_of, dma_on_4015_write, ppu_moment, read_4015_val, read_cart_val, read_joy_val, stored_by
 from Rattle.nes.specs.NesCycle use
-    CpuClockOf, CpuPinsOf, nes_cycle_body, nes_cycle_post, opt_is_none, opt_is_some, perform_bus_access_spec,
-    run_ppu_spec, takes_again, update_dmc_after_apu_spec
+    CpuClockOf, CpuPinsOf, irq_seen, nes_cycle_body, nes_cycle_post, opt_is_none, opt_is_some, perform_bus_access_spec,
+    run_ppu_spec, sample_ppu, takes_again, update_dmc_after_apu_spec, write_spec
 from Rattle.nes.specs.Picture use
-    Apart, Aside, DmaIdle, Dots, Lined, Post, Runs, Steady, access-early, clocked, closing, dma-rests, dots, dots-apart,
-    dots-on, fuel-enough, lines-by, lines-early, lines_of, louder, note-rests, parts, pick, picture,
+    Apart, Aside, DmaIdle, Done, Dots, Lined, Post, Runs, Steady, access-early, clocked, closing, dma-rests, dots,
+    dots-apart, dots-on, fuel-enough, lines-by, lines-early, lines_of, louder, note-rests, parts, pick, picture,
     picture_cycle, picture_rest, rest_as, settling, stepped, with-cart
-from Rattle.nes.specs.Ports use ports_finish_bus, ports_read_port, ports_tick, ports_write
-from Rattle.nes.types use Input, Nes, Output, dma-BusOwner as BusOwner, dma-Dma as Dma
+from Rattle.nes.specs.Ports use ports_end, ports_finish_bus, ports_read_port, ports_tick, ports_write
+from Rattle.nes.types use Input, Nes, Output, Wires, clock-Timing as Timing, dma-BusOwner as BusOwner, dma-Dma as Dma
 from Rattle.ppu.specs.Ppu use ppu_blank_line, ppu_nmi, ppu_vblank_ends_next
 from Rattle.ppu.specs.Timing use ppu_is_rendering
 from RattleGenerated.Prelude use
@@ -1317,3 +1320,566 @@ Sounding old new pins input =
   (next : Cpu)
   × CpuClockOf r.0.cpu r.1 (lines_of r.0 (ppu_nmi old.ppu) (cart_irq r.0.cart)) next
   × (new ≡ ended r.0 next input)
+
+-- ============================================================================
+-- The same with console wires (`Wires`)
+-- ============================================================================
+
+-- The lines that the processor sees when external IRQ is `ext`.
+abbrev pub lines_of_ext : Bool → Nes → (nmi line : Bool) → Lines
+lines_of_ext ext nes nmi line = record {
+  irq = ext || (apu_irq nes.apu || line);
+  nmi = nmi;
+  rdy = true;
+  reset = false;
+}
+
+abbrev pub access_lines : Nes → Pins → Input → Wires → (Nes × ℕ)
+access_lines x pins input lines =
+  perform_bus_access_lines_spec x BusOwner.Cpu pins.addr pins.«data» pins.write input lines
+
+abbrev pub beside_lines : Nes → (r : Nes) → (s : Cart → Cart) → (next : Cpu) → Input → Wires → Nes
+beside_lines nes r s next input lines = record nes {
+  counters = record nes.counters {
+    master = (nes.counters.master + cpu_div nes.region) % 2 ^ 64;
+    cycles = (nes.counters.cycles + 1) % 2 ^ 64;
+  };
+  cpu = next;
+  apu = apu_clock r.apu;
+  cart = own_clock (s nes.cart);
+  ram = r.ram;
+  bus = r.bus;
+  internal_bus = r.internal_bus;
+  ports = ports_end r.ports lines.gated r.apu.odd_cycle input.pads;
+  dma = dmc_told r.dma r.apu (apu_clock r.apu);
+  reset_held = false;
+}
+
+abbrev pub DoesLines :
+    (q : Cart → Type 0) → Nes → Pins → Input → Wires → (r : Nes) → (byte : ℕ) → (s : Cart → Cart) → Type 0
+DoesLines q nes pins input lines r byte s =
+  (x : Nes) → q x.cart → access_lines (rest_as nes x) pins input lines ≡ (done (rest_as nes x) r s, byte)
+
+abbrev pub QuietlyLines :
+  (q q2 : ℕ → Cart → Type 0) → Nes → (r : Nes) → Pins → (byte : ℕ) → (s : Cart → Cart)
+  → (line line2 : Bool) → Input → Wires → Type 0
+QuietlyLines q q2 nes r pins byte s line line2 input lines =
+  (input.reset ≡ false)
+  × DmaIdle nes.dma
+  × (off_chip pins.addr ≡ true)
+  × DoesLines (q 1) nes pins input lines r byte s
+  × Lets q q2 s
+  × ((k : Cart) → q 1 k → cart_irq k ≡ line → cart_irq (s k) ≡ line2)
+  × ((k : Cart) → q2 1 k → cart_cpu_clock k ≡ cart_beside 1 (own_clock k))
+
+abbrev clocked_lines : Timing → Input → Bool → Nes → Nes
+clocked_lines t input gated n5 = record n5 {
+  clock = record n5.clock { ppu_wait = n5.clock.ppu_wait - t.cpu_div };
+  counters = record n5.counters {
+    master = (n5.counters.master + t.cpu_div) % 2 ^ 64;
+    cycles = (n5.counters.cycles + 1) % 2 ^ 64;
+  };
+  ports = ports_end n5.ports gated n5.apu.odd_cycle input.pads;
+  apu = apu_clock n5.apu;
+}
+
+abbrev ending_lines : Nes → BusOwner → Input → Wires → (byte : ℕ) → (nmi cart_irq_v : Bool) → (Nes × Output) → Done
+ending_lines old owner input lines byte nmi cart_irq_v r5 =
+  let n5 = r5.0 in
+  closing old owner input input.reset byte
+    (pulled lines.irq (irq_seen owner (apu_irq old.apu) n5.apu || cart_irq_v))
+    nmi r5.1
+    (update_dmc_after_apu_spec (clocked_lines (timing_spec old.region) input lines.gated n5)
+      (apu_dmc_request n5.apu) (opt_is_some n5.apu.dmc.sample_buffer) n5.apu.dmc.bits_remaining)
+
+abbrev settling_lines : Nes → BusOwner → Input → Wires → (at : ℕ) → (status again : Bool) → Output → (Nes × ℕ) → Done
+settling_lines old owner input lines at status again o1 r2 =
+  let t = timing_spec old.region in
+  let r3 = sample_ppu t status at r2.0 o1 in
+  let r4 : Nes × ℕ = settle_read_lines lines.ppu r3.0 owner r2.1 status again in
+  ending_lines old owner input lines r4.1 (ppu_nmi r4.0.ppu) (cart_irq r4.0.cart) (run_ppu_spec r4.0 t.cpu_div r3.1)
+
+abbrev stepped_lines : Nes → Pins → Input → Wires → Output → (Dma × BusOwner) → Done
+stepped_lines old pins input lines out ds =
+  let t = timing_spec old.region in
+  let at = access_at t ds.1 pins.write pins.addr (ppu_blank_line old.ppu) (ppu_is_rendering old.ppu) in
+  let r1 = run_ppu_spec (record old { dma = ds.0 }) at out in
+  let r2 = perform_bus_access_lines_spec r1.0 ds.1 pins.addr pins.«data» pins.write input lines in
+  settling_lines old ds.1 input lines at (is_ppu_status_read_for_spec old.region ds.1 pins.write pins.addr)
+    (takes_again t ds.1 pins.write pins.addr r2.0) r1.1 r2
+
+hidden-apart-lines :
+  (q q2 : ℕ → Cart → Type 0) (nes r : Nes) (out : Output) (input : Input) (lines : Wires)
+  (pins : Pins) (byte : ℕ) (s : Cart → Cart) (nmi line line2 : Bool) (next : Cpu)
+  → q 1 nes.cart
+  → QuietlyLines q q2 nes r pins byte s line line2 input lines
+  → Steady nes out nmi
+  → Lined nes out line
+  → CpuPinsOf nes.cpu pins
+  → CpuClockOf nes.cpu byte (lines_of_ext lines.irq r nmi line2) next
+  → let z = picture_cycle (beside_lines nes r s next input lines) out in
+    nes_cycle_lines_post nes z.0 out (louder (apu_levels (apu_clock r.apu) ∷ []) z.1) input lines
+hidden-apart-lines q q2 nes r out input lines pins byte s nmi line line2 next hq
+    (hreset, hidle, hoff, hdoes, (hs, _, hq2, hclock), hirq, hparts) hsteady hlined hpins hcpu =
+  let t = timing_spec nes.region in
+  let d = t.cpu_div in
+  let step = ppu_div nes.region in
+  let at = access_at t BusOwner.Cpu pins.write pins.addr (ppu_blank_line nes.ppu) (ppu_is_rendering nes.ppu) in
+  let x0 : Dots = parts nes out in
+  let x1 : Dots = with-cart s x0 in
+  let y0 = dots step at 5 x0 in
+  let found : Apart (q 1) s = hs.0 0 in
+  let left : Apart (q2 1) own_clock = hclock.0 0 in
+  let hq1 : q2 1 (s nes.cart) = hq2 0 nes.cart hq in
+  let first = dots-apart (q 1) s found 5 step at x0 hq in
+  let r1 = run_ppu_spec nes at out in
+  let a = done r1.0 r s in
+  let ends = ppu_vblank_ends_next a.ppu in
+  let at2 = lines_moment t false ends at in
+  let hat = access-early nes.region pins.write pins.addr (ppu_blank_line nes.ppu) (ppu_is_rendering nes.ppu) in
+  let htwo = lines-by t ends at hat in
+  let hlines = lines-early nes.region in
+  let hat2 : at2 ≤ d = omega (htwo.1, hlines) in
+  let r3 = run_ppu_spec a at2 r1.1 in
+  let r5 = run_ppu_spec r3.0 d r3.1 in
+  let x = clocked_lines t input lines.gated r5.0 in
+  let x2 : Nes = record x { dma = dmc_told x.dma r.apu x.apu } in
+  let nmi1 = ppu_nmi r3.0.ppu in
+  let irq1 = pulled lines.irq (apu_irq r.apu || cart_irq r3.0.cart) in
+  let last = closing nes BusOwner.Cpu input false byte irq1 nmi1 r5.1 x2 in
+  -- the body of the cycle
+  let b1 = ap (stepped_lines nes pins input lines out) (dma-rests nes.dma pins.write nes.apu.odd_cycle hidle) in
+  let b2 = ap (λ (r2 : Nes × ℕ). settling_lines nes BusOwner.Cpu input lines at
+        (is_ppu_status_read_for_spec nes.region BusOwner.Cpu pins.write pins.addr)
+        (takes_again t BusOwner.Cpu pins.write pins.addr r2.0) r1.1 r2)
+      (hdoes r1.0 first.1) in
+  let b3 = ap (λ (b : Bool). settling_lines nes BusOwner.Cpu input lines at b
+        (takes_again t BusOwner.Cpu pins.write pins.addr a) r1.1 (a, byte))
+      (no-status nes.region pins.write pins.addr hoff) in
+  let b4 = ap (λ (b : Bool). settling_lines nes BusOwner.Cpu input lines at false b r1.1 (a, byte))
+      (no-second t pins.write pins.addr a hoff) in
+  let b5 = ap (closing nes BusOwner.Cpu input input.reset byte irq1 nmi1 r5.1) (told-is x r.apu) in
+  let b6 = ap (λ (h : Bool). closing nes BusOwner.Cpu input h byte irq1 nmi1 r5.1 x2) hreset in
+  let body : nes_cycle_lines_body nes pins pins.write input lines out ≡ last = b1 ∙ b2 ∙ b3 ∙ b4 ∙ b5 ∙ b6 in
+  -- its dots
+  let y2 = dots step at2 5 (with-cart s y0) in
+  let e1 : with-cart s y0 ≡ dots step at 5 x1 = sym first.0 in
+  let e2 : y2 ≡ dots step at2 5 x1 =
+    ap (dots step at2 5) e1
+    ∙ dots-on 5 5 step at at2 x1 htwo.0 (fuel-enough nes.region nes.clock.ppu_wait at2 hat2) in
+  let z = dots step d 5 y2 in
+  let e3 : z ≡ dots step d 5 x1 =
+    ap (dots step d 5) e2
+    ∙ dots-on 5 5 step at2 d x1 hat2 (fuel-enough nes.region nes.clock.ppu_wait d omega) in
+  let w = dots step d 5 (with-cart own_clock x1) in
+  let whole = dots-apart (q2 1) own_clock left 5 step d x1 hq1 in
+  let e4 : w ≡ with-cart own_clock (dots step d 5 x1) = whole.0 in
+  let e5 : w ≡ with-cart own_clock z = e4 ∙ ap (with-cart own_clock) (sym e3) in
+  -- the board's clock
+  let v5 : Dots = dots step d 5 x1 in
+  let parts1 : cart_beside 1 (own_clock v5.1) ≡ cart_cpu_clock v5.1 = sym (hparts v5.1 whole.1) in
+  -- the lines
+  let looks = dots-apart (q 1) s found 5 step at2 x0 hq in
+  let hnmi : nmi1 ≡ nmi = ap (λ (y : Dots). ppu_nmi y.0) (e2 ∙ looks.0) ∙ hsteady at2 hat2 in
+  let hcart : cart_irq r3.0.cart ≡ line2 =
+    ap (λ (y : Dots). cart_irq y.1) (e2 ∙ looks.0)
+    ∙ hirq (dots step at2 5 x0).1 looks.1 (hlined at2 hat2) in
+  let hlast : last.3 ≡ lines_of_ext lines.irq r nmi line2 =
+    λ i. record { irq = pulled lines.irq (apu_irq r.apu || hcart i); nmi = hnmi i; rdy = true; reset = false } in
+  -- the rest
+  let after : Nes = beside_lines nes r s next input lines in
+  let core : Cart → Dots → CoreState = λ (c : Cart) (v : Dots).
+    core_of (record after { ppu = v.0; cart = c; clock = record nes.clock { ppu_wait = v.3 - d } }) in
+  let same : core (cart_beside 1 w.1) w ≡ core (cart_cpu_clock z.1) z =
+    ap (λ (v : Dots). core (cart_beside 1 v.1) v) e4
+    ∙ ap (λ (c : Cart). core c v5) parts1
+    ∙ ap (λ (v : Dots). core (cart_cpu_clock v.1) v) (sym e3) in
+  let one : List Levels = apu_levels (apu_clock r.apu) ∷ [] in
+  let new : Nes × Output =
+    let z = picture_cycle after out in
+    (z.0, louder one z.1) in
+  let M = 2 ^ 64 in
+  let all : Post nes new.0 new.1 pins next last =
+    ( same
+    , ap (λ (v : Dots). louder one (record out { video = v.2 })) e5
+    , refl
+    , refl
+    , ap (λ (v : Dots). (nes.counters.frames + (v.0.frame + M - nes.ppu.frame) % M) % M) e5
+    , ap (λ (v : Dots). (nes.counters.vblanks + (v.0.vblanks + M - nes.ppu.vblanks) % M) % M) e5
+    , hpins
+    , refl
+    , subst (λ (l : Lines). CpuClockOf nes.cpu byte l next) (sym hlast) hcpu
+    ) in
+  (pins, pins.write, next, subst (Post nes new.0 new.1 pins next) (sym body) all)
+
+beside-cycle-lines :
+  (q q2 : ℕ → Cart → Type 0) (i : ℕ) (nes r : Nes) (out : Output)
+  (s : Cart → Cart) (next : Cpu) (input : Input) (lines : Wires)
+  → q (suc i) nes.cart
+  → Lets q q2 s
+  → let x = picture_cycle nes out in
+    ((beside_lines x.0 r s next input lines, x.1) ≡ picture_cycle (beside_lines nes r s next input lines) out)
+    × q i x.0.cart
+beside-cycle-lines q q2 i nes r out s next input lines hq (hs, hruns, hq2, hclock) =
+  let d = (timing_spec nes.region).cpu_div in
+  let step = ppu_div nes.region in
+  let x0 : Dots = parts nes out in
+  let v0 : Dots = dots step d 5 x0 in
+  let one = dots-apart (q (suc i)) s (hs.0 i) 5 step d x0 hq in
+  let two = dots-apart (q2 (suc i)) own_clock (hclock.0 i) 5 step d (with-cart s x0) (hq2 i nes.cart hq) in
+  let e : dots step d 5 (with-cart own_clock (with-cart s x0)) ≡ with-cart own_clock (with-cart s v0) =
+    two.0 ∙ ap (with-cart own_clock) one.0 in
+  let after : cart_beside 1 (own_clock (s v0.1)) ≡ own_clock (s (cart_beside 1 v0.1)) =
+    hclock.1 i (s v0.1) (hq2 i v0.1 one.1) ∙ ap own_clock (hs.1 i v0.1 one.1) in
+  let M = 2 ^ 64 in
+  let n = beside_lines nes r s next input lines in
+  let shown : Cart → Dots → (Nes × Output) = λ (c : Cart) (v : Dots).
+    (record n {
+       ppu = v.0;
+       cart = c;
+       clock = record nes.clock { ppu_wait = v.3 - d };
+       counters = record n.counters {
+         frames = (nes.counters.frames + (v.0.frame + M - nes.ppu.frame) % M) % M;
+         vblanks = (nes.counters.vblanks + (v.0.vblanks + M - nes.ppu.vblanks) % M) % M;
+       };
+     }, record out { video = v.2 }) in
+  (ap (λ (c : Cart). shown c v0) (sym after) ∙ ap (λ (v : Dots). shown (cart_beside 1 v.1) v) (sym e),
+   hruns i v0.1 one.1)
+
+beside-picture-lines :
+  (q q2 : ℕ → Cart → Type 0) (k j : ℕ) (nes r : Nes) (out : Output)
+  (s : Cart → Cart) (next : Cpu) (input : Input) (lines : Wires)
+  → q (k + j) nes.cart
+  → Lets q q2 s
+  → let x = picture k (nes, out) in
+    ((beside_lines x.0 r s next input lines, x.1) ≡ picture k (beside_lines nes r s next input lines, out))
+    × q j x.0.cart
+unfolding picture
+beside-picture-lines q q2 zero j nes r out s next input lines hq hp =
+  (refl, subst (λ (i : ℕ). q i nes.cart) (zero-add j) hq)
+beside-picture-lines q q2 (suc k) j nes r out s next input lines hq hp =
+  let y = picture k (nes, out) in
+  let turned : suc k + j ≡ k + suc j = omega in
+  let before = beside-picture-lines q q2 k (suc j) nes r out s next input lines
+    (subst (λ (i : ℕ). q i nes.cart) turned hq) hp in
+  let now = beside-cycle-lines q q2 j y.0 r y.1 s next input lines before.1 hp in
+  (now.0 ∙ ap (λ (z : Nes × Output). picture_cycle z.0 z.1) before.0, now.1)
+
+pub apart_behind_lines :
+  (q q2 : ℕ → Cart → Type 0) (k : ℕ) (nes r : Nes) (out : Output) (input : Input) (lines : Wires)
+  (pins : Pins) (byte : ℕ) (s : Cart → Cart) (nmi line line2 : Bool) (next : Cpu)
+  → q (k + 1) nes.cart
+  → QuietlyLines q q2 nes r pins byte s line line2 input lines
+  → (let x = picture k (nes, out) in Steady x.0 x.1 nmi)
+  → (let x = picture k (nes, out) in Lined x.0 x.1 line)
+  → CpuPinsOf nes.cpu pins
+  → CpuClockOf nes.cpu byte (lines_of_ext lines.irq r nmi line2) next
+  → let x = picture k (nes, out) in
+    let z = picture (suc k) (beside_lines nes r s next input lines, out) in
+    nes_cycle_lines_post x.0 z.0 x.1 (louder (apu_levels (apu_clock r.apu) ∷ []) z.1) input lines
+unfolding picture
+apart_behind_lines q q2 k nes r out input lines pins byte s nmi line line2 next hq quietly hsteady hlined hpins hcpu =
+  let x = picture k (nes, out) in
+  let kept = picture_rest k nes out in
+  let moved = beside-picture-lines q q2 k 1 nes r out s next input lines hq quietly.4 in
+  let one : List Levels = apu_levels (apu_clock r.apu) ∷ [] in
+  let P : Nes → Type 0 = λ (n : Nes). Steady n x.1 nmi → Lined n x.1 line →
+    (let z = picture_cycle (beside_lines n r s next input lines) x.1 in
+     nes_cycle_lines_post n z.0 x.1 (louder one z.1) input lines) in
+  let there : P (rest_as nes x.0) = λ hst hli.
+    hidden-apart-lines q q2 (rest_as nes x.0) r x.1 input lines pins byte s nmi line line2 next moved.1 quietly
+      hst hli hpins hcpu in
+  let here : P x.0 = subst P (sym kept.0) there in
+  subst (λ (y : Nes × Output).
+      let z = picture_cycle y.0 y.1 in nes_cycle_lines_post x.0 z.0 x.1 (louder one z.1) input lines)
+    moved.0 (here hsteady hlined)
+
+-- Accesses with console wires: only reads of $4016/$4017 notice `lines`.
+access_lines_eq_write :
+  (nes : Nes) (a v : ℕ) (input : Input) (lines : Wires)
+  → off_chip a ≡ true
+  → access_lines nes (at a v true) input lines ≡ access nes (at a v true) input
+access_lines_eq_write nes a v input lines hoff =
+  let hw : wired_register a lines.ppu ≡ a = wired_register_off a lines.ppu hoff in
+  ap (λ (r : ℕ).
+      let n1 = write_spec nes r v input in
+      let res : Nes × ℕ × ℕ = (record n1 { dma = dma_note_store (dma_record_bus n1.dma a true) (stored_by nes.ppu (ppu_moment nes.region nes.clock) r) }, 0, v) in
+      (record res.0 { ports = ports_finish_bus res.0.ports res.1 input.pads }, res.2)) hw
+
+access_lines_eq_read :
+  (nes : Nes) (a v : ℕ) (input : Input) (lines : Wires)
+  → eqb a 16406 ≡ false → eqb a 16407 ≡ false
+  → access_lines nes (at a v false) input lines ≡ access nes (at a v false) input
+access_lines_eq_read nes a v input lines n6 n7 =
+  ap (λ (r : Nes × ℕ × ℕ).
+      let res : Nes × ℕ × ℕ = (record r.0 { internal_bus = r.1; dma = dma_record_bus r.0.dma a false }, r.2, r.1) in
+      (record res.0 { ports = ports_finish_bus res.0.ports res.1 input.pads }, res.2))
+    (read_cpu_lines_quiet nes a input lines n6 n7)
+
+abbrev ServesLines : Nes → Pins → Input → Wires → Type 0
+ServesLines nes pins input lines =
+  let y = access_lines nes pins input lines in
+  DoesLines (Kept nes.cart) nes pins input lines y.0 y.1 (served pins) × (length y.0.ram ≡ length nes.ram)
+
+own-answer-lines :
+  (nes r : Nes) (pins : Pins) (input : Input) (lines : Wires) (byte : ℕ) (s : Cart → Cart)
+  → length r.ram ≡ length nes.ram
+  → DoesLines (Kept nes.cart) nes pins input lines r byte s
+  → let y = access_lines nes pins input lines in
+    DoesLines (Kept nes.cart) nes pins input lines y.0 y.1 s × (length y.0.ram ≡ length nes.ram)
+own-answer-lines nes r pins input lines byte s size all =
+  let here : access_lines nes pins input lines ≡ (done nes r s, byte) = all nes (kept_none nes.cart) in
+  ( λ x k. all x k ∙ (λ i. (done (rest_as nes x) (sym here i).0 s, (sym here i).1))
+  , ap (λ (z : Nes × ℕ). length z.0.ram) here ∙ size
+  )
+
+serves-from-plain :
+  (nes : Nes) (pins : Pins) (input : Input) (lines : Wires)
+  → ((x : Nes) → access_lines x pins input lines ≡ access x pins input)
+  → Serves nes pins input
+  → ServesLines nes pins input lines
+serves-from-plain nes pins input lines same (all, size) =
+  ( λ x k.
+      same (rest_as nes x)
+      ∙ all x k
+      ∙ (λ i. (done (rest_as nes x) (sym (same nes) i).0 (served pins), (sym (same nes) i).1))
+  , ap (λ (z : Nes × ℕ). length z.0.ram) (same nes) ∙ size
+  )
+
+serves-pad-lines :
+  (nes : Nes) (port v : ℕ) (input : Input) (lines : Wires)
+  → port < 2 → ServesLines nes (at (16406 + port) v false) input lines
+serves-pad-lines nes port v input lines few =
+  elim port as (λ (p : ℕ). p < 2 → ServesLines nes (at (16406 + p) v false) input lines) [
+    zero ↦ λ _.
+      let byte : ℕ = with_line (port_line lines 1) (read_joy_val nes 0 input.pads) in
+      own-answer-lines nes
+        (over (record nes { ports = (ports_read_port nes.ports 0 input.pads).0; bus = byte; internal_bus = byte })
+          16406 false 1 input)
+        (at 16406 v false) input lines byte (λ (c : Cart). c) refl (λ x _. refl)
+    | suc zero ↦ λ _.
+      let byte : ℕ = with_line (port_line lines 2) (read_joy_val nes 1 input.pads) in
+      own-answer-lines nes
+        (over (record nes { ports = (ports_read_port nes.ports 1 input.pads).0; bus = byte; internal_bus = byte })
+          16407 false 2 input)
+        (at 16407 v false) input lines byte (λ (c : Cart). c) refl (λ x _. refl)
+    | suc (suc _) ↦ λ bad. absurd (omega (bad))
+  ] few
+
+serves_lines :
+  (nes : Nes) (pins : Pins) (input : Input) (lines : Wires)
+  → two_sided nes.cart.board ≡ true
+  → waits nes.cart pins ≡ true
+  → ServesLines nes pins input lines
+serves_lines nes pins input lines two t =
+  let a : ℕ = pins.addr in
+  let v : ℕ = pins.«data» in
+  let off : off_chip a ≡ true = waits_off nes.cart pins t in
+  elim (either pins.write) [
+    inl writes ↦
+      let p : pins ≡ at a v true = λ i. record pins { write = writes i } in
+      subst (λ (q : Pins). ServesLines nes q input lines) (sym p)
+        (serves-from-plain nes (at a v true) input lines
+          (λ x. access_lines_eq_write x a v input lines off)
+          (serves nes (at a v true) input two (subst (λ (q : Pins). waits nes.cart q ≡ true) p t)))
+    | inr reads ↦
+      let p : pins ≡ at a v false = λ i. record pins { write = reads i } in
+      let all : ServesLines nes (at a v false) input lines =
+        elim (either (eqb a 16406)) [
+          inl e ↦
+            let is : a ≡ 16406 = grind (e) in
+            subst (λ (b : ℕ). ServesLines nes (at b v false) input lines) (sym is)
+              (serves-pad-lines nes 0 v input lines omega)
+          | inr n6 ↦
+            elim (either (eqb a 16407)) [
+              inl e ↦
+                let is : a ≡ 16407 = grind (e) in
+                subst (λ (b : ℕ). ServesLines nes (at b v false) input lines) (sym is)
+                  (serves-pad-lines nes 1 v input lines omega)
+              | inr n7 ↦
+                serves-from-plain nes (at a v false) input lines
+                  (λ x. access_lines_eq_read x a v input lines n6 n7)
+                  (serves nes (at a v false) input two (subst (λ (q : Pins). waits nes.cart q ≡ true) p t))
+            ]
+        ] in
+      subst (λ (q : Pins). ServesLines nes q input lines) (sym p) all
+  ]
+
+abbrev pub LeavesLines : Nes → Pins → Input → Wires → Type 0
+LeavesLines nes pins input lines =
+  let r = access_lines nes pins input lines in
+  (r.0 ≡ done nes r.0 (served pins)) × (length r.0.ram ≡ length nes.ram)
+
+pub access_leaves_lines :
+  (nes : Nes) (pins : Pins) (input : Input) (lines : Wires)
+  → two_sided nes.cart.board ≡ true
+  → waits nes.cart pins ≡ true
+  → LeavesLines nes pins input lines
+access_leaves_lines nes pins input lines two t =
+  let all = serves_lines nes pins input lines two t in
+  (ap (λ (z : Nes × ℕ). z.0) (all.0 nes (kept_none nes.cart)), all.1)
+
+abbrev pub ended_lines : (r : Nes) → (next : Cpu) → Input → Wires → Nes
+ended_lines r next input lines = record r {
+  counters = record r.counters {
+    master = (r.counters.master + cpu_div r.region) % 2 ^ 64;
+    cycles = (r.counters.cycles + 1) % 2 ^ 64;
+  };
+  cpu = next;
+  apu = apu_clock r.apu;
+  cart = cart_own 1 r.cart;
+  ports = ports_end r.ports lines.gated r.apu.odd_cycle input.pads;
+  dma = dmc_told r.dma r.apu (apu_clock r.apu);
+}
+
+pub step_apart_lines :
+  (own k : ℕ) (line : Bool) (x : Nes) (out : Output) (input : Input) (lines : Wires)
+  (pins : Pins) (nmi : Bool) (next : Cpu)
+  → Alone own k line x input
+  → waits x.cart pins ≡ true
+  → (let y = picture k (x, out) in Steady y.0 y.1 nmi)
+  → CpuPinsOf x.cpu pins
+  → (let r = access_lines x pins input lines in
+     CpuClockOf x.cpu r.1 (lines_of_ext lines.irq r.0 nmi (cart_irq r.0.cart)) next)
+  → let r = access_lines x pins input lines in
+    let y = picture k (x, out) in
+    let u = picture (suc k) (ended_lines r.0 next input lines, out) in
+    nes_cycle_lines_post y.0 u.0 y.1 (louder (apu_levels (apu_clock r.0.apu) ∷ []) u.1) input lines
+step_apart_lines own k line x out input lines pins nmi next (two, some, hush, hreset, hidle, hheld) t hsteady
+    hpins hcpu =
+  let c : Cart = x.cart in
+  let s : Cart → Cart = served pins in
+  let line2 : Bool = cart_irq (s c) in
+  let r = access_lines x pins input lines in
+  let all : ServesLines x pins input lines = serves_lines x pins input lines two t in
+  let here : r.0 ≡ done x r.0 s = ap (λ (z : Nes × ℕ). z.0) (all.0 x (kept_none c)) in
+  let q : ℕ → Cart → Type 0 = Meets c in
+  let q2 : ℕ → Cart → Type 0 = Meets (s c) in
+  let two2 : two_sided (s c).board ≡ true = (served_holds own (k + 1) line x pins two t hush).0 in
+  let quietly : QuietlyLines q q2 x r.0 pins r.1 s line line2 input lines =
+    ( hreset, hidle, waits_off c pins t
+    , λ z h. all.0 z h
+    , lets-served c pins two t
+    , λ d h now. served-irq c d pins t h (now ∙ sym hush.0)
+    , λ d h. clock_parts d (kept_two_sided (s c) d h two2)
+    ) in
+  let irq : cart_irq r.0.cart ≡ line2 = ap (λ (n : Nes). cart_irq n.cart) here in
+  let clocked_ : CpuClockOf x.cpu r.1 (lines_of_ext lines.irq r.0 nmi line2) next =
+    subst (λ (l : Bool). CpuClockOf x.cpu r.1 (lines_of_ext lines.irq r.0 nmi l) next) irq hcpu in
+  let post = apart_behind_lines q q2 k x r.0 out input lines pins r.1 s nmi line line2 next (kept_none c)
+    quietly hsteady (hushed_lined own k line x out two some hush) hpins clocked_ in
+  let held : beside_lines x r.0 s next input lines ≡ ended_lines (done x r.0 s) next input lines = λ i.
+    record (ended_lines (done x r.0 s) next input lines) {
+      reset_held = sym hheld i;
+    } in
+  let whole : beside_lines x r.0 s next input lines ≡ ended_lines r.0 next input lines =
+    held ∙ ap (λ (n : Nes). ended_lines n next input lines) (sym here) in
+  let y = picture k (x, out) in
+  subst (λ (n : Nes).
+      let u = picture (suc k) (n, out) in
+      nes_cycle_lines_post y.0 u.0 y.1 (louder (apu_levels (apu_clock r.0.apu) ∷ []) u.1) input lines)
+    whole post
+
+abbrev DeafLines : Nes → Apu → Pins → Input → Wires → Type 0
+DeafLines nes a pins input lines =
+  let r = access_lines nes pins input lines in
+  (access_lines (record nes { apu = a }) pins input lines ≡ (record r.0 { apu = a }, r.1))
+  × (r.0.apu ≡ nes.apu)
+  × (r.0.dma ≡ dma_record_bus nes.dma pins.addr pins.write)
+
+deaf-from-plain :
+  (nes : Nes) (a : Apu) (pins : Pins) (input : Input) (lines : Wires)
+  → ((x : Nes) → access_lines x pins input lines ≡ access x pins input)
+  → Deaf nes a pins input
+  → DeafLines nes a pins input lines
+deaf-from-plain nes a pins input lines same (d0, d1, d2) =
+  ( same (record nes { apu = a }) ∙ d0 ∙ (λ i. (record (sym (same nes) i).0 { apu = a }, (sym (same nes) i).1))
+  , ap (λ (z : Nes × ℕ). z.0.apu) (same nes) ∙ d1
+  , ap (λ (z : Nes × ℕ). z.0.dma) (same nes) ∙ d2
+  )
+
+pub deaf_lines :
+  (nes : Nes) (a : Apu) (pins : Pins) (input : Input) (lines : Wires)
+  → waits nes.cart pins ≡ true → sounds pins ≡ false → DeafLines nes a pins input lines
+deaf_lines nes a pins input lines t quiet =
+  let addr : ℕ = pins.addr in
+  let v : ℕ = pins.«data» in
+  let off : off_chip addr ≡ true = waits_off nes.cart pins t in
+  elim (either pins.write) [
+    inl writes ↦
+      let p : pins ≡ at addr v true = λ i. record pins { write = writes i } in
+      subst (λ (q : Pins). DeafLines nes a q input lines) (sym p)
+        (deaf-from-plain nes a (at addr v true) input lines
+          (λ x. access_lines_eq_write x addr v input lines off)
+          (deaf nes a (at addr v true) input
+            (subst (λ (q : Pins). waits nes.cart q ≡ true) p t)
+            (subst (λ (q : Pins). sounds q ≡ false) p quiet)))
+    | inr reads ↦
+      let p : pins ≡ at addr v false = λ i. record pins { write = reads i } in
+      let all : DeafLines nes a (at addr v false) input lines =
+        elim (either (eqb addr 16406)) [
+          inl e ↦
+            let is : addr ≡ 16406 = grind (e) in
+            subst (λ (b : ℕ). DeafLines nes a (at b v false) input lines) (sym is) (refl, refl, refl)
+          | inr n6 ↦
+            elim (either (eqb addr 16407)) [
+              inl e ↦
+                let is : addr ≡ 16407 = grind (e) in
+                subst (λ (b : ℕ). DeafLines nes a (at b v false) input lines) (sym is) (refl, refl, refl)
+              | inr n7 ↦
+                deaf-from-plain nes a (at addr v false) input lines
+                  (λ x. access_lines_eq_read x addr v input lines n6 n7)
+                  (deaf nes a (at addr v false) input
+                    (subst (λ (q : Pins). waits nes.cart q ≡ true) p t)
+                    (subst (λ (q : Pins). sounds q ≡ false) p quiet))
+            ]
+        ] in
+      subst (λ (q : Pins). DeafLines nes a q input lines) (sym p) all
+  ]
+
+abbrev pub passed_lines : (r : Nes) → (next : Cpu) → (odd : Bool) → Input → Wires → Nes
+passed_lines r next odd input lines = record r {
+  counters = record r.counters {
+    master = (r.counters.master + cpu_div r.region) % 2 ^ 64;
+    cycles = (r.counters.cycles + 1) % 2 ^ 64;
+  };
+  cpu = next;
+  cart = cart_own 1 r.cart;
+  ports = ports_end r.ports lines.gated odd input.pads;
+}
+
+pub passed_lines_is :
+  (nes : Nes) (a : Apu) (pins : Pins) (input : Input) (lines : Wires) (next : Cpu) (odd : Bool)
+  → waits nes.cart pins ≡ true
+  → sounds pins ≡ false
+  → DmaIdle nes.dma
+  → odd ≡ a.odd_cycle
+  → apu_dmc_request a ≡ None
+  → apu_dmc_request (apu_clock a) ≡ None
+  → ended_lines (access_lines (record nes { apu = a }) pins input lines).0 next input lines
+    ≡ record (passed_lines (access_lines nes pins input lines).0 next odd input lines) { apu = apu_clock a }
+passed_lines_is nes a pins input lines next odd t quiet idle hodd h0 h1 =
+  let r = access_lines nes pins input lines in
+  let d = deaf_lines nes a pins input lines t quiet in
+  let still : DmaIdle r.0.dma = subst DmaIdle (sym d.2) idle in
+  let told : dmc_told r.0.dma a (apu_clock a) ≡ r.0.dma = told_rests r.0.dma a (apu_clock a) still h0 h1 in
+  ap (λ (z : Nes × ℕ). ended_lines z.0 next input lines) d.0
+  ∙ (λ i. record (passed_lines r.0 next odd input lines) {
+      apu = apu_clock a;
+      ports = ports_end r.0.ports lines.gated (sym hodd i) input.pads;
+      dma = told i;
+    })
+
+abbrev pub SilentLines : Nes → Nes → Pins → Input → Wires → (odd irq : Bool) → Type 0
+SilentLines old new pins input lines odd irq =
+  let r = access_lines old pins input lines in
+  (next : Cpu)
+  × CpuClockOf r.0.cpu r.1 (record { irq = irq; nmi = ppu_nmi old.ppu; rdy = true; reset = false }) next
+  × (new ≡ passed_lines r.0 next odd input lines)
+
+abbrev pub SoundingLines : Nes → Nes → Pins → Input → Wires → Type 0
+SoundingLines old new pins input lines =
+  let r = access_lines old pins input lines in
+  (next : Cpu)
+  × CpuClockOf r.0.cpu r.1 (lines_of_ext lines.irq r.0 (ppu_nmi old.ppu) (cart_irq r.0.cart)) next
+  × (new ≡ ended_lines r.0 next input lines)
