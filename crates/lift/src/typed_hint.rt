@@ -119,7 +119,11 @@ pub(crate) fn fresh() -> Hints {
     Hints { rows: none(), exits: none(), wait: [0; 4096], miss: [0; 4096] }
 }
 
-fn slot(pc: u16, k: usize) -> usize { (pc as usize).wrapping_mul(8).wrapping_add(k) % SLOTS }
+fn slot(pc: u16, k: usize) -> usize
+    ensures bound { result < 4096 }
+{
+    (pc as usize).wrapping_mul(8).wrapping_add(k) % SLOTS
+}
 
 /// Whether to try a state at pc as it is before cell k of its split is split.
 /// Where that failed before, the next try waits, longer each time.
