@@ -247,6 +247,14 @@ class OneBus(Case):
             self.assertNotEqual(done.returncode, 0)
             self.assertIn(b"one bus", done.stderr)
 
+    def test_opening_refuses_them(self):
+        """Its checked model has another board here, for which it would state a bound that this console breaks."""
+        done = ratnes("run", self.rom, "--frames", 8, "--cycles", 200_000, "--peek", "0010")
+        self.assertEqual(parse_peeks(done.stdout)["0010"], 0x57)
+        done = ratnes("opening", self.rom, "--goal", "eq:0010:57", "--cycles", 300_000)
+        self.assertNotEqual(done.returncode, 0, done.stdout)
+        self.assertIn(b"one bus", done.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()
