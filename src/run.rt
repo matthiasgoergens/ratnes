@@ -528,10 +528,15 @@ fn region_name(region: Region) -> &'static str {
 
 /// Returns the region explicitly stated by a ROM header, or `None` when the
 /// header does not commit to one region (untagged or dirty iNES 1.0, or
-/// NES 2.0 multi-region `byte12 & 3 == 2`).
+/// NES 2.0 multi-region `byte12 & 3 == 2`). `image` is the file, and its header counts as
+/// `image.rt` rewrites it, since that is the one `rom` was read from.
 fn declared_rom_region(image: &[u8], rom: &Rom) -> Option<Region> {
     if rom.header.nes2 {
-        if image.len() >= 13 && (image[12] & 0x03) == 2 {
+        let byte12 = match crate::image::named(image) {
+            Some(named) => named[12],
+            None => if image.len() >= 13 { image[12] } else { 0 },
+        };
+        if (byte12 & 0x03) == 2 {
             None
         } else {
             Some(rom.header.region)
@@ -1753,6 +1758,19 @@ fn nvram_lengths(nes: &Nes) -> (usize, usize, usize) {
     (prg_len, chr_len, chip_len)
 }
 
+/// Where the battery-backed part of `prg_ram` begins. SOROM and SZROM have two chips of 8 KiB, and
+/// "the first RAM chip will not retain its data, but the second one will"
+/// (https://www.nesdev.org/wiki/MMC1#SxROM_board_types). ETROM, the MMC5's board with two chips, has its
+/// battery on the first (https://www.nesdev.org/wiki/ExROM), and no other board has two.
+fn nvram_start(nes: &Nes) -> usize {
+    let h = &nes.cart.rom.header;
+    if h.mapper == 1 && h.prg_nvram == 8192 && nes.cart.prg_ram.len() == 16384 {
+        8192
+    } else {
+        0
+    }
+}
+
 /// Bytes of PRG ROM that the cartridge can rewrite (`ntbank_flash.rt` and `mmc3chip_flash.rt` in
 /// `crates/cart/src/board`).
 fn flash_length(nes: &Nes) -> usize {
@@ -1780,7 +1798,8 @@ pub(crate) fn snapshot_nvram(nes: &Nes) -> Vec<u8> {
         return bytes;
     }
     let (prg_len, chr_len, chip_len) = nvram_lengths(nes);
-    bytes.extend_from_slice(&nes.cart.prg_ram[..prg_len]);
+    let start = nvram_start(nes);
+    bytes.extend_from_slice(&nes.cart.prg_ram[start..start + prg_len]);
     bytes.extend_from_slice(&nes.cart.chr_ram[..chr_len]);
     bytes.extend_from_slice(&nes.cart.vram[..chip_len]);
     bytes
@@ -1801,9 +1820,10 @@ pub(crate) fn restore_nvram(nes: &mut Nes, bytes: &[u8]) {
     if bytes.len() != prg_len + chr_len + chip_len {
         return;
     }
+    let start = nvram_start(nes);
     let mut i = 0;
     while i < prg_len {
-        nes.cart.prg_ram[i] = bytes[i];
+        nes.cart.prg_ram[start + i] = bytes[i];
         i += 1;
     }
     i = 0;
