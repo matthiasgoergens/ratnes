@@ -225,12 +225,14 @@ or 1. The other 14 miss the jump. Other contents of RAM at power-on haven't been
 
 **Verification: replayed, not proved.** From Start to the ending, `ratnes` and Mesen 2.1.1 with
 [`--mesen-start ratnes`](../tools/compare/mesen_trace.py) agreed in every frame on all of RAM outside
-the stack page. Four things don't work or are open:
+the stack page. Five things don't work or are open:
 
 - Mesen's own startup timing misses the jump.
 - FCEUmm and QuickNES don't reach the ending with these inputs.
 - It hasn't been tried on a console.
 - It uses the stage select. A version that plays stages 1 and 2 first hasn't been tried.
+- The program stops in frame 3,175, 186 frames after the last text appeared. The text stays on the screen. After the
+  ordinary ending the game keeps running.
 
 **Without the jump** the fastest run we have plays stage 9 to its end in 4,889 frames (`1:21.349`):
 [`ordinary.rnm`](../games/karnov/ordinary.rnm). FCEUmm and QuickNES reach the ending with it too, in the
