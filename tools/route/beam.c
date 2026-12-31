@@ -4,6 +4,7 @@
  *
  *   beam ROM.bin START.pads OUT.pads --pads 82,83,80 [--width N] [--frames N] [--quota N] [--threads N]
  *        [--whole ROM.bin --again LIBRARY --again-rom ROM.bin] [--patient] [--sample FILE] [--check] [--hand FILE] [--seen MB] [--more N] [--gpu] [--every N] [--dot-offset N] [--get-first 0|1]
+ *        [--hold N] [--run FILE --from N --window N [--way FILE] [--lens BYTES]]
  *
  * --check only plays OUT.pads, on the whole program, and ends with status 0 if its last frame reaches the goal. START.pads is
  * its beginning, before the search.
@@ -12,6 +13,7 @@
  * keeping. The whole one, in the library that again.c makes, plays the start, the winners and the goal, so every state that is kept
  * is right. The ways to some of the children that came out otherwise go to OUT.pads.ways. If they are many, beam ends with
  * status 3, unless it is --patient: route.py then reduces less.
+ * --run and what goes with it: mend.h. --hold: the states choose an input only in every Nth layer, and keep it in between.
  * --sample: writes some of the states' ways to FILE every 64 layers, for a reduction to learn from, and more of them,
  * each with 100 random frames at its end, to test it on.
  *
@@ -79,15 +81,28 @@ typedef struct {
     u32 (*again)(const RtRom *, RtState *, u32, const Child *); /* the whole program's step, if `rom` is a reduced one */
     u32 *came;  /* what it said of each winner */
     u8 *known;  /* winners that were played already, or 0 */
+    const Pick *held; /* in this layer each state keeps its input: how it was reached, or 0 */
+    u32 hold, phase;  /* for how many layers inputs are kept, and how far within that the children are */
 } Layer;
 typedef struct { u64 frames, errors, goals, goal_at, twins, old, lost; i32 top; } Facts; /* about a layer's children */
 
 enum { CHUNK = 256 };
+/* --hold: the input of a new hold is kept, so it matters even if this frame doesn't read the pads, and two states are only equal if they
+ * keep the same. phase: how far the children are within the hold, 0 if they choose again. */
+static void tell_held_apart(Child *out, int chosen, u32 phase) {
+    if (chosen && !(out[0].info & CHILD_DROP)) for (u32 k = 1; k < inputs; k++) if (out[k].info & CHILD_SAME) { out[k] = out[0]; out[k].info |= CHILD_SAME; }
+    for (u32 k = 0; k < inputs && phase; k++) if (!(out[k].info & CHILD_DROP)) { out[k].key[0] ^= mixed(k + 1u + 1000u * phase); out[k].key[1] ^= mixed(k + 77777u + 1000u * phase); }
+}
 static void cpu_expand_part(size_t k, void *arg) {
     Layer *l = arg;
     static _Thread_local RtState mid, s;
-    for (size_t i = k * CHUNK; i < l->n && i < (k + 1) * CHUNK; i++)
-        expand(&rom, &l->states[i], &mid, &s, pads, inputs, &l->child[i * inputs], 0);
+    for (size_t i = k * CHUNK; i < l->n && i < (k + 1) * CHUNK; i++) {
+        Child *out = &l->child[i * inputs];
+        const u32 one = l->held ? l->held[i].input : 0;
+        if (l->held) no_children(inputs, out);
+        expand(&rom, &l->states[i], &mid, &s, &pads[one], l->held ? 1 : inputs, &out[one], 0);
+        if (l->hold > 1u) tell_held_apart(out, !l->held, l->phase);
+    }
 }
 static void cpu_follow_part(size_t k, void *arg) {
     Layer *l = arg;
@@ -428,6 +443,7 @@ static void sample(FILE *f, size_t n) {
     }
     free(way);
 }
+#include "mend.h"
 /* Plays the winners of a layer: `next` is then their machines. */
 static void go_on(Layer *l, Gpu *g) { if (g) gpu_again(g, l); else each((l->picked + CHUNK - 1) / CHUNK, cpu_follow_part, l); }
 
@@ -568,6 +584,7 @@ int main(int argc, char **argv) {
     const char *whole = 0, *again = 0, *again_rom = 0, *hand = 0;
     int patient = 0;
     FILE *samples = 0;
+    const char *run = 0, *way = 0;
     u32 check = 0, quota = 0, dot = RT_DOT_OFFSET, get = RT_GET_FIRST, use_gpu = 0;
     if (argc < 4) die("usage: beam ROM.bin START.pads OUT.pads --pads 82,83 [options]; see beam.c");
     threads = (u32)sysconf(_SC_NPROCESSORS_ONLN);
@@ -588,6 +605,12 @@ int main(int argc, char **argv) {
         else if (!strcmp(o, "--hand")) hand = v;
         else if (!strcmp(o, "--sample")) { if (!(samples = fopen(v, "w"))) die("cannot write the --sample file"); }
         else if (!strcmp(o, "--again")) again = v;
+        else if (!strcmp(o, "--run")) run = v;
+        else if (!strcmp(o, "--lens")) read_lens(v);
+        else if (!strcmp(o, "--way")) way = v;
+        else if (!strcmp(o, "--hold")) road.hold = strtoull(v, 0, 0);
+        else if (!strcmp(o, "--from")) road.from = strtoull(v, 0, 0);
+        else if (!strcmp(o, "--window")) road.window = strtoull(v, 0, 0);
         else if (!strcmp(o, "--again-rom")) again_rom = v;
         else if (!strcmp(o, "--more")) more = strtoull(v, 0, 0);
         else if (!strcmp(o, "--every")) every = strtoull(v, 0, 0);
@@ -674,13 +697,35 @@ int main(int argc, char **argv) {
         q.keys = room((width + 1) * 8);
         if (seen_mb) { q.seen = room(slots * 8); q.seen_mask = slots - 1; }
     }
+    if (!road.hold || (g && road.hold > 1)) die("bad --hold: it is for the processor");
+    if (run) {
+        u16 *other_way = 0;
+        if (g || !l.states) die("--run is for the processor");
+        other.ways = 64; /* nobody learns from these: the whole program doesn't know the --lens, and finds other niches */
+        road.n = read_way(run, &road.pad);
+        if (way && read_way(way, &other_way) < road.from) die("--from is behind the end of --way");
+        play_known(&l, &first, other_way);
+        printf("run: %zu inputs, score %d, %s\n", road.n, road.arrives ? road.ends : road.top[road.n], road.arrives ? "arrives" : "doesn't arrive");
+        if (!road.window) {
+            printf("top:");
+            for (size_t i = 0; i <= road.n; i++) printf(" %d", road.top[i]);
+            printf("\n0 layers, %llu frames\n", (unsigned long long)road.frames);
+            return 0;
+        }
+        if (!way && road.from > road.n) die("--from is behind the end of --run");
+        l.states[0] = first;
+        before = 0; /* the result begins at --from */
+        if (road.arrives) frames = road.from + 1 < road.n ? road.n - road.from - 1 : 0; /* only what arrives sooner */
+    }
     past = calloc(frames + 1, sizeof *past);
     const double c0 = cpu_now();
     double t0 = now(), t_expand = 0, t_choose = 0, t_follow = 0;
     size_t found = 0, answer = 0;
-    int exact = !whole;
+    int exact = !whole && !run && road.hold == 1;
     for (depth = 0; depth < frames && l.n; ) {
         double t = now();
+        l.held = depth % road.hold ? past[depth - 1].p : 0;
+        l.hold = (u32)road.hold; l.phase = (u32)((depth + 1) % road.hold);
         if (g) gpu_expand(g, &l); else each((l.n + CHUNK - 1) / CHUNK, cpu_expand_part, &l);
         t_expand += now() - t; t = now();
         Facts facts;
@@ -736,12 +781,26 @@ int main(int argc, char **argv) {
         l.n = m;
         depth++;
         if (found && depth >= answer + more) break;
+        if (run && (depth == road.window || depth % LOOKS == 0)) {
+            if (mend(&l, argv[3])) {
+                printf("mended: %zu inputs, score %d, from %zu to %zu, %zu left out\n", road.length, road.ends, road.from, road.until, road.left_out);
+                found = 1;
+            }
+            if (found || depth == road.window) break;
+        }
         if (samples && m && depth % 64 == 0) sample(samples, m);
         if (m && depth % 64 == 0) prune();
         if (every && depth % every == 0) {
             const double s = now() - t0;
             fprintf(stderr, "%5zu: %zu states, %llu equal, %llu seen before, best score %d, %.0f frames/s\n", depth, m, (unsigned long long)facts.twins, (unsigned long long)facts.old, facts.top, (double)total / s);
         }
+    }
+    total += road.frames;
+    if (run && !found) for (u32 i = 0; i < 2u; i++) {
+        const Reach *r = i ? &last : &most;
+        if (!r->by || (i && last.at == most.at)) continue;
+        printf("ahead: by %zu after %zu inputs, score %d\n", r->by, r->at, r->score);
+        write_run(argv[3], i ? ".last" : ".most", r->way, r->n, 0, 0);
     }
     const double s = now() - t0, cs = cpu_now() - c0;
     printf("%zu layers, %llu frames in %.2f s: %.0f frames/s, %.0f per second of processor time (playing on %.2f s, choosing %.2f s, playing the winners again %.2f s)\n", depth, (unsigned long long)total, s, (double)total / s, (double)total / cs, t_expand, t_choose, t_follow);
