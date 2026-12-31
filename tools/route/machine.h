@@ -261,6 +261,7 @@ typedef struct {
 #endif
 #if RT_CARD
     u32 dirty[2]; /* see MARK */
+    u32 wide[3];  /* see WIDE */
 #if RT_MEETS
     u32 round, at; /* see RT_MEETS; `at`: the block before which this lane waits, or 0 */
 #endif
@@ -297,6 +298,13 @@ typedef struct {
 #define SET(ad) (void)0
 #endif
 #endif
+/* The same for the larger parts, by 32nds: the cartridge's RAM (0), its RAM for tiles (1), and the nametables (2), by 256 bytes. */
+#if RT_CARD
+#define WIDE(part, at, size) c->wide[part] |= 1u << ((at) / (size))
+#else
+#define WIDE(part, at, size) (void)0
+#endif
+#define WIDE_WRAM(ad) WIDE(0, (ad) & (RT_WRAM - 1u), RT_WRAM / 32u)
 
 FN void rt_fail(Ctx *c, u32 e, u32 at) { if (!c->err) { c->err = e; c->err_at = at; } }
 
@@ -673,9 +681,9 @@ FN void video_write(Ctx *c, u32 a, u32 v) {
     RtState *s = c->s;
     a &= 0x3FFFu;
     if (a >= 0x3F00u) s->pal[a & (a & 3u ? 31u : 15u)] = (u8)v;
-    else if (a >= 0x2000u) s->nt[rt_nt(s, a)] = (u8)v;
+    else if (a >= 0x2000u) { const u32 at = rt_nt(s, a); WIDE(2, at, 256u); s->nt[at] = (u8)v; }
 #if RT_CHR_RAM
-    else s->chr[rt_chr_at(s, a) & 0x1FFFu] = (u8)v;
+    else { const u32 at = rt_chr_at(s, a) & 0x1FFFu; WIDE(1, at, 256u); s->chr[at] = (u8)v; }
 #endif
 }
 
@@ -1383,7 +1391,7 @@ SLOW void write_io(Ctx *c, u32 a, u32 v, u32 cyc) {
         write_4015(s, cyc, v);
     }
 #if RT_WRAM
-    else if (a >= 0x6000u && rt_wram_open(c)) RT_WRAM_AT(s, a) = (u8)v;
+    else if (a >= 0x6000u && rt_wram_open(c)) { WIDE_WRAM(a); RT_WRAM_AT(s, a) = (u8)v; }
 #endif
     else if (RT_WRAM_LEFT_OUT && a >= 0x6000u) rt_fail(c, RT_UNMODELLED, a);
 }
@@ -1840,7 +1848,7 @@ FN u32 rt_run(Ctx *c, RtState *s) {
             w.wrote = 1;
             if (ad < 0x2000u) { NOTE(ad & 0x7FFu, r.cyc - 1u); s->ram[ad & 0x7FFu] = (u8)m; }
 #if RT_WRAM
-            else if (ad - 0x6000u < 0x2000u && rt_wram_open(c)) { SET(ad); RT_WRAM_AT(s, ad) = (u8)m; }
+            else if (ad - 0x6000u < 0x2000u && rt_wram_open(c)) { SET(ad); WIDE_WRAM(ad); RT_WRAM_AT(s, ad) = (u8)m; }
 #endif
             else {
                 /* A board without a clock ends with the second write, and the MMC1 takes only the first. */
@@ -2018,6 +2026,7 @@ FN void rt_context(Ctx *c, ROMQ RtRom *rom, RtState *s, u32 pad1, u32 pad2) {
     c->err = 0; c->err_at = 0; c->fork = 0;
 #if RT_CARD
     c->dirty[0] = c->dirty[1] = 0;
+    c->wide[0] = c->wide[1] = c->wide[2] = 0;
 #if RT_MEETS
     c->round = c->at = 0;
 #endif

@@ -246,11 +246,11 @@ Frames per second in a search of *Super Mario Bros.* 1-1 with ten inputs, on a G
 
 | What is played | Graphics card | Processor |
 |---|---:|---:|
-| the whole machine, every cycle | 49.2 million | 5.2 million |
+| the whole machine, every cycle | 54.6 million | 5.2 million |
 | the program without the picture and the clock | 120 million | 9.3 million |
 | also without the calls that the goal doesn't need | 201 million | 18.0 million |
 
-On the card, *Batman* plays 64.0 million frames per second, *Ninja Gaiden* 36.1, *Super Mario Bros. 3* 25.7, *Mega Man 2* 18.1, *Castlevania* 15.5 and *Contra* 6.9.
+On the card, *Batman* plays 62.8 million frames per second, *Ninja Gaiden* 34.6, *Super Mario Bros. 3* 32.5, *Mega Man 2* 20.3, *Castlevania* 15.7 and *Contra* 11.3.
 
 ## sentar
 
@@ -375,6 +375,6 @@ The `ratnes` code is licensed under the [MIT License](LICENSE). Contributions ar
 
 ---
 
-*Note on formal verification: every function across all ten machine crates (`5,140` functions, `0 #[partial]`, `0` axioms, `0 unsafe`) is proved total in CI — `Nes::cycle` never panics and `Nes::run_frame` always terminates — and tied to `339,424` lines of AnTT specifications and proofs covering the chips (all `256 / 256` 6502 opcodes and `607` cartridge mapper numbers), console, movie formats, exact BFS checker, lifted console reduction (`R1`), and certificate/contract-book checker (`R3`), alongside a standalone zero-Mathlib Lean 4 export of all `256 / 256` 6502 opcodes (`51,200 / 51,200` SingleStepTests cases passing). See [docs/properties.md](docs/properties.md) and [docs/lean.md](docs/lean.md) for the crate-by-crate breakdown, what is proved versus only tested, and what remains open.*
+*Note on formal verification: every function across all ten machine crates (`5,149` functions, `0 #[partial]`, `0` axioms, `0 unsafe`) is proved total in CI — `Nes::cycle` never panics and `Nes::run_frame` always terminates — and tied to `339,436` lines of AnTT specifications and proofs covering the chips (all `256 / 256` 6502 opcodes and `607` cartridge mapper numbers), console, movie formats, exact BFS checker, lifted console reduction (`R1`), and certificate/contract-book checker (`R3`), alongside a standalone zero-Mathlib Lean 4 export of all `256 / 256` 6502 opcodes (`51,200 / 51,200` SingleStepTests cases passing). See [docs/properties.md](docs/properties.md) and [docs/lean.md](docs/lean.md) for the crate-by-crate breakdown, what is proved versus only tested, and what remains open.*
 
 *The logo was drawn by an image model. Nintendo and NES are trademarks of Nintendo, which has nothing to do with this project.*
