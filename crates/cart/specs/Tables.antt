@@ -114,6 +114,7 @@ ntbank_tabled b =
         | NtbankKind.Vrc7a ↦ true
         | NtbankKind.Vrc7b ↦ true
         | NtbankKind.Sunsoft4 ↦ true
+        | NtbankKind.Sunsoft4Dual ↦ true
         | _ ↦ false
     ]
 
@@ -353,6 +354,9 @@ ntbank_patterns b chr ram ciram a h small =
             let u : Ntbank = record b { kind = NtbankKind.Vrc7b } in subst (from u) (sym at.1) (off u)
         | NtbankKind.Sunsoft4 ↦ λ _.
             let u : Ntbank = record b { kind = NtbankKind.Sunsoft4 } in
+            subst (from u) (sym (ap (λ (t : Bool). t && eqb (bit_and b.mode 16) 0) at.1)) (off u)
+        | NtbankKind.Sunsoft4Dual ↦ λ _.
+            let u : Ntbank = record b { kind = NtbankKind.Sunsoft4Dual } in
             subst (from u) (sym (ap (λ (t : Bool). t && eqb (bit_and b.mode 16) 0) at.1)) (off u)
         | _ ↦ λ bad. absurd (cc only (bad))
     ] h
@@ -676,6 +680,7 @@ ntbank_windows b chr ram ciram a h =
         | NtbankKind.Vrc7a ↦ λ _. refl
         | NtbankKind.Vrc7b ↦ λ _. refl
         | NtbankKind.Sunsoft4 ↦ λ _. refl
+        | NtbankKind.Sunsoft4Dual ↦ λ _. refl
         | _ ↦ λ bad. absurd (cc only (bad))
     ] h
 
