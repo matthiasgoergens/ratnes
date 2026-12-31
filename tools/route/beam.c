@@ -701,7 +701,9 @@ int main(int argc, char **argv) {
         if (!road.window) {
             printf("top:");
             for (size_t i = 0; i <= road.n; i++) printf(" %d", road.top[i]);
-            printf("\n0 layers, %llu frames\n", (unsigned long long)road.frames); return 0; }
+            printf("\n0 layers, %llu frames\n", (unsigned long long)road.frames);
+            return 0;
+        }
         if (!way && road.from > road.n) die("--from is behind the end of --run");
         l.states[0] = first;
         before = 0; /* the result begins at --from */

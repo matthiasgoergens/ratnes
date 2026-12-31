@@ -146,7 +146,7 @@ five seeds, and the best and the worst.
 | *Ninja Gaiden* | - | - | - | - | - | - (824 with two of five seeds) |
 
 The best beams were 500 wide for *Super Mario Bros.* (11 million frames), 2,000 for *Super Mario Bros. 3* (18 million) and 3,000 for *Batman* and
-*Mega Man 2* (17 million each). *Contra* and *Castlevania* were run with three seeds and one.
+*Mega Man 2* (17 million each).
 
 `improve` with `budget = 4`, from runs that beams had found, with seeds 1 and 2:
 
@@ -155,7 +155,6 @@ The best beams were 500 wide for *Super Mario Bros.* (11 million frames), 2,000 
 | *Super Mario Bros.*, width 300 | 1,324 | 1,263, 1,274 | 1,263, 1,263 | 1,263, 1,262 |
 | *Super Mario Bros.*, width 1,000 | 1,262 | 1,262, 1,262 | 1,262, 1,262 | 1,262, 1,262 |
 | *Super Mario Bros. 3*, width 300 | 1,458 | 1,126, 961 | 877, 961 | 826, 887 |
-| *Super Mario Bros. 3*, width 3,000 | 1,039 | 863, 876 | 863, 876 | 830, 828 |
 | *Super Mario Bros. 3*, width 2,000 | 927 | 927, 850 | 843, 816 | 843, 804 |
 | *Batman*, width 3,000 | 701 | 691, 692 | 689, 691 | 689, 690 |
 | *Mega Man 2*, width 3,000 | 653 | 653, 653 | 653, 653 | 653, 653 |
