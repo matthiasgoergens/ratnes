@@ -45,7 +45,7 @@ Formulas have Python's grammar and 32-bit whole numbers. They know `ram[a]`, `wr
 | `score` | The states with the highest score go on. It decides what the search finds: see below |
 | `goal`, `dead` | When the search has arrived, and which states are given up |
 | `stage` | A place to come by before the goal. There may be up to 30 such lines, and their order counts: see below |
-| `niche`, `quota` | At most `quota` states (3) of a layer are in the same niche, as long as other niches have some. A niche is a number below 65,536, or several things with commas, which must all agree, or `auto`: see below |
+| `niche`, `quota` | At most `quota` states (3) of a layer are in the same niche, as long as other niches have some. A niche is a number below 65,536, or several things with commas, which must all agree, or `auto` or `learn`: see below |
 | `ignore` | Memory in which two states may differ and still count as the same: addresses and ranges, and `auto` |
 | `lift` | `no`, `plain`, or the name of a C file: how a frame is played, below |
 | `reduce` | `no`, `safe` or `bold`: leave out calls of the game that the question doesn't need, below |
@@ -107,6 +107,36 @@ as well: `goal = x >= 2600 and x < 4096`. The 968 were found and checked with th
 So a niche is worth more than 30 times the width where there is something in the way. A wider beam isn't always better: with a niche it
 keeps other states, not only more of them. The searches at 100,000 took 1 to 5 minutes on a GeForce RTX 5090, with everything around them.
 
+**`niche = learn` picks from what `auto` finds.** A search at width 300 or less goes first, with the bytes from random inputs as
+its niche, and ends when the score hasn't risen for 200 layers. For each state it notes how far behind the best of its layer the state was, and how far
+behind its best descendant is up to 32 layers later. [`learn.c`](../tools/route/learn.c) fits small regression trees to the difference
+([gradient boosting](https://doi.org/10.1214/aos/1013203451)), only between states of one layer. The bytes that explain
+90 % of what the trees explain make the niche, without those that the score reads, and with the score in steps of four layers'
+progress. A fifth of the layers is held out, 32 layers apart from the others. If the trees explain less than 5 % there, or no byte is left, the
+search goes on as with `auto`.
+
+Inputs to the goal, and in brackets million frames of all searches of a run, the narrow one included. A dash: no goal.
+
+| Game | `auto`, width 300 | 1,000 | 3,000 | `learn`, width 300 | 1,000 | 3,000 |
+|---|---:|---:|---:|---:|---:|---:|
+| *Batman* | - (5.9) | - (13.3) | 701 (17.4) | 785 (3.3) | 727 (6.8) | 725 (16.8) |
+| *Mega Man 2* | - (6.1) | - (13.1) | 653 (16.6) | 658 (2.8) | 660 (6.0) | 658 (15.1) |
+| *Ninja Gaiden* | - (6.3) | - (13.6) | - | - (4.9) | refused | - (33.2) |
+| *Castlevania* | 650 | 650 | 650 | 650 | 650 | 650 |
+| *Contra* | 1,369 | 1,369 | 1,369 | 1,369 | 1,369 | 1,369 |
+
+*Refused*: the lift found a way that the whole machine plays otherwise. In *Super Mario Bros.* and *Super Mario Bros. 3* the trees explain nothing of what is
+held out, so there `learn` is `auto`. It is for a first way with few frames; for the shortest one `auto` at width 3,000 was better in both games in
+which the two differ. The limits of 5 %, 90 % and four layers were chosen on these same games, so another game may do worse.
+
+With `budget = 12` the narrow search comes after the [searches within the run](#searches-within-a-run), if frames are left. With seeds 1, 2 and 3 `learn` came
+to 671, 659 and 661 inputs in *Mega Man 2*, `auto` to 671, 693 and 661. In *Batman* it was 682, 689 and 695 against 686, 685 and 695, and in *Super Mario
+Bros. 3* 812, 812 and 796 against 809, 812 and 796.
+
+A learned score in place of the question's, and a table of the layers still to go on a known way, were tried as well. They helped in one
+game and did harm in others, so they are not in the planner. To learn from the states of a beam is the idea of
+[Learning Beam Search](https://www.ac.tuwien.ac.at/files/pub/huber-21.pdf). It learns a score, from small searches that begin at such states.
+
 **The score has to look ahead.** Place alone rewards a jump into a wall. Place plus some frames' worth of speed is a
 good beginning.
 
@@ -125,6 +155,10 @@ what is left of the budget.
 `ignore = auto` plays random inputs and finds the bytes in which a frame leaves something that a later frame reads. All
 others can't make a difference, as far as these tries show. In one game that leaves 531 of 2,048 bytes.
 
+**When nothing was left out.** If no layer was wider than the beam, the search says that no way with these inputs is shorter. That rests
+on something it doesn't check: that two states go on alike if their memory, their banks and their place in the program are the same, whatever the
+processor's registers, the sprites and the board's counter hold.
+
 ## Searches within a run
 
 A wide beam spends as many frames where nothing can be gained as at the one place that matters.
@@ -134,7 +168,8 @@ made longer first. Without `time` or `budget` it takes 600 seconds. What it find
 
 1. It plays the run and looks how fast the score rises over 32 frames. Where that is slower than in the fastest tenth of the run,
    something may be lost.
-2. A little before such a place a short search begins, with a beam of 10 to 160 states.
+2. A little before such a place a short search begins, with a beam of 10 to 160 states. When the run is played, a state is kept after every
+   32 inputs, so a search doesn't begin at power-on again.
 3. A state is *ahead* of the run by L frames if its score is at least the highest that the run has had L frames later. Behind up to
    16 of these states, each from another niche, it plays the rest of the run: without its next L inputs, or one or two fewer, and as it is.
 4. If the goal comes sooner, or at the same time with a higher score, this is the new run, once the whole machine has played it
@@ -157,13 +192,13 @@ plays 7 to 18 million. The states of these beams choose an input in every frame.
 
 | Level | Width 300 | Width 1,000 | Best up to width 3,000 | 2 million | 6 million | 12 million |
 |---|---:|---:|---:|---:|---:|---:|
-| *Super Mario Bros.* | 1,324 | 1,262 | 1,262 | 1,263 | 1,263 | 1,263 (1,262 to 1,263) |
-| *Super Mario Bros. 3* | 1,458 | 1,458 | 927 | 934 | 826 | 804 (796 to 825) |
-| *Batman* | - | - | 701 | 707 | 699 | 693 (685 to 695) |
-| *Mega Man 2* | - | - | 653 | 777 | 711 | 677 (661 to 715) |
+| *Super Mario Bros.* | 1,324 | 1,262 | 1,262 | 1,263 | 1,263 | 1,262 (1,262 to 1,263) |
+| *Super Mario Bros. 3* | 1,458 | 1,458 | 927 | 934 | 815 | 809 (796 to 813) |
+| *Batman* | - | - | 701 | 707 | 699 | 691 (685 to 695) |
+| *Mega Man 2* | - | - | 653 | 776 | 709 | 671 (661 to 706) |
 | *Contra* | 1,369 | 1,369 | 1,369 | 1,356 | 1,356 | 1,356 |
 | *Castlevania* | 650 | 650 | 650 | 650 | 650 | 650 |
-| *Ninja Gaiden* | - | - | - | - | - | - (824 with two of five seeds) |
+| *Ninja Gaiden* | - | - | - | - | - | - (824 and 839 with two of five seeds) |
 
 Much wider beams find a way on *Ninja Gaiden* too: [796 inputs at width 100,000](#what-makes-a-search-good), with several hundred million frames.
 The best beams up to width 3,000 were 500 wide for *Super Mario Bros.* (11 million frames), 2,000 for *Super Mario Bros. 3* (18 million) and 3,000 for *Batman* and
@@ -173,19 +208,19 @@ The best beams up to width 3,000 were 500 wide for *Super Mario Bros.* (11 milli
 
 | Run | Inputs | After 1 million | After 2 million | After 4 million |
 |---|---:|---:|---:|---:|
-| *Super Mario Bros.*, width 300 | 1,324 | 1,263, 1,274 | 1,263, 1,263 | 1,263, 1,262 |
+| *Super Mario Bros.*, width 300 | 1,324 | 1,263, 1,264 | 1,263, 1,263 | 1,263, 1,262 |
 | *Super Mario Bros.*, width 1,000 | 1,262 | 1,262, 1,262 | 1,262, 1,262 | 1,262, 1,262 |
-| *Super Mario Bros. 3*, width 300 | 1,458 | 1,126, 961 | 877, 961 | 826, 887 |
-| *Super Mario Bros. 3*, width 2,000 | 927 | 927, 850 | 843, 816 | 843, 804 |
+| *Super Mario Bros. 3*, width 300 | 1,458 | 867, 1,067 | 855, 814 | 833, 814 |
+| *Super Mario Bros. 3*, width 2,000 | 927 | 927, 850 | 861, 816 | 813, 802 |
 | *Batman*, width 3,000 | 701 | 691, 692 | 689, 691 | 689, 690 |
 | *Mega Man 2*, width 3,000 | 653 | 653, 653 | 653, 653 | 653, 653 |
-| *Contra*, width 300 | 1,369 | 1,369, 1,369 | 1,356, 1,360 | 1,356, 1,358 |
+| *Contra*, width 300 | 1,369 | 1,359, 1,369 | 1,356, 1,358 | 1,356, 1,358 |
 | *Castlevania*, width 300 | 650 | 650, 650 | 650, 650 | 650, 650 |
 
 What speaks against it:
 
-- It gets stuck. On *Super Mario Bros.* it comes to 1,263 within 2 million frames, and three of five seeds stay there. In the two others a
-  beam over the whole way, about 300 wide, found the 1,262, after 8 million frames. A beam of width 500 alone has them after 11 million.
+- It gets stuck. On *Super Mario Bros.* it comes to 1,263 within 2 million frames, and two of five seeds stay there. In the others a
+  beam over the whole way found the 1,262. A beam of width 500 alone has them after 11 million.
 - On *Mega Man 2* a beam of width 3,000 found a shorter run in 17 million frames than any seed in 12 million, and `improve` makes nothing of that run.
 - A run that is nowhere slower than at its best gives it no place to begin at. That is so on *Castlevania*, where `improve` ends at once.
 - Much of the gain is due to states that keep their input. A beam of width 300 that chooses only in every eighth frame
@@ -418,3 +453,4 @@ reduced search has to agree with a whole one in every layer, in a game where mem
 Every run found there is played on `ratnes`. The hosted machines have no graphics card. The translated code in its form for a
 card runs there on the processor: it is compared with `ratnes` in every frame too, and a search with it has to find the same
 layers. The kernels around it have no test there.
+A learned niche has to be the same on any number of threads, and that of `auto` where nothing can be learned.
