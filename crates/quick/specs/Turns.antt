@@ -23,7 +23,7 @@ from Rattle.cart.specs.Sides use board_mmc3, hosted_irq, mmc3_hosted
 from Rattle.cart.specs.Tables use
     cart_chr_place, cart_name_place, chr_uses_ram, names_in_vram, names_outside
 from Rattle.cart.types use Board, Cart, Region, board-mmc3-Mmc3 as Mmc3
-from Rattle.nes.specs.Beam use Far, blank_in, partway_near, picture_drops, picture_far
+from Rattle.nes.specs.Beam use Far, blank_in, partway_near, picture_drops, picture_far, picture_sooner
 from Rattle.nes.specs.Clock use ppu_div, timing_spec
 from Rattle.nes.specs.Dots use Counts
 from Rattle.nes.specs.Hushed use Hushed
