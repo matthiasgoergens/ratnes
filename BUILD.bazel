@@ -6,6 +6,7 @@ rattle_binary(
     deps = [
         "//crates/cart",
         "//crates/exact",
+        "//crates/hash",
         "//crates/movie",
         "//crates/nes",
         "//crates/quick",
