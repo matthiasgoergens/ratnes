@@ -100,10 +100,11 @@ pub(crate) struct Hint {
     last: [u32; 4096],
     when: [u32; 4096],
     turn: u32,
+    pub(crate) brisk: bool,
 }
 
 fn none() -> Hint {
-    Hint { last: [0; 4096], when: [0; 4096], turn: 0 }
+    Hint { last: [0; 4096], when: [0; 4096], turn: 0, brisk: false }
 }
 
 /// One for each list of Trails. A place in one list says nothing about the
@@ -111,10 +112,66 @@ fn none() -> Hint {
 pub(crate) struct Hints {
     pub(crate) rows: Hint,
     pub(crate) exits: Hint,
+    wait: [u8; 4096],
+    miss: [u8; 4096],
+    pub(crate) tally: u32,
 }
 
 pub(crate) fn fresh() -> Hints {
-    Hints { rows: none(), exits: none() }
+    Hints { rows: none(), exits: none(), wait: [0; 4096], miss: [0; 4096], tally: 0 }
+}
+
+fn slot(pc: u16, k: usize) -> usize
+    ensures bound { result < 4096 }
+{
+    (pc as usize).wrapping_mul(8).wrapping_add(k) % SLOTS
+}
+
+/// A search that is brisk ends after the first two rows. A try that may fail
+/// is one: to find that no row fits, all of them have to be looked at.
+pub(crate) fn hurry(h: &mut Hints, on: bool) {
+    h.rows.brisk = on;
+    h.exits.brisk = on;
+}
+
+/// Another state of a split is checked.
+pub(crate) fn count(h: &mut Hints) { h.tally = h.tally.wrapping_add(1); }
+
+fn crowd(vs: &[u8; 256]) -> u32 {
+    let mut n: u32 = 0;
+    let mut i: usize = 0;
+    while i < 256 {
+        n = n.wrapping_add(vs[i] as u32);
+        i += 1;
+    }
+    n
+}
+
+/// Whether a try can save much after the first of the values vs of a cell. The
+/// tally was old before it. A state with open cells takes as long as several
+/// others, since each sum that has them goes through all their values.
+pub(crate) fn worth(h: &Hints, first: bool, old: u32, vs: &[u8; 256]) -> bool {
+    if !first { return false; }
+    let each = h.tally.wrapping_sub(old);
+    each.wrapping_mul(crowd(vs).wrapping_sub(1)) >= 16
+}
+
+/// Whether to try a state at pc whose cell k would be split next as it is.
+/// Where that failed before, the next try waits, longer each time.
+pub(crate) fn bold(h: &mut Hints, pc: u16, k: usize) -> bool {
+    let i = slot(pc, k);
+    let w = h.wait[i];
+    if w == 0 { return true; }
+    h.wait[i] = w - 1;
+    false
+}
+
+/// What came of that try.
+pub(crate) fn told(h: &mut Hints, pc: u16, k: usize, good: bool) {
+    let i = slot(pc, k);
+    let w = if good { 0 } else { h.miss[i] };
+    h.wait[i] = w;
+    if good { h.miss[i] = 0; } else if w < 64 { h.miss[i] = w + w + 1; }
 }
 
 /// The check of another row begins.
