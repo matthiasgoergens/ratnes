@@ -3,6 +3,7 @@
 import argparse
 import hashlib
 import json
+import os
 from pathlib import Path
 import re
 import subprocess
@@ -83,6 +84,23 @@ def arguments(record, case):
     return args + EXPECT
 
 
+def cores():
+    """The cores this process may use, at most 14. The published times and memory are for 14 threads."""
+    if hasattr(os, "sched_getaffinity"):
+        return min(len(os.sched_getaffinity(0)), 14)
+    return min(os.cpu_count() or 1, 14)
+
+
+def run_arguments(record, case, threads):
+    """The arguments of a run. The number of threads changes its time and its memory, but not what
+    is claimed, so a record of version 2 leaves it open."""
+    args = arguments(record, case)
+    if record["version"] == 2:
+        require("--threads" not in args and args[3].startswith("--"), "no place for the threads")
+        args[3:3] = ["--threads", str(threads)]
+    return args
+
+
 def manifest(record):
     return "".join(f"{sha}  {name}\n" for name, _, sha in record["files"]).encode("ascii")
 
@@ -144,11 +162,11 @@ def check_files(record, packet):
         require(sha256(path) == sha, f"digest mismatch for {name}")
 
 
-def replay(record, packet, checker, image):
+def replay(record, packet, checker, image, threads=1):
     require(sha256(checker) == record["checker_sha256"], "checker digest mismatch")
     for case in CASES:
         print(f"Checking {case}", flush=True)
-        cmd = [str(checker), str(image)] + arguments(record, case)
+        cmd = [str(checker), str(image)] + run_arguments(record, case, threads)
         run = subprocess.run(cmd, cwd=packet, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
         result = record["checks"][case]
         code = 0 if case == "claim" else 1
@@ -168,12 +186,16 @@ def main():
     parser.add_argument("--packet", type=Path, help="verify the contents of this input directory")
     parser.add_argument("--checker", type=Path, help="run this exact liftcheck binary")
     parser.add_argument("--image", type=Path, help="local iNES image for the replay")
+    parser.add_argument("--threads", type=int, default=cores(),
+                        help="threads for the checks from 769 on (default: all cores, at most 14)")
     opt = parser.parse_args()
     if opt.manifest and (opt.packet or opt.from_lower is not None or opt.checker or opt.image):
         parser.error("--manifest is a separate export")
     if opt.checker or opt.image:
         if not (opt.checker and opt.image and opt.packet):
             parser.error("replay needs --packet, --checker and --image together")
+    if opt.threads < 1:
+        parser.error("--threads needs a number above 0")
     record = load(opt.lower, compact=opt.compact)
     if opt.manifest:
         sys.stdout.buffer.write(manifest(record))
@@ -189,7 +211,8 @@ def main():
         check_files(record, opt.packet)
         print("All input sizes and hashes match")
     if opt.checker:
-        replay(record, opt.packet, opt.checker.resolve(), opt.image.resolve(strict=True))
+        replay(record, opt.packet, opt.checker.resolve(), opt.image.resolve(strict=True),
+               opt.threads)
         print("Claim and both controls matched")
     else:
         print("Checker not run")

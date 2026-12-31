@@ -151,6 +151,31 @@ class Checkpoints(unittest.TestCase):
                     with self.assertRaises(ValueError):
                         replay.load(lower)
 
+    def test_threads_change_nothing_else(self):
+        for record in self.chain_records():
+            for case in replay.CASES:
+                with self.subTest(lower=record["lower"], case=case):
+                    args = replay.run_arguments(record, case, 5)
+                    at = args.index("--threads")
+                    self.assertEqual(args[at + 1], "5")
+                    self.assertEqual(args[:at] + args[at + 2:], replay.arguments(record, case))
+        old = replay.load(431)
+        self.assertEqual(replay.run_arguments(old, "claim", 5), replay.arguments(old, "claim"))
+
+    @patch("replay.subprocess.run")
+    def test_a_chain_is_replayed_with_the_threads(self, run):
+        record = replay.load(self.chain_records()[-1]["lower"])
+        run.side_effect = [
+            subprocess.CompletedProcess([], int(case != "claim"),
+                                        (record["checks"][case]["result"] + "\n").encode())
+            for case in replay.CASES]
+        with patch("replay.sha256", return_value=record["checker_sha256"]), patch("builtins.print"):
+            replay.replay(record, Path("."), Path("liftcheck"), Path("image"), 7)
+        self.assertEqual(run.call_count, 3)
+        for call in run.call_args_list:
+            command = call.args[0]
+            self.assertEqual(command[command.index("--threads") + 1], "7")
+
     @patch("replay.subprocess.run")
     def test_replay_requires_exact_controls(self, run):
         record = replay.load(431)

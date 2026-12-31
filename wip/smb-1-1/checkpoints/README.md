@@ -108,6 +108,9 @@ each with less than 8 GB of memory. For 1,803 it was 739.1 and 1,110.3 seconds a
 less than 9 GB, for 1,965 1,634.1 and 2,223.8 seconds and less than 14 GB, on a
 machine that had other work as well.
 
+From 769 on the tool uses all cores, at most 14. `--threads N` sets another
+number. With fewer threads a run needs less memory and more time.
+
 ## Record format
 
 This describes version 1, used from 424 to 435. Version 2, used from 769 on, is at the end.

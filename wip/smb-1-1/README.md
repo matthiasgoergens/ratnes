@@ -161,7 +161,8 @@ python3 -B replay.py 1965 --packet ../proof-1965 --checker ./liftcheck --image /
 
 This compares every file with the record. Then it checks the claim, the claim one frame higher and
 a changed starting fact; the last two have to be refused. The first two took about half an hour each
-on a fast desktop.
+with 14 threads on a fast desktop. The tool uses all cores, at most 14; with `--threads N` you can set
+a smaller number, which needs less memory and more time.
 
 The release [`smb-1-1-wip-2026-12-25`](https://github.com/mikolalysenko/ratnes/releases/tag/smb-1-1-wip-2026-12-25)
 has the books as they were on 25 December, together with the `liftcheck` that accepted them (Linux,
