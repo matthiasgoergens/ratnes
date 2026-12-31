@@ -43,6 +43,8 @@ fn step_cycles(nes: &mut Nes, out: &mut Output, count: u64, input: Input) {
     }
 }
 
+/// That the hash is MurmurHash3 for every input is proved. This checks the compiled program with
+/// SMHasher's 256 keys and two short vectors.
 fn cmd_hash() -> Result<(), String> {
     let mut key = [0u8; 256];
     let mut hashes: Vec<u8> = Vec::with_capacity(256 * 16);
