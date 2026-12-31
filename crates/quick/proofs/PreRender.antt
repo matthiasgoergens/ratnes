@@ -31,7 +31,7 @@ from Rattle.ppu.specs.Watch use
 from Rattle.ppu.specs.Woven use woven_tick
 from Rattle.ppu.types use Ppu, Video, timing-RegionTiming as RegionTiming
 from Rattle.quick.crate.needs use
-    clocks-pre_render-loop-i-preserved-goal, clocks-pre_render-returns-clause-sem-goal,
+    clocks-mmc3_pre_render-loop-i-preserved-goal, clocks-mmc3_pre_render-returns-clause-sem-goal,
     clocks-turn_pre-returns-clause-sem-goal, lag-pre_render-returns-clause-sem-goal,
     line-after_frame-loop-i-preserved-goal, line-after_frame-name-name-requires-clause-above-goal,
     line-after_frame-returns-clause-sem-goal, line-counted_pre_render-returns-clause-sem-goal,
@@ -96,8 +96,8 @@ clocks-turn_pre-returns-clause-sem known =
   ∙ pre_turn_is b known.requires.beat d at had high c ahead.0 ahead.1 known.requires.given
   ∙ (λ i. cond (sym on i) (turn (steps b) d high (at, c)) (at, c))
 
-pub clocks-pre_render-loop-i-preserved {𝓁} : clocks-pre_render-loop-i-preserved-goal {𝓁}
-clocks-pre_render-loop-i-preserved known =
+pub clocks-mmc3_pre_render-loop-i-preserved {𝓁} : clocks-mmc3_pre_render-loop-i-preserved-goal {𝓁}
+clocks-mmc3_pre_render-loop-i-preserved known =
   let b : Beat = known.args.beat.now in
   let own = steps b in
   let bits : List Bool = known.args.sprites.now in
@@ -161,8 +161,8 @@ clocks-pre_render-loop-i-preserved known =
     subst-at : {x y n : ℕ} → x ≡ y → x ≤ n → y ≤ n
     subst-at e h = omega (e, h)
 
-pub clocks-pre_render-returns-clause-sem {𝓁} : clocks-pre_render-returns-clause-sem-goal {𝓁}
-clocks-pre_render-returns-clause-sem known =
+pub clocks-mmc3_pre_render-returns-clause-sem {𝓁} : clocks-mmc3_pre_render-returns-clause-sem-goal {𝓁}
+clocks-mmc3_pre_render-returns-clause-sem known =
   let b : Beat = known.args.beat.now in
   let hb = known.requires.beat in
   let own = steps b in

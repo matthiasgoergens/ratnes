@@ -4,15 +4,23 @@ mod Clocks ⦃this_target : ThisTarget⦄ where
 -- `src/clocks.rt`: the processor's cycles between the dots of a line.
 
 from Prim.Native.Nat use suc, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.cart.specs.Boards use mmc3_clock_irq
 from Rattle.cart.specs.Cart use cart_ppu_addr
+from Rattle.cart.specs.Iterate use iterate, iterate_next, iterate_none
 from Rattle.cart.specs.ManyParts use cart_beside
-from Rattle.cart.types use Cart
+from Rattle.cart.types use Cart, board-mmc3-Mmc3 as Mmc3
 from Rattle.ppu.specs.Watch use
     OnWay, arrive, column_turns, joined_sprites, joined_sprites_suc, joined_sprites_zero, line_joined, see, turn
 from Rattle.quick.crate.needs use
-    clocks-line-loop-i-preserved-goal, clocks-line-returns-clause-sem-goal, clocks-turn-returns-clause-sem-goal
+    clocks-flag_at-returns-clause-sem-goal, clocks-mcacc_apply_falls-loop-k-init-goal,
+    clocks-mcacc_apply_falls-loop-k-preserved-goal, clocks-mcacc_apply_falls-returns-clause-sem-goal,
+    clocks-mcacc_apply_falls-returns-then-falls-eq0-clause-sem-goal,
+    clocks-mmc3_line-loop-i-preserved-goal, clocks-mmc3_line-returns-clause-sem-goal,
+    clocks-turn-returns-clause-sem-goal
 from Rattle.quick.specs.Clocks use
     before, begun, flags, last_turns, over_rest, past, steps, turn_if, turn_is, turn_within, two_turns
+from Rattle.quick.specs.McAcc use
+    mcacc_clocks, mcacc_fall, mcacc_falls, mcacc_falls_formula, mcacc_next_p
 from Rattle.quick.types use clocks-Beat as Beat
 from RattleGenerated.Prelude use Bool, List, cond, false, not, refl, true, ◌&&◌, ◌≡◌
 from native.List use get_elem?-eq-get_or
@@ -44,8 +52,8 @@ clocks-turn-returns-clause-sem known =
   ∙ turn_is b known.requires.regular d at had high c ahead.0 ahead.1 known.requires.given
   ∙ (λ i. cond (sym on i) (turn (steps b) d high (at, c)) (at, c))
 
-pub clocks-line-loop-i-preserved {𝓁} : clocks-line-loop-i-preserved-goal {𝓁}
-clocks-line-loop-i-preserved known =
+pub clocks-mmc3_line-loop-i-preserved {𝓁} : clocks-mmc3_line-loop-i-preserved-goal {𝓁}
+clocks-mmc3_line-loop-i-preserved known =
   let b : Beat = known.args.beat.now in
   let own = steps b in
   let bits : List Bool = known.args.sprites.now in
@@ -110,8 +118,8 @@ clocks-line-loop-i-preserved known =
     subst-at : {x y n : ℕ} → x ≡ y → x ≤ n → y ≤ n
     subst-at e h = omega (e, h)
 
-pub clocks-line-returns-clause-sem {𝓁} : clocks-line-returns-clause-sem-goal {𝓁}
-clocks-line-returns-clause-sem known =
+pub clocks-mmc3_line-returns-clause-sem {𝓁} : clocks-mmc3_line-returns-clause-sem-goal {𝓁}
+clocks-mmc3_line-returns-clause-sem known =
   let b : Beat = known.args.beat.now in
   let regular = known.requires.regular in
   let own = steps b in
@@ -155,3 +163,52 @@ clocks-line-returns-clause-sem known =
   where
     subst-at : {x y n : ℕ} → x ≡ y → x ≤ n → y ≤ n
     subst-at e h = omega (e, h)
+
+-- ---- Acclaim MC-ACC ----
+
+pub clocks-flag_at-returns-clause-sem {𝓁} : clocks-flag_at-returns-clause-sem-goal {𝓁}
+clocks-flag_at-returns-clause-sem known =
+  let bits : List Bool = known.args.sprites.now in
+  let i : ℕ = known.args.i in
+  let v : Bool = known.element-sprites.value in
+  let bit : v ≡ flags bits i =
+    sym (some-injective (flags bits i) v
+      (sym (get_elem?-eq-get_or bits false (omega (known.requires.inside, known.ranges.sprites-length)))
+       ∙ known.element-sprites.is)) in
+  known.one.ensures.sem ∙ ap (λ (b : Bool). cond b 1 0) bit
+
+pub clocks-mcacc_apply_falls-returns-then-falls-eq0-clause-sem {𝓁} :
+  clocks-mcacc_apply_falls-returns-then-falls-eq0-clause-sem-goal {𝓁}
+clocks-mcacc_apply_falls-returns-then-falls-eq0-clause-sem known =
+  known.end-b
+  ∙ sym (iterate_none mcacc_fall known.args.b.old)
+  ∙ ap (λ (n : ℕ). mcacc_falls n known.args.b.old) (sym known.if-falls-eq0.is)
+
+pub clocks-mcacc_apply_falls-loop-k-init {𝓁} : clocks-mcacc_apply_falls-loop-k-init-goal {𝓁}
+clocks-mcacc_apply_falls-loop-k-init known =
+  (omega, sym (iterate_none mmc3_clock_irq known.args.b.old))
+
+pub clocks-mcacc_apply_falls-loop-k-preserved {𝓁} : clocks-mcacc_apply_falls-loop-k-preserved-goal {𝓁}
+clocks-mcacc_apply_falls-loop-k-preserved known =
+  let inv = known.loop-k.invariant in
+  let k = known.loop-k.k in
+  let b0 : Mmc3 = known.args.b.old in
+  ( omega (known.loop-k-test.is, known.k.is)
+  , known.clock_irq.ensures.sem
+    ∙ ap mmc3_clock_irq inv.1
+    ∙ sym (iterate_next mmc3_clock_irq k b0)
+    ∙ ap (λ (n : ℕ). iterate mmc3_clock_irq n b0) (sym known.k.is)
+  )
+
+pub clocks-mcacc_apply_falls-returns-clause-sem {𝓁} : clocks-mcacc_apply_falls-returns-clause-sem-goal {𝓁}
+clocks-mcacc_apply_falls-returns-clause-sem known =
+  let b0 : Mmc3 = known.args.b.old in
+  let falls : ℕ = known.args.falls in
+  let done : known.loop-k.k ≡ known.mcacc_clocks-clocks.result =
+    omega (known.loop-k.invariant.0, known.loop-k-test.is) in
+  let clocked : known.loop-k.b ≡ iterate mmc3_clock_irq (mcacc_clocks b0.a12_low_cycles falls) b0 =
+    known.loop-k.invariant.1
+    ∙ ap (λ (n : ℕ). iterate mmc3_clock_irq n b0) (done ∙ known.mcacc_clocks-clocks.ensures.sem) in
+  known.end-b
+  ∙ (λ i. record (clocked i) { a12_low_cycles = known.mcacc_next_p-next_p.ensures.sem i; a12_last = false })
+  ∙ sym (mcacc_falls_formula falls b0 (omega (known.if-falls-eq0.is)))

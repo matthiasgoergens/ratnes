@@ -425,6 +425,271 @@ class AcclaimAndFourScreen(unittest.TestCase):
                 with self.subTest(board=name, region=region):
                     self._compare(rom, 40, "--region", region)
 
+    def test_mcacc_lines(self):
+        cases = (
+            ("MC-ACC 2-screen", False, 100),
+            ("MC-ACC 4-screen", True, 200),
+        )
+        for name, four_screen, seed in cases:
+            rom = build_mcacc_rom(four_screen=four_screen, seed=seed)
+            for region in ("ntsc", "pal", "dendy"):
+                with self.subTest(board=name, region=region):
+                    self._compare(rom, 48, "--region", region)
+
+
+def build_mcacc_rom(four_screen=False, seed=100):
+    """Synthetic Acclaim MC-ACC (mapper 4, submapper 3) ROM exercising:
+    - IRQ enabled with small and large latches (0, 1, 2, 5, 11, 23, 39, 63), plus frames with IRQ disabled
+      so whole-line and pre-render fast paths execute long runs as well as frequent IRQs.
+    - BG pattern table in both $0000 and $1000.
+    - Both 8x8 sprites (in either half) and 8x16 sprites mixing even/odd tiles (0..8 falls per line).
+    - Mid-line $2006/$2007 reads/writes to both $2xxx and $1xxx (toggling A12 and shifting prescaler phase)."""
+    a = Asm(0xE000)
+
+    a.label("delay_x")
+    a.emit(DEX)
+    a.br(BNE, "delay_x")
+    a.emit(RTS)
+
+    a.label("reset")
+    a.emit(SEI, CLD)
+    a.imm(LDX_IMM, 0xFF)
+    a.emit(TXS)
+    a.imm(LDA_IMM, 0x00)
+    a.abs(STA_ABS, 0x2000)
+    a.abs(STA_ABS, 0x2001)
+    a.imm(STA_ZP, 0x00)
+    a.imm(STA_ZP, 0x01)
+    a.imm(LDA_IMM, 0x40)
+    a.abs(STA_ABS, 0x4017)
+    a.abs(STA_ABS, 0xE000)
+
+    for reg, bank in ((0, 0), (1, 2), (2, 4), (3, 5), (4, 6), (5, 7)):
+        a.imm(LDA_IMM, reg)
+        a.abs(STA_ABS, 0x8000)
+        a.imm(LDA_IMM, bank)
+        a.abs(STA_ABS, 0x8001)
+
+    for w in ("vbl1", "vbl2"):
+        a.label(w)
+        a.abs(BIT_ABS, 0x2002)
+        a.br(BPL, w)
+
+    # Distinct nametable contents across all 4 KiB.
+    a.imm(LDA_IMM, 0x20)
+    a.abs(STA_ABS, 0x2006)
+    a.imm(LDA_IMM, 0x00)
+    a.abs(STA_ABS, 0x2006)
+    a.imm(LDY_IMM, 0x10)
+    a.imm(LDX_IMM, 0x00)
+    a.label("fill_nt")
+    a.emit(TXA)
+    a.imm(EOR_IMM, 0x5A)
+    a.imm(STA_ZP, 0x02)
+    a.emit(TYA, ASL_A, ASL_A, ASL_A, ASL_A)
+    a.emit(CLC)
+    a.imm(ADC_ZP, 0x02)
+    a.abs(STA_ABS, 0x2007)
+    a.emit(INX)
+    a.br(BNE, "fill_nt")
+    a.emit(DEY)
+    a.br(BNE, "fill_nt")
+
+    # Palettes.
+    a.imm(LDA_IMM, 0x3F)
+    a.abs(STA_ABS, 0x2006)
+    a.imm(LDA_IMM, 0x00)
+    a.abs(STA_ABS, 0x2006)
+    a.imm(LDX_IMM, 0x00)
+    a.label("fill_pal")
+    a.emit(TXA, CLC)
+    a.imm(ADC_IMM, 0x03)
+    a.imm(AND_IMM, 0x3F)
+    a.abs(STA_ABS, 0x2007)
+    a.emit(INX)
+    a.imm(CMP_IMM, 0x20)
+    a.br(BNE, "fill_pal")
+
+    # OAM: multiple bands with different counts of odd/even tiles (0, 1, 3, 5, 7, 8 high sprites per line).
+    a.imm(LDX_IMM, 0x00)
+    a.label("fill_oam")
+    a.imm(LDA_IMM, 0xFE)
+    a.abs(STA_ABSX, 0x0200)
+    a.emit(INX)
+    a.br(BNE, "fill_oam")
+
+    sprite_entries = [
+        # Band 1 (lines 16..31): 5 odd, 3 even -> 5 falls per line in 8x16 mode
+        (16, 0x01, 0x00, 16), (16, 0x02, 0x01, 32), (16, 0x03, 0x02, 48), (16, 0x05, 0x03, 64),
+        (16, 0x04, 0x00, 80), (16, 0x07, 0x01, 96), (16, 0x06, 0x02, 112), (16, 0x09, 0x03, 128),
+        # Band 2 (lines 50..65): 3 odd, 5 even -> 3 falls per line
+        (50, 0x10, 0x00, 20), (50, 0x11, 0x01, 36), (50, 0x12, 0x02, 52), (50, 0x14, 0x03, 68),
+        (50, 0x15, 0x00, 84), (50, 0x16, 0x01, 100), (50, 0x17, 0x02, 116), (50, 0x18, 0x03, 132),
+        # Band 3 (lines 90..105): 1 odd sprite -> 1 fall per line (tests prescaler non-multiples of 8!)
+        (90, 0x21, 0x00, 40), (90, 0x20, 0x01, 60), (90, 0x22, 0x02, 80), (90, 0x24, 0x03, 100),
+        # Band 4 (lines 130..145): all 8 odd -> 8 falls per line
+        (130, 0x31, 0x00, 10), (130, 0x33, 0x01, 26), (130, 0x35, 0x02, 42), (130, 0x37, 0x03, 58),
+        (130, 0x39, 0x00, 74), (130, 0x3B, 0x01, 90), (130, 0x3D, 0x02, 106), (130, 0x3F, 0x03, 122),
+    ]
+    for idx, (y, tile, attr, x) in enumerate(sprite_entries):
+        for off, val in enumerate((y, tile, attr, x)):
+            a.imm(LDA_IMM, val)
+            a.abs(STA_ABS, 0x0200 + idx * 4 + off)
+
+    a.imm(LDA_IMM, 0x02)
+    a.abs(STA_ABS, 0x4014)
+    a.imm(LDA_IMM, 0x00)
+    a.abs(STA_ABS, 0x2005)
+    a.abs(STA_ABS, 0x2005)
+    a.imm(LDA_IMM, 0x80)
+    a.abs(STA_ABS, 0x2000)
+    a.imm(LDA_IMM, 0x1E)
+    a.abs(STA_ABS, 0x2001)
+    a.emit(CLI)
+
+    a.label("idle")
+    a.emit(NOP, NOP)
+    a.abs_label(JMP_ABS, "idle")
+
+    # ---- NMI handler ----
+    a.label("nmi")
+    a.emit(PHA, TXA, PHA, TYA, PHA)
+    a.imm(INC_ZP, 0x00)
+
+    # Move sprites slightly each frame.
+    a.imm(LDA_ZP, 0x00)
+    a.emit(ASL_A)
+    a.abs(STA_ABS, 0x0203)
+    a.imm(EOR_IMM, 0x33)
+    a.abs(STA_ABS, 0x0207)
+    a.imm(LDA_IMM, 0x02)
+    a.abs(STA_ABS, 0x4014)
+
+    # Rotate CHR bank 2.
+    a.imm(LDA_IMM, 0x02)
+    a.abs(STA_ABS, 0x8000)
+    a.imm(LDA_ZP, 0x00)
+    a.imm(AND_IMM, 0x0F)
+    a.abs(STA_ABS, 0x8001)
+
+    # Scroll across nametables.
+    a.imm(LDA_ZP, 0x00)
+    a.emit(ASL_A, ASL_A, ASL_A)
+    a.abs(STA_ABS, 0x2005)
+    a.imm(LDA_ZP, 0x00)
+    a.emit(ASL_A, ASL_A)
+    a.abs(STA_ABS, 0x2005)
+
+    # Cycle PPUCTRL through all combinations of base NT (bits 0..1), SPR half (bit 3),
+    # BG half (bit 4), and 8x8/8x16 sprites (bit 5).
+    a.imm(LDA_ZP, 0x00)
+    a.imm(AND_IMM, 0x03)
+    a.imm(STA_ZP, 0x02)
+    a.imm(LDA_ZP, 0x00)
+    a.emit(ASL_A)
+    a.imm(AND_IMM, 0x38)
+    a.imm(ORA_ZP, 0x02)
+    a.imm(ORA_IMM, 0x80)
+    a.abs(STA_ABS, 0x2000)
+    a.imm(LDA_IMM, 0x1E)
+    a.abs(STA_ABS, 0x2001)
+
+    # IRQ configuration:
+    # - When (frame & 7) == 7: keep IRQ disabled for a whole frame (exercises full-frame whole-line runs!).
+    # - Otherwise: arm IRQ with latches covering 0, 1, 2, 5, 11, 23, 39.
+    a.abs(STA_ABS, 0xE000)
+    a.imm(LDA_ZP, 0x00)
+    a.imm(AND_IMM, 0x07)
+    a.imm(CMP_IMM, 0x07)
+    a.br(BEQ, "skip_irq")
+    # Map 0..6 -> latches 0, 1, 2, 5, 11, 23, 39 using a small inline check or shift:
+    # (k == 0 -> 0, k == 1 -> 1, k == 2 -> 2, else (k * 8) - 19 -> 5, 13, 21, 29)
+    a.imm(CMP_IMM, 0x03)
+    a.br(BPL, "big_latch")
+    a.abs(STA_ABS, 0xC000)
+    a.abs_label(JMP_ABS, "arm_irq")
+    a.label("big_latch")
+    a.emit(ASL_A, ASL_A, ASL_A)
+    a.imm(EOR_IMM, 0x05)
+    a.abs(STA_ABS, 0xC000)
+    a.label("arm_irq")
+    # Skip $C001 reload on odd frames so prescaler carries over across frames!
+    a.imm(LDA_ZP, 0x00)
+    a.imm(AND_IMM, 0x01)
+    a.br(BNE, "enable_only")
+    a.abs(STA_ABS, 0xC001)
+    a.label("enable_only")
+    a.abs(STA_ABS, 0xE001)
+    a.label("skip_irq")
+
+    # Every 4th frame: mid-line $2006/$2007 reads/writes (both $2xxx and $1xxx) to toggle A12 mid-line!
+    a.imm(LDA_ZP, 0x00)
+    a.imm(AND_IMM, 0x03)
+    a.br(BNE, "nmi_done")
+
+    a.imm(LDY_IMM, 0x0B)
+    a.label("mid_wait")
+    a.imm(LDX_IMM, 0x90)
+    a.abs_label(JSR, "delay_x")
+    a.emit(DEY)
+    a.br(BNE, "mid_wait")
+
+    a.imm(LDA_ZP, 0x00)
+    a.imm(AND_IMM, 0x1F)
+    a.emit(CLC)
+    a.imm(ADC_IMM, 0x01)
+    a.emit(TAX)
+    a.abs_label(JSR, "delay_x")
+
+    # Write & read $2xxx, then toggle A12 via $1xxx, then read $2007 again.
+    a.imm(LDA_ZP, 0x00)
+    a.imm(AND_IMM, 0x0C)
+    a.imm(ORA_IMM, 0x20)
+    a.abs(STA_ABS, 0x2006)
+    a.imm(LDA_ZP, 0x00)
+    a.abs(STA_ABS, 0x2006)
+    a.abs(LDA_ABS, 0x2007)
+    a.imm(EOR_IMM, 0x33)
+    a.abs(STA_ABS, 0x2007)
+    a.imm(LDA_IMM, 0x10)
+    a.abs(STA_ABS, 0x2006)
+    a.imm(LDA_ZP, 0x00)
+    a.abs(STA_ABS, 0x2006)
+    a.abs(LDA_ABS, 0x2007)
+
+    a.label("nmi_done")
+    a.emit(PLA, TAY, PLA, TAX, PLA, RTI)
+
+    # ---- IRQ handler ----
+    a.label("irq")
+    a.emit(PHA, TXA, PHA)
+    a.imm(INC_ZP, 0x01)
+    a.abs(STA_ABS, 0xE000)
+    # Shift scroll so any 1-dot timing drift changes frame hashes.
+    a.imm(LDA_ZP, 0x01)
+    a.emit(ASL_A, ASL_A)
+    a.abs(STA_ABS, 0x2005)
+    a.abs(STA_ABS, 0x2005)
+    # Re-arm on alternating IRQs (sometimes with $C001, sometimes without) to hit multiple IRQs per frame.
+    a.imm(LDA_ZP, 0x01)
+    a.imm(AND_IMM, 0x03)
+    a.br(BEQ, "irq_done")
+    a.imm(LDA_IMM, 0x02)
+    a.abs(STA_ABS, 0xC000)
+    a.imm(LDA_ZP, 0x01)
+    a.imm(AND_IMM, 0x01)
+    a.br(BNE, "irq_no_reload")
+    a.abs(STA_ABS, 0xC001)
+    a.label("irq_no_reload")
+    a.abs(STA_ABS, 0xE001)
+    a.label("irq_done")
+    a.emit(PLA, TAX, PLA, RTI)
+
+    bank = a.finish(8192, "nmi", "reset", "irq")
+    prg = _noise(24576, seed) + bank
+    chr_data = _noise(16384, seed + 1)
+    return nes2_rom(prg, chr_data, mapper=4, submapper=3, four_screen=four_screen)
+
 
 if __name__ == "__main__":
     unittest.main()

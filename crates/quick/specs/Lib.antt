@@ -10,6 +10,7 @@ pub mod Heard
 pub mod Line
 pub mod Jump
 pub mod Clocks
+pub mod McAcc
 pub mod Counting
 pub mod Lag
 pub mod Behind
@@ -36,7 +37,9 @@ pub mod PreRenderCounted
 pub from Apart use Again, AloneGoes, Passed, Undisturbed, on_board
 pub from Behind use Ahead, Blocked, Moved, Reached, Went, real, settled, to_blank, to_go, told
 pub from Blank use Rests, caught
-pub from Clocks use Regular, before, flags, line_over, past, turn_if
+pub from Clocks use Regular, before, flags, line_over, mmc3_line_over, past, turn_if
+pub from McAcc use
+    cart_is_mcacc, mcacc_cart, mcacc_clocks, mcacc_falls, mcacc_line_board, mcacc_next_p, sprite_falls
 pub from Copy use
     Fits, Halts, ReadsNext, Room, StaysBlank, Unread, byte_of, copied, dots_in, filled, handed,
     replaced, seen_all
@@ -52,7 +55,7 @@ pub from Heard use Quiet, counts, heard
 pub from Jump use DrawnMany, Later, LineAfter, Shows, Skipped, found_show
 pub from Line use Fetched, Pictured, Starts, Struck
 pub from PreRender use PreFetched, PreRun, PreStarts, cut_frame
-pub from PreRenderCounted use PreBeat, after_pre_render, pre_line_over
+pub from PreRenderCounted use PreBeat, after_pre_render, mmc3_pre_line_over, pre_line_over
 pub from Look use Looked, Paged, Sees, away, name_place, pattern_place, tables_in
 pub from Pages use Covered, Table, ram_length, ram_page
 pub from QuietCounter use FitsMmc3, HasMmc3
