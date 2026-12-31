@@ -89,8 +89,8 @@ pub from Rattle.cart.specs.Sides use
     LicensedFor, chr_seen, converting, cooldown, cooling, latch_sided, ntbank_sided, rom_top, two_sided
 pub from Rattle.cart.specs.Tables use
     board_name_place, cart_chr_place, chosen_place, chr_bank, chr_unit, four_screens, latch_table_bank,
-    latch_tables, latch_unit, mmc1_table_bank, n163_tables, names_outside, ntbank_tabled, paged_tabled,
-    pattern_memory, tabled
+    latch_tables, latch_unit, mmc1_table_bank, n163_tables, names_in_vram, names_outside, ntbank_tabled,
+    paged_tabled, pattern_memory, tabled
 pub from Rattle.cpu.specs.Block use env, left
 pub from Rattle.nes.specs use nes_run_frame_post, timing_spec
 pub from Rattle.nes.specs.Apart use sounds, waits

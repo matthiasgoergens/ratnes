@@ -58,6 +58,7 @@ look-find-returns-clause-sees known =
     outside =
       known.outside.result ∷ known.outside-2.result ∷ known.outside-3.result ∷ known.outside-4.result ∷ [];
     ram = known.is_empty.result;
+    vram = known.names_in_vram-vram.result;
   } in
   look_sees known.args.cart.now l known.requires.paged grind_qf
 
