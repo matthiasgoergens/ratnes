@@ -270,7 +270,7 @@ catch_picture-returns-clause-closer known =
   let same : to_blank known.args.nes.new input ≡ to_blank (picture q.owed (nes, out)).0 input =
     ap (λ (n : Nes). to_blank n input) known.end-nes
     ∙ ap (λ (y : Nes × Output). to_blank y.0 input) known.picture.ensures.sem in
-  omega (near.1, same, known.look_from.ensures.ahead.0.0)
+  omega (near.1, same, known.look_from.ensures.same.0)
 
 -- ============================================================================
 -- A block
