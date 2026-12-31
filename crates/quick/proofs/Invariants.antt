@@ -325,10 +325,10 @@ lag-counted = record {
 abbrev pub lag-settle_ports {𝓁} : lag-settle_ports-given {𝓁, _}
 lag-settle_ports = record {
   loop-n = λ now.
-    (now.n ≤ now.cycles)
+    (now.n ≤ now.few)
     × (now.turn ≡ flip now.n now.odd)
     × (now.ports.old ≡ ports_run now.n now.args.ports.old now.odd now.pads);
-  loop-n-measure = λ now. now.cycles - now.n;
+  loop-n-measure = λ now. now.few - now.n;
 }
 
 -- The console that the fast one stands for is some whole cycles further than it was, and only the

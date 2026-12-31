@@ -518,9 +518,12 @@ fn settle_ports(ports: &mut Ports, cycles: u32, odd: bool, pads: [u8; 2])
     if ports.oe == 0 && !ports.strobe && !ports.out_strobe {
         return;
     }
+    // Two cycles bring the strobe line to the pads and end a read: from then on every cycle
+    // leaves the ports as they are, even while the program holds the strobe up.
+    let few = if cycles < 2 { cycles } else { 2 };
     let mut turn = odd;
     let mut n: u32 = 0;
-    while n < cycles {
+    while n < few {
         ports.finish_bus(0, pads);
         ports.tick(turn, pads);
         turn = !turn;
