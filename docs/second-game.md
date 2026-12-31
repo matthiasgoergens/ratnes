@@ -1,8 +1,8 @@
 # What a second game asks of the method
 
 The lower-bound work was built on one game, Super Mario Bros. This page records what another
-one, The Legend of Zelda (NTSC, MMC1), demands of the same method. It states no bound for Zelda:
-there is none yet. Facts about the machine are here; facts about the game's code are not.
+one, The Legend of Zelda (NTSC, MMC1), demands of the same method. It states no bound for Zelda.
+Facts about the machine are here; facts about the game's code are not.
 
 ## What Mario allowed us to assume
 
@@ -24,9 +24,15 @@ On paper, the bank goes into the state, as one more cell that a contract can kno
 list as written. Putting it into the key fails on real code: the routine that switches banks runs
 in the fixed bank, so its key is the same before and after, and a return address names no bank.
 Contracts then need a rule that what they don't write stays as it was, for the bank as well as for
-RAM. None of this is built or proved. What is proved is only for images that never write to the
-mapper, and so gives no bound for this game: [a 32 KB image on an
-MMC1](semantics-r1.md#a-32-kb-image-on-an-mmc1).
+RAM. Contracts of this kind are not built.
+
+What is built and proved is a way without contracts, a [table of
+places](semantics-r1.md#tables-of-places). A place says what is known of the registers, the
+console's RAM, the cartridge RAM, and the MMC1 with its banks, so it always says which bank is in
+view. The program may run code from cartridge RAM, and a handler may start inside another one.
+`liftcheck places` checks such a table. The bound holds for an NTSC console without a reset, with
+the console's RAM and the cartridge RAM all zero at power-on. So a cartridge with a saved game is not
+covered.
 
 ## A tool for both games
 
