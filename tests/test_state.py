@@ -224,7 +224,6 @@ class StateTests(unittest.TestCase):
     def test_run_writes_state_and_key(self):
         """`run --save-state` and `--save-key` write the documented containers,
         the same bytes for the same run and a different key one frame later."""
-        harness.need(harness.RATNES)
         def files(tag, frames):
             state = os.path.join(self.tmpdir.name, "s%s.rnst" % tag)
             key = os.path.join(self.tmpdir.name, "k%s.rnky" % tag)
