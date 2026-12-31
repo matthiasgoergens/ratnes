@@ -1164,6 +1164,15 @@ pub mod BankRouse
 pub mod BankKeenRead
 pub mod BankKeenly
 pub mod BankDusk
+pub mod BankDuskFace
+pub mod BankDuskDraw
+pub mod BankDuskDot
+pub mod BankDuskRule
+pub mod BankDuskBus
+pub mod BankDuskCycle
+pub mod BankDuskRun
+pub mod BankDuskRead
+pub mod BankFully
 pub mod Trail
 pub mod TrailRows
 pub mod TrailChip
