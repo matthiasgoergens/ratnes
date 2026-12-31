@@ -82,10 +82,17 @@ typedef struct {
     u32 *came;  /* what it said of each winner */
     u8 *known;  /* winners that were played already, or 0 */
     const Pick *held; /* in this layer each state keeps its input: how it was reached, or 0 */
+    u32 hold, phase;  /* for how many layers inputs are kept, and how far within that the children are */
 } Layer;
 typedef struct { u64 frames, errors, goals, goal_at, twins, old, lost; i32 top; } Facts; /* about a layer's children */
 
 enum { CHUNK = 256 };
+/* --hold: the input of a new hold is kept, so it matters even if this frame doesn't read the pads, and two states are only equal if they
+ * keep the same. phase: how far the children are within the hold, 0 if they choose again. */
+static void tell_held_apart(Child *out, int chosen, u32 phase) {
+    if (chosen && !(out[0].info & CHILD_DROP)) for (u32 k = 1; k < inputs; k++) if (out[k].info & CHILD_SAME) { out[k] = out[0]; out[k].info |= CHILD_SAME; }
+    for (u32 k = 0; k < inputs && phase; k++) if (!(out[k].info & CHILD_DROP)) { out[k].key[0] ^= mixed(k + 1u + 1000u * phase); out[k].key[1] ^= mixed(k + 77777u + 1000u * phase); }
+}
 static void cpu_expand_part(size_t k, void *arg) {
     Layer *l = arg;
     static _Thread_local RtState mid, s;
@@ -94,6 +101,7 @@ static void cpu_expand_part(size_t k, void *arg) {
         const u32 one = l->held ? l->held[i].input : 0;
         if (l->held) no_children(inputs, out);
         expand(&rom, &l->states[i], &mid, &s, &pads[one], l->held ? 1 : inputs, &out[one], 0);
+        if (l->hold > 1u) tell_held_apart(out, !l->held, l->phase);
     }
 }
 static void cpu_follow_part(size_t k, void *arg) {
@@ -689,12 +697,12 @@ int main(int argc, char **argv) {
         q.keys = room((width + 1) * 8);
         if (seen_mb) { q.seen = room(slots * 8); q.seen_mask = slots - 1; }
     }
+    if (!road.hold || (g && road.hold > 1)) die("bad --hold: it is for the processor");
     if (run) {
         u16 *other_way = 0;
         if (g || !l.states) die("--run is for the processor");
         other.ways = 64; /* nobody learns from these: the whole program doesn't know the --lens, and finds other niches */
         road.n = read_way(run, &road.pad);
-        if (!road.hold) die("bad --hold");
         if (way && read_way(way, &other_way) < road.from) die("--from is behind the end of --way");
         play_known(&l, &first, other_way);
         printf("run: %zu inputs, score %d, %s\n", road.n, road.arrives ? road.ends : road.top[road.n], road.arrives ? "arrives" : "doesn't arrive");
@@ -717,6 +725,7 @@ int main(int argc, char **argv) {
     for (depth = 0; depth < frames && l.n; ) {
         double t = now();
         l.held = depth % road.hold ? past[depth - 1].p : 0;
+        l.hold = (u32)road.hold; l.phase = (u32)((depth + 1) % road.hold);
         if (g) gpu_expand(g, &l); else each((l.n + CHUNK - 1) / CHUNK, cpu_expand_part, &l);
         t_expand += now() - t; t = now();
         Facts facts;

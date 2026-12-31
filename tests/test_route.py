@@ -29,6 +29,7 @@ from test_clocked import FRAMES, asm, game, h, inputs, split_game
 
 ROUTE = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "tools", "route")
 sys.path.insert(0, ROUTE)
+import improve
 import lift
 import route
 import translate
@@ -217,11 +218,12 @@ def waiting_game(seed):
     return harness.ines(bytes(prg), bytes([255] * 0x2000))
 
 
-def walker(long=False, wind=False, gate=False):
+def walker(long=False, wind=False, gate=False, rests=False):
     """`long`: in column 5 at full speed the program does so much that nobody needs that the frame doesn't end in time.
     `wind`: $14 changes in every frame by the place and the speed before it, whatever the input is, and helps in column 6.
     `gate`: a step takes TURNS[n] + $15 turns of a long loop, where n is the time - 6 * the place. For a run that is far
-    ahead TURNS has -1. The routine for the sound, which comes first, sets $15 to 2 for it, and to 1 for all others."""
+    ahead TURNS has -1. The routine for the sound, which comes first, sets $15 to 2 for it, and to 1 for all others.
+    `rests`: it does nothing in every second frame, and doesn't read the pads there."""
     lda_sta = lambda v, reg: bytes([0xA9, v, 0x8D, reg & 0xFF, reg >> 8])
     reset = asm(0xC000, [
         h("78 D8 A2 FF 9A A9 00 8D 00 20 8D 01 20 AA"), ("ram",), h("95 00 CA"), (0xD0, "ram"),
@@ -231,9 +233,9 @@ def walker(long=False, wind=False, gate=False):
     far = [n < 5 or n > 247 for n in range(256)]
     # $04 the pad, A in bit 7 and Right in bit 0; $10/$11 the place, $12 the speed, $13 frames left in the air, $20 dead
     nmi = asm(0xD000, [
-        h("48 8A 48 98 48 AD 02 20 E6 1A"), lda_sta(0, 0x2003), lda_sta(2, 0x4014),
+        h("48 8A 48 98 48 AD 02 20 E6 1A"), *rests * [h("A5 1A 4A"), (0xB0, "out")], lda_sta(0, 0x2003), lda_sta(2, 0x4014),
         h("A2 01 8E 16 40 CA 8E 16 40 A0 08"), ("pad",), h("AD 16 40 4A 26 04 88"), (0xD0, "pad"),
-        *wind * [(0x20, "wind")], *gate * [(0x20, "sound")], (0x20, "move"), (0x20, "slope"), *(not gate) * [(0x20, "sound")], h("68 A8 68 AA 68 40"),
+        *wind * [(0x20, "wind")], *gate * [(0x20, "sound")], (0x20, "move"), (0x20, "slope"), *(not gate) * [(0x20, "sound")], ("out",), h("68 A8 68 AA 68 40"),
         ("move",), *gate * [
             ahead, h("BD 00 D8 18 65 15 AA A5 18"), ("turn",), h("49 FF" * 58 + "18 69 01 CA"), (0xD0, "turn"), h("85 18")],
         h("A5 20"), (0xD0, "done"),
@@ -626,11 +628,11 @@ class RouteTests(unittest.TestCase):
 
     # -- searches
 
-    def write(self, more):
+    def write(self, more, start=START, **game):
         with open(self.path("walker.nes"), "wb") as f:
-            f.write(walker())
+            f.write(walker(**game))
         with open(self.path("start.pads"), "w") as f:
-            f.write("00 00\n" * START)
+            f.write("00 00\n" * start)
         with open(self.path("q.txt"), "w") as f:
             f.write(QUESTION + more)
         if os.path.exists(self.path("q.fm2")):
@@ -904,6 +906,27 @@ class RouteTests(unittest.TestCase):
         self.assertEqual(status, 0, text)
         self.assertIn("within a run of 0 inputs, which does not arrive yet", text)
         self.assertEqual(len(route.read_pads(self.path("q.fm2"))) - START, self.best)
+
+    def test_a_kept_input_that_is_not_read_at_once(self):
+        """The first of the frames for which a state keeps an input may be one that doesn't read the pads. There is still a choice."""
+        for start in START, START + 1:
+            self.write("width = 300\nbudget = 1\nframes = 400\nignore = auto\n", start, rests=True)
+            status, text = self.says("search", self.path("q.txt"))
+            self.assertEqual(status, 0, text)
+            first = text[text.index("a narrow search"):text.index("searches within a run")]
+            self.assertIn("goal after", first)
+            self.assertIn("which arrives", text)
+
+    def test_a_goal_within_a_window_of_held_inputs(self):
+        """beam.c writes such a way frame by frame, but a run has one input for each layer."""
+        class Told(improve.Mender):
+            def call(self, name, way, *more, run=None):
+                if name == "play": return "run: 9 inputs, score 9, arrives\ntop: " + " ".join(map(str, range(10))), [], 9
+                return "goal after 3 inputs", ([(1, 0)] * 2 + [(2, 0)] * 2 + [(3, 0)], None, None), 50
+        m = Told([], self.path("told"), [(9, 0)] * 9, [], 1, hold=2)
+        found, leads, frames = m.window((1, None, 4, 32, 10, "", 0, 1))
+        self.assertEqual(found, ((0, 7, 0), [(9, 0)] * 4 + [(1, 0), (2, 0), (3, 0)]))
+        self.assertEqual((leads, frames, m.frames), ([], 50, 9))
 
     def test_a_budget_with_inputs_that_are_held(self):
         """The goal may be reached before the last input was held for long enough."""

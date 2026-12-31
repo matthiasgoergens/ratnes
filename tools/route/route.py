@@ -739,9 +739,11 @@ class Windows:
         self.best = None # so many layers has the shortest run that reaches the goal in the whole game
         self.last = 0 # so many frames had been played when a run got better
         self.counted = 0 # the mender's frames that are in a.played
-        self.mender = improve.Mender(self.order(first, q), os.path.join(first.dir, 'windows'), [], [], a.threads or os.cpu_count() or 4, self.agrees, q.numbers['seed'])
+        self.mender = improve.Mender(self.order(q), os.path.join(first.dir, 'windows'), [], [], a.threads or os.cpu_count() or 4, self.agrees, q.numbers['seed'], q.numbers['hold'])
 
-    def order(self, b, q): return order(b, q, 'OUT', {'frames': 1 << 20}) + ['--patient'] * bool(b.whole)
+    def order(self, q):
+        """Always the program without a reduction: that may stop where the whole one goes on, and here nobody would learn from it."""
+        return order(self.first, q, 'OUT', {'frames': 1 << 20})
 
     def movie(self, run): return self.q.start + [p for p in run for _ in range(self.q.numbers['hold'])]
 
@@ -783,11 +785,11 @@ class Windows:
         elif arrives and value[0]: print('with this lift the run stops after %d of its %d inputs, so another way is looked for from there' % (len(played), len(run)))
         if value < m.value: m.take(played)
 
-    def go(self, b, q, enough):
+    def go(self, q, enough):
         """Searches until enough() says so. Writes what is shorter and reaches the goal. Returns whether there was such a run."""
         m, known, found = self.mender, self.first.q, False
-        if known.bytes is None: known.bytes = self.first.deciding(([self.movie(m.run)[len(q.start):]] if m.run else b.walks(16, 240)) + b.learned())
-        m.order, m.memory = self.order(b, q), known.bytes
+        if known.bytes is None: known.bytes = self.first.deciding(([self.movie(m.run)[len(q.start):]] if m.run else self.first.walks(16, 240)) + self.first.learned())
+        m.order, m.memory = self.order(q), known.bytes
         print('searches within a run of %d inputs, %s; the score hangs on %d bytes' % (len(m.run), 'which arrives' if m.arrives else 'which does not arrive yet', len(known.bytes)), flush=True)
         began, refused = self.counted, m.refused
         while not enough() and not m.idle():
@@ -813,26 +815,22 @@ def better(a):
     if not q.numbers['time'] and not q.numbers['budget']: q.numbers['time'] = 600
     movie = read_pads(a.movie)
     if movie[:len(q.start)] != q.start: raise Mistake('%s does not begin with the inputs of the start' % a.movie)
-    b, judge, rest = first, first.judge(first.goal()), movie[len(q.start):]
-    w = Windows(a, q, judge, first)
+    w = Windows(a, q, first.judge(first.goal()), first)
     a.began = time.time() # everything for the search is compiled
     w.take(movie)
     if w.best is None: print('this movie does not reach the goal in the whole game')
-    if q.sense: b.find_niche([rest] + b.learned())
-    if q.reduce != 'no':
-        q.ways.append((0, rest))
-        q.tests.append(rest)
-        b = first.reduced(q)
-    if not w.go(b, q, lambda: left(a, q) <= 0): print('nothing shorter was found')
+    if q.sense: first.find_niche([movie[len(q.start):]] + first.learned())
+    if not w.go(q, lambda: left(a, q) <= 0): print('nothing shorter was found')
     return 0 if w.best is not None else 1
 
 
 def search(a):
     q, first = ready(a)
     b, judge = first, first.judge(first.goal())
-    best, stale, windows = None, q.reduce != 'no', Windows(a, q, judge, first)
+    best, stale = None, q.reduce != 'no'
+    turns = max(q.numbers['time'], q.numbers['budget']) > 0 # wide searches and those within the best run
+    windows = Windows(a, q, judge, first) if turns else None
     a.began = time.time() # everything for the first search is compiled
-    turns = left(a, q) > 0 # wide searches and those within the best run
     if q.sense: b.find_niche(b.walks(16, 240) + b.learned())
     if turns:
         # First a way that is found quickly, by states that keep an input for some layers. Then the searches within it, or within
@@ -842,7 +840,7 @@ def search(a):
         if movie:
             if reaches(judge, first, b.write('scout.found', ''.join('%02X %02X\n' % p for p in movie))): best = keep(a, q, movie)
             windows.take(movie)
-        best = windows.go(b, q, lambda: left(a, q) <= 0 or a.played > 2 * max(windows.last, 500000)) or best
+        best = windows.go(q, lambda: left(a, q) <= 0 or a.played > 2 * max(windows.last, 500000)) or best
         along = windows.movie(windows.mender.run)[len(q.start):]
         if left(a, q) <= 0: return 0 if best else 1
         if along:
@@ -865,6 +863,7 @@ def search(a):
         if stale: b, stale = first.reduced(q), False
         work = b.goal()
         out = os.path.join(work, 'found.pads')
+        order(b, q, out, {}) # compiles what is missing, which is not the search's time
         t, played = time.time(), a.played
         r = run(b, q, a, out, *(['--every', str(a.every)] if a.every is not None else []), patient=round_ > 8)
         last, played, layers = time.time() - t, a.played - played, a.layers
@@ -898,10 +897,10 @@ def search(a):
         if left(a, q) <= 0: return 0 if best else 1
         # as long as this search took: in seconds if they are what counts, since a card is much faster than the processor
         until = time.time() + last if q.numbers['time'] else a.played + played
-        best = windows.go(b, q, lambda: (time.time() if q.numbers['time'] else a.played) >= until or left(a, q) <= 0) or best
+        best = windows.go(q, lambda: (time.time() if q.numbers['time'] else a.played) >= until or left(a, q) <= 0) or best
         longer = max(1, q.numbers['frames'] / max(layers, 1)) # the next search may not end as early as this one, for want of states
         if not wider(b, q, a, last * longer, played * longer):
-            best = windows.go(b, q, lambda: left(a, q) <= 0) or best
+            best = windows.go(q, lambda: left(a, q) <= 0) or best
             return 0 if best else 1
     if best: return 0
     raise Mistake('the reduction was still wrong after 40 rounds: use reduce = safe or no')

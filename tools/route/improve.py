@@ -22,11 +22,11 @@ class Lead:
 
 
 class Mender:
-    def __init__(self, order, folder, run, memory, threads, agrees=lambda run, top, arrives: True, seed=1, say=print):
+    def __init__(self, order, folder, run, memory, threads, agrees=lambda run, top, arrives: True, seed=1, hold=1, say=print):
         """order: a call of beam.c, whose fourth word is the file for what it finds. run: the inputs after the start, one for each
         layer. memory: addresses of bytes on which the score hangs. agrees(run, top, arrives): does the whole machine arrive as well, or
-        else have the same highest scores? Another seed gives other searches."""
-        self.order, self.memory, self.threads, self.agrees, self.say = order, memory, threads, agrees, say
+        else have the same highest scores? Another seed gives other searches. hold: for so many frames the question keeps an input."""
+        self.order, self.memory, self.threads, self.agrees, self.hold, self.say = order, memory, threads, agrees, hold, say
         self.folder = folder
         os.makedirs(folder, exist_ok=True)
         self.random = random.Random(seed)
@@ -34,7 +34,7 @@ class Mender:
         self.take(run)
 
     def call(self, name, way, *more, run=None):
-        """What beam.c says, and the ways that it leaves: to the goal, and to states that are ahead."""
+        """What beam.c says, the ways that it leaves, to the goal and to states that are ahead, and how many frames it played."""
         known, other, *outs = files = [os.path.join(self.folder, name + end) for end in ('.run', '.way', '.out', '.out.most', '.out.last')]
         for path, w in (known, self.run if run is None else run), (other, way):
             with open(path, 'w') as f: f.write(''.join('%x %x\n' % p for p in w or []))
@@ -47,13 +47,13 @@ class Mender:
         for path in files:
             if os.path.exists(path): os.remove(path)
         if r.returncode not in (0, 1): raise RuntimeError('a window failed: %s' % (r.stderr or r.stdout)[-300:])
-        self.frames += sum(int(n) for n in re.findall(r'layers, (\d+) frames', r.stdout))
-        return r.stdout, found
+        return r.stdout, found, sum(int(n) for n in re.findall(r'layers, (\d+) frames', r.stdout))
 
     def worth(self, run):
         """The smaller the better: does it arrive, when, and with which score? If it doesn't, the score comes first. Then
         the inputs up to there, and the highest score after each of them."""
-        text = self.call('play', None, '--window', '0', run=run)[0]
+        text, _, played = self.call('play', None, '--window', '0', run=run)
+        self.frames += played
         n, score, says = re.search(r"run: (\d+) inputs, score (-?\d+), (\w+)", text).groups()
         top, n, score = [int(x) for x in re.search(r'top:(.*)', text).group(1).split()], int(n), int(score)
         if says != 'arrives': n = top.index(score)
@@ -80,17 +80,18 @@ class Mender:
     def ahead(self, score, at): return bisect.bisect_right(self.top, score) - 1 - at
 
     def window(self, job):
-        """One search: (value, run) if it finds a better one, and the leads that it has found."""
+        """One search: (value, run) if it finds a better one, the leads that it has found, and its frames. It runs beside others, so it changes nothing here."""
         n, lead, at, size, width, lens, quota, hold = job
         way = lead.way if lead else self.run
-        text, (arrived, *ahead) = self.call('w%d' % n, lead and way, '--from', str(at), '--window', str(size), *(['--lens', lens] if lens else []), '--quota', str(quota), '--hold', str(hold), '--width', str(width))
+        text, (arrived, *ahead), played = self.call('w%d' % n, lead and way, '--from', str(at), '--window', str(size), *(['--lens', lens] if lens else []), '--quota', str(quota), '--hold', str(hold), '--width', str(width))
         if arrived:
             m = re.search(r'mended: (\d+) inputs, score (-?\d+)', text)
-            return ((0, int(m.group(1)), -int(m.group(2))) if m else (0, at + len(arrived), 0), way[:at] + arrived), []
+            if not m: arrived = arrived[::self.hold] # a goal within the window: beam.c writes it frame by frame
+            return ((0, int(m.group(1)), -int(m.group(2))) if m else (0, at + len(arrived), 0), way[:at] + arrived), [], played
         said = re.findall(r'ahead: by (\d+) after \d+ inputs, score (-?\d+)', text)
         leads = [Lead(way[:at] + w, int(by), int(score)) for w, (by, score) in zip([w for w in ahead if w], said)]
-        if not self.arrives and leads and leads[0].score > self.top[-1]: return ((1, -leads[0].score, len(leads[0].way)), leads[0].way), leads
-        return None, leads
+        if not self.arrives and leads and leads[0].score > self.top[-1]: return ((1, -leads[0].score, len(leads[0].way)), leads[0].way), leads, played
+        return None, leads, played
 
     def idle(self):
         """Is there nothing to do? A run that is nowhere slower than at its best has no place to begin at."""
@@ -128,14 +129,15 @@ class Mender:
             self.tries[c] = self.tries.get(c, 0) + 1
             jobs.append(self.plan(*cells[c], width))
         with concurrent.futures.ThreadPoolExecutor(self.threads) as pool: found = list(pool.map(self.window, jobs))
+        self.frames += sum(played for _, _, played in found)
         best, wrong = None, []
-        for value, run in sorted((b for b, _ in found if b and b[0] < self.value), key=lambda b: b[0]):
+        for value, run in sorted((b for b, _, _ in found if b and b[0] < self.value), key=lambda b: b[0]):
             value, run, top = self.worth(run)
             if value < self.value and self.agrees(run, top, not value[0]): best = run; break
             wrong.append(run)
         self.refused += len(wrong)
         best_of = {} # of those in one cell only the best is ever used
-        for l in self.leads + [l for _, leads in found for l in leads if l.way not in wrong]:
+        for l in self.leads + [l for _, leads, _ in found for l in leads if l.way not in wrong]:
             k = best_of.setdefault(len(l.way) // SPAN, l)
             if l.by > k.by: best_of[len(l.way) // SPAN] = l
         self.leads = list(best_of.values())
