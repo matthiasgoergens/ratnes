@@ -124,7 +124,7 @@ static cl_program gpu_program(Gpu *g, cl_context ctx, cl_device_id dev, const ch
     g->GetDeviceInfo(dev, CL_DRIVER, sizeof driver - 1, driver, 0);
     u64 h = 0xCBF29CE484222325ull;
     for (size_t i = 0; i < size; i++) h = (h ^ (u8)text[i]) * 0x100000001B3ull;
-    for (size_t i = 0; i < sizeof name; i++) h = ((h ^ (u8)name[i]) * 0x100000001B3ull ^ (u8)driver[i]) * 0x100000001B3ull;
+    for (size_t i = 0; i < 256u; i++) h = ((h ^ (u8)name[i]) * 0x100000001B3ull ^ (u8)driver[i]) * 0x100000001B3ull;
     snprintf(kept, sizeof kept, "%s.%016llx", path, (unsigned long long)h);
     cl_program p = gpu_kept(g, ctx, dev, kept, how);
     if (!p) {

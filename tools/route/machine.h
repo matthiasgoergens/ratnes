@@ -1763,7 +1763,7 @@ FN u32 rt_run(Ctx *c, RtState *s) {
             if (what == O_JMP) r.pc = word;
             const u32 mark = place != RT_NEVER ? c->rom->wait[place] : 0u;
             u32 till = UNTIL;
-            if (!mark) w.at = RT_NEVER;
+            if (!mark || (mark == RT_STIR && word != ((at - 6u) & 0xFFFFu))) w.at = RT_NEVER; /* the jump may go to another bank's place */
 #if RT_PLAIN
             else if (mark - RT_POLL - 1u < 4u) w.at = RT_NEVER; /* $2002 has both of its answers soon, or the count ends it */
             else if (mark == RT_STIR) rt_fail(c, RT_UNMODELLED, at);
@@ -1782,8 +1782,8 @@ FN u32 rt_run(Ctx *c, RtState *s) {
                 u32 r0 = r.a | r.x << 8 | r.y << 16 | r.sp << 24;
                 const u32 r1 = r.nz | r.cf << 9 | r.vf << 10 | r.id << 11, turn = mark == RT_STIR ? 12u : r.cyc - w.cyc;
                 /* A loop with a time limit counts in X or Y, up or down, and ends at 0. So many turns come before that: */
-                const u32 way = mark - RT_POLL - 1u, counts = way < 4u, unit = way > 1u ? 0x10000u : 0x100u, step = way & 1u ? 0u - unit : unit;
-                const u32 at_most = !counts ? RT_NEVER : way & 1u ? (way > 1u ? r.y : r.x) - 1u : 255u - (way > 1u ? r.y : r.x);
+                const u32 way = mark - RT_POLL - 1u, counts = way < 4u, count = way > 1u ? r.y : r.x, unit = way > 1u ? 0x10000u : 0x100u, step = way & 1u ? 0u - unit : unit;
+                const u32 at_most = !counts ? RT_NEVER : way & 1u ? count - (count != 0u) : 255u - count; /* none at 0: something else ends that loop */
                 if (mark == RT_STIR || (w.at == at && w.r0 + (counts ? step : 0u) == r0 && w.r1 == r1 && !w.wrote)) {
                     if (mark != RT_LOOK && mark != RT_STIR && till > r.cyc + 2u * turn) { const u32 then = status_changes(c); if (then < till) till = then; }
                     u32 k = till > r.cyc + turn + 16u ? (till - r.cyc - 16u) / turn : 0u;
