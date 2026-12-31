@@ -69,6 +69,8 @@ struct Session {
     power_on: PowerOn,
     resampler: crate::wav::Resampler,
     fast: crate::vt::Fast,
+    /// The console that the game needs: an NES-001, or a Famicom for a few (`console::needed_by`).
+    console: crate::run::ResetOverrides,
     /// The reply in the making.
     bytes: Vec<u8>,
     slots: Vec<Option<Slot>>,
@@ -162,13 +164,19 @@ fn init_session(options: &Options) -> Option<Session> {
     let power_on = PowerOn::default();
     let mut rom = rom;
     rom.header.region = effective_region;
-    let nes = match crate::vs::power_on(&image, rom, power_on) {
+    let mut nes = match crate::vs::power_on(&image, rom, power_on) {
         Ok(n) => n,
         Err(CartError::UnsupportedMapper(_)) => {
             crate::say("ratnes: this cartridge board is not supported yet\n");
             return None;
         }
     };
+    let console = match crate::run::parse_reset_overrides(&image, None, false, None, None) {
+        Ok(c) => c,
+        Err(()) => return None,
+    };
+    crate::run::apply_ppu_warmup(&mut nes, console.warmup);
+    crate::run::apply_reset_overrides(&mut nes, console);
     let timing = nes::clock::timing(nes.region);
     let resampler = crate::wav::Resampler::new(timing.hz_num, timing.hz_den, timing.cpu_div);
     let mut out = Output::new();
@@ -186,7 +194,8 @@ fn init_session(options: &Options) -> Option<Session> {
         region: effective_region,
         power_on,
         resampler,
-        fast: crate::vt::Fast::new(crate::console::standard_pads()),
+        fast: crate::vt::Fast::new(console.pads),
+        console,
         bytes: Vec::with_capacity(VIDEO_BYTES + 4096),
         slots,
         movie_out: options.movie_out.clone(),
@@ -620,6 +629,8 @@ fn power_cycle(s: &mut Session) -> bool {
         Ok(n) => n,
         Err(_) => return false,
     };
+    crate::run::apply_ppu_warmup(&mut s.nes, s.console.warmup);
+    crate::run::apply_reset_overrides(&mut s.nes, s.console);
     crate::fds_save::put_back(&mut s.nes, disks);
     s.out = Output::new();
     s.out.want_audio = true;
@@ -638,6 +649,7 @@ fn write_recording(s: &Session) -> bool {
     m.header.rom_md5 = crate::run::image_md5(&s.image);
     m.header.ports = [PortDevice::Gamepad, PortDevice::Gamepad];
     m.header.expansion = ExpansionDevice::None;
+    m.header.microphone = s.console.pads.wired;
     let mut i = 0;
     while i < s.recorded.len() {
         m.frames.push(s.recorded[i]);

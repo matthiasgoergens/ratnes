@@ -14,7 +14,7 @@ https://forums.nesdev.org/viewtopic.php?t=19940. It is not part of this reposito
 its submapper makes ratnes build another board than it does without one, its mapper number is
 above 255, or it has more RAM than the 8 KiB that such a header stands for. It takes an image given
 whose header names another region as well, and the games of `no_ram.txt`: their cartridge has no RAM, and
-they were seen reading where the header promises some. --also adds others.
+they were seen reading where the header promises some. The few of WRONG_MAPPER are there too. --also adds others.
 It prints numbers and titles and never ROM bytes.
 """
 import argparse
@@ -29,6 +29,10 @@ import zlib
 # Submappers that change nothing against an iNES 1.0 header in ratnes: bus conflicts on 2 and 3
 # and none on 7 are what it takes without one (crates/cart/src/board/{uxrom,cnrom,axrom}.rt).
 SAME = {(2, 2), (3, 2), (7, 1)}
+# Images in circulation whose old header has another board's mapper, seen by playing them.
+WRONG_MAPPER = {
+    "BD4C827A",     # Venice Beach Volley of Super Mega: 3 there, but its program writes to the chip of 172
+}
 NO_RAM = os.path.join(os.path.dirname(os.path.abspath(__file__)), "no_ram.txt")
 Known = collections.namedtuple("Known", "title licensed six seven eight ram chr_ram region mapper submapper more")
 
@@ -150,7 +154,7 @@ def main():
         with open(target, "xb") as file:
             file.write(header(image, known[crc(image)]) + image[16:])
         return
-    also = {c.upper() for c in args.also.split(",") if c} | {c for c in seen_reading() if c in known and not known[c].ram}
+    also = {c.upper() for c in args.also.split(",") if c} | WRONG_MAPPER | {c for c in seen_reading() if c in known and not known[c].ram}
     counts = collections.Counter()
     chosen = {c for c, k in known.items() if c in also or k.licensed and needed(k)}
     for name, image in images(args.images):

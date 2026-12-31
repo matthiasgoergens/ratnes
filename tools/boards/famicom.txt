@@ -1,0 +1,32 @@
+# Games that need a Famicom: on an NES-001 they show a grey screen for ever, or run differently.
+#
+# They write to $2000, $2001, $2005 or $2006 at once after power-on. An NES starts its CPU and its PPU together, and
+# the PPU ignores those registers for about the first frame; in a Famicom the PPU starts about a frame before the
+# CPU. https://www.nesdev.org/wiki/PPU_power_up_state names Magic John and The Lord of King. The others are those
+# of the library that `tools/compare/sweep/consoles.py` found by playing each game for 30 seconds on both, with
+# a few buttons pressed. Of the games that run on both and only differ, those sold for the NES are left out.
+#
+# The CRC-32 of PRG and CHR ROM, and the title.
+656FA3B5 Argus
+E44001D8 Casino Derby
+DC75732F Cosmic Epsilon
+A5E6BAF9 Dragon Slayer 4: Drasle Family
+240C6DE8 Elysion
+0F3B89E3 F1 Race
+E0604F76 F1 Race
+A49253C6 Family Tennis
+3E170708 Final Combat
+79698B98 God Slayer: はるか天空のSonata
+8DCD9486 Jumbo 尾崎のHole-in-One Professional
+D8748E0A Magic John
+8F154A0D Poker 精靈
+1300A8B7 Pro 野球: Family Stadium '87
+CA69751B Star Wars: A New Hope (Namco)
+F57C84D7 Star Wars: A New Hope (Namco){Gil Galad}
+D0EB749F The Lord of King
+2A1919FE 仮面 Rider SD: Grand Shockerの野望
+6776A977 所さんのまもるもせめるも
+8E62D229 算数 1年 けいさん Game
+892CBBC2 算数 2年 けいさん Game
+87DA4BD0 算数 3年 けいさん Game
+8B4A2866 算数 4年 けいさん Game

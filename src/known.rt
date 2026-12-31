@@ -12,13 +12,17 @@
 //! They are the licensed games, and some others that were tried, whose submapper gives another
 //! board here than none does, whose mapper number is above 255, or that have more than 8 KiB of RAM.
 //! Then those that were seen reading at $6000-$7FFF though they have no RAM there
-//! (`tools/boards/no_ram.txt`), and a few for PAL or Dendy whose header doesn't say so.
+//! (`tools/boards/no_ram.txt`), a few for PAL or Dendy whose header doesn't say so, and one whose old header
+//! names another board's mapper.
 //! - https://www.nesdev.org/wiki/Open_bus_behavior
+//!
+//! No header says that a game is for the Famicom rather than the NES either, so the few that need one are
+//! told by their checksum too (`FAMICOM`). https://www.nesdev.org/wiki/NES_2.0
 #![dialect(Rust)]
 
 /// Three numbers a game: the CRC-32 of PRG and CHR ROM, bytes 6, 7, 8 and 10 of its NES 2.0
 /// header, and bytes 11 and 12. Behind each: mapper, submapper and title.
-const GAMES: [u32; 996] = [
+const GAMES: [u32; 999] = [
     0x178DBA78, 0x01080000, 0x0001, // 0.0 Datel Pro Action Replay (v1.0)
     0x0C5F3973, 0x00080000, 0x0001, // 0.0 Datel Pro Action Replay (v1.2)[wrong reset vector]
     0xCD883CDC, 0x01080000, 0x0000, // 0.0 NTF2 Joystick Test
@@ -296,6 +300,7 @@ const GAMES: [u32; 996] = [
     0x0BE0A328, 0xD0980000, 0x0700, // 157.0 SD Gundam Wars
     0x5B457641, 0xD0980000, 0x0700, // 157.0 Ultraman Club: スポ根 Fight!
     0xF51A7F46, 0xD0980000, 0x0700, // 157.0 幽☆遊☆白書: 爆闘暗黒武術会
+    0xBD4C827A, 0xC1A80000, 0x0000, // 172.0 Venice Beach Volley (Super Mega)
     0xEF57FD09, 0xD0A80000, 0x0000, // 173.0 F-15 City War - 城市大作戰
     0xAD56C447, 0xD0A80000, 0x0000, // 173.0 Puzzle - 魔境拚盤 (Idea-Tek)
     0x974B0552, 0xD0A80000, 0x0000, // 173.0 小瑪琍 (Idea-Tek) [PRG doubled to 16 KiB]
@@ -377,4 +382,47 @@ pub fn crc32(data: &[u8]) -> u32 {
         i += 1;
     }
     c ^ 0xFFFF_FFFF
+}
+
+/// The CRC-32 of PRG and CHR ROM of games that start on a Famicom and not on an NES, or run differently on the
+/// two: they write to the PPU at once, and an NES-001's ignores that for its first frame. *Magic John* and *The Lord
+/// of King* are named for it on https://www.nesdev.org/wiki/PPU_power_up_state#Famicom; the others were found by
+/// playing the library on both (`tools/compare/sweep/consoles.py`, which wrote these rows from
+/// `tools/boards/famicom.txt`).
+const FAMICOM: [u32; 23] = [
+    0x656FA3B5, // Argus
+    0xE44001D8, // Casino Derby
+    0xDC75732F, // Cosmic Epsilon
+    0xA5E6BAF9, // Dragon Slayer 4: Drasle Family
+    0x240C6DE8, // Elysion
+    0x0F3B89E3, // F1 Race
+    0xE0604F76, // F1 Race
+    0xA49253C6, // Family Tennis
+    0x3E170708, // Final Combat
+    0x79698B98, // God Slayer: はるか天空のSonata
+    0x8DCD9486, // Jumbo 尾崎のHole-in-One Professional
+    0xD8748E0A, // Magic John
+    0x8F154A0D, // Poker 精靈
+    0x1300A8B7, // Pro 野球: Family Stadium '87
+    0xCA69751B, // Star Wars: A New Hope (Namco)
+    0xF57C84D7, // Star Wars: A New Hope (Namco){Gil Galad}
+    0xD0EB749F, // The Lord of King
+    0x2A1919FE, // 仮面 Rider SD: Grand Shockerの野望
+    0x6776A977, // 所さんのまもるもせめるも
+    0x8E62D229, // 算数 1年 けいさん Game
+    0x892CBBC2, // 算数 2年 けいさん Game
+    0x87DA4BD0, // 算数 3年 けいさん Game
+    0x8B4A2866, // 算数 4年 けいさん Game
+];
+
+/// Whether the game with this checksum needs a Famicom.
+pub fn needs_famicom(crc: u32) -> bool {
+    let mut i = 0;
+    while i < FAMICOM.len() {
+        if FAMICOM[i] == crc {
+            return true;
+        }
+        i += 1;
+    }
+    false
 }
