@@ -3,7 +3,7 @@
 
 use cart::Cart;
 use ppu::timing::{region_timing, RegionTiming};
-use ppu::{many, Ppu, Video};
+use ppu::{many, pixel, registers, Ppu, Video};
 use crate::line;
 use crate::reads;
 
@@ -19,9 +19,21 @@ pub fn ticks(ppu: &mut Ppu, cart: &mut Cart, video: &mut Video, count: u64)
     }
 }
 
-/// Dots that the cartridge has a part in: whole lines of the picture, or else one dot after another to
-/// the end of the line. Returns how many it has done, which are `left` at most.
+/// Dots that the cartridge has a part in: the finishing dot of a `$2007` access in blanking,
+/// whole lines of the picture, or else one dot after another to the end of the line. Returns how
+/// many it has done, which are `left` at most.
 fn others(ppu: &mut Ppu, t: &RegionTiming, cart: &mut Cart, video: &mut Video, left: u64) -> u64
+    requires width { t.now.dots_per_line ≡ 341 }
+    ensures within { result ≤ left }
+    ensures some { 0 < left → 0 < result }
+    ensures sem { (ppu.new, cart.new, video.new) ≡ specs.iter_tick result ppu.old cart.old video.old }
+{
+    let done = blank_finish(ppu, cart, video, left);
+    if done == 0 { lines_or_edge(ppu, t, cart, video, left) } else { done }
+}
+
+/// Whole lines of the picture, or else edge lines and one-by-one dots.
+fn lines_or_edge(ppu: &mut Ppu, t: &RegionTiming, cart: &mut Cart, video: &mut Video, left: u64) -> u64
     requires width { t.now.dots_per_line ≡ 341 }
     ensures within { result ≤ left }
     ensures some { 0 < left → 0 < result }
@@ -89,10 +101,14 @@ fn stops(ppu: &Ppu, t: &RegionTiming, cart: &Cart, left: u64) -> bool {
     stretches(ppu, t) || line::pre_render_ready(ppu, t, cart, left)
 }
 
-/// Whether `stretch` takes the next dot, but for the few on which something happens all the same.
+/// Whether `stretch` or `blank_finish` takes the next dot, but for the few on which something
+/// happens all the same.
 fn stretches(ppu: &Ppu, t: &RegionTiming) -> bool {
     let after = ppu.scanline >= 240 && ppu.scanline < t.pre_render_line;
-    (after || !ppu.rendering_active) && !ppu.sprite_overflow_pending && many::settled(ppu)
+    if ppu.sprite_overflow_pending {
+        return false;
+    }
+    (after || !ppu.rendering_active) && many::settled(ppu) || after && access_ready(ppu)
 }
 
 /// `left`, or as much of it as fits.
@@ -112,8 +128,11 @@ pub fn stretch(ppu: &mut Ppu, t: &RegionTiming, video: &mut Video, left: u32) ->
     ensures waits { specs.Waits result ppu.old video.old }
 {
     let after = ppu.scanline >= 240 && ppu.scanline < t.pre_render_line;
-    if (ppu.rendering_active && !after) || ppu.sprite_overflow_pending || !many::settled(ppu) {
+    if (ppu.rendering_active && !after) || ppu.sprite_overflow_pending {
         return 0;
+    }
+    if !many::settled(ppu) {
+        return blank_wait(ppu, t, left);
     }
     let count = if after {
         many::blank(ppu, t, left)
@@ -122,4 +141,150 @@ pub fn stretch(ppu: &mut Ppu, t: &RegionTiming, video: &mut Video, left: u32) ->
     };
     many::decay(ppu, count);
     count
+}
+
+/// Whether only a single pending `$2007` access keeps `many::settled` from holding.
+/// https://www.nesdev.org/wiki/PPU_scrolling#$2007_(PPUDATA)_reads_and_writes
+fn access_ready(ppu: &Ppu) -> bool
+    ensures sem { result ≡ specs.access_ready ppu.now }
+{
+    ppu.ppudata_read_pending > 0
+        && ppu.bg.next_access == 0
+        && ppu.v_copy_delay == 0
+        && ppu.latch_follows == 0
+        && ppu.mask_delay == 0
+        && ppu.out_wait == 0
+        && ppu.spr.addr_held == 0
+        && ppu.bg.was_on == ppu.rendering_active
+        && ppu.pixel.fine_x == ppu.fine_x
+        && ppu.pixel.mask == ppu.mask
+}
+
+/// Non-finishing wait dots before a pending `$2007` access lands (`1..=6` read, `7..=12` write).
+/// https://www.nesdev.org/wiki/PPU_scrolling#$2007_(PPUDATA)_reads_and_writes
+fn wait_dots(pending: u8) -> u32
+    ensures sem { result ≡ specs.wait_dots pending }
+{
+    if pending == 0 {
+        0
+    } else if pending <= 6 {
+        (pending - 1) as u32
+    } else {
+        (pending - 7) as u32
+    }
+}
+
+/// Takes `n` non-finishing wait dots of a pending `$2007` access on lines without a picture,
+/// leaving out the fading of the I/O latch.
+/// https://www.nesdev.org/wiki/PPU_rendering#PPU_address_bus_contents
+/// https://www.nesdev.org/wiki/PPU_OAM#Dynamic_RAM_decay
+fn blank_wait_step(ppu: &mut Ppu, t: &RegionTiming, n: u32)
+    requires timing { t.now ≡ specs.region_timing ppu.old.region }
+    requires ready { specs.access_ready ppu.old ≡ true }
+    requires some { 0 < n }
+    requires within { n ≤ specs.wait_dots ppu.old.ppudata_read_pending }
+    requires before_last { ppu.old.scanline < t.now.pre_render_line }
+    ensures sem { ppu.new ≡ specs.blank_wait_to n ppu.old }
+{
+    ppu.pixel.own = pixel::own_address(ppu);
+    let w = ppu.ppudata_read_pending;
+    let wl = wait_dots(w);
+    let bus = ppu.v & 0x3FFF;
+    // ALE rises two dots before the access lands (`w == 3` or `w == 9`, i.e. `wl == 2`).
+    // https://www.nesdev.org/wiki/PPU_pinout
+    if wl >= 2 && wl < n + 2 {
+        ppu.addr_latch = (bus & 0xFF) as u8;
+    }
+    ppu.bg.addr_high = (bus >> 8) as u8;
+    ppu.ppudata_read_pending = w - n as u8;
+    if t.forced_oam_refresh && ppu.scanline >= 265 && ppu.scanline <= 310 {
+        // The even dots but dot 0.
+        // https://www.nesdev.org/wiki/PPU_OAM#Dynamic_RAM_decay
+        let first = ppu.dot as u32;
+        let steps = (first + n).saturating_sub(1) / 2 - first.saturating_sub(1) / 2;
+        ppu.oam_addr = ppu.oam_addr.wrapping_add(steps as u8);
+    }
+    let width = t.dots_per_line as u32;
+    let dot = ppu.dot as u32 + n;
+    if dot < width {
+        ppu.dot = dot as u16;
+    } else {
+        ppu.scanline += 1;
+        ppu.dot = (dot - width) as u16;
+    }
+}
+
+/// Takes the non-finishing wait dots of a pending `$2007` access on lines without a picture,
+/// including the fading of the I/O latch. Returns how many dots it took, which are `left` at most.
+/// https://www.nesdev.org/wiki/PPU_scrolling#$2007_(PPUDATA)_reads_and_writes
+/// https://www.nesdev.org/wiki/PPU_OAM#Dynamic_RAM_decay
+fn blank_wait(ppu: &mut Ppu, t: &RegionTiming, left: u32) -> u32
+    requires timing { t.now ≡ specs.region_timing ppu.old.region }
+    requires no_overflow { ppu.old.sprite_overflow_pending ≡ false }
+    ensures within { result ≤ left }
+    ensures sem { specs.BlankWaitSem result ppu.old ppu.new }
+    ensures waits { specs.BlankWaitWaits result ppu.old }
+{
+    if ppu.scanline < 240 || ppu.scanline >= t.pre_render_line || !access_ready(ppu) {
+        return 0;
+    }
+    let wl = wait_dots(ppu.ppudata_read_pending);
+    let room = many::blank_room(ppu, t, left);
+    let n = if wl < room { wl } else { room };
+    if n == 0 {
+        return 0;
+    }
+    blank_wait_step(ppu, t, n);
+    many::decay(ppu, n);
+    n
+}
+
+/// Takes the finishing dot of a pending `$2007` access on a blank line (`240 <= scanline < pre_render_line`),
+/// where neither the post-render bus transition nor the VBlank start dot falls.
+/// https://www.nesdev.org/wiki/PPU_rendering#PPU_address_bus_contents
+/// https://www.nesdev.org/wiki/PPU_OAM#Dynamic_RAM_decay
+fn blank_finish_step(ppu: &mut Ppu, t: &RegionTiming, cart: &mut Cart)
+    requires timing { t.now ≡ specs.region_timing ppu.old.region }
+    requires before_last { ppu.old.scanline < t.now.pre_render_line }
+    ensures sem { (ppu.new, cart.new) ≡ specs.blank_finish_dot ppu.old cart.old }
+{
+    many::decay(ppu, 1);
+    let own = pixel::own_address(ppu);
+    if t.forced_oam_refresh && ppu.scanline >= 265 && ppu.scanline <= 310
+        && ppu.dot >= 1 && (ppu.dot & 1) == 0
+    {
+        ppu.oam_addr = ppu.oam_addr.wrapping_add(1);
+    }
+    registers::finish_access(ppu, cart);
+    ppu.pixel.own = own;
+    let dot = ppu.dot + 1;
+    if dot < t.dots_per_line {
+        ppu.dot = dot;
+    } else {
+        ppu.scanline += 1;
+        ppu.dot = 0;
+    }
+}
+
+/// Takes the finishing dot of a pending `$2007` access on a blank line (`240 <= scanline < pre_render_line`),
+/// returning 1 if it ran or 0 otherwise.
+/// https://www.nesdev.org/wiki/PPU_scrolling#$2007_(PPUDATA)_reads_and_writes
+fn blank_finish(ppu: &mut Ppu, cart: &mut Cart, video: &mut Video, left: u64) -> u64
+    ensures within { result ≤ left }
+    ensures sem { (ppu.new, cart.new, video.new) ≡ specs.iter_tick result ppu.old cart.old video.old }
+{
+    let w = ppu.ppudata_read_pending;
+    if left == 0 || (w != 1 && w != 7) || ppu.scanline < 240 || ppu.sprite_overflow_pending {
+        return 0;
+    }
+    let t = region_timing(ppu.region);
+    if ppu.scanline >= t.pre_render_line || !access_ready(ppu) {
+        return 0;
+    }
+    let room = many::blank_room(ppu, &t, 1);
+    if room == 0 {
+        return 0;
+    }
+    blank_finish_step(ppu, &t, cart);
+    1
 }

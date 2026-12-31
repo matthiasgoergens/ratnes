@@ -5,9 +5,14 @@
    dots 0 and 1, with active and counting sprites at X = 0, 1, 7, 8, 254, 255, left-8
    clipping, greyscale/emphasis, rendering toggled around line 239 / pre-render / line 0,
    and MMC3 A12 low on dot 0).
+3. Reads and writes of `$2007` (PPUDATA) in vertical blank and post-render lines
+   (`ppudata_read_pending > 0`, spaced and back-to-back, `+1` and `+32`, nametable /
+   CHR-RAM / CHR-ROM / palette, rendering toggled on and off, PAL forced OAM refresh
+   lines 265..=310, crossing line 240 / VBlank start / pre-render, and 2C02E).
 
 https://www.nesdev.org/wiki/PPU_rendering#Pre-render_scanline_(-1_or_261)
 https://www.nesdev.org/wiki/PPU_frame_timing#Even/Odd_Frames
+https://www.nesdev.org/wiki/PPU_scrolling#$2007_(PPUDATA)_reads_and_writes
 https://www.nesdev.org/wiki/MMC3#IRQ_Specifics"""
 import os
 import random
@@ -77,7 +82,7 @@ class Asm:
 # 6502 opcodes used below.
 LDA_IMM, LDX_IMM, LDY_IMM = 0xA9, 0xA2, 0xA0
 LDA_ZP, LDX_ZP, STA_ZP, STX_ZP, INC_ZP, DEC_ZP = 0xA5, 0xA6, 0x85, 0x86, 0xE6, 0xC6
-LDA_ABS, STA_ABS, STX_ABS, STY_ABS, BIT_ABS = 0xAD, 0x8D, 0x8E, 0x8C, 0x2C
+LDA_ABS, STA_ABS, STX_ABS, STY_ABS, BIT_ABS, INC_ABS = 0xAD, 0x8D, 0x8E, 0x8C, 0x2C, 0xEE
 STA_ABSX, LDA_ABSX = 0x9D, 0xBD
 AND_IMM, ORA_IMM, EOR_IMM, CMP_IMM, ADC_IMM = 0x29, 0x09, 0x49, 0xC9, 0x69
 LSR_A, ASL_A, TAX, TXA, TAY, TYA, INX, DEX, DEY, NOP = 0x4A, 0x0A, 0xAA, 0x8A, 0xA8, 0x98, 0xE8, 0xCA, 0x88, 0xEA
@@ -453,6 +458,15 @@ class PictureEdges(unittest.TestCase):
                 with self.subTest(board=name, region=region):
                     self._compare(rom, 48, "--region", region)
 
+    def test_vblank_2007_all_regions_and_boards(self):
+        for mapper, name in ((0, "NROM-CHRRAM"), (1, "MMC1"), (4, "MMC3")):
+            rom = build_vblank_2007_rom(mapper)
+            for region in ("ntsc", "pal", "dendy"):
+                with self.subTest(board=name, region=region):
+                    self._compare(rom, 48, "--region", region)
+        with self.subTest(board="NROM-CHRRAM", region="ntsc", ppu="2c02e"):
+            self._compare(build_vblank_2007_rom(0), 32, "--region", "ntsc", "--ppu", "2c02e")
+
 
 def build_line0_rom(mapper=0):
     """Builds a synthetic ROM that exercises line 0 after a skipped pre-render dot
@@ -785,6 +799,541 @@ def build_line0_rom(mapper=0):
     if mapper == 4:
         prg = _noise(24576, 204) + bank
         return ines(prg, _opaque_chr(16384, 205), mapper=4, flags6=0)
+    raise ValueError(mapper)
+
+
+def build_vblank_2007_rom(mapper=0):
+    """Builds a synthetic ROM exercising `$2007` reads and writes during vertical blank and
+    post-render lines: spaced writes/reads (`blank_wait` + `blank_finish` + `many::blank`),
+    tight back-to-back accesses and `INC $2007` RMW (`next_access > 0`), `+1` and `+32`
+    increments, nametable / CHR / palette addresses including `$3F00..$3FFF` and `$7FFF` wrap,
+    rendering toggled on and off around `$2007` accesses, PAL forced OAM refresh lines
+    265..=310, and sweeps crossing line 240 / VBlank start / pre-render."""
+    a = Asm(0xE000)
+
+    # Zero-page layout:
+    # $00: frame counter
+    # $01: mode ((frame >> 1) & 7) so every mode runs on both even and odd frames
+    # $02: accumulated checksum of bytes read from $2007 (written back to nametable!)
+    # $03: loop counter / temp
+    # $04: IRQ counter (MMC3)
+    # $05: flag: run post-render/vblank-start sweep from idle loop
+
+    a.label("delay_x")
+    a.emit(DEX)
+    a.br(BNE, "delay_x")
+    a.emit(RTS)
+
+    if mapper == 1:
+        for label, reg in (("mmc1_ctrl", 0x8000), ("mmc1_chr0", 0xA000)):
+            a.label(label)
+            for _ in range(4):
+                a.abs(STA_ABS, reg)
+                a.emit(LSR_A)
+            a.abs(STA_ABS, reg)
+            a.emit(RTS)
+
+    a.label("reset")
+    a.emit(SEI, CLD)
+    a.imm(LDX_IMM, 0xFF)
+    a.emit(TXS)
+    a.imm(LDA_IMM, 0x00)
+    a.abs(STA_ABS, 0x2000)
+    a.abs(STA_ABS, 0x2001)
+    for zp in range(6):
+        a.imm(STA_ZP, zp)
+    a.imm(LDA_IMM, 0x40)
+    a.abs(STA_ABS, 0x4017)
+
+    if mapper == 1:
+        a.imm(LDA_IMM, 0x80)
+        a.abs(STA_ABS, 0x8000)
+        a.imm(LDA_IMM, 0x1E)
+        a.abs_label(JSR, "mmc1_ctrl")
+        a.imm(LDA_IMM, 0x00)
+        a.abs_label(JSR, "mmc1_chr0")
+    elif mapper == 4:
+        a.abs(STA_ABS, 0xE000)
+        for reg, bank in ((0, 0), (1, 2), (2, 4), (3, 5), (4, 6), (5, 7)):
+            a.imm(LDA_IMM, reg)
+            a.abs(STA_ABS, 0x8000)
+            a.imm(LDA_IMM, bank)
+            a.abs(STA_ABS, 0x8001)
+
+    for w in ("wait_vbl1", "wait_vbl2"):
+        a.label(w)
+        a.abs(BIT_ABS, 0x2002)
+        a.br(BPL, w)
+
+    if mapper == 0:
+        # Fill 8 KiB CHR-RAM ($0000..$1FFF) with opaque tile patterns (tiles 0..1 solid $FF).
+        a.imm(LDA_IMM, 0x00)
+        a.abs(STA_ABS, 0x2006)
+        a.abs(STA_ABS, 0x2006)
+        a.imm(LDY_IMM, 0x20)
+        a.imm(LDX_IMM, 0x00)
+        a.label("fill_chr")
+        a.emit(TXA)
+        a.imm(ORA_IMM, 0xAA)
+        a.abs(STA_ABS, 0x2007)
+        a.emit(INX)
+        a.br(BNE, "fill_chr")
+        a.emit(DEY)
+        a.br(BNE, "fill_chr")
+        a.imm(LDA_IMM, 0x00)
+        a.abs(STA_ABS, 0x2006)
+        a.abs(STA_ABS, 0x2006)
+        a.imm(LDA_IMM, 0xFF)
+        a.imm(LDX_IMM, 0x20)
+        a.label("fill_chr_solid")
+        a.abs(STA_ABS, 0x2007)
+        a.emit(DEX)
+        a.br(BNE, "fill_chr_solid")
+
+    # Fill nametables 0 and 1.
+    a.imm(LDA_IMM, 0x20)
+    a.abs(STA_ABS, 0x2006)
+    a.imm(LDA_IMM, 0x00)
+    a.abs(STA_ABS, 0x2006)
+    a.imm(LDY_IMM, 0x08)
+    a.imm(LDX_IMM, 0x00)
+    a.label("fill_nt")
+    a.emit(TXA)
+    a.imm(EOR_IMM, 0x69)
+    a.abs(STA_ABS, 0x2007)
+    a.emit(INX)
+    a.br(BNE, "fill_nt")
+    a.emit(DEY)
+    a.br(BNE, "fill_nt")
+
+    # Fill palettes ($3F00..$3F1F).
+    a.imm(LDA_IMM, 0x3F)
+    a.abs(STA_ABS, 0x2006)
+    a.imm(LDA_IMM, 0x00)
+    a.abs(STA_ABS, 0x2006)
+    a.imm(LDX_IMM, 0x00)
+    a.label("fill_pal")
+    a.emit(TXA, CLC)
+    a.imm(ADC_IMM, 0x03)
+    a.imm(AND_IMM, 0x3F)
+    a.abs(STA_ABS, 0x2007)
+    a.emit(INX)
+    a.imm(CMP_IMM, 0x20)
+    a.br(BNE, "fill_pal")
+
+    # Populate OAM with sprite 0 at (8, 8) for BVS/BVC sync and several visible sprites.
+    a.imm(LDA_IMM, 0xF0)
+    a.imm(LDX_IMM, 0x00)
+    a.label("fill_oam")
+    a.abs(STA_ABSX, 0x0200)
+    a.emit(INX)
+    a.br(BNE, "fill_oam")
+    for i, b in enumerate((8, 1, 0, 8, 24, 2, 1, 40, 48, 3, 2, 120)):
+        a.imm(LDA_IMM, b)
+        a.abs(STA_ABS, 0x0200 + i)
+
+    a.imm(LDA_IMM, 0x02)
+    a.abs(STA_ABS, 0x4014)
+    a.imm(LDA_IMM, 0x00)
+    a.abs(STA_ABS, 0x2005)
+    a.abs(STA_ABS, 0x2005)
+    a.imm(LDA_IMM, 0x80)
+    a.abs(STA_ABS, 0x2000)
+    a.imm(LDA_IMM, 0x1E)
+    a.abs(STA_ABS, 0x2001)
+    a.emit(CLI)
+
+    # Idle loop: if $05 != 0 (armed by mode 7), spray $2007 writes/reads across post-render line 240
+    # and VBlank start dot (241, 1) / (291, 1) with rendering ON (even frames) or OFF (odd frames).
+    a.label("idle")
+    a.imm(LDA_ZP, 0x05)
+    a.br(BEQ, "idle")
+    a.imm(LDA_IMM, 0x00)
+    a.imm(STA_ZP, 0x05)
+    a.abs(STA_ABS, 0x2000)  # disable NMI during cross-240/vblank-start sweep
+    a.label("m7_wait_clear")
+    a.abs(BIT_ABS, 0x2002)
+    a.br(BVS, "m7_wait_clear")
+    a.label("m7_wait_hit")
+    a.abs(BIT_ABS, 0x2002)
+    a.br(BVC, "m7_wait_hit")
+    # Delay ~230 lines (~24,380 cycles -> lands near line 222..237 before post-render line 240).
+    a.imm(LDY_IMM, 0x13)  # 19 * ~1290 = ~24,510 cycles
+    a.label("m7_delay_y")
+    a.imm(LDX_IMM, 0x00)  # 256 * 5 = 1280 cycles
+    a.abs_label(JSR, "delay_x")
+    a.emit(DEY)
+    a.br(BNE, "m7_delay_y")
+    # On odd frames turn rendering OFF right before crossing line 240..vblank; on even frames keep ON.
+    a.imm(LDA_ZP, 0x00)
+    a.imm(AND_IMM, 0x01)
+    a.br(BEQ, "m7_keep_on")
+    a.imm(LDA_IMM, 0x00)
+    a.abs(STA_ABS, 0x2001)
+    a.label("m7_keep_on")
+    a.imm(LDA_IMM, 0x21)
+    a.abs(STA_ABS, 0x2006)
+    a.imm(LDA_IMM, 0x00)
+    a.abs(STA_ABS, 0x2006)
+    a.imm(LDY_IMM, 0xFF)
+    a.label("m7_spray")
+    a.emit(TYA)
+    a.abs(STA_ABS, 0x2007)
+    a.imm(LDX_IMM, 0x03)  # ~27 cycles (~81 dots) -> blank_wait + blank_finish + many::blank!
+    a.abs_label(JSR, "delay_x")
+    a.abs(LDA_ABS, 0x2007)
+    a.imm(EOR_IMM, 0x55)
+    a.imm(STA_ZP, 0x02)
+    a.abs(BIT_ABS, 0x2002)
+    a.br(BMI, "m7_done")
+    a.emit(DEY)
+    a.br(BNE, "m7_spray")
+    a.label("m7_done")
+    a.imm(LDA_IMM, 0x1E)
+    a.abs(STA_ABS, 0x2001)
+    a.imm(LDA_IMM, 0x00)
+    a.abs(STA_ABS, 0x2005)
+    a.abs(STA_ABS, 0x2005)
+    a.imm(LDA_IMM, 0x80)
+    a.abs(STA_ABS, 0x2000)
+    a.abs_label(JMP_ABS, "idle")
+
+    # ---- NMI handler ----
+    a.label("nmi")
+    a.emit(PHA, TXA, PHA, TYA, PHA)
+    a.imm(INC_ZP, 0x00)
+    a.imm(LDA_ZP, 0x00)
+    a.emit(LSR_A)
+    a.imm(AND_IMM, 0x07)
+    a.imm(STA_ZP, 0x01)
+
+    if mapper == 4:
+        a.abs(STA_ABS, 0xE000)
+        a.imm(LDA_ZP, 0x00)
+        a.imm(AND_IMM, 0x07)
+        a.imm(ORA_IMM, 0x02)
+        a.abs(STA_ABS, 0xC000)
+        a.abs(STA_ABS, 0xC001)
+        a.abs(STA_ABS, 0xE001)
+
+    # Mode 0: Spaced $2007 writes to nametable (and CHR-RAM on NROM) with rendering ON, +1 inc.
+    a.imm(LDA_ZP, 0x01)
+    a.br(BEQ, "m0_go")
+    a.abs_label(JMP_ABS, "m1")
+    a.label("m0_go")
+    a.imm(LDA_IMM, 0x80)
+    a.abs(STA_ABS, 0x2000)
+    a.imm(LDA_IMM, 0x1E)
+    a.abs(STA_ABS, 0x2001)
+    a.imm(LDA_IMM, 0x20)
+    a.abs(STA_ABS, 0x2006)
+    a.imm(LDA_ZP, 0x00)
+    a.abs(STA_ABS, 0x2006)
+    a.imm(LDY_IMM, 0x18)
+    a.label("m0_loop")
+    a.emit(TYA, CLC)
+    a.imm(ADC_IMM, 0x11)
+    a.abs(STA_ABS, 0x2007)
+    a.imm(LDX_IMM, 0x03)  # ~27 cycles (~81 dots) between writes
+    a.abs_label(JSR, "delay_x")
+    a.emit(DEY)
+    a.br(BNE, "m0_loop")
+    if mapper == 0:
+        a.imm(LDA_IMM, 0x01)
+        a.abs(STA_ABS, 0x2006)
+        a.imm(LDA_ZP, 0x00)
+        a.abs(STA_ABS, 0x2006)
+        a.imm(LDY_IMM, 0x08)
+        a.label("m0_chr")
+        a.emit(TYA)
+        a.imm(ORA_IMM, 0x81)
+        a.abs(STA_ABS, 0x2007)
+        a.imm(LDX_IMM, 0x02)
+        a.abs_label(JSR, "delay_x")
+        a.emit(DEY)
+        a.br(BNE, "m0_chr")
+    a.abs_label(JMP_ABS, "nmi_finish")
+
+    # Mode 1: Spaced $2007 reads from $0000 (A12=0), $1000 (A12=1), $2000 (NT), $3F00 (palette)
+    # with rendering ON, folding every read byte into $02 and writing $02 to nametable.
+    a.label("m1")
+    a.imm(CMP_IMM, 0x01)
+    a.br(BEQ, "m1_go")
+    a.abs_label(JMP_ABS, "m2")
+    a.label("m1_go")
+    a.imm(LDA_IMM, 0x80)
+    a.abs(STA_ABS, 0x2000)
+    a.imm(LDA_IMM, 0x1E)
+    a.abs(STA_ABS, 0x2001)
+    for tag, hi in (("r0", 0x00), ("r1", 0x10), ("r2", 0x20), ("r3", 0x3F)):
+        a.imm(LDA_IMM, hi)
+        a.abs(STA_ABS, 0x2006)
+        a.imm(LDA_ZP, 0x00)
+        a.imm(AND_IMM, 0x1F)
+        a.abs(STA_ABS, 0x2006)
+        a.imm(LDY_IMM, 0x06)
+        a.label("m1_" + tag)
+        a.abs(LDA_ABS, 0x2007)
+        a.emit(CLC)
+        a.imm(ADC_IMM, 0x07)
+        a.abs(STA_ABSX, 0x0300)
+        a.imm(STA_ZP, 0x02)
+        a.imm(LDX_IMM, 0x02)
+        a.abs_label(JSR, "delay_x")
+        a.emit(DEY)
+        a.br(BNE, "m1_" + tag)
+    a.abs_label(JMP_ABS, "nmi_finish")
+
+    # Mode 2: Rendering OFF during VBlank, +32 increment ($84), spaced palette & nametable writes+reads,
+    # then rendering ON before pre-render.
+    a.label("m2")
+    a.imm(CMP_IMM, 0x02)
+    a.br(BEQ, "m2_go")
+    a.abs_label(JMP_ABS, "m3")
+    a.label("m2_go")
+    a.imm(LDA_IMM, 0x00)
+    a.abs(STA_ABS, 0x2001)  # rendering OFF
+    a.imm(LDA_IMM, 0x84)  # +32 increment
+    a.abs(STA_ABS, 0x2000)
+    a.imm(LDA_IMM, 0x3F)
+    a.abs(STA_ABS, 0x2006)
+    a.imm(LDA_IMM, 0x01)
+    a.abs(STA_ABS, 0x2006)
+    a.imm(LDY_IMM, 0x08)
+    a.label("m2_pal")
+    a.imm(LDA_ZP, 0x00)
+    a.emit(CLC)
+    a.imm(ADC_IMM, 0x05)
+    a.imm(AND_IMM, 0x3F)
+    a.abs(STA_ABS, 0x2007)
+    a.imm(LDX_IMM, 0x03)
+    a.abs_label(JSR, "delay_x")
+    a.abs(LDA_ABS, 0x2007)
+    a.imm(STA_ZP, 0x02)
+    a.imm(LDX_IMM, 0x03)
+    a.abs_label(JSR, "delay_x")
+    a.emit(DEY)
+    a.br(BNE, "m2_pal")
+    a.imm(LDA_IMM, 0x20)
+    a.abs(STA_ABS, 0x2006)
+    a.imm(LDA_ZP, 0x00)
+    a.abs(STA_ABS, 0x2006)
+    a.imm(LDY_IMM, 0x0A)
+    a.label("m2_nt")
+    a.emit(TYA)
+    a.abs(STA_ABS, 0x2007)
+    a.imm(LDX_IMM, 0x02)
+    a.abs_label(JSR, "delay_x")
+    a.emit(DEY)
+    a.br(BNE, "m2_nt")
+    a.imm(LDA_IMM, 0x1E)
+    a.abs(STA_ABS, 0x2001)  # rendering back ON
+    a.abs_label(JMP_ABS, "nmi_finish")
+
+    # Mode 3: Tight back-to-back $2007 writes/reads, INC $2007 (RMW -> next_access > 0), and
+    # toggling rendering OFF/ON right beside $2007 writes (mask_delay overlapping ppudata_read_pending).
+    a.label("m3")
+    a.imm(CMP_IMM, 0x03)
+    a.br(BEQ, "m3_go")
+    a.abs_label(JMP_ABS, "m4")
+    a.label("m3_go")
+    a.imm(LDA_IMM, 0x80)
+    a.abs(STA_ABS, 0x2000)
+    a.imm(LDA_IMM, 0x22)
+    a.abs(STA_ABS, 0x2006)
+    a.imm(LDA_ZP, 0x00)
+    a.abs(STA_ABS, 0x2006)
+    a.imm(LDA_IMM, 0x1E)
+    a.abs(STA_ABS, 0x2001)
+    a.imm(LDA_IMM, 0xA5)
+    a.abs(STA_ABS, 0x2007)
+    a.abs(STA_ABS, 0x2007)
+    a.imm(LDA_IMM, 0x00)
+    a.abs(STA_ABS, 0x2001)  # toggle OFF immediately after $2007 write
+    a.abs(LDA_ABS, 0x2007)
+    a.abs(LDA_ABS, 0x2007)
+    a.imm(STA_ZP, 0x02)
+    a.abs(INC_ABS, 0x2007)  # RMW: writes $2007 on two consecutive CPU cycles (next_access > 0!)
+    a.imm(LDX_IMM, 0x04)
+    a.abs_label(JSR, "delay_x")
+    a.imm(LDA_IMM, 0x1E)
+    a.abs(STA_ABS, 0x2001)  # toggle ON immediately before $2007 write
+    a.abs(STA_ABS, 0x2007)
+    a.imm(LDX_IMM, 0x04)
+    a.abs_label(JSR, "delay_x")
+    a.abs(INC_ABS, 0x2007)
+    a.abs_label(JMP_ABS, "nmi_finish")
+
+    # Mode 4: Address wrap around $3FE0 -> $4000 and $7FE0 -> $0000 (+32 increment),
+    # alternating rendering OFF and ON.
+    a.label("m4")
+    a.imm(CMP_IMM, 0x04)
+    a.br(BEQ, "m4_go")
+    a.abs_label(JMP_ABS, "m5")
+    a.label("m4_go")
+    a.imm(LDA_IMM, 0x84)  # +32 increment
+    a.abs(STA_ABS, 0x2000)
+    a.imm(LDA_IMM, 0x00)
+    a.abs(STA_ABS, 0x2001)
+    a.imm(LDA_IMM, 0x3F)
+    a.abs(STA_ABS, 0x2006)
+    a.imm(LDA_IMM, 0xC0)
+    a.abs(STA_ABS, 0x2006)
+    a.imm(LDY_IMM, 0x06)
+    a.label("m4_w")
+    a.emit(TYA)
+    a.abs(STA_ABS, 0x2007)
+    a.imm(LDX_IMM, 0x03)
+    a.abs_label(JSR, "delay_x")
+    a.emit(DEY)
+    a.br(BNE, "m4_w")
+    a.imm(LDA_IMM, 0x1E)
+    a.abs(STA_ABS, 0x2001)
+    a.imm(LDA_IMM, 0x7F)
+    a.abs(STA_ABS, 0x2006)
+    a.imm(LDA_IMM, 0xC0)
+    a.abs(STA_ABS, 0x2006)
+    a.imm(LDY_IMM, 0x06)
+    a.label("m4_r")
+    a.abs(LDA_ABS, 0x2007)
+    a.imm(STA_ZP, 0x02)
+    a.imm(LDX_IMM, 0x03)
+    a.abs_label(JSR, "delay_x")
+    a.emit(DEY)
+    a.br(BNE, "m4_r")
+    a.abs_label(JMP_ABS, "nmi_finish")
+
+    # Mode 5: Long sweep ~1,800..3,400 cycles into VBlank with rendering ON:
+    # - PAL: crosses line 265 into forced OAM refresh (265..=310) during $2007 writes/reads!
+    # - NTSC: crosses end of VBlank into pre-render line 261 & line 0!
+    # - Dendy: crosses end of VBlank into pre-render line 311!
+    a.label("m5")
+    a.imm(CMP_IMM, 0x05)
+    a.br(BEQ, "m5_go")
+    a.abs_label(JMP_ABS, "m6")
+    a.label("m5_go")
+    a.imm(LDA_IMM, 0x80)
+    a.abs(STA_ABS, 0x2000)
+    a.imm(LDA_IMM, 0x1E)
+    a.abs(STA_ABS, 0x2001)
+    a.imm(LDX_IMM, 0x00)  # 1,280 cycles
+    a.abs_label(JSR, "delay_x")
+    a.imm(LDX_IMM, 0x68)  # +520 = ~1,800 cycles (~17 lines into VBlank)
+    a.abs_label(JSR, "delay_x")
+    a.imm(LDA_IMM, 0x20)
+    a.abs(STA_ABS, 0x2006)
+    a.imm(LDA_ZP, 0x00)
+    a.abs(STA_ABS, 0x2006)
+    a.imm(LDY_IMM, 0x20)
+    a.label("m5_loop")
+    a.emit(TYA)
+    a.abs(STA_ABS, 0x2007)
+    a.imm(LDX_IMM, 0x04)  # ~32 cycles
+    a.abs_label(JSR, "delay_x")
+    a.abs(LDA_ABS, 0x2007)
+    a.imm(STA_ZP, 0x02)
+    a.imm(LDX_IMM, 0x03)
+    a.abs_label(JSR, "delay_x")
+    a.emit(DEY)
+    a.br(BNE, "m5_loop")
+    a.abs_label(JMP_ABS, "nmi_finish")
+
+    # Mode 6: Same long sweep into PAL lines 265..=310 / NTSC pre-render, with rendering OFF
+    # throughout the $2007 accesses, then switched back ON afterward.
+    a.label("m6")
+    a.imm(CMP_IMM, 0x06)
+    a.br(BEQ, "m6_go")
+    a.abs_label(JMP_ABS, "m7")
+    a.label("m6_go")
+    a.imm(LDA_IMM, 0x80)
+    a.abs(STA_ABS, 0x2000)
+    a.imm(LDA_IMM, 0x00)
+    a.abs(STA_ABS, 0x2001)  # rendering OFF
+    a.imm(LDX_IMM, 0x00)
+    a.abs_label(JSR, "delay_x")
+    a.imm(LDX_IMM, 0x80)  # ~1,920 cycles
+    a.abs_label(JSR, "delay_x")
+    a.imm(LDA_IMM, 0x21)
+    a.abs(STA_ABS, 0x2006)
+    a.imm(LDA_ZP, 0x00)
+    a.abs(STA_ABS, 0x2006)
+    a.imm(LDY_IMM, 0x1E)
+    a.label("m6_loop")
+    a.emit(TYA)
+    a.imm(EOR_IMM, 0x33)
+    a.abs(STA_ABS, 0x2007)
+    a.imm(LDX_IMM, 0x04)
+    a.abs_label(JSR, "delay_x")
+    a.abs(LDA_ABS, 0x2007)
+    a.imm(STA_ZP, 0x02)
+    a.imm(LDX_IMM, 0x03)
+    a.abs_label(JSR, "delay_x")
+    a.emit(DEY)
+    a.br(BNE, "m6_loop")
+    a.imm(LDA_IMM, 0x1E)
+    a.abs(STA_ABS, 0x2001)
+    a.abs_label(JMP_ABS, "nmi_finish")
+
+    # Mode 7: Do an immediate $2007 write+read right at the start of NMI, and arm $05 = 1
+    # so the idle loop sweeps $2007 across line 240 and VBlank start dot (241, 1)/(291, 1).
+    a.label("m7")
+    a.imm(LDA_IMM, 0x20)
+    a.abs(STA_ABS, 0x2006)
+    a.imm(LDA_IMM, 0x40)
+    a.abs(STA_ABS, 0x2006)
+    a.imm(LDA_ZP, 0x02)
+    a.abs(STA_ABS, 0x2007)
+    a.imm(LDX_IMM, 0x02)
+    a.abs_label(JSR, "delay_x")
+    a.abs(LDA_ABS, 0x2007)
+    a.imm(STA_ZP, 0x02)
+    a.imm(LDA_IMM, 0x01)
+    a.imm(STA_ZP, 0x05)
+
+    # Common NMI tail: write checksum $02 into nametable $2000+frame, reset scroll and PPUCTRL/PPUMASK.
+    a.label("nmi_finish")
+    a.imm(LDA_IMM, 0x80)
+    a.abs(STA_ABS, 0x2000)
+    a.imm(LDA_IMM, 0x20)
+    a.abs(STA_ABS, 0x2006)
+    a.imm(LDA_ZP, 0x00)
+    a.abs(STA_ABS, 0x2006)
+    a.imm(LDA_ZP, 0x02)
+    a.abs(STA_ABS, 0x2007)
+    a.imm(LDA_IMM, 0x02)
+    a.abs(STA_ABS, 0x4014)  # OAM DMA
+    a.imm(LDA_ZP, 0x00)
+    a.abs(STA_ABS, 0x2005)
+    a.imm(LDA_ZP, 0x04)
+    a.abs(STA_ABS, 0x2005)
+    a.imm(LDA_IMM, 0x80)
+    a.abs(STA_ABS, 0x2000)
+    a.imm(LDA_IMM, 0x1E)
+    a.abs(STA_ABS, 0x2001)
+    a.emit(PLA, TAY, PLA, TAX, PLA, RTI)
+
+    # ---- IRQ handler (MMC3) ----
+    a.label("irq")
+    a.emit(PHA)
+    a.imm(INC_ZP, 0x04)
+    if mapper == 4:
+        a.abs(STA_ABS, 0xE000)
+        a.imm(LDA_ZP, 0x04)
+        a.emit(ASL_A)
+        a.abs(STA_ABS, 0x2005)
+        a.abs(STA_ABS, 0x2005)
+    a.emit(PLA, RTI)
+
+    bank = a.finish(8192, "nmi", "reset", "irq")
+    if mapper == 0:
+        # 16 KiB PRG + 8 KiB CHR-RAM (chr_data=b"").
+        return ines(_noise(8192, 300) + bank, b"", mapper=0, flags6=1)
+    if mapper == 1:
+        prg = _noise(24576, 302) + bank
+        return ines(prg, _opaque_chr(16384, 303), mapper=1, flags6=0)
+    if mapper == 4:
+        prg = _noise(24576, 304) + bank
+        return ines(prg, _opaque_chr(16384, 305), mapper=4, flags6=0)
     raise ValueError(mapper)
 
 
