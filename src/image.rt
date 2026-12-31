@@ -53,6 +53,15 @@ pub fn named(image: &[u8]) -> Option<Vec<u8>> {
     }
 }
 
+/// The same image with a header that says all that `parse` knows of it, if its own doesn't. `cart::parse` reads
+/// from it what `parse` reads from `image`, for callers that take an image and not a `Rom`.
+pub fn spelled_out(image: &[u8]) -> Option<Vec<u8>> {
+    match named(image) {
+        Some(out) => Some(out),
+        None => widen(image),
+    }
+}
+
 /// The same image with the header that bit 3 stood for on mappers 70 and 78.
 fn by_flag(image: &[u8]) -> Option<Vec<u8>> {
     if image.len() < HEADER || image[7] & 0x0C != 0 || image[6] & 0x08 == 0 {
