@@ -16,7 +16,7 @@ use crate::typed_price::{self, Term};
 use crate::typed_spot::{self, Spots};
 use crate::typed_step::{self, BY_ROW, BY_STEP};
 use crate::typed_sum::{self, copy_caps};
-use crate::typed_hint::{self, Hint, Trail};
+use crate::typed_hint::{self, Hint, Hints, Trail, Trails};
 use crate::{abs_step, typed_edge, typed_effect, typed_fast};
 
 ghost { from std.Option use some };
@@ -153,27 +153,6 @@ fn fits(
         && typed_sum::caps_ok(prg, t, a, w, d, e, how, &r.ones, &r.caps)
 }
 
-fn among(
-    prg: &[u8], t: &Table, a: &Row, w: &AbsState, d: &AbsState, e: &Row, how: u8,
-    v: &AbsState, us: &[One], rs: &[Row], cap: u64,
-) -> bool
-    requires non_empty { 0 < length prg.now }
-    ensures sem {
-        result ≡ true →
-        specs.typed_place.Fitted prg.now t.now a.now w.now d.now e.now how v.now us.now rs.now cap
-    }
-{
-    let mut i: usize = 0;
-    while i < rs.len() {
-        let r = &rs[i];
-        if r.st.regs.pc == d.regs.pc && r.g as u64 <= cap && fits(prg, t, a, w, d, e, how, v, us, r) {
-            return true;
-        }
-        i += 1;
-    }
-    false
-}
-
 // Which rows a search tries: all of them, or those that typed_hint::likely
 // thinks right, or the others.
 const ANY: u8 = 0;
@@ -259,6 +238,21 @@ fn near(
     true
 }
 
+// One of the exits of the contract holds the state. They are searched like its
+// rows: most states are no exit, and the index says so at once.
+fn among(
+    prg: &[u8], t: &Table, a: &Row, w: &AbsState, d: &AbsState, e: &Row, how: u8,
+    v: &AbsState, us: &[One], rs: &[Row], seen: &Trail, cap: u64, h: &mut Hint,
+) -> bool
+    requires non_empty { 0 < length prg.now }
+    ensures sem {
+        result ≡ true →
+        specs.typed_place.Fitted prg.now t.now a.now w.now d.now e.now how v.now us.now rs.now cap
+    }
+{
+    near(prg, t, a, w, d, e, how, v, us, rs, seen, cap, h)
+}
+
 // One of the exits that a state outside the table may take.
 fn astray(
     prg: &[u8], t: &Table, a: &Row, w: &AbsState, d: &AbsState, e: &Row, how: u8,
@@ -286,8 +280,8 @@ fn astray(
 // The successor d of row a goes on in this book. When the facts it owns do
 // not hold, only the first book can go on, at a stray exit.
 fn rests(
-    prg: &[u8], t: &Table, o: &Own, lead: bool, p: &Pact, ns: &[Row], seen: &Trail,
-    a: &Row, w: &AbsState, d: &AbsState, how: u8, kept: bool, cap: u64, h: &mut Hint,
+    prg: &[u8], t: &Table, o: &Own, lead: bool, p: &Pact, ns: &[Row], seen: &Trails,
+    a: &Row, w: &AbsState, d: &AbsState, how: u8, kept: bool, cap: u64, h: &mut Hints,
 ) -> bool
     requires non_empty { 0 < length prg.now }
     requires good {
@@ -299,8 +293,8 @@ fn rests(
     }
 {
     if kept {
-        if among(prg, t, a, w, d, a, how, w, &[], &p.exits, cap) { return true; }
-        if near(prg, t, a, w, d, a, how, w, &[], ns, seen, cap, h) { return true; }
+        if among(prg, t, a, w, d, a, how, w, &[], &p.exits, &seen.exits, cap, &mut h.exits) { return true; }
+        if near(prg, t, a, w, d, a, how, w, &[], ns, &seen.rows, cap, &mut h.rows) { return true; }
         return typed_law::torn(t, o, d);
     }
     if !lead { return false; }
@@ -320,8 +314,8 @@ fn purse(lead: bool, w: &AbsState, a: &Row, d: &AbsState, ys: &[Term]) -> Option
 }
 
 fn place(
-    prg: &[u8], t: &Table, o: &Own, lead: bool, ys: &[Term], p: &Pact, ns: &[Row], seen: &Trail,
-    a: &Row, w: &AbsState, z: Spots, d: &AbsState, h: &mut Hint,
+    prg: &[u8], t: &Table, o: &Own, lead: bool, ys: &[Term], p: &Pact, ns: &[Row], seen: &Trails,
+    a: &Row, w: &AbsState, z: Spots, d: &AbsState, h: &mut Hints,
 ) -> bool
     requires non_empty { 0 < length prg.now }
     requires shown { specs.typed_fast.Shows w.now z.x z.y }
@@ -338,8 +332,8 @@ fn place(
 }
 
 fn each_ok(
-    prg: &[u8], t: &Table, o: &Own, lead: bool, ys: &[Term], p: &Pact, ns: &[Row], seen: &Trail,
-    a: &Row, w: &AbsState, z: Spots, h: &mut Hint,
+    prg: &[u8], t: &Table, o: &Own, lead: bool, ys: &[Term], p: &Pact, ns: &[Row], seen: &Trails,
+    a: &Row, w: &AbsState, z: Spots, h: &mut Hints,
 ) -> bool
     requires non_empty { 0 < length prg.now }
     requires shown { specs.typed_fast.Shows w.now z.x z.y }
@@ -359,7 +353,7 @@ fn each_ok(
 
 // Every successor of row a by its own instruction.
 fn case_ok(
-    prg: &[u8], t: &Table, o: &Own, lead: bool, ys: &[Term], p: &Pact, ns: &[Row], seen: &Trail, a: &Row, h: &mut Hint,
+    prg: &[u8], t: &Table, o: &Own, lead: bool, ys: &[Term], p: &Pact, ns: &[Row], seen: &Trails, a: &Row, h: &mut Hints,
 ) -> bool
     requires non_empty { 0 < length prg.now }
     ensures sem {
@@ -379,8 +373,8 @@ fn case_ok(
 // The first state of a split with a successor that has no place, or the
 // number of states if there is none.
 fn first_bad(
-    prg: &[u8], t: &Table, o: &Own, lead: bool, ys: &[Term], p: &Pact, ns: &[Row], seen: &Trail,
-    n: &Row, ms: &[AbsState], h: &mut Hint,
+    prg: &[u8], t: &Table, o: &Own, lead: bool, ys: &[Term], p: &Pact, ns: &[Row], seen: &Trails,
+    n: &Row, ms: &[AbsState], h: &mut Hints,
 ) -> usize
     requires non_empty { 0 < length prg.now }
     ensures sem {
@@ -409,8 +403,8 @@ fn twin(n: &Row) -> Row
 // Every successor of the machines of row n that m describes, where the cells
 // cuts from k on are still to be split. Row a is a twin of n for the work.
 fn deep(
-    prg: &[u8], t: &Table, o: &Own, lead: bool, ys: &[Term], p: &Pact, ns: &[Row], seen: &Trail,
-    n: &Row, fs: &[Vec<u32>], m: &AbsState, cuts: &[u16], k: usize, a: &mut Row, h: &mut Hint,
+    prg: &[u8], t: &Table, o: &Own, lead: bool, ys: &[Term], p: &Pact, ns: &[Row], seen: &Trails,
+    n: &Row, fs: &[Vec<u32>], m: &AbsState, cuts: &[u16], k: usize, a: &mut Row, h: &mut Hints,
 ) -> bool
     requires non_empty { 0 < length prg.now }
     requires twin { specs.typed_deep.Twin a.old n.now }
@@ -437,9 +431,9 @@ fn deep(
 // The same, where cell c is split next. The flags vs are set for the values
 // that the row's sets allow.
 fn fan(
-    prg: &[u8], t: &Table, o: &Own, lead: bool, ys: &[Term], p: &Pact, ns: &[Row], seen: &Trail,
+    prg: &[u8], t: &Table, o: &Own, lead: bool, ys: &[Term], p: &Pact, ns: &[Row], seen: &Trails,
     n: &Row, fs: &[Vec<u32>], m: &AbsState, cuts: &[u16], k: usize, c: u16, vs: &[u8; 256],
-    a: &mut Row, h: &mut Hint,
+    a: &mut Row, h: &mut Hints,
 ) -> bool
     requires non_empty { 0 < length prg.now }
     requires twin { specs.typed_deep.Twin a.old n.now }
@@ -470,7 +464,7 @@ fn fan(
 
 // The interrupt that a frame's end has raised arrives.
 fn nmi_ok(
-    prg: &[u8], t: &Table, o: &Own, lead: bool, ys: &[Term], p: &Pact, ns: &[Row], seen: &Trail, n: &Row, h: &mut Hint,
+    prg: &[u8], t: &Table, o: &Own, lead: bool, ys: &[Term], p: &Pact, ns: &[Row], seen: &Trails, n: &Row, h: &mut Hints,
 ) -> bool
     requires non_empty { 0 < length prg.now }
     ensures sem {
@@ -506,7 +500,7 @@ fn still(gs: &[GoalRec], lead: bool, n: &AbsState) -> bool
 
 fn step_ok(
     prg: &[u8], gs: &[GoalRec], t: &Table, o: &Own, lead: bool, ys: &[Term], d: u32, p: &Pact,
-    ns: &[Row], seen: &Trail, j: usize, cuts: &[u16], h: &mut Hint,
+    ns: &[Row], seen: &Trails, j: usize, cuts: &[u16], h: &mut Hints,
 ) -> bool
     requires non_empty { 0 < length prg.now }
     requires goals { specs.GoalsValid gs.now }
@@ -519,7 +513,7 @@ fn step_ok(
     let n = &ns[j];
     typed_hint::turn(h);
     if !still(gs, lead, &n.st) { return false; }
-    if !typed_edge::tick_ok(prg, t, d, p, ns, &seen.seen, n) { return false; }
+    if !typed_edge::tick_ok(prg, t, d, p, ns, &seen.rows.seen, n) { return false; }
     if !nmi_ok(prg, t, o, lead, ys, p, ns, seen, n, h) { return false; }
     let fs = typed_sum::grounds(t, n);
     let mut a = twin(n);
@@ -540,8 +534,8 @@ fn change(lead: bool, n: u32, r: u32, owed: u32) -> Option<u64>
 // The caller goes on from exit r of contract q in a row of its own. The mask v
 // has every byte that q may change.
 fn back_ok(
-    prg: &[u8], t: &Table, lead: bool, p: &Pact, ns: &[Row], seen: &Trail, n: &Row, q: &Pact,
-    v: &AbsState, r: &Row, h: &mut Hint,
+    prg: &[u8], t: &Table, lead: bool, p: &Pact, ns: &[Row], seen: &Trails, n: &Row, q: &Pact,
+    v: &AbsState, r: &Row, h: &mut Hints,
 ) -> bool
     requires non_empty { 0 < length prg.now }
     requires wide {
@@ -556,14 +550,14 @@ fn back_ok(
     if typed_law::stray(t, r) {
         return astray(prg, t, n, v, &d, n, BY_EDGE, &q.w, &q.puts, &p.exits, cap);
     }
-    if among(prg, t, n, v, &d, r, BY_ROW, &q.w, &q.puts, &p.exits, cap) { return true; }
-    if near(prg, t, n, v, &d, r, BY_ROW, &q.w, &q.puts, ns, seen, cap, h) { return true; }
+    if among(prg, t, n, v, &d, r, BY_ROW, &q.w, &q.puts, &p.exits, &seen.exits, cap, &mut h.exits) { return true; }
+    if near(prg, t, n, v, &d, r, BY_ROW, &q.w, &q.puts, ns, &seen.rows, cap, &mut h.rows) { return true; }
     typed_law::torn(t, &typed_law::nobody(), &d)
 }
 
 fn call_ok(
-    prg: &[u8], t: &Table, lead: bool, ys: &[Term], ps: &[Pact], p: &Pact, ns: &[Row], seen: &Trail,
-    n: &Row, k: usize, h: &mut Hint,
+    prg: &[u8], t: &Table, lead: bool, ys: &[Term], ps: &[Pact], p: &Pact, ns: &[Row], seen: &Trails,
+    n: &Row, k: usize, h: &mut Hints,
 ) -> bool
     requires non_empty { 0 < length prg.now }
     ensures sem {
@@ -587,7 +581,7 @@ fn call_ok(
 
 fn row_ok(
     prg: &[u8], gs: &[GoalRec], t: &Table, o: &Own, lead: bool, ys: &[Term], d: u32, ps: &[Pact],
-    p: &Pact, ns: &[Row], way: &Way, seen: &Trail, j: usize, h: &mut Hint,
+    p: &Pact, ns: &[Row], way: &Way, seen: &Trails, j: usize, h: &mut Hints,
 ) -> bool
     requires non_empty { 0 < length prg.now }
     requires goals { specs.GoalsValid gs.now }
@@ -606,7 +600,7 @@ fn row_ok(
 // none.
 fn rows_ok(
     prg: &[u8], gs: &[GoalRec], t: &Table, o: &Own, lead: bool, ys: &[Term], d: u32, ps: &[Pact],
-    p: &Pact, ns: &[Row], ways: &[Way], seen: &Trail, h: &mut Hint,
+    p: &Pact, ns: &[Row], ways: &[Way], seen: &Trails, h: &mut Hints,
 ) -> usize
     requires non_empty { 0 < length prg.now }
     requires goals { specs.GoalsValid gs.now }
@@ -641,7 +635,7 @@ pub(crate) fn pact_ok(
     let e = &p.entry;
     if typed_law::stray(t, e) { return false; }
     if e.g != ns[0].g || !typed_step::meets(prg, t, e, &p.w, &e.st, e, BY_ROW, &ns[0]) { return false; }
-    let seen = typed_hint::trail(ns);
+    let seen = typed_hint::trails(ns, &p.exits);
     let mut h = typed_hint::fresh();
     if !step_ok(prg, gs, t, o, lead, ys, d, p, ns, &seen, 0, &ways[0].cuts, &mut h) { return false; }
     rows_ok(prg, gs, t, o, lead, ys, d, ps, p, ns, ways, &seen, &mut h) >= ns.len()
@@ -667,13 +661,13 @@ fn blame(prg: &[u8], t: &Table, o: &Own, p: &Pact, a: &Row) -> Stage
 // For a report: what is wrong with a row, and the state of its split.
 fn step_fault(
     prg: &[u8], gs: &[GoalRec], t: &Table, o: &Own, lead: bool, ys: &[Term], d: u32, p: &Pact,
-    ns: &[Row], seen: &Trail, n: &Row, cuts: &[u16], h: &mut Hint,
+    ns: &[Row], seen: &Trails, n: &Row, cuts: &[u16], h: &mut Hints,
 ) -> (Stage, usize)
     requires non_empty { 0 < length prg.now }
     requires goals { specs.GoalsValid gs.now }
 {
     if !still(gs, lead, &n.st) { return (Stage::Goal, 0); }
-    if !typed_edge::tick_ok(prg, t, d, p, ns, &seen.seen, n) { return (Stage::Tick, 0); }
+    if !typed_edge::tick_ok(prg, t, d, p, ns, &seen.rows.seen, n) { return (Stage::Tick, 0); }
     if !nmi_ok(prg, t, o, lead, ys, p, ns, seen, n, h) { return (Stage::Interrupt, 0); }
     let all = typed::sift(prg, t, &n.ones, &n.twos, &n.st, cuts);
     let ms = typed_sum::sieve(t, n, all);
@@ -695,7 +689,7 @@ pub(crate) fn fault(
 {
     if i >= ps.len() || ns.len() == 0 || ways.len() != ns.len() { return (0, Stage::Entry, 0); }
     let p = &ps[i];
-    let seen = typed_hint::trail(ns);
+    let seen = typed_hint::trails(ns, &p.exits);
     let mut h = typed_hint::fresh();
     let j = rows_ok(prg, gs, t, o, lead, ys, d, ps, p, ns, ways, &seen, &mut h);
     if j >= ns.len() {
