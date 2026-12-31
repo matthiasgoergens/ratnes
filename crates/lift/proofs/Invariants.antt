@@ -43,7 +43,7 @@ from Rattle.lift.crate.given use
     typed_joint-few_terms-given, typed_book-sum-given, typed_book-sums-given, typed_book-caps-given,
     typed_sum-copy_caps-given, typed_sum-bits-given, typed_sum-cut-given, typed_sum-beside-given, typed_sum-joined-given,
     typed_sum-listed-given, typed_sum-peak-given, typed_sum-base-given, typed_sum-rise-given,
-    typed_sum-fall-given, typed_sum-moved-given, typed_sum-below-given, typed_sum-passed_on-given,
+    typed_sum-fall-given, typed_sum-moved-given, typed_sum-below-given, typed_sum-passed_on-given, typed_sum-reach-given,
     typed_sum-caps_ok-given, typed_sum-within-given, typed_sum-caps_in-given, typed_sum-floors-given,
     typed_sum-over-given, typed_sum-strain-given, typed_sum-sieve-given,
     typed_fast-block_ok-given, typed_fast-ram_ok-given, typed_fast-among-given, typed_fast-near-given,
@@ -2265,6 +2265,12 @@ abbrev pub typed_sum-passed_on {𝓁} : typed_sum-passed_on-given {𝓁, _}
 typed_sum-passed_on = record {
     loop-i = λ now. now.i ≤ length now.a.now.caps;
     loop-i-measure = λ now. length now.a.caps - now.i;
+}
+
+abbrev pub typed_sum-reach {𝓁} : typed_sum-reach-given {𝓁, _}
+typed_sum-reach = record {
+    loop-j = λ now. now.j ≤ now.j;
+    loop-j-measure = λ now. length now.cs - now.j;
 }
 
 abbrev pub typed_sum-caps_ok {𝓁} : typed_sum-caps_ok-given {𝓁, _}

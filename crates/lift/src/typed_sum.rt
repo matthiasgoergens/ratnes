@@ -500,6 +500,32 @@ fn cap_ok(
     passed_on(prg, t, a, w, d, e, how, us, new, false)
 }
 
+// The first place from k on where the list cs may speak of sum q.
+fn reach(cs: &[Cap], k: usize, q: u32) -> usize {
+    let mut j = k;
+    while j < cs.len() && cs[j].q < q { j += 1; }
+    j
+}
+
+// The same for a limit on the sum that limit k of row a is on, if it is. Rows
+// list their limits in the order of the sums, so one walk along both lists
+// finds it, and a search from the first one on is hardly ever needed.
+fn led(
+    prg: &[u8], t: &Table, a: &Row, w: &AbsState, d: &AbsState, e: &Row, how: u8, us: &[One], k: usize, new: Cap,
+) -> bool
+    requires non_empty { 0 < length prg.now }
+    ensures sem {
+        result ≡ true → (s u : specs.LState) →
+        specs.typed_step.Case prg.now t.now a.now w.now d.now e.now how s u → specs.typed.Ones t.now us.now u →
+        specs.typed.Capped t.now new u
+    }
+{
+    if k < a.caps.len() && a.caps[k].q == new.q && follows(prg, t, a, w, d, e, how, us, a.caps[k], new) {
+        return true;
+    }
+    cap_ok(prg, t, a, w, d, e, how, us, new)
+}
+
 /// The limits cs hold after the case, for a state with the facts us.
 pub(crate) fn caps_ok(
     prg: &[u8], t: &Table, a: &Row, w: &AbsState, d: &AbsState, e: &Row, how: u8, us: &[One], cs: &[Cap],
@@ -512,8 +538,10 @@ pub(crate) fn caps_ok(
     }
 {
     let mut i: usize = 0;
+    let mut k: usize = 0;
     while i < cs.len() {
-        if !cap_ok(prg, t, a, w, d, e, how, us, cs[i]) { return false; }
+        k = reach(&a.caps, k, cs[i].q);
+        if !led(prg, t, a, w, d, e, how, us, k, cs[i]) { return false; }
         i += 1;
     }
     true
