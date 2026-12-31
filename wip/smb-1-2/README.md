@@ -2,7 +2,7 @@
 
 Work in progress, 30 December 2026. This folder is about the lower bound for the part after
 [1-1](../smb-1-1/). Two sections are checked so far, for every size of Mario: small, big and with
-fire. Both are part of the [checked bound for the whole game](../../docs/optimality.md#the-1965-frame-check).
+fire. Both are part of the [checked bound for the whole game](../../docs/optimality.md#the-2020-frame-check).
 Of their 32 frames, 17 count there so far; the reason is at the end of this page.
 
 ## In short
